@@ -792,16 +792,12 @@ func mavenRequirement(p declarations.Project, kind string) string {
 // mavenDepGA returns the "groupId:artifactId" portion of a maven-dependency
 // requirement value, stripping the optional ":version" suffix.
 func mavenDepGA(value string) string {
-	// Value may be "groupId:artifactId" or "groupId:artifactId:version".
-	first := strings.IndexByte(value, ':')
-	if first < 0 {
+	group, rest, ok := strings.Cut(value, ":")
+	artifact, _, _ := strings.Cut(rest, ":")
+	if !ok || !literalMavenPart(group) || !literalMavenPart(artifact) {
 		return ""
 	}
-	second := strings.IndexByte(value[first+1:], ':')
-	if second < 0 {
-		return strings.ToLower(value) // already "g:a"
-	}
-	return strings.ToLower(value[:first+1+second])
+	return group + ":" + artifact
 }
 
 func mavenDepVersion(value string) string {

@@ -29,6 +29,7 @@ import (
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/projects"
 	"github.com/war-and-code/dircue/internal/registries"
+	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/internal/rules"
 	"github.com/war-and-code/dircue/internal/structure"
 	enry "github.com/war-and-code/dircue/third_party/go-enry"
@@ -158,6 +159,7 @@ type result struct {
 	selectedJob         *job
 	formatFile          *formats.Candidate
 	declarationFile     *declarations.Candidate
+	legacyInput         *resolution.InputObservation
 	declarationSelected bool
 	registryFile        *registries.Candidate
 	discoveryFile       *discovery.File
@@ -713,7 +715,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	targetNonRegular := false
 	for value := range results {
 		if opts.ResolutionUnits {
-			unitFiles.observe(value)
+			unitFiles.observe(value, opts.MaxFileBytes)
 		}
 		// Env tree summaries are a distinct result kind; handle them first.
 		if value.envTree != nil {

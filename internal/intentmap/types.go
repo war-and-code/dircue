@@ -82,7 +82,7 @@ func (d *Detector) AddDeclarations(projects []declarations.Project) {
 			d.addLocked(Observation{Kind: KindInterface, Name: v.Name, ProjectID: project.ID, State: v.State, Basis: "declared_manifest", Path: v.Evidence, StartLine: v.StartLine, EndLine: v.EndLine, Properties: compact(map[string]string{"interface_kind": v.Kind, "target": v.Target, "condition": v.Condition})})
 		}
 		for _, req := range project.Requirements {
-			if req.Kind == "maven-dependency" && strings.EqualFold(req.Scope, "test") {
+			if req.TestOnly {
 				continue
 			}
 			// PEP 735 dependency groups (dev, test, docs, lint) are never

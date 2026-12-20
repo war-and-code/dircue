@@ -1,0 +1,108 @@
+package dircuemap_test
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
+)
+
+func TestBuildOptions(t *testing.T) {
+	root := t.TempDir()
+	defaults, err := dircuemap.Build(t.Context(), root, dircuemap.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero, err := dircuemap.Build(t.Context(), root, dircuemap.Options{})
+	if err != nil || !reflect.DeepEqual(defaults, zero) {
+		t.Fatalf("zero options differ from balanced defaults: %v", err)
+	}
+	if _, err := dircuemap.Build(t.Context(), filepath.Join(root, "missing"), dircuemap.Options{}); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing path: %v", err)
+	}
+	for _, opts := range []dircuemap.Options{
+		{Workers: -1}, {Workers: 1025}, {MaxFiles: -1}, {MaxFiles: 10_000_001}, {MaxFileBytes: -1},
+		{GitCacheBytes: 1}, {GitCacheBytes: 2<<30 + 1}, {IntentObservations: -1}, {IntentObservations: 1_000_001},
+		{DigestBytes: -1}, {DigestBytes: 1024}, {DigestFormat: "unknown"}, {DigestScope: "unknown"},
+		{Source: "unknown"}, {ErrorPolicy: "ignore"}, {Source: "directory", Revision: "HEAD"}, {Revision: "HEAD", Tree: "abc"},
+	} {
+		if _, err := dircuemap.Build(t.Context(), root, opts); err == nil {
+			t.Errorf("accepted invalid options %+v", opts)
+		}
+	}
+}
+
+func TestMavenInputQualifications(t *testing.T) {
+	const managed = `<dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>platform</artifactId><version>1</version><type>${type}</type><scope>${scope}</scope></dependency></dependencies></dependencyManagement>`
+	const properties = `<properties><type>pom</type><scope>import</scope></properties>`
+	const platform = `<project><groupId>g</groupId><artifactId>platform</artifactId><version>1</version></project>`
+	root := t.TempDir()
+	write := func(name, data string) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := dircuemap.DefaultOptions()
+	opts.ResolutionUnits = true
+	opts.Source = "directory"
+	opts.DigestScope = "off"
+	build := func(body string) mapdoc.ResolutionUnit {
+		t.Helper()
+		write("app/pom.xml", "<project>"+body+"</project>")
+		doc, err := dircuemap.Build(t.Context(), root, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := doc.ResolutionUnits
+		if !r.InventoryComplete || len(r.Units) != 2 || r.Units[0].ID != "maven:app/pom.xml" {
+			t.Fatalf("inventory: %+v", r)
+		}
+		return r.Units[0]
+	}
+	write("platform/pom.xml", platform)
+	before := build(properties + managed)
+	if len(before.Inputs) != 2 || before.Fingerprint.Digest == "" || !slices.Contains(before.Inputs[1].Roles, "bom-import") {
+		t.Fatalf("missing local BOM: %+v", before)
+	}
+	write("node_modules/tool/pom.xml", "malformed")
+	write("package.json", "{")
+	if after := build(properties + managed); !reflect.DeepEqual(before, after) {
+		t.Fatalf("unrelated failure changed unit: %+v", after)
+	}
+	write("platform/pom.xml", platform+"\n")
+	if after := build(properties + managed); after.Fingerprint.Digest == "" || after.Fingerprint.Digest == before.Fingerprint.Digest {
+		t.Fatalf("missed changed BOM: %+v", after)
+	}
+	write("app/pom.xml", `<project><properties><scope>test</scope></properties><dependencies><dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>${scope}</scope></dependency></dependencies></project>`)
+	doc, err := dircuemap.Build(t.Context(), root, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range doc.Nodes {
+		if node.Kind == mapdoc.NodeCapability {
+			t.Fatal("interpolated test scope granted a runtime capability")
+		}
+	}
+	for _, tc := range []struct{ body, reason string }{
+		{managed, "conditional_or_unresolved_bom"},
+		{`<dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><scope>system</scope></dependency></dependencies>`, "local_artifact_uninspected"},
+		{`<properties><scope>system</scope></properties><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><scope>${scope}</scope><systemPath>${basedir}/lib.jar</systemPath></dependency></dependencies>`, "local_artifact_uninspected"},
+		{`<modules><module>unknown</module></modules>`, "local_target_uninspected"},
+	} {
+		u := build(tc.body)
+		if u.Fingerprint.Digest != "" || !slices.Contains(u.ReasonCodes, tc.reason) {
+			t.Errorf("expected %s: %+v", tc.reason, u)
+		}
+	}
+}

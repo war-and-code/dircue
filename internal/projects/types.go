@@ -4,13 +4,28 @@ package projects
 // Requirement preserves a declared value and the condition attached to it.
 // State is declared, conditional, or unresolved; it never asserts tool availability.
 type Requirement struct {
-	Kind      string                     `json:"kind"`
-	Value     string                     `json:"value"`
-	State     string                     `json:"state"`
-	Evidence  string                     `json:"evidence"`
-	Condition string                     `json:"condition,omitempty"`
-	Maven     *MavenDependencyQualifiers `json:"maven,omitempty"`
-	Scope     string                     `json:"-"` // map-private manifest detail; never changes project/declaration JSON
+	Kind            string                     `json:"kind"`
+	Value           string                     `json:"value"`
+	State           string                     `json:"state"`
+	Evidence        string                     `json:"evidence"`
+	Condition       string                     `json:"condition,omitempty"`
+	Maven           *MavenDependencyQualifiers `json:"maven,omitempty"`
+	PotentialBOM    bool                       `json:"-"` // Managed dependency may be an import after interpolation.
+	TestOnly        bool                       `json:"-"` // Maven test scope, including locally interpolated properties.
+	PotentialSystem bool                       `json:"-"` // A direct or plugin dependency may use a local system artifact.
+}
+
+// TextFields lists every retained requirement string for parser and report limits.
+func (r Requirement) TextFields() []string {
+	fields := []string{r.Kind, r.Value, r.State, r.Evidence, r.Condition}
+	if q := r.Maven; q != nil {
+		for _, v := range []*string{q.Scope, q.Optional, q.Type} {
+			if v != nil {
+				fields = append(fields, *v)
+			}
+		}
+	}
+	return fields
 }
 
 // MavenDependencyQualifiers preserves the literal source text of dependency

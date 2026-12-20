@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -17,7 +16,6 @@ import (
 	"github.com/war-and-code/dircue/internal/maphooks"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/internal/treehash"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -95,9 +93,6 @@ func newMapCommand(opts *options) *cobra.Command {
 			if len(args) == 1 {
 				root = args[0]
 			}
-			if st, err := os.Stat(root); err == nil && !st.IsDir() {
-				return fmt.Errorf("map requires a directory")
-			}
 			// Forest mode: discover nested roots and produce a forest document.
 			if forestMode {
 				if resolutionUnits {
@@ -118,26 +113,17 @@ func newMapCommand(opts *options) *cobra.Command {
 					rec.endScan()
 				}
 				report = scanned
-				if scanned != nil {
-					for _, w := range scanned.Warnings {
-						if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s (%s)\n", terminalValue(w.Path), terminalValue(w.Message), w.Code); err != nil {
-							return err
-						}
+				for _, w := range scanned.Warnings {
+					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s (%s)\n", terminalValue(w.Path), terminalValue(w.Message), w.Code); err != nil {
+						return err
 					}
 				}
 				return nil
 			}})
-			digestScope := "off"
-			switch settings.DigestScope {
-			case string(treehash.ScopeGit):
-				digestScope = "git"
-			case string(treehash.ScopeRaw):
-				digestScope = "raw"
-			}
 			doc, err := dircuemap.Build(buildCtx, root, dircuemap.Options{
 				Source: opts.source, Revision: revision, Tree: opts.tree, ErrorPolicy: opts.onError,
 				Workers: settings.Workers, MaxFiles: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes,
-				GitCacheBytes: settings.GitCacheBytes, DigestScope: digestScope, DigestFormat: settings.DigestFormat,
+				GitCacheBytes: settings.GitCacheBytes, DigestScope: settings.DigestScope, DigestFormat: settings.DigestFormat,
 				DigestBytes: settings.DigestBytes, SummarizeTrees: settings.SummarizeTrees,
 				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits,
 			})
@@ -151,16 +137,9 @@ func newMapCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			doc, err = mapdoc.Normalize(doc)
-			if err != nil {
-				return err
-			}
 			if rec != nil {
 				rec.endBuild()
-			}
-			// Write stats JSON before map output; errors are non-fatal (the
-			// map document is still written, and the error goes to stderr).
-			if rec != nil && statsJSONPath != "" {
+				// Stats failures are non-fatal. The map is still written.
 				sourceMode := report.Discovery.Source.Mode
 				statsDoc := buildStatsDoc("map", sourceMode, report, counters, rec)
 				if statsErr := writeStatsJSON(statsJSONPath, statsDoc); statsErr != nil {
@@ -746,36 +725,6 @@ func mapCoverageSummary(q mapdoc.QuestionCoverage, mode string, counts mapCounts
 	default:
 		return safeMapLabel(strings.ReplaceAll(q.Question, "_", " ")) + ": needs review"
 	}
-}
-
-// directorySourceDigest computes the directory's content identity for the map
-// source block. Scope problems qualify source binding instead of failing the
-// map; only cancellation is returned as an error.
-func directorySourceDigest(ctx context.Context, dir string, settings resolvedMapSettings) (*mapdoc.Digest, *mapdoc.Coverage, error) {
-	if settings.DigestScope == "" {
-		return nil, &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{"source_digest_disabled"}}, nil
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{treehash.ReasonUnreadableEntry}}, nil
-	}
-	defer root.Close()
-	result, err := treehash.Compute(ctx, root, treehash.Options{
-		Format: treehash.Format(settings.DigestFormat), Scope: treehash.Scope(settings.DigestScope),
-		MaxEntries: settings.MaxFiles, MaxBytes: settings.DigestBytes, Workers: settings.Workers,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	switch result.Status {
-	case treehash.StatusUnavailable:
-		return nil, &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: result.Reasons}, nil
-	case treehash.StatusPartial:
-		digest := &mapdoc.Digest{Algorithm: result.Algorithm, Scope: result.Scope.ScopeFilter(), Normalization: result.Scope.Normalization(), Value: result.TreeID}
-		return digest, &mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: result.Reasons}, nil
-	}
-	digest := &mapdoc.Digest{Algorithm: result.Algorithm, Scope: result.Scope.ScopeFilter(), Normalization: result.Scope.Normalization(), Value: result.TreeID}
-	return digest, &mapdoc.Coverage{Status: mapdoc.CoverageComplete, Reasons: []string{}}, nil
 }
 
 // runnableDeployableKind returns true for deployable kinds that describe

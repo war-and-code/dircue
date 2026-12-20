@@ -351,7 +351,7 @@ The [CI guide](docs/CI.md) covers local checks and release preparation.
 
 **Will it pick up upstream detection improvements?** The maintained fork has a reproducible [update procedure](third_party/README.md). Updates are pinned and compared against Linguist before adoption; scans never download rules.
 
-**Is there a Go library API?** Not yet a supported one in 1.x; `pkg/` packages may change in any release. See the [compatibility policy](docs/COMPATIBILITY.md).
+**Is there a Go library API?** Yes. Use [dircuemap](docs/GO_API.md) to build maps and `pkg/mapdoc` to work with the resulting documents. See the [compatibility policy](docs/COMPATIBILITY.md).
 
 ## Contributions
 

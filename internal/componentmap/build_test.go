@@ -510,3 +510,17 @@ func TestComponentKindCounts(t *testing.T) {
 		t.Errorf("component kinds = %d, ecosystem values = %d; want 36 and 27", len(componentKinds), len(ecosystems))
 	}
 }
+
+func TestMavenSiblingCoordinatesAreCaseSensitive(t *testing.T) {
+	for _, tc := range []struct {
+		declared, target string
+		want             bool
+	}{
+		{"org.Example:API:1", "org.Example:API", true},
+		{"org.Example:API", "org.example:api", false},
+	} {
+		if got := mavenDepGA(tc.declared) == tc.target; got != tc.want {
+			t.Errorf("%q matches %q = %t", tc.declared, tc.target, got)
+		}
+	}
+}

@@ -67,6 +67,29 @@ func inputChanges(a, b mapdoc.ResolutionUnit) []InputChange {
 	return changes
 }
 
+func unassignedPaths(r *mapdoc.ResolutionReport) map[string]bool {
+	paths := make(map[string]bool)
+	if r != nil {
+		for _, x := range r.Unassigned {
+			paths[x.Path] = true
+		}
+	}
+	return paths
+}
+func overlapsUnassigned(u mapdoc.ResolutionUnit, paths map[string]bool) bool {
+	for _, p := range u.Members {
+		if paths[p] {
+			return true
+		}
+	}
+	for _, in := range u.Inputs {
+		if paths[in.Path] {
+			return true
+		}
+	}
+	return false
+}
+
 func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	if a == nil && b == nil {
 		return nil
@@ -75,7 +98,7 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	switch {
 	case a == nil || b == nil:
 		c.Reason = "missing_inventory"
-	case a.Version != b.Version || a.RuleSet != b.RuleSet:
+	case a.Version != b.Version || a.RuleSet != b.RuleSet || a.Version != "1" || a.RuleSet != "maven-local-inputs-v1":
 		c.Reason = "incompatible_rules"
 	case !a.InventoryComplete || !b.InventoryComplete:
 		c.Reason = "incomplete_inventory"
@@ -97,22 +120,29 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	c.Unmappable = slices.Compact(c.Unmappable)
 	c.Uncertain = c.Reason != "" || len(c.Unmappable) > 0
 	left, right := indexUnits(a), indexUnits(b)
+	leftUnassigned, rightUnassigned := unassignedPaths(a), unassignedPaths(b)
 	for _, id := range unionKeys(left, right) {
 		old, had := left[id]
 		next, has := right[id]
 		change := UnitChange{ID: id, Inputs: []InputChange{}, Reason: c.Reason, Status: "unmappable"}
 		switch {
 		case c.Reason != "":
+		case had && old.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet || has && next.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet:
+			change.Reason = "incompatible_fingerprints"
 		case !had || !has:
-			if len(c.Unmappable) > 0 {
+			present, other := old, rightUnassigned
+			if !had {
+				present, other = next, leftUnassigned
+			}
+			if present.Fingerprint.Status != "complete" {
+				change.Reason = "incomplete_inputs"
+			} else if overlapsUnassigned(present, other) {
 				change.Reason = "unassigned_manifests"
 			} else if !had {
 				change.Status = "added"
 			} else {
 				change.Status = "removed"
 			}
-		case old.Fingerprint.RuleSet != next.Fingerprint.RuleSet || old.Fingerprint.Algorithm != next.Fingerprint.Algorithm:
-			change.Reason = "incompatible_fingerprints"
 		case old.Fingerprint.Status != "complete" || next.Fingerprint.Status != "complete":
 			change.Reason = "incomplete_inputs"
 		default:

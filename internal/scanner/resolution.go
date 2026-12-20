@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"slices"
-	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/resolution"
@@ -19,8 +17,8 @@ type resolutionInventory struct {
 	incomplete, overflow bool
 }
 
-func (a *resolutionInventory) observe(v result) {
-	if v.unreadableTree || v.envTree != nil {
+func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
+	if v.unreadableTree && !declarations.InstalledNPM(v.path) || v.envTree != nil && !declarations.InstalledNPM(v.envTree.Path) {
 		a.incomplete = true
 	}
 	for _, w := range v.warnings {
@@ -38,6 +36,10 @@ func (a *resolutionInventory) observe(v result) {
 		a.overflow = true
 		return
 	}
+	if v.legacyInput != nil {
+		a.observations = append(a.observations, v.legacyInput)
+		return
+	}
 	o := &resolution.InputObservation{Path: v.path, Status: "nonregular"}
 	a.observations = append(a.observations, o)
 	c := v.declarationFile
@@ -48,7 +50,7 @@ func (a *resolutionInventory) observe(v result) {
 		return
 	}
 	o.Status = "uninspected"
-	if c.Size > declarations.MaxManifestBytes {
+	if c.Size > declarations.MaxManifestBytes || maxFileBytes > 0 && c.Size > maxFileBytes {
 		o.Status = "oversize"
 	}
 	read := c.Read
@@ -59,16 +61,21 @@ func (a *resolutionInventory) observe(v result) {
 			o.Status = "unreadable"
 		case size >= limit:
 			o.Status = "oversize"
-		case size != c.Size || int64(len(data)) != size:
-			o.Status = "changed"
 		default:
-			hash := sha256.Sum256(data)
-			o.SHA256 = hex.EncodeToString(hash[:])
-			o.Status = "complete"
+			*o = observedInput(o.Path, c.Size, data, size)
 		}
 		return data, size, err
 	}
 }
+
+func observedInput(path string, expected int64, data []byte, size int64) resolution.InputObservation {
+	if size != expected || int64(len(data)) != size {
+		return resolution.InputObservation{Path: path, Status: "changed"}
+	}
+	hash := sha256.Sum256(data)
+	return resolution.InputObservation{Path: path, Status: "complete", SHA256: hex.EncodeToString(hash[:])}
+}
+
 func (a *resolutionInventory) finish(r *declarations.Report) *mapdoc.ResolutionReport {
 	if a.overflow {
 		return resolution.Build(nil, nil, false)
@@ -77,6 +84,5 @@ func (a *resolutionInventory) finish(r *declarations.Report) *mapdoc.ResolutionR
 	for _, o := range a.observations {
 		observations = append(observations, *o)
 	}
-	slices.SortFunc(observations, func(x, y resolution.InputObservation) int { return strings.Compare(x.Path, y.Path) })
 	return resolution.Build(r, observations, !a.incomplete)
 }

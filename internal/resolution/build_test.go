@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func observation(p, contents string) InputObservation {
@@ -122,7 +123,7 @@ func TestCyclesAndConditionalModules(t *testing.T) {
 	report.Projects[0].References[0].Condition = "profile=x"
 	report.Projects[1].References = nil
 	got = Build(report, obs, true)
-	if len(got.Units) != 2 || got.Units[0].Fingerprint.Digest != "" {
+	if len(got.Units) != 2 || got.Units[0].Fingerprint.Digest != "" || got.Units[1].Fingerprint.Digest != "" {
 		t.Fatal(got)
 	}
 }
@@ -130,17 +131,17 @@ func TestCyclesAndConditionalModules(t *testing.T) {
 func TestDigestFramingAndRoles(t *testing.T) {
 	h := observation("pom.xml", "<project/>").SHA256
 	in := []Input{{Path: "pom.xml", SHA256: h, Roles: []string{"manifest"}}}
-	got := Digest(in)
+	got := mapdoc.ResolutionDigest(in)
 	const want = "51aa03e5c04bc0c75acb6269f5794888d58e4657786a51a5d2d02e1f5e28c799"
 	if got != want {
 		t.Fatalf("vector = %s", got)
 	}
 	in = append(in, Input{Path: "pom.xml", SHA256: h, Roles: []string{"parent"}})
-	if Digest(in) != got {
+	if mapdoc.ResolutionDigest(in) != got {
 		t.Fatal("duplicate role changed digest")
 	}
 	in[0].Path = "é/pom.xml"
-	if Digest(in) == got {
+	if mapdoc.ResolutionDigest(in) == got {
 		t.Fatal("path missing from digest")
 	}
 }
@@ -192,9 +193,21 @@ func TestLargeSharingBound(t *testing.T) {
 	if got.InventoryComplete {
 		t.Fatal("work limit not reported")
 	}
+	accounted := map[string]int{}
+	for _, x := range got.Unassigned {
+		accounted[x.Path]++
+	}
 	for _, u := range got.Units {
+		for _, id := range u.Members {
+			accounted[id]++
+		}
 		if u.Fingerprint.Digest != "" {
 			t.Fatal("limited traversal retained digest")
+		}
+	}
+	for _, p := range report.Projects {
+		if accounted[p.ID] != 1 {
+			t.Fatalf("%s accounted for %d times", p.ID, accounted[p.ID])
 		}
 	}
 }
@@ -204,10 +217,10 @@ func TestInputSetChangesAndConflictingObservations(t *testing.T) {
 	base := []Input{{Path: "pom.xml", SHA256: h}}
 	renamed := []Input{{Path: "other/pom.xml", SHA256: h}}
 	added := append(append([]Input{}, base...), renamed...)
-	if Digest(base) == Digest(renamed) || Digest(added) == Digest(base) || Digest(added) == Digest(renamed) {
+	if mapdoc.ResolutionDigest(base) == mapdoc.ResolutionDigest(renamed) || mapdoc.ResolutionDigest(added) == mapdoc.ResolutionDigest(base) || mapdoc.ResolutionDigest(added) == mapdoc.ResolutionDigest(renamed) {
 		t.Fatal("path addition/removal/rename collision")
 	}
-	if Digest([]Input{{Path: "pom.xml", SHA256: h}, {Path: "pom.xml", SHA256: observation("pom.xml", "different").SHA256}}) != "" {
+	if mapdoc.ResolutionDigest([]Input{{Path: "pom.xml", SHA256: h}, {Path: "pom.xml", SHA256: observation("pom.xml", "different").SHA256}}) != "" {
 		t.Fatal("conflicting evidence accepted")
 	}
 	p := project("pom.xml", "a")
@@ -217,5 +230,22 @@ func TestInputSetChangesAndConflictingObservations(t *testing.T) {
 	a, b := Build(report, []InputObservation{one, two}, true), Build(report, []InputObservation{two, one}, true)
 	if !reflect.DeepEqual(a, b) || a.Units[0].Fingerprint.Digest != "" {
 		t.Fatal("conflicting observations not deterministic partial")
+	}
+}
+
+func TestExplicitUnresolvedCoordinateDoesNotInherit(t *testing.T) {
+	for _, index := range []int{0, 2} {
+		p := project("parent/pom.xml", "parent")
+		parent(&p, "base/pom.xml")
+		p.Requirements[index].State = "unresolved"
+		p.Requirements[index].Value = "${unknown}"
+		if literal(coordinates(p)) {
+			t.Fatalf("accepted unresolved %s", p.Requirements[index].Kind)
+		}
+	}
+	for _, version := range []string{"RELEASE", "LATEST", "[1,2)"} {
+		if literal("example:parent:" + version) {
+			t.Fatalf("accepted dynamic version %q", version)
+		}
 	}
 }

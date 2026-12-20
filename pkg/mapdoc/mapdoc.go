@@ -153,6 +153,9 @@ func Normalize(input Document) (Document, error) {
 	slices.SortFunc(d.AnalyzerBlindSpots, func(a, b AnalyzerBlindSpot) int { return strings.Compare(a.Reason, b.Reason) })
 	slices.SortFunc(d.Nodes, func(a, b Node) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(d.Edges, func(a, b Edge) int { return strings.Compare(a.ID, b.ID) })
+	if d.ResolutionUnits != nil {
+		normalizeResolution(d.ResolutionUnits)
+	}
 	if err := Validate(d); err != nil {
 		return Document{}, err
 	}

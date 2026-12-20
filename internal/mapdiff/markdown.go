@@ -54,12 +54,16 @@ func WriteMarkdown(out io.Writer, report Report) error {
 		{label: "Capabilities"},
 		{label: "Packages"},
 		{label: "Edges"},
+		{label: "Dependency units"},
 		{label: "Other"},
 	}
 	// entityKindBucket maps entity+node-kind combinations to bucket index.
 	kindBucket := func(c Change) int {
 		if c.Entity == "edge" {
 			return 5
+		}
+		if c.Entity == "resolution_unit" {
+			return 6
 		}
 		switch c.Kind {
 		case "component":
@@ -73,7 +77,7 @@ func WriteMarkdown(out io.Writer, report Report) error {
 		case "package":
 			return 4
 		default:
-			return 6
+			return 7
 		}
 	}
 	for _, c := range report.Changes {
@@ -84,6 +88,7 @@ func WriteMarkdown(out io.Writer, report Report) error {
 		buckets[idx].changes = append(buckets[idx].changes, c)
 	}
 
+	safeLabel := strings.NewReplacer("\n", " ", "\r", " ", "`", "‵")
 	hasSection := false
 	for _, b := range buckets {
 		if len(b.changes) == 0 {
@@ -101,13 +106,11 @@ func WriteMarkdown(out io.Writer, report Report) error {
 			name := c.Label
 			if name == "" {
 				name = c.ID
-				if c.Entity == "resolution_unit" {
-					name = strings.NewReplacer("\n", " ", "\r", " ", "`", "‵").Replace(name)
-				}
 			}
 			if b.label == "Other" && c.Kind != "" {
 				name = c.Kind + ": " + name
 			}
+			name = safeLabel.Replace(name)
 			certainty := ""
 			if c.Certainty == "indeterminate" || c.Certainty == "incomplete_coverage" {
 				certainty = " _(coverage incomplete)_"
@@ -130,6 +133,30 @@ func WriteMarkdown(out io.Writer, report Report) error {
 	}
 	if !hasSection && report.Status == "unchanged" {
 		if _, err := fmt.Fprintln(out, "_No material differences found._"); err != nil {
+			return err
+		}
+	}
+
+	if c := report.ResolutionUnits; c != nil && c.Uncertain {
+		if c.Reason != "" {
+			if _, err := fmt.Fprintf(out, "**Dependency comparison:** %s\n\n", c.Reason); err != nil {
+				return err
+			}
+		}
+		for _, x := range c.Unmappable {
+			if _, err := fmt.Fprintf(out, "- Unassigned input `%s`: `%s`\n", safeLabel.Replace(x.Path), safeLabel.Replace(x.Reason)); err != nil {
+				return err
+			}
+		}
+		for _, unit := range c.Units {
+			if unit.Status == "unmappable" {
+				name := safeLabel.Replace(unit.ID)
+				if _, err := fmt.Fprintf(out, "- Dependency unit `%s`: unmappable (%s)\n", name, unit.Reason); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := fmt.Fprintln(out); err != nil {
 			return err
 		}
 	}

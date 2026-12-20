@@ -276,15 +276,7 @@ func (b *jvmObservationBudget) accept(fields ...string) bool {
 	return true
 }
 func (b *jvmObservationBudget) requirement(r Requirement) {
-	fields := []string{r.Kind, r.Value, r.State, r.Evidence, r.Condition}
-	if r.Maven != nil {
-		for _, v := range []*string{r.Maven.Scope, r.Maven.Optional, r.Maven.Type} {
-			if v != nil {
-				fields = append(fields, *v)
-			}
-		}
-	}
-	if b.accept(fields...) {
+	if b.accept(r.TextFields()...) {
 		if b.project == nil {
 			b.document.Requirements = append(b.document.Requirements, r)
 		} else {
@@ -334,7 +326,7 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 			props["pom."+key] = value
 		}
 	}
-	jvmMavenSection(name, root, "", props, &p, d, budget)
+	jvmMavenSection(name, root, "", props, d, budget)
 	if parent := root.child("parent"); parent != nil && !budget.exceeded {
 		coords := parent.value("groupId") + ":" + parent.value("artifactId") + ":" + parent.value("version")
 		budget.requirement(jvmRequirement("maven-parent", coords, name, "", props))
@@ -373,7 +365,7 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 				}
 			}
 		}
-		jvmMavenSection(name, profile, condition, profileProps, &p, d, budget)
+		jvmMavenSection(name, profile, condition, profileProps, d, budget)
 	}
 	d.Projects = append(d.Projects, p)
 }
@@ -393,7 +385,7 @@ func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 	return q
 }
 
-func jvmMavenSection(name string, n *jvmNode, condition string, props map[string]string, p *Project, d *Document, budget *jvmObservationBudget) {
+func jvmMavenSection(name string, n *jvmNode, condition string, props map[string]string, d *Document, budget *jvmObservationBudget) {
 	if budget.exceeded {
 		return
 	}
@@ -430,39 +422,47 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 			}
 		}
 	}
-	for _, dep := range n.child("dependencies").list("dependency") {
-		if budget.exceeded {
-			return
-		}
+	parseDependency := func(dep *jvmNode, managed bool) {
 		value := dep.value("groupId") + ":" + dep.value("artifactId")
 		if version := dep.value("version"); version != "" {
 			value += ":" + version
 		}
-		requirement := jvmRequirement("maven-dependency", value, name, condition, props)
-		requirement.Scope = dep.value("scope")
-		requirement.Maven = jvmMavenQualifiers(dep)
+		q := jvmMavenQualifiers(dep)
+		scope, scopeOK := jvmResolve(dep.value("scope"), props)
+		kind := "maven-dependency"
+		potentialBOM := false
+		if managed {
+			typ, typeOK := jvmResolve(dep.value("type"), props)
+			kind = "maven-managed-dependency"
+			if scopeOK && typeOK && scope == "import" && typ == "pom" {
+				kind = "maven-bom-import"
+			} else if (!scopeOK || scope == "import") && (!typeOK || typ == "pom") {
+				potentialBOM = true
+			}
+		}
+		requirement := jvmRequirement(kind, value, name, condition, props)
+		requirement.Maven = q
+		requirement.PotentialBOM = potentialBOM
+		requirement.TestOnly = !managed && scopeOK && strings.EqualFold(scope, "test")
+		requirement.PotentialSystem = !managed && (!scopeOK || strings.EqualFold(scope, "system"))
 		budget.requirement(requirement)
-		if strings.EqualFold(requirement.Scope, "system") {
+		if requirement.PotentialSystem && scopeOK {
 			if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, props); ref.Kind != "" {
 				budget.reference(ref)
 			}
 		}
 	}
+	for _, dep := range n.child("dependencies").list("dependency") {
+		if budget.exceeded {
+			return
+		}
+		parseDependency(dep, false)
+	}
 	for _, dep := range n.child("dependencyManagement").child("dependencies").list("dependency") {
 		if budget.exceeded {
 			return
 		}
-		value := dep.value("groupId") + ":" + dep.value("artifactId")
-		if version := dep.value("version"); version != "" {
-			value += ":" + version
-		}
-		kind := "maven-managed-dependency"
-		if dep.value("type") == "pom" && dep.value("scope") == "import" {
-			kind = "maven-bom-import"
-		}
-		requirement := jvmRequirement(kind, value, name, condition, props)
-		requirement.Maven = jvmMavenQualifiers(dep)
-		budget.requirement(requirement)
+		parseDependency(dep, true)
 	}
 	for _, plugin := range n.child("build").child("plugins").list("plugin") {
 		if budget.exceeded {
@@ -471,11 +471,17 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 		// Maven plugin dependencies can also declare system-scoped local
 		// artifacts. They are build inputs even though they are not application
 		// dependencies, so retain only the local-artifact relationship here.
+		potentialSystem := false
 		for _, dep := range plugin.child("dependencies").list("dependency") {
 			if budget.exceeded {
 				return
 			}
-			if strings.EqualFold(dep.value("scope"), "system") {
+			scope, resolved := jvmResolve(dep.value("scope"), props)
+			if !resolved || strings.EqualFold(scope, "system") {
+				potentialSystem = true
+				if !resolved {
+					continue
+				}
 				if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, props); ref.Kind != "" {
 					budget.reference(ref)
 				}
@@ -490,7 +496,9 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 		if v := plugin.value("version"); v != "" {
 			value += ":" + v
 		}
-		budget.requirement(jvmRequirement("maven-plugin", value, name, condition, props))
+		requirement := jvmRequirement("maven-plugin", value, name, condition, props)
+		requirement.PotentialSystem = potentialSystem
+		budget.requirement(requirement)
 		if artifact == "maven-compiler-plugin" {
 			for _, key := range []string{"release", "source", "target"} {
 				if budget.exceeded {

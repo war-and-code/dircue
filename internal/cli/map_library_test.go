@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +29,10 @@ func TestMapLibraryCLIParity(t *testing.T) {
 			o.DigestBytes = 0
 			o.SummarizeTrees = false
 		}},
-		{name: "resolution_units", files: map[string]string{"go.mod": "module example.org/demo\n\ngo 1.22\n"}, args: []string{"--resolution-units"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true }},
+		{name: "resolution_units", files: map[string]string{
+			"pom.xml":     "<project><modules><module>app</module></modules></project>",
+			"app/pom.xml": "<project><artifactId>app</artifactId></project>",
+		}, args: []string{"--resolution-units"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,5 +100,37 @@ func TestMapLibraryCLIGitParity(t *testing.T) {
 	}
 	if !bytes.Equal(out.Bytes(), want) {
 		t.Fatal("Git map differs between library and CLI")
+	}
+}
+
+func TestForestResidualObservations(t *testing.T) {
+	root := t.TempDir()
+	for name, data := range map[string]string{
+		"Dockerfile":   "FROM scratch\n",
+		"package.json": `{"name":"app","dependencies":{"pg":"8.0.0"}}`,
+		"app.js":       "console.log('app');\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, stderr, err := invoke("map", "--forest", "--source", "directory", "--json", root)
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	var forest ForestDocument
+	if err := json.Unmarshal([]byte(out), &forest); err != nil {
+		t.Fatal(err)
+	}
+	if forest.Residual == nil {
+		t.Fatal("missing residual map")
+	}
+	deployed, capable := false, false
+	for _, n := range forest.Residual.Nodes {
+		deployed = deployed || n.Kind == mapdoc.NodeDeployable
+		capable = capable || n.Kind == mapdoc.NodeCapability
+	}
+	if !deployed || !capable {
+		t.Fatalf("deployable=%v capability=%v", deployed, capable)
 	}
 }

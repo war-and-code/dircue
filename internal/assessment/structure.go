@@ -2081,7 +2081,7 @@ func defaultString(value, fallback string) string {
 
 // validExcludedKindKey returns true when key matches [a-z0-9-]+:[a-z0-9_-]+.
 // The format is "provider:kind" where provider uses hyphens and kind uses
-// underscores or hyphens (consistent with pkg/deployables naming conventions).
+// underscores or hyphens (consistent with internal/deployables naming conventions).
 func validExcludedKindKey(key string) bool {
 	colon := strings.IndexByte(key, ':')
 	if colon <= 0 || colon == len(key)-1 {

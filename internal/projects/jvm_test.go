@@ -98,7 +98,7 @@ func TestMavenSystemPathUsesOnlyConfinedLiteralOrBasedirPaths(t *testing.T) {
 	}
 }
 
-func TestMavenDependencyScopeIsPrivateAndOnlyApplicationDependenciesAreTagged(t *testing.T) {
+func TestMavenScopePreservedAcrossDirectManagedAndProfileDeclarations(t *testing.T) {
 	doc := ParseJVM("pom.xml", []byte(`<project>
   <dependencies>
     <dependency><groupId>example</groupId><artifactId>same</artifactId><scope>test</scope></dependency>
@@ -122,12 +122,12 @@ func TestMavenDependencyScopeIsPrivateAndOnlyApplicationDependenciesAreTagged(t 
 		}
 		if strings.Contains(req.Value, "profile-only") {
 			profileSeen = true
-			if req.Scope != "test" || req.Condition == "" {
+			if (req.Maven == nil || req.Maven.Scope == nil || *req.Maven.Scope != "test") || req.Condition == "" {
 				t.Fatalf("profile dependency lost scope or profile condition: %+v", req)
 			}
 		}
 	}
-	if len(same) != 2 || same[0].Scope != "test" || same[1].Scope != "compile" || !profileSeen {
+	if len(same) != 2 || !same[0].TestOnly || same[1].TestOnly || (same[0].Maven == nil || same[0].Maven.Scope == nil || *same[0].Maven.Scope != "test") || (same[1].Maven == nil || same[1].Maven.Scope == nil || *same[1].Maven.Scope != "compile") || !profileSeen {
 		t.Fatalf("direct duplicate coordinates lost scope or identity: %+v", same)
 	}
 	encoded, err := json.Marshal(doc)
@@ -135,7 +135,7 @@ func TestMavenDependencyScopeIsPrivateAndOnlyApplicationDependenciesAreTagged(t 
 		t.Fatal(err)
 	}
 	if strings.Contains(string(encoded), `"Scope"`) || !strings.Contains(string(encoded), `"scope":"test"`) {
-		t.Fatalf("private scope metadata changed public JSON: %s", encoded)
+		t.Fatalf("unexpected Maven scope encoding: %s", encoded)
 	}
 }
 
@@ -530,5 +530,22 @@ func TestMavenManagedAndLiteralQualifiers(t *testing.T) {
 	profile := found["a:b:1"]
 	if profile.Kind != "maven-managed-dependency" || profile.Condition != "Maven profile extra" || profile.State != "conditional" {
 		t.Fatalf("profile: %+v", profile)
+	}
+}
+
+func TestMavenInterpolatedImportAndSystemMarkers(t *testing.T) {
+	doc := ParseJVM("pom.xml", []byte(`<project><properties><bom.type>pom</bom.type><bom.scope>import</bom.scope><sys>system</sys></properties><dependencyManagement><dependencies><dependency><groupId>a</groupId><artifactId>b</artifactId><version>1</version><type>${bom.type}</type><scope>${bom.scope}</scope></dependency><dependency><groupId>a</groupId><artifactId>unknown</artifactId><type>${unknown}</type><scope>import</scope></dependency><dependency><groupId>a</groupId><artifactId>not-bom</artifactId><type>jar</type><scope>${unknown}</scope></dependency></dependencies></dependencyManagement><dependencies><dependency><groupId>a</groupId><artifactId>system</artifactId><scope>${sys}</scope></dependency><dependency><groupId>a</groupId><artifactId>maybe-system</artifactId><scope>${unknown}</scope></dependency></dependencies></project>`))
+	byValue := map[string]Requirement{}
+	for _, req := range doc.Projects[0].Requirements {
+		byValue[req.Value] = req
+	}
+	if r := byValue["a:b:1"]; r.Kind != "maven-bom-import" || r.Maven == nil || *r.Maven.Type != "${bom.type}" || *r.Maven.Scope != "${bom.scope}" {
+		t.Fatalf("resolved BOM: %+v", r)
+	}
+	if !byValue["a:unknown"].PotentialBOM || byValue["a:not-bom"].PotentialBOM {
+		t.Fatalf("potential BOMs: %+v", byValue)
+	}
+	if !byValue["a:system"].PotentialSystem || !byValue["a:maybe-system"].PotentialSystem {
+		t.Fatalf("system markers: %+v", byValue)
 	}
 }

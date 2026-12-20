@@ -9,6 +9,7 @@ import (
 	"github.com/war-and-code/dircue/internal/formats"
 	"github.com/war-and-code/dircue/internal/projects"
 	"github.com/war-and-code/dircue/internal/registries"
+	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/internal/rules"
 	enry "github.com/war-and-code/dircue/third_party/go-enry"
 	"os"
@@ -125,6 +126,10 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 	value.projectDocument = projects.Parse(item.path, data)
 	if declarationFile != nil && (projects.IsDotnet(item.path) || projects.IsJVM(item.path)) {
 		declarationFile.Legacy = &value.projectDocument
+		if opts.ResolutionUnits && resolution.IsInput(item.path) {
+			input := observedInput(item.path, item.size, data, size)
+			value.legacyInput = &input
+		}
 	}
 	return value, nil
 }

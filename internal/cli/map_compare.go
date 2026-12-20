@@ -97,7 +97,10 @@ func (e *comparisonExit) Error() string { return "map comparison: " + e.status }
 
 func comparisonOutcome(report mapdiff.Report, onUncertain string) error {
 	unboundDirectory := func(source mapdoc.Source) bool { return source.Mode == "directory" && source.Digest == nil }
-	uncertain := report.ResolutionUnits != nil && report.ResolutionUnits.Uncertain || report.Status == "indeterminate" || report.Counts.IndeterminateRemoval > 0 || report.SourceBinding == "unknown" || unboundDirectory(report.Base) || unboundDirectory(report.Head) || report.ObserverCompatibility == "different" || comparisonCoverageDecreased(report)
+	uncertain := report.Status == "indeterminate" || report.Counts.IndeterminateRemoval > 0 ||
+		report.ResolutionUnits != nil && report.ResolutionUnits.Uncertain ||
+		report.SourceBinding == "unknown" || unboundDirectory(report.Base) || unboundDirectory(report.Head) ||
+		report.ObserverCompatibility == "different" || comparisonCoverageDecreased(report)
 	if uncertain && onUncertain == "fail" {
 		return &comparisonExit{code: 2, status: "uncertain"}
 	}
@@ -184,6 +187,11 @@ func writeMapComparison(out io.Writer, report mapdiff.Report) error {
 		return err
 	}
 	if c := report.ResolutionUnits; c != nil {
+		if c.Reason != "" {
+			if _, err := fmt.Fprintf(out, "Dependency comparison: %s\n", c.Reason); err != nil {
+				return err
+			}
+		}
 		for _, u := range c.Units {
 			if _, err := fmt.Fprintf(out, "Dependency unit %s: %s (%d input changes) %s\n", terminalValue(u.ID), u.Status, len(u.Inputs), u.Reason); err != nil {
 				return err

@@ -95,9 +95,12 @@ func New(source, tree string, maxFileBytes int64) *Collector {
 	}, Selection: "selected-regular-files-excluding-node-modules", Source: source, Tree: tree, Limits: Limits{ManifestBytes: limit, Documents: MaxDocuments, ObservationsPerManifest: MaxObservationsPerManifest, TotalObservations: MaxTotalObservations, StringBytes: MaxStringBytes, Patterns: MaxPatterns, InventoryPaths: MaxInventoryPaths, InputBytes: MaxInputBytes, OutputBytes: MaxOutputBytes, ResolutionWork: map[string]int{"npm": 1 << 20, "python-uv": pythonMatchBudget, "cargo": cargoMaxResolutionWork}}, Projects: []Project{}, Diagnostics: []Diagnostic{}}, files: map[string]bool{}, readLimit: limit}
 }
 
+// InstalledNPM reports whether a path belongs to an excluded dependency tree.
+func InstalledNPM(name string) bool { return strings.Contains("/"+name+"/", "/node_modules/") }
+
 // IsManifest excludes installed npm contents even when language analysis includes them.
 func IsManifest(name string) bool {
-	if strings.Contains("/"+name+"/", "/node_modules/") {
+	if InstalledNPM(name) {
 		return false
 	}
 	base := path.Base(name)
@@ -204,7 +207,7 @@ func (c *Collector) OmitPath(name string) {
 // a manifest at any depth below it unless it is inside installed npm contents.
 func (c *Collector) OmitTree(dir string) {
 	c.report.Coverage.OmittedFiles++
-	if !strings.Contains("/"+dir+"/", "/node_modules/") {
+	if !InstalledNPM(dir) {
 		c.attribute(&c.omittedTrees, dir)
 	}
 }
@@ -749,10 +752,23 @@ func unsafeLegacyText(value string) bool {
 }
 func addLegacyRequirement(d *Document, r Requirement) {
 	r.Condition = legacyCondition(r.Condition)
-	if unsafeLegacyText(r.Value) {
-		r.Value = "[value-withheld]"
+	safeValue := func(s string) string {
+		if !unsafeLegacyText(s) {
+			return s
+		}
 		r.State = "unresolved"
 		AddDiagnostic(d, "legacy-value-withheld", "A declaration value contains unsupported path, URL, or control text and was withheld.")
+		return "[value-withheld]"
+	}
+	r.Value = safeValue(r.Value)
+	if q := r.Maven; q != nil {
+		safeQualifier := func(v *string) *string {
+			if v == nil {
+				return nil
+			}
+			return new(safeValue(*v))
+		}
+		r.Maven = &MavenDependencyQualifiers{Scope: safeQualifier(q.Scope), Optional: safeQualifier(q.Optional), Type: safeQualifier(q.Type)}
 	}
 	AddRequirement(d, r)
 }
