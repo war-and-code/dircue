@@ -324,10 +324,25 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 			}
 		}
 	}
-	// Only local declarations are substituted. Parent inheritance and effective
-	// profile activation require Maven evaluation and are deliberately absent.
+	// Only declarations in this POM are substituted; profile activation and
+	// cross-file inheritance still require Maven evaluation.
+	parent := root.child("parent")
 	for _, key := range []string{"groupId", "artifactId", "version"} {
-		if value := root.value(key); value != "" {
+		inherited := parent.value(key)
+		if strings.Contains(inherited, "${") {
+			inherited = ""
+		}
+		if inherited != "" {
+			props["project.parent."+key] = inherited
+			props["pom.parent."+key] = inherited
+		}
+		value := ""
+		if field := root.child(key); field != nil {
+			value = strings.TrimSpace(field.text.String())
+		} else if key != "artifactId" {
+			value = inherited
+		}
+		if value != "" {
 			props["project."+key] = value
 			props["pom."+key] = value
 		}
@@ -368,7 +383,7 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 	}
 	safeProps := safeProperties(props)
 	jvmMavenSection(name, root, "", props, safeProps, d, budget)
-	if parent := root.child("parent"); parent != nil && !budget.exceeded {
+	if parent != nil && !budget.exceeded {
 		coords := parent.value("groupId") + ":" + parent.value("artifactId") + ":" + parent.value("version")
 		budget.requirement(jvmMavenRequirement("maven-parent", coords, name, "", props, safeProps))
 		relative := parent.child("relativePath")
@@ -377,7 +392,9 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 			if root.name.Space == jvmMaven41Namespace || root.value("modelVersion") == "4.1.0" {
 				condition = "Maven default parent lookup; reactor and repository resolution not evaluated"
 			}
-			budget.reference(jvmReference(name, "parent", "../pom.xml", condition, safeProps))
+			ref := jvmReference(name, "parent", "../pom.xml", condition, safeProps)
+			ref.ImplicitParent = true
+			budget.reference(ref)
 		} else if value := strings.TrimSpace(relative.text.String()); value != "" {
 			budget.reference(jvmReference(name, "parent", value, "", safeProps))
 		} else {
@@ -417,7 +434,8 @@ var mavenSingletons = map[string]map[string]bool{
 	"dependencyManagement": {"dependencies": true},
 	"dependency":           {"groupId": true, "artifactId": true, "version": true, "scope": true, "type": true, "optional": true, "systemPath": true},
 	"parent":               {"groupId": true, "artifactId": true, "version": true, "relativePath": true},
-	"build":                {"plugins": true},
+	"build":                {"plugins": true, "pluginManagement": true, "extensions": true},
+	"pluginManagement":     {"plugins": true},
 	"plugin":               {"groupId": true, "artifactId": true, "version": true, "dependencies": true},
 }
 
@@ -438,7 +456,7 @@ func jvmMavenDuplicates(root *jvmNode) bool {
 				seen[c.name.Local] = true
 			}
 			switch n.name.Local {
-			case "project", "profile", "profiles", "dependencyManagement", "dependencies", "build", "plugins", "plugin", "parent":
+			case "project", "profile", "profiles", "dependencyManagement", "dependencies", "build", "pluginManagement", "plugins", "plugin", "parent":
 				// Plugin configuration is arbitrary XML, not a Maven model subtree.
 				if c.name.Local != "configuration" && visit(c) {
 					return true
@@ -540,10 +558,11 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 		requirement.Maven = q
 		requirement.PotentialBOM = potentialBOM
 		requirement.TestOnly = !managed && scopeOK && strings.EqualFold(scope, "test")
-		requirement.ScopeUncertain = !managed && !scopeOK
-		requirement.PotentialSystem = !managed && (!scopeOK || strings.EqualFold(scope, "system"))
+		requirement.ScopeUncertain = !scopeOK
+		requirement.SystemScope = scopeOK && strings.EqualFold(scope, "system")
+		requirement.PotentialSystem = !scopeOK || requirement.SystemScope || dep.child("systemPath") != nil
 		budget.requirement(requirement)
-		if requirement.PotentialSystem && scopeOK {
+		if requirement.PotentialSystem {
 			if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, safeProps); ref.Kind != "" {
 				budget.reference(ref)
 			}
@@ -561,7 +580,15 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 		}
 		parseDependency(dep, true)
 	}
-	for _, plugin := range n.child("build").child("plugins").list("plugin") {
+	build := n.child("build")
+	if build.child("extensions").child("extension") != nil {
+		budget.project.MavenExtensions = true
+	}
+	plugins := build.child("plugins").list("plugin")
+	directCount := len(plugins)
+	plugins = append(plugins, build.child("pluginManagement").child("plugins").list("plugin")...)
+	for i, plugin := range plugins {
+		managedPlugin := i >= directCount
 		if budget.exceeded {
 			return
 		}
@@ -574,11 +601,8 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 				return
 			}
 			scope, resolved := jvmResolve(dep.value("scope"), safeProps)
-			if !resolved || strings.EqualFold(scope, "system") {
+			if !resolved || strings.EqualFold(scope, "system") || dep.child("systemPath") != nil {
 				potentialSystem = true
-				if !resolved {
-					continue
-				}
 				if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, safeProps); ref.Kind != "" {
 					budget.reference(ref)
 				}
@@ -593,9 +617,16 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 		if v := plugin.value("version"); v != "" {
 			value += ":" + v
 		}
-		requirement := jvmMavenRequirement("maven-plugin", value, name, condition, props, safeProps)
+		kind := "maven-plugin"
+		if managedPlugin {
+			kind = "maven-managed-plugin"
+		}
+		requirement := jvmMavenRequirement(kind, value, name, condition, props, safeProps)
 		requirement.PotentialSystem = potentialSystem
 		budget.requirement(requirement)
+		if managedPlugin {
+			continue
+		}
 		if artifact == "maven-compiler-plugin" {
 			for _, key := range []string{"release", "source", "target"} {
 				if budget.exceeded {

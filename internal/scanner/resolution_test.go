@@ -104,3 +104,39 @@ func TestResolutionMissingGitObject(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestResolutionMixedManifestEviction(t *testing.T) {
+	var inventory resolutionInventory
+	collector := declarations.New("directory", "", 0)
+	pom := &declarations.Candidate{Path: "z/pom.xml", Size: 10, Read: func(context.Context, int64) ([]byte, int64, error) {
+		t.Fatal("evicted POM was read")
+		return nil, 0, nil
+	}}
+	inventory.observe(result{path: pom.Path, declarationFile: pom}, 0)
+	collector.Add(pom.Path, pom)
+	for i := range declarations.MaxDocuments {
+		file := &declarations.Candidate{Path: fmt.Sprintf("a%04d/package.json", i), Size: 2, Read: func(context.Context, int64) ([]byte, int64, error) { return []byte("{}"), 2, nil }}
+		collector.Add(file.Path, file)
+	}
+	r, err := collector.Finish(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := inventory.finish(r)
+	if got.InventoryComplete || got.OmittedManifests != 0 || len(got.Units) != 0 || len(got.Unassigned) != 1 || got.Unassigned[0].Path != pom.Path || got.Unassigned[0].Reason != "manifest_uninspected" {
+		t.Fatalf("mixed manifest limit: %+v", got)
+	}
+}
+
+func TestResolutionTreeLimit(t *testing.T) {
+	root, _, _ := gitFixture(t, map[string]string{"pom.xml": "<project/>", "x/pom.xml": "<project/>", "z.txt": "z"})
+	for _, source := range []string{"directory", "git"} {
+		report, err := Scan(t.Context(), root, Options{Source: source, MaxTreeSize: 2, ResolutionUnits: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := report.ResolutionUnits; r == nil || r.InventoryComplete || len(r.Units) != 0 {
+			t.Fatalf("%s cap: %+v", source, r)
+		}
+	}
+}

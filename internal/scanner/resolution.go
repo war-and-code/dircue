@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"path"
+	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/resolution"
@@ -16,6 +18,7 @@ import (
 type resolutionInventory struct {
 	work, omitted         int
 	observations          manifestHeap
+	configRoots           map[string]bool
 	incomplete, heapReady bool
 }
 
@@ -39,6 +42,7 @@ func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 		}
 	}
 	if !resolution.IsInput(v.path) {
+		a.observeConfig(v.path)
 		return
 	}
 	if !resolution.ValidPath(v.path) {
@@ -92,6 +96,50 @@ func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 	}
 }
 
+// Record only the containing directory. Maven configuration can change the
+// effective model, and its contents may include credentials or command flags.
+func (a *resolutionInventory) observeConfig(name string) {
+	if a.configRoots["."] {
+		return
+	}
+	base := path.Base(name)
+	switch base {
+	case "maven.config", "jvm.config", "extensions.xml", "settings.xml", ".mvn":
+	default:
+		return
+	}
+	if declarations.InstalledNPM(name) {
+		return
+	}
+	dir := path.Dir(name)
+	if path.Base(dir) == ".mvn" {
+		dir = path.Dir(dir)
+	} else if base != "settings.xml" && base != ".mvn" {
+		return
+	}
+	if !resolution.ValidPath(name) || len(a.configRoots) >= declarations.MaxDocuments && !a.configRoots[dir] {
+		// With no space for another scope, conservatively qualify every unit.
+		dir = "."
+	}
+	if a.configRoots == nil {
+		a.configRoots = map[string]bool{}
+	}
+	a.configRoots[dir] = true
+}
+
+func (a *resolutionInventory) hasConfig(name string) bool {
+	if len(a.configRoots) == 0 {
+		return false
+	}
+	for i := strings.LastIndexByte(name, '/'); i >= 0; i = strings.LastIndexByte(name, '/') {
+		name = name[:i]
+		if a.configRoots[name] {
+			return true
+		}
+	}
+	return a.configRoots["."]
+}
+
 func observedInput(path string, expected int64, data []byte, size int64) resolution.InputObservation {
 	if size != expected || int64(len(data)) != size {
 		return resolution.InputObservation{Path: path, Status: "changed"}
@@ -103,7 +151,9 @@ func observedInput(path string, expected int64, data []byte, size int64) resolut
 func (a *resolutionInventory) finish(r *declarations.Report) *mapdoc.ResolutionReport {
 	observations := make([]resolution.InputObservation, 0, len(a.observations))
 	for _, o := range a.observations {
-		observations = append(observations, *o)
+		input := *o
+		input.MavenConfig = a.hasConfig(o.Path)
+		observations = append(observations, input)
 	}
 	report := resolution.Build(r, observations, !a.incomplete && a.omitted == 0, a.work)
 	report.OmittedManifests = a.omitted

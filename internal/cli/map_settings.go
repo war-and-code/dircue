@@ -77,7 +77,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	gitCacheBytes := defaults.GitCacheBytes
 	cpuLimit, memoryLimit := 0, int64(0)
 	digestMode, digestFormat, digestBytes := defaults.DigestScope, defaults.DigestFormat, defaults.DigestBytes
-	summarizeTrees := defaults.SummarizeTrees
+	summarizeTrees := !defaults.DisableTreeSummary
 	attachmentRecordLimit := defaultAttachmentRecordLimit
 	intentObservations := 0 // 0 means use intentmap.DefaultMaxObservations
 	resolutionWork := defaults.ResolutionWork

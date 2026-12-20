@@ -79,7 +79,7 @@ func TestMapCompareTextDisclosesIndeterminateRemoval(t *testing.T) {
 func TestMapCompareTextResolutionEvidenceIsSafe(t *testing.T) {
 	var out strings.Builder
 	id := "maven:bad\x1b[2J/pom.xml"
-	report := mapdiff.Report{ResolutionUnits: &mapdiff.UnitComparison{Units: []mapdiff.UnitChange{{ID: id, Status: "changed", Inputs: []mapdiff.InputChange{{Path: "old\nfile/pom.xml", Status: "removed", BaseRoles: []string{"manifest"}, HeadRoles: []string{"parent"}}}}}}, Changes: []mapdiff.Change{{Entity: "resolution_unit", ID: id, Status: "changed"}}}
+	report := mapdiff.Report{ResolutionUnits: &mapdiff.UnitComparison{Reason: "missing\x1b[2J", Units: []mapdiff.UnitChange{{ID: id, Reason: "bad\x1b[2J", Status: "changed", Inputs: []mapdiff.InputChange{{Path: "old\nfile/pom.xml", Status: "removed", BaseRoles: []string{"manifest"}, HeadRoles: []string{"parent"}}}}}}, Changes: []mapdiff.Change{{Entity: "resolution_unit", ID: id, Status: "changed"}}}
 	if err := writeMapComparison(&out, report); err != nil {
 		t.Fatal(err)
 	}

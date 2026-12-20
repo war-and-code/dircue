@@ -129,7 +129,7 @@ func WriteMarkdown(out io.Writer, report Report) error {
 			}
 			reason := ""
 			if c.Reason != "" {
-				reason = ": " + c.Reason
+				reason = ": " + markdownLabel(c.Reason)
 			}
 			if _, err := fmt.Fprintf(out, "- `%s` **%s** `%s`%s%s%s\n", icon, c.Status, name, certainty, fields, reason); err != nil {
 				return err
@@ -144,7 +144,7 @@ func WriteMarkdown(out io.Writer, report Report) error {
 			return err
 		}
 		if c.Reason != "" {
-			if _, err := fmt.Fprintf(out, "**Dependency comparison:** %s\n\n", c.Reason); err != nil {
+			if _, err := fmt.Fprintf(out, "**Dependency comparison:** %s\n\n", markdownLabel(c.Reason)); err != nil {
 				return err
 			}
 		}

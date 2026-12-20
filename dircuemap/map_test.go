@@ -3,10 +3,12 @@ package dircuemap_test
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/dircuemap"
@@ -27,14 +29,76 @@ func TestBuildOptions(t *testing.T) {
 		t.Fatalf("missing path: %v", err)
 	}
 	for _, opts := range []dircuemap.Options{
-		{Workers: -1}, {Workers: 1025}, {MaxFiles: -1}, {MaxFiles: 10_000_001}, {MaxFileBytes: -1},
+		{Workers: -1}, {Workers: 1025}, {MaxFiles: -1}, {MaxFiles: 10_000_001}, {MaxFileBytes: -1}, {MaxFileBytes: math.MaxInt64},
 		{GitCacheBytes: 1}, {GitCacheBytes: 2<<30 + 1}, {IntentObservations: -1}, {IntentObservations: 1_000_001},
-		{DigestBytes: -1}, {DigestBytes: 1024}, {DigestFormat: "unknown"}, {DigestScope: "unknown"},
+		{DigestBytes: -2}, {DigestBytes: 1024}, {DigestFormat: "unknown"}, {DigestScope: "unknown"},
 		{ResolutionWork: -1}, {ResolutionWork: 1_000_001},
-		{Source: "unknown"}, {ErrorPolicy: "ignore"}, {Source: "directory", Revision: "HEAD"}, {Revision: "HEAD", Tree: "abc"},
+		{Source: "unknown"}, {ErrorPolicy: "ignore"}, {Source: "directory", Revision: "HEAD"}, {Revision: "HEAD", Tree: "abc"}, {Revision: "HEAD:path"},
 	} {
 		if _, err := dircuemap.Build(t.Context(), root, opts); err == nil {
 			t.Errorf("accepted invalid options %+v", opts)
+		}
+	}
+}
+
+func TestPartialOptionsUseBalancedDefaults(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "node_modules", "pkg"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "node_modules", "pkg", "package.json"), []byte(`{"name":"pkg"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	defaults := dircuemap.DefaultOptions()
+	defaults.Source = "directory"
+	defaults.ResolutionUnits = true
+	partial := dircuemap.Options{Source: "directory", ResolutionUnits: true}
+	want, err := dircuemap.Build(t.Context(), root, defaults)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := dircuemap.Build(t.Context(), root, partial)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("partial options differ: %v", err)
+	}
+	partial.DisableTreeSummary = true
+	unsummarized, err := dircuemap.Build(t.Context(), root, partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.DeepEqual(got, unsummarized) {
+		t.Fatal("disabling tree summary did not affect the result")
+	}
+	raw := dircuemap.Options{Source: "directory", DigestScope: "raw"}
+	explicit := dircuemap.DefaultOptions()
+	explicit.Source, explicit.DigestScope = "directory", "raw"
+	got, err = dircuemap.Build(t.Context(), root, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err = dircuemap.Build(t.Context(), root, explicit)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("raw defaults differ: %v", err)
+	}
+}
+
+func TestInvalidOptionsRejectedBeforePathInspection(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, tc := range []struct {
+		opts    dircuemap.Options
+		message string
+	}{
+		{dircuemap.Options{Source: "invalid"}, "unknown source"},
+		{dircuemap.Options{ErrorPolicy: "invalid"}, "unknown error policy"},
+		{dircuemap.Options{MaxFileBytes: -1}, "MaxFileBytes"},
+		{dircuemap.Options{MaxFileBytes: math.MaxInt64}, "MaxFileBytes"},
+		{dircuemap.Options{Source: "directory", Revision: "HEAD"}, "require Git"},
+		{dircuemap.Options{Revision: "HEAD", Tree: "abc"}, "mutually exclusive"},
+		{dircuemap.Options{Revision: "HEAD:path"}, "rev:path"},
+	} {
+		_, err := dircuemap.Build(t.Context(), missing, tc.opts)
+		if err == nil || !strings.Contains(err.Error(), tc.message) {
+			t.Errorf("%+v: %v", tc.opts, err)
 		}
 	}
 }

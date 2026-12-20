@@ -13,7 +13,7 @@ import (
 
 func observation(p, contents string) InputObservation {
 	s := sha256.Sum256([]byte(contents))
-	return InputObservation{p, hex.EncodeToString(s[:]), "complete"}
+	return InputObservation{Path: p, SHA256: hex.EncodeToString(s[:]), Status: "complete"}
 }
 
 func project(id, artifact string) declarations.Project {
@@ -248,12 +248,12 @@ func TestExplicitUnresolvedCoordinateDoesNotInherit(t *testing.T) {
 		parent(&p, "base/pom.xml")
 		p.Requirements[index].State = "unresolved"
 		p.Requirements[index].Value = "${unknown}"
-		if literal(coordinates(p)) {
+		if c, _ := coordinates(p); c.complete() {
 			t.Fatalf("accepted unresolved %s", p.Requirements[index].Kind)
 		}
 	}
 	for _, version := range []string{"RELEASE", "LATEST", "[1,2)"} {
-		if literal("example:parent:" + version) {
+		if parseCoordinate("example:parent:" + version).complete() {
 			t.Fatalf("accepted dynamic version %q", version)
 		}
 	}

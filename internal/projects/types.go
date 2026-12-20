@@ -13,7 +13,8 @@ type Requirement struct {
 	PotentialBOM    bool                       `json:"-"` // Managed dependency may be an import after interpolation.
 	ScopeUncertain  bool                       `json:"-"` // Maven scope may resolve to test.
 	TestOnly        bool                       `json:"-"` // Maven test scope, including locally interpolated properties.
-	PotentialSystem bool                       `json:"-"` // A direct or plugin dependency may use a local system artifact.
+	SystemScope     bool                       `json:"-"` // The declared scope resolves to system.
+	PotentialSystem bool                       `json:"-"` // A dependency may use a local system artifact.
 }
 
 // TextFields lists every retained requirement string for parser and report limits.
@@ -48,6 +49,7 @@ type Reference struct {
 	Evidence         string `json:"evidence"`
 	Condition        string `json:"condition,omitempty"`
 	TargetBytes      int64  `json:"-"` // Selected-source size used by map assembly; never serialized.
+	ImplicitParent   bool   `json:"-"` // Maven parent relativePath was omitted.
 	AspireResource   string `json:"-"` // default, true, false, or unresolved.
 	AspireCustomName bool   `json:"-"` // A custom name can change generated Projects identifiers.
 }
@@ -73,6 +75,7 @@ type Project struct {
 	Requirements            []Requirement `json:"requirements"`
 	References              []Reference   `json:"references"`
 	Interfaces              []Interface   `json:"-"`
+	MavenExtensions         bool          `json:"-"` // Maven build extensions are declared.
 	Files                   int64         `json:"files"`
 	Bytes                   int64         `json:"bytes"`
 }

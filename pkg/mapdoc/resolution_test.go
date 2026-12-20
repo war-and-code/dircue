@@ -74,9 +74,17 @@ func TestResolutionValidation(t *testing.T) {
 		"bad evidence": func(u *mapdoc.ResolutionUnit) {
 			u.Relationships = append(u.Relationships, mapdoc.ResolutionRelationship{From: "pom.xml", To: "a/pom.xml", Evidence: "other/pom.xml", Kind: "parent"})
 		},
-		"dot input":            func(u *mapdoc.ResolutionUnit) { u.Inputs[0].Path = "." },
-		"empty role":           func(u *mapdoc.ResolutionUnit) { u.Inputs[0].Roles = []string{""} },
-		"complete with reason": func(u *mapdoc.ResolutionUnit) { u.ReasonCodes = []string{"partial"} },
+		"complete input missing digest": func(u *mapdoc.ResolutionUnit) { u.Inputs[0].SHA256 = "" },
+		"partial input with digest": func(u *mapdoc.ResolutionUnit) {
+			u.Inputs[0].Status = "partial"
+			u.Fingerprint.Status = "partial"
+			u.Fingerprint.Digest = ""
+		},
+		"partial fingerprint with digest":     func(u *mapdoc.ResolutionUnit) { u.Fingerprint.Status = "partial" },
+		"complete fingerprint missing digest": func(u *mapdoc.ResolutionUnit) { u.Fingerprint.Digest = "" },
+		"dot input":                           func(u *mapdoc.ResolutionUnit) { u.Inputs[0].Path = "." },
+		"empty role":                          func(u *mapdoc.ResolutionUnit) { u.Inputs[0].Roles = []string{""} },
+		"complete with reason":                func(u *mapdoc.ResolutionUnit) { u.ReasonCodes = []string{"partial"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -104,6 +112,9 @@ func TestResolutionDigestRejectsUnusableEvidence(t *testing.T) {
 		if mapdoc.ResolutionDigest([]mapdoc.ResolutionInput{{Path: p, SHA256: strings.Repeat("0", 64)}}) != "" {
 			t.Errorf("accepted invalid path %q", p)
 		}
+	}
+	if mapdoc.ResolutionDigest([]mapdoc.ResolutionInput{{Path: "pom.xml", SHA256: strings.Repeat("A", 64)}}) != "" {
+		t.Fatal("accepted uppercase digest")
 	}
 	if mapdoc.ResolutionDigest([]mapdoc.ResolutionInput{{Path: "pom.xml", Status: "changed", SHA256: strings.Repeat("0", 64)}}) != "" {
 		t.Fatal("accepted a changed input")

@@ -19,55 +19,84 @@ func ValidPath(p string) bool {
 	return utf8.ValidString(p) && len(p) <= declarations.MaxStringBytes && !strings.ContainsRune(p, 0) && p != "" && p != "." && !strings.Contains(p, "\\") && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../")
 }
 
-// An explicitly unresolved coordinate is not an omitted one. Only an omitted
-// group or version can inherit the corresponding parent field.
-func coordinates(p declarations.Project) string {
-	var group, artifact, version, parent string
+// An empty field in the lookup index is a wildcard, never an exact match.
+// Preserve the other known fields so an unrelated unresolved version does
+// not disqualify every import in the repository.
+type coordinate [3]string
+
+func coordinatePart(value string, version bool) string {
+	if value != strings.TrimSpace(value) || strings.ContainsAny(value, ":$[](),*?") {
+		return ""
+	}
+	if version && (strings.EqualFold(value, "LATEST") || strings.EqualFold(value, "RELEASE")) {
+		return ""
+	}
+	return value
+}
+
+func parseCoordinate(value string) coordinate {
+	parts := strings.SplitN(value, ":", 3)
+	if len(parts) != 3 {
+		return coordinate{}
+	}
+	return coordinate{coordinatePart(parts[0], false), coordinatePart(parts[1], false), coordinatePart(parts[2], true)}
+}
+
+func (c coordinate) complete() bool { return c[0] != "" && c[1] != "" && c[2] != "" }
+
+// Only omitted group and version fields inherit parent values. A POM
+// without an artifact declaration cannot identify an import candidate.
+func coordinates(p declarations.Project) (coordinate, bool) {
+	var c, parent coordinate
+	var group, artifact, version bool
 	for _, r := range p.Requirements {
 		if r.Condition != "" {
 			continue
 		}
+		value := r.Value
+		if r.State != "declared" {
+			value = ""
+		}
 		switch r.Kind {
 		case "maven-parent":
-			if r.State == "declared" {
-				parent = r.Value
-			}
-		case "maven-groupId", "maven-artifactId", "maven-version":
-			if r.State != "declared" || strings.Contains(r.Value, ":") {
-				return ""
-			}
-			switch r.Kind {
-			case "maven-groupId":
-				group = r.Value
-			case "maven-artifactId":
-				artifact = r.Value
-			case "maven-version":
-				version = r.Value
-			}
+			parent = parseCoordinate(value)
+		case "maven-groupId":
+			group = true
+			c[0] = coordinatePart(value, false)
+		case "maven-artifactId":
+			artifact = true
+			c[1] = coordinatePart(value, false)
+		case "maven-version":
+			version = true
+			c[2] = coordinatePart(value, true)
 		}
 	}
-	if fields := strings.Split(parent, ":"); len(fields) == 3 {
-		if group == "" {
-			group = fields[0]
-		}
-		if version == "" {
-			version = fields[2]
-		}
+	if !group {
+		c[0] = parent[0]
 	}
-	return group + ":" + artifact + ":" + version
+	if !version {
+		c[2] = parent[2]
+	}
+	return c, artifact
 }
 
-func literal(s string) bool {
-	parts := strings.Split(s, ":")
-	if len(parts) != 3 || strings.EqualFold(parts[2], "LATEST") || strings.EqualFold(parts[2], "RELEASE") {
+// Check the seven possible partial keys in constant time per import.
+func (c coordinate) mayMatch(unknown map[coordinate]bool) bool {
+	if len(unknown) == 0 {
 		return false
 	}
-	for _, p := range parts {
-		if p == "" || p != strings.TrimSpace(p) || strings.ContainsAny(p, "$[](),*?") {
-			return false
+	for mask := 1; mask < 8; mask++ {
+		key := c
+		for i := range key {
+			if mask&(1<<i) != 0 {
+				key[i] = ""
+			}
+		}
+		if unknown[key] {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 type projectLinks struct {
@@ -96,24 +125,35 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 			}
 		}
 	}
-	coordinateIndex := map[string][]string{}
-	byProject := map[string]string{}
+	coordinateIndex := map[coordinate][]string{}
+	uncertain := map[coordinate]bool{}
+	byProject := map[string]coordinate{}
 	for _, id := range ids {
-		c := coordinates(ps[id])
-		if literal(c) {
+		c, hasArtifact := coordinates(ps[id])
+		if c.complete() {
 			byProject[id] = c
 			coordinateIndex[c] = append(coordinateIndex[c], id)
+		} else if hasArtifact {
+			uncertain[c] = true
 		}
 	}
 	for _, id := range ids {
 		p, link := ps[id], links[id]
+		if obs[id].MavenConfig {
+			link.reasons = append(link.reasons, "maven_config_uninspected")
+		}
+		if p.MavenExtensions {
+			link.reasons = append(link.reasons, "maven_extension_uninspected")
+		}
 		parentSeen := false
 		var parent string
-		var parentDeclared bool
+		var parentCoordinate coordinate
 		for _, req := range p.Requirements {
 			if req.Kind == "maven-parent" {
 				parent = req.Value
-				parentDeclared = req.State == "declared" && req.Condition == ""
+				if req.State == "declared" && req.Condition == "" {
+					parentCoordinate = parseCoordinate(parent)
+				}
 				break
 			}
 		}
@@ -124,6 +164,18 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 			kind := r.Kind
 			if kind == "parent" {
 				parentSeen = true
+				// An omitted default path can lie outside the selected root or
+				// be demonstrably absent. Neither permits reading outside the scan.
+				if r.ImplicitParent && r.Condition == "" && parentCoordinate.complete() {
+					if id == "pom.xml" || (r.State == "missing" && r.TargetStatus == "missing" && report.Coverage.OmittedFiles == 0) {
+						reason := "repository_parent"
+						if id == "pom.xml" {
+							reason = "parent_outside_inventory"
+						}
+						link.external = append(link.external, ExternalReference{From: id, Kind: kind, Value: parent, Reason: reason})
+						continue
+					}
+				}
 			}
 			target := r.Target
 			reason := ""
@@ -131,7 +183,7 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 				reason = "conditional_or_unresolved_reference"
 			} else if r.State == "missing" || links[target] == nil || obs[target].Status != "complete" {
 				reason = "local_target_uninspected"
-			} else if kind == "parent" && (!parentDeclared || !literal(parent) || parent != byProject[target]) {
+			} else if kind == "parent" && (!parentCoordinate.complete() || parentCoordinate != byProject[target]) {
 				reason = "parent_coordinates_unconfirmed"
 			}
 			if reason != "" {
@@ -164,20 +216,34 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 			if r.Kind == "maven-parent" && !parentSeen {
 				link.external = append(link.external, ExternalReference{From: id, Kind: "parent", Value: r.Value, Reason: "repository_parent"})
 			}
-			if (r.Kind == "maven-dependency" && !r.PotentialSystem) || r.Kind == "maven-managed-dependency" || r.Kind == "maven-plugin" {
+			switch r.Kind {
+			case "maven-dependency", "maven-managed-dependency":
+				if r.SystemScope {
+					continue
+				}
+				reason := "external_artifact"
+				if r.PotentialSystem {
+					reason = "external_or_system_artifact"
+				}
+				link.external = append(link.external, ExternalReference{From: id, Kind: r.Kind, Value: r.Value, Reason: reason})
+			case "maven-plugin", "maven-managed-plugin":
 				link.external = append(link.external, ExternalReference{From: id, Kind: r.Kind, Value: r.Value, Reason: "external_artifact"})
 			}
 			if r.Kind != "maven-bom-import" {
 				continue
 			}
-			targets := coordinateIndex[r.Value]
-			confirmed := literal(r.Value) && r.Condition == "" && r.State == "declared"
-			if confirmed && len(targets) == 1 && obs[targets[0]].Status == "complete" {
+			wanted := parseCoordinate(r.Value)
+			targets := coordinateIndex[wanted]
+			confirmed := wanted.complete() && r.Condition == "" && r.State == "declared"
+			possible := confirmed && wanted.mayMatch(uncertain)
+			if confirmed && !possible && len(targets) == 1 && obs[targets[0]].Status == "complete" {
 				link.local = append(link.local, Relationship{From: id, To: targets[0], Kind: "bom-import", Evidence: r.Evidence})
 			} else {
 				link.external = append(link.external, ExternalReference{From: id, Kind: "bom-import", Value: r.Value, Reason: "external_or_unresolved_bom"})
-				if len(targets) > 1 {
+				if len(targets) > 1 || possible && len(targets) == 1 {
 					link.reasons = append(link.reasons, "ambiguous_bom_coordinates")
+				} else if possible {
+					link.reasons = append(link.reasons, "local_bom_coordinates_unresolved")
 				}
 				if len(targets) == 1 && obs[targets[0]].Status != "complete" {
 					link.reasons = append(link.reasons, "local_bom_uninspected")

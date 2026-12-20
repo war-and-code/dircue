@@ -4,8 +4,10 @@ package dircuemap
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/war-and-code/dircue/internal/deployables"
@@ -22,17 +24,18 @@ import (
 // Options controls source selection and resource bounds. Start with
 // DefaultOptions to match the CLI's balanced settings. A zero Options value
 // also selects those defaults. Source is auto, git, or directory; ErrorPolicy
-// is fail or continue. DigestScope is git, raw, or off. With an explicit
-// DigestScope, zero DigestBytes removes the byte limit. For partially filled
-// options, SummarizeTrees is used as supplied. ResolutionWork bounds dependency
-// input traversal when ResolutionUnits is enabled; zero uses the default.
+// is fail or continue. DigestScope is git, raw, or off. A zero DigestBytes
+// uses the default 16 GiB limit. Set it to -1 to remove the limit.
+// DisableTreeSummary opts out of directory tree summarization.
+// ResolutionWork bounds traversal when ResolutionUnits is enabled.
+// Zero selects the default traversal budget.
 type Options struct {
 	Source, Revision, Tree, ErrorPolicy string
 	Workers, MaxFiles                   int
 	MaxFileBytes, GitCacheBytes         int64
 	DigestScope, DigestFormat           string
 	DigestBytes                         int64
-	SummarizeTrees                      bool
+	DisableTreeSummary                  bool
 	IntentObservations                  int
 	ResolutionUnits                     bool
 	ResolutionWork                      int
@@ -43,7 +46,7 @@ func DefaultOptions() Options {
 	return Options{
 		Source: "auto", ErrorPolicy: "fail", MaxFiles: scanner.DefaultMaxTreeSize,
 		GitCacheBytes: 96 << 20, DigestScope: "git", DigestFormat: "sha1", DigestBytes: 16 << 30,
-		SummarizeTrees: true, ResolutionWork: resolution.DefaultWork,
+		ResolutionWork: resolution.DefaultWork,
 	}
 }
 
@@ -58,11 +61,11 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		return mapdoc.Document{}, fmt.Errorf("map requires a directory")
 	}
 	defaults := DefaultOptions()
-	if opts == (Options{}) {
-		opts = defaults
-	}
 	if opts.Source == "" {
 		opts.Source = defaults.Source
+	}
+	if opts.ErrorPolicy == "" {
+		opts.ErrorPolicy = defaults.ErrorPolicy
 	}
 	if opts.MaxFiles == 0 {
 		opts.MaxFiles = defaults.MaxFiles
@@ -75,9 +78,9 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	}
 	if opts.DigestScope == "" {
 		opts.DigestScope = defaults.DigestScope
-		if opts.DigestBytes == 0 {
-			opts.DigestBytes = defaults.DigestBytes
-		}
+	}
+	if opts.DigestBytes == 0 {
+		opts.DigestBytes = defaults.DigestBytes
 	}
 	if opts.DigestFormat == "" {
 		opts.DigestFormat = defaults.DigestFormat
@@ -92,8 +95,20 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		return mapdoc.Document{}, fmt.Errorf("MaxFiles must be between 1 and 10000000")
 	case opts.GitCacheBytes < 1<<20 || opts.GitCacheBytes > 2<<30:
 		return mapdoc.Document{}, fmt.Errorf("GitCacheBytes must be between 1 MiB and 2 GiB")
-	case opts.DigestBytes < 0 || opts.DigestBytes > 0 && opts.DigestBytes < 1<<20:
-		return mapdoc.Document{}, fmt.Errorf("DigestBytes must be zero or at least 1 MiB")
+	case opts.DigestBytes < -1 || opts.DigestBytes > 0 && opts.DigestBytes < 1<<20:
+		return mapdoc.Document{}, fmt.Errorf("DigestBytes must be -1, zero, or at least 1 MiB")
+	case opts.MaxFileBytes < 0 || opts.MaxFileBytes == math.MaxInt64:
+		return mapdoc.Document{}, fmt.Errorf("MaxFileBytes must be between 0 and %d", int64(math.MaxInt64-1))
+	case opts.Source != "auto" && opts.Source != "git" && opts.Source != "directory":
+		return mapdoc.Document{}, fmt.Errorf("unknown source %q", opts.Source)
+	case opts.ErrorPolicy != "fail" && opts.ErrorPolicy != "continue":
+		return mapdoc.Document{}, fmt.Errorf("unknown error policy %q", opts.ErrorPolicy)
+	case opts.Revision != "" && opts.Tree != "":
+		return mapdoc.Document{}, fmt.Errorf("revision and tree are mutually exclusive")
+	case strings.Contains(opts.Revision, ":"):
+		return mapdoc.Document{}, fmt.Errorf("revision must select a commit, not a rev:path expression")
+	case opts.Source == "directory" && (opts.Revision != "" || opts.Tree != ""):
+		return mapdoc.Document{}, fmt.Errorf("revision and tree require Git source")
 	case opts.IntentObservations < 0 || opts.IntentObservations > intentmap.MaxObservations:
 		return mapdoc.Document{}, fmt.Errorf("IntentObservations must be between 0 and %d", intentmap.MaxObservations)
 	case opts.ResolutionWork < 1 || opts.ResolutionWork > resolution.MaxWork:
@@ -110,12 +125,16 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	} else if !st.IsDir() {
 		return mapdoc.Document{}, fmt.Errorf("map requires a directory")
 	}
+	digestBytes := opts.DigestBytes
+	if digestBytes == -1 {
+		digestBytes = 0
+	}
 	var digest *mapdoc.Digest
 	var binding *mapdoc.Coverage
 	var digestErr error
 	computeDigest := func(ctx context.Context) {
 		digest, binding, digestErr = mapbuild.DirectoryDigest(ctx, path, opts.DigestScope, treehash.Options{
-			Format: treehash.Format(opts.DigestFormat), MaxEntries: opts.MaxFiles, MaxBytes: opts.DigestBytes, Workers: opts.Workers,
+			Format: treehash.Format(opts.DigestFormat), MaxEntries: opts.MaxFiles, MaxBytes: digestBytes, Workers: opts.Workers,
 		})
 	}
 	var walk sync.WaitGroup
@@ -135,7 +154,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	scanOpts := scanner.Options{
 		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
 		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
-		SummarizeTrees: opts.SummarizeTrees, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
+		SummarizeTrees: !opts.DisableTreeSummary, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
 		Availability: true, Environments: true, Registries: true, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork,
 	}
 	instrumentation := maphooks.From(ctx)

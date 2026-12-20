@@ -80,7 +80,7 @@ func TestMavenSystemPathUsesOnlyConfinedLiteralOrBasedirPaths(t *testing.T) {
 		t.Fatalf("project: %+v", doc)
 	}
 	refs := doc.Projects[0].References
-	if len(refs) != 4 {
+	if len(refs) != 5 {
 		t.Fatalf("artifact references: %+v", refs)
 	}
 	if refs[0].Target != "modules/service/lib/known.jar" || refs[0].State != "declared" || refs[0].Value != "${basedir}/lib/known.jar" {
@@ -609,5 +609,55 @@ func TestMavenProfileCoordinateOverridesPreserveValuesAndUncertainty(t *testing.
 	}
 	if len(expected) > 0 {
 		t.Fatalf("missing: %+v", expected)
+	}
+}
+
+func TestMavenManagedInputsAndAliases(t *testing.T) {
+	doc := ParseJVM("app/pom.xml", []byte(`<project><parent><groupId>example</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>app</artifactId><dependencyManagement><dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>bom</artifactId><version>${pom.version}</version><type>pom</type><scope>import</scope></dependency><dependency><groupId>x</groupId><artifactId>system</artifactId><scope>system</scope><systemPath>${basedir}/lib/a.jar</systemPath></dependency><dependency><groupId>x</groupId><artifactId>unknown</artifactId><scope>${unknown}</scope></dependency><dependency><groupId>${project.parent.groupId}</groupId><artifactId>${project.parent.artifactId}</artifactId><version>${project.parent.version}</version></dependency></dependencies></dependencyManagement><build><extensions><extension><artifactId>ext</artifactId></extension></extensions><pluginManagement><plugins><plugin><artifactId>managed</artifactId><dependencies><dependency><scope>${unknown}</scope><systemPath>${basedir}/lib/b.jar</systemPath></dependency></dependencies></plugin></plugins></pluginManagement></build></project>`))
+	p := doc.Projects[0]
+	if !p.MavenExtensions {
+		t.Fatal("missing extension marker")
+	}
+	var bom, system, unknown, parent, plugin bool
+	for _, r := range p.Requirements {
+		switch r.Value {
+		case "example:bom:1":
+			bom = r.Kind == "maven-bom-import" && r.State == "declared"
+		case "x:system":
+			system = r.Kind == "maven-managed-dependency" && r.PotentialSystem
+		case "x:unknown":
+			unknown = r.ScopeUncertain && r.PotentialSystem
+		case "example:parent:1":
+			if r.Kind == "maven-managed-dependency" {
+				parent = r.State == "declared"
+			}
+		case "org.apache.maven.plugins:managed":
+			plugin = r.Kind == "maven-managed-plugin" && r.PotentialSystem
+		}
+	}
+	if !bom || !system || !unknown || !parent || !plugin {
+		t.Fatalf("requirements: %+v", p.Requirements)
+	}
+	if len(p.References) != 3 || p.References[0].Target != "app/lib/a.jar" || p.References[1].Target != "app/lib/b.jar" || !p.References[2].ImplicitParent {
+		t.Fatalf("references: %+v", p.References)
+	}
+	encoded, err := json.Marshal(p)
+	if err != nil || strings.Contains(string(encoded), "ImplicitParent") || strings.Contains(string(encoded), "MavenExtensions") {
+		t.Fatalf("internal markers serialized: %s %v", encoded, err)
+	}
+}
+
+func TestMavenInheritedAliasesConflictSafety(t *testing.T) {
+	for _, tc := range []struct{ fields, parent, profiles, want string }{
+		{"<groupId/>", "<groupId>example</groupId><version>1</version>", "", "unresolved"},
+		{"", "<groupId>${external}</groupId><version>1</version>", "", "unresolved"},
+		{"", "<groupId>example</groupId><version>1</version>", "<profiles><profile><properties><project.groupId>other</project.groupId></properties></profile></profiles>", "unresolved"},
+	} {
+		d := ParseJVM("pom.xml", []byte(`<project><parent>`+tc.parent+`</parent>`+tc.fields+`<dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>x</artifactId></dependency></dependencies>`+tc.profiles+`</project>`))
+		for _, r := range d.Projects[0].Requirements {
+			if r.Kind == "maven-dependency" && r.State != tc.want {
+				t.Fatalf("dependency: %+v", r)
+			}
+		}
 	}
 }

@@ -189,12 +189,12 @@ func writeMapComparison(out io.Writer, report mapdiff.Report) error {
 			return err
 		}
 		if c.Reason != "" {
-			if _, err := fmt.Fprintf(out, "Dependency comparison: %s\n", c.Reason); err != nil {
+			if _, err := fmt.Fprintf(out, "Dependency comparison: %s\n", terminalValue(c.Reason)); err != nil {
 				return err
 			}
 		}
 		for _, u := range c.Units {
-			reason := u.Reason
+			reason := terminalValue(u.Reason)
 			if reason != "" {
 				reason = " (" + reason + ")"
 			}

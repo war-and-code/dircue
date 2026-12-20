@@ -116,7 +116,7 @@ func TestUnitComparisonQualifications(t *testing.T) {
 
 func TestMarkdownResolutionUncertaintyAndLabels(t *testing.T) {
 	var out strings.Builder
-	report := Report{Status: "indeterminate", ResolutionUnits: &UnitComparison{Uncertain: true, Reason: "missing_inventory", Units: []UnitChange{{ID: "maven:a`\n# injected", Status: "unmappable", Reason: "missing_inventory"}}}, Changes: []Change{{Entity: "resolution_unit", Status: "changed", Material: true, Label: "bad`\n# injected"}}}
+	report := Report{Status: "indeterminate", ResolutionUnits: &UnitComparison{Uncertain: true, Reason: "missing_inventory\n# injected", Units: []UnitChange{{ID: "maven:a`\n# injected", Status: "unmappable", Reason: "missing_inventory"}}}, Changes: []Change{{Entity: "resolution_unit", Status: "changed", Material: true, Label: "bad`\n# injected"}}}
 	if err := WriteMarkdown(&out, report); err != nil {
 		t.Fatal(err)
 	}

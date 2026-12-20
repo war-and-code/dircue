@@ -59,6 +59,31 @@ func TestResolutionInventoryAndComparison(t *testing.T) {
 		return doc
 	}
 	before := build("git", 1)
+	t.Run("complete inventory with omissions", func(t *testing.T) {
+		v := exportJSONValue(t, before).(map[string]any)
+		v["resolution_units"].(map[string]any)["omitted_manifests"] = 1
+		if compiled.Validate(v) == nil {
+			t.Fatal("schema accepted incomplete inventory as complete")
+		}
+	})
+	for name, mutate := range map[string]func(map[string]any){
+		"absolute root":                       func(u map[string]any) { u["root"] = "/outside" },
+		"absolute member":                     func(u map[string]any) { u["members"].([]any)[0] = "/outside" },
+		"absolute input":                      func(u map[string]any) { u["inputs"].([]any)[0].(map[string]any)["path"] = "/outside" },
+		"complete input missing digest":       func(u map[string]any) { delete(u["inputs"].([]any)[0].(map[string]any), "sha256") },
+		"partial input with digest":           func(u map[string]any) { u["inputs"].([]any)[0].(map[string]any)["status"] = "partial" },
+		"complete fingerprint missing digest": func(u map[string]any) { delete(u["fingerprint"].(map[string]any), "digest") },
+		"partial fingerprint with digest":     func(u map[string]any) { u["fingerprint"].(map[string]any)["status"] = "partial" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := exportJSONValue(t, before).(map[string]any)
+			u := v["resolution_units"].(map[string]any)["units"].([]any)[0].(map[string]any)
+			mutate(u)
+			if err := compiled.Validate(v); err == nil {
+				t.Fatal("schema accepted invalid resolution")
+			}
+		})
+	}
 	u := before.ResolutionUnits.Units[0]
 	if u.Fingerprint.Status != "complete" || len(u.Members) != 2 || len(u.Inputs) != 2 || u.Inputs[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(child))) {
 		t.Fatalf("bad reactor: %+v", u)

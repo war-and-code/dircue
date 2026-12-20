@@ -12,37 +12,51 @@ import (
 	"unicode/utf8"
 )
 
+// ResolutionFingerprintRuleSet identifies the path and content hashing format used by ResolutionDigest.
 const ResolutionFingerprintRuleSet = "path-content-sha256-v1"
 
+// ResolutionInput describes an observed local input and its content digest when complete.
 type ResolutionInput struct {
 	Path   string   `json:"path"`
 	Roles  []string `json:"roles"`
 	SHA256 string   `json:"sha256,omitempty"`
 	Status string   `json:"status"`
 }
+
+// ResolutionExternalReference describes a reference whose target is outside the observed local inputs.
 type ResolutionExternalReference struct {
 	From   string `json:"from"`
 	Kind   string `json:"kind"`
 	Value  string `json:"value"`
 	Reason string `json:"reason"`
 }
+
+// ResolutionRelationship records a relationship between local inputs and its evidence path.
 type ResolutionRelationship struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Kind     string `json:"kind"`
 	Evidence string `json:"evidence"`
 }
+
+// ResolutionCoverage distinguishes known unit membership from local input
+// coverage. The Maven adapter always reports unknown external inputs.
 type ResolutionCoverage struct {
 	LocalMembership string `json:"local_membership"`
 	LocalInputs     string `json:"local_inputs"`
 	ExternalInputs  string `json:"external_inputs"`
 }
+
+// ResolutionFingerprint identifies the hashing rule for a unit's local inputs.
+// Status is "complete" with a digest or "partial" without one.
 type ResolutionFingerprint struct {
 	Algorithm string `json:"algorithm"`
 	RuleSet   string `json:"rule_set"`
 	Digest    string `json:"digest,omitempty"`
 	Status    string `json:"status"`
 }
+
+// ResolutionUnit groups related local manifests, inputs, relationships, and their coverage.
 type ResolutionUnit struct {
 	ID                 string                        `json:"id"`
 	Ecosystem          string                        `json:"ecosystem"`
@@ -55,10 +69,17 @@ type ResolutionUnit struct {
 	ReasonCodes        []string                      `json:"reason_codes"`
 	Fingerprint        ResolutionFingerprint         `json:"fingerprint"`
 }
+
+// ResolutionUnassigned records a manifest that could not be assigned to a unit and the reason.
 type ResolutionUnassigned struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
 }
+
+// ResolutionReport groups the observed manifests for one versioned rule set.
+// InventoryComplete describes discovery. Individual units may still be partial.
+// OmittedManifests counts known Maven paths that could not be retained. It
+// excludes retained but unassigned paths and cannot count unseen subtrees.
 type ResolutionReport struct {
 	OmittedManifests  int                    `json:"omitted_manifests,omitempty"`
 	InventoryComplete bool                   `json:"inventory_complete"`
@@ -70,7 +91,9 @@ type ResolutionReport struct {
 
 // ResolutionDigest hashes the ASCII domain followed by sorted unique UTF-8 paths, each
 // framed with its unsigned big-endian uint64 byte length, followed by the raw
-// 32-byte SHA-256 content digest. Roles do not alter the digest.
+// 32-byte SHA-256 content digest. Roles do not alter the digest. It returns an
+// empty string for invalid paths, non-lowercase digests, incomplete inputs, or
+// conflicting digests for the same path.
 func ResolutionDigest(inputs []ResolutionInput) string {
 	if !slices.IsSortedFunc(inputs, compareInputPath) {
 		inputs = slices.Clone(inputs)
@@ -81,7 +104,7 @@ func ResolutionDigest(inputs []ResolutionInput) string {
 	var n [8]byte
 	var digest [sha256.Size]byte
 	for i, in := range inputs {
-		if (in.Status != "" && in.Status != "complete") || len(in.SHA256) != 2*sha256.Size || !resolutionFilePath(in.Path) {
+		if (in.Status != "" && in.Status != "complete") || !resolutionFilePath(in.Path) || !decodeResolutionHex(in.SHA256, &digest) {
 			return ""
 		}
 		if i > 0 && in.Path == inputs[i-1].Path {
@@ -89,9 +112,6 @@ func ResolutionDigest(inputs []ResolutionInput) string {
 				return ""
 			}
 			continue
-		}
-		if _, err := hex.Decode(digest[:], []byte(in.SHA256)); err != nil {
-			return ""
 		}
 		binary.BigEndian.PutUint64(n[:], uint64(len(in.Path)))
 		h.Write(n[:])
@@ -138,12 +158,12 @@ func normalizeResolution(r *ResolutionReport) {
 func resolutionFilePath(p string) bool {
 	return p != "." && utf8.ValidString(p) && !strings.ContainsRune(p, 0) && validatePath(p) == nil
 }
-func resolutionHex(s string) bool {
-	if len(s) != 2*sha256.Size {
+func decodeResolutionHex(s string, dst *[sha256.Size]byte) bool {
+	if len(s) != 2*sha256.Size || strings.ContainsAny(s, "ABCDEF") {
 		return false
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil && s == strings.ToLower(s)
+	_, err := hex.Decode(dst[:], []byte(s))
+	return err == nil
 }
 
 func validateResolution(r *ResolutionReport) error {
@@ -153,6 +173,7 @@ func validateResolution(r *ResolutionReport) error {
 	if r.Version == "" || r.RuleSet == "" || r.Units == nil || r.Unassigned == nil {
 		return fmt.Errorf("missing inventory metadata")
 	}
+	var digest [sha256.Size]byte
 	ids := map[string]bool{}
 	owners := map[string]bool{}
 	digests := map[string]string{}
@@ -205,7 +226,7 @@ func validateResolution(r *ResolutionReport) error {
 					return fmt.Errorf("conflicting content digests for %q", x.Path)
 				}
 				digests[x.Path] = x.SHA256
-				if !resolutionHex(x.SHA256) {
+				if !decodeResolutionHex(x.SHA256, &digest) {
 					return fmt.Errorf("invalid content digest")
 				}
 			} else if x.SHA256 != "" || u.Fingerprint.Status == "complete" {
@@ -228,7 +249,7 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		switch fp.Status {
 		case "complete":
-			if !r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" || len(u.Members) == 0 || len(rolesByPath) == 0 || !resolutionHex(fp.Digest) {
+			if !r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
 				return fmt.Errorf("unqualified fingerprint")
 			}
 			for _, member := range u.Members {

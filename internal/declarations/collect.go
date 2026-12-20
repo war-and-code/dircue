@@ -617,6 +617,7 @@ func fromLegacy(name string, legacy projects.Document) *Document {
 			continue
 		}
 		d.Project.Kind = p.Kind
+		d.Project.MavenExtensions = p.MavenExtensions
 		for _, r := range p.Requirements {
 			addLegacyRequirement(d, r)
 		}
