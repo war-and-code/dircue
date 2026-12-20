@@ -94,7 +94,7 @@ func associateNuGetStatic(rec declarations.ProjectRecord, e *nugetEval, claims *
 // that NuGet's default naming could select for this project.
 func nugetConventionalCandidates(rec declarations.ProjectRecord, index *nugetFileIndex) []string {
 	var out []string
-	for _, name := range []string{nugetDefaultName(rec.Project.ID), "packages.lock.json"} {
+	for _, name := range []string{NuGetProjectLockName(rec.Project.ID), "packages.lock.json"} {
 		candidate := path.Join(rec.Project.Root, name)
 		if index.regular(candidate) {
 			out = append(out, candidate)
@@ -115,7 +115,7 @@ func associateNuGetDefault(rec declarations.ProjectRecord, e *nugetEval, claims 
 		return unknown("project-declarations-incomplete", "")
 	}
 	root := rec.Project.Root
-	specific := path.Join(root, nugetDefaultName(rec.Project.ID))
+	specific := path.Join(root, NuGetProjectLockName(rec.Project.ID))
 	generic := path.Join(root, "packages.lock.json")
 	for _, candidate := range []string{specific, generic} {
 		if index.regular(candidate) {
@@ -139,7 +139,7 @@ func associateNuGetDefault(rec declarations.ProjectRecord, e *nugetEval, claims 
 			continue
 		}
 		if !slices.ContainsFunc(claims.projects[root], func(m string) bool {
-			return m != rec.Project.ID && strings.EqualFold(base, nugetDefaultName(m))
+			return m != rec.Project.ID && strings.EqualFold(base, NuGetProjectLockName(m))
 		}) {
 			return unknown("nuget-lockfile-owner-unresolved", candidate)
 		}

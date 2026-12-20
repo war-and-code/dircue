@@ -26,7 +26,9 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 			continue
 		}
 		p := a.newPlan("go", root)
-		a.goInputs(p, root, docs, map[string]bool{}, 0)
+		if !a.goInputs(p, root, docs) {
+			p.unit.Coverage.LocalMembership = "partial"
+		}
 		if doc := docs[root]; doc != nil && doc.Project != nil {
 			for _, r := range doc.Project.References {
 				if r.Kind != "go-workspace-member" {
@@ -35,16 +37,16 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 				target := r.Target
 				if target == "" {
 					a.external(p, root, r.Kind, "outside_selected_inventory")
+					p.unit.Coverage.LocalMembership = "partial"
 					continue
 				}
-				if !a.parsed(p, target, docs[target]) {
+				a.relation(p, root, target, "workspace-member")
+				if !a.goInputs(p, target, docs) {
 					p.unit.Coverage.LocalMembership = "partial"
 					continue
 				}
 				p.unit.Members = append(p.unit.Members, target)
 				claimed[target] = true
-				a.relation(p, root, target, "workspace-member")
-				a.goInputs(p, target, docs, map[string]bool{}, 0)
 			}
 		}
 		plans = append(plans, p)
@@ -54,39 +56,27 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 			continue
 		}
 		p := a.newPlan("go", name)
-		a.goInputs(p, name, docs, map[string]bool{}, 0)
+		a.goInputs(p, name, docs)
 		plans = append(plans, p)
 	}
 	return plans
 }
-func (a *adapterInventory) goInputs(p *adapterPlan, name string, docs map[string]*declarations.Document, active map[string]bool, depth int) {
-	if depth > 64 {
-		a.partial(p, "input_depth_limit")
-		return
-	}
-	if active[name] {
-		a.partial(p, "input_cycle")
-		return
-	}
-	if !a.add(p, name, "manifest") {
-		return
+func (a *adapterInventory) goInputs(p *adapterPlan, name string, docs map[string]*declarations.Document) bool {
+	if !a.add(p, name, "manifest") || !a.parsed(p, name, docs[name]) {
+		return false
 	}
 	if p.visited[name] {
-		return
+		return true
 	}
 	p.visited[name] = true
-	active[name] = true
-	defer delete(active, name)
-	doc := docs[name]
-	if !a.parsed(p, name, doc) {
-		return
-	}
+	// Only main modules and the workspace supply checksums and replacements.
+	// A replacement module contributes its go.mod, not its own build context.
 	sum := "go.sum"
 	if path.Base(name) == "go.work" {
 		sum = "go.work.sum"
 	}
 	a.optional(p, path.Join(path.Dir(name), sum), "checksum")
-	for _, r := range doc.Project.References {
+	for _, r := range docs[name].Project.References {
 		if r.Kind != "go-local-replacement" {
 			continue
 		}
@@ -95,6 +85,9 @@ func (a *adapterInventory) goInputs(p *adapterPlan, name string, docs map[string
 			continue
 		}
 		a.relation(p, name, r.Target, "local-replacement")
-		a.goInputs(p, r.Target, docs, active, depth+1)
+		if a.add(p, r.Target, "manifest") {
+			a.parsed(p, r.Target, docs[r.Target])
+		}
 	}
+	return true
 }
