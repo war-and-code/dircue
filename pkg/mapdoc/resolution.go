@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 )
 
 // ResolutionFingerprintRuleSet identifies the path and content hashing format used by ResolutionDigest.
@@ -138,6 +140,10 @@ func normalizeResolution(r *ResolutionReport) {
 		u.Members = slices.Compact(u.Members)
 		slices.Sort(u.ReasonCodes)
 		u.ReasonCodes = slices.Compact(u.ReasonCodes)
+		slices.SortFunc(u.GradleDependencies, func(a, b GradleDependency) int {
+			return cmp.Or(strings.Compare(a.Evidence, b.Evidence), strings.Compare(a.Configuration, b.Configuration), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Value, b.Value), strings.Compare(a.State, b.State))
+		})
+		u.GradleDependencies = slices.Compact(u.GradleDependencies)
 		slices.SortFunc(u.Conditions, func(a, b ResolutionCondition) int {
 			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State))
 		})
@@ -197,20 +203,22 @@ func validateResolution(r *ResolutionReport) error {
 	ids := map[string]bool{}
 	owners := map[string]bool{}
 	digests := map[string]string{}
-	mavenV1 := r.Version == "1" && r.RuleSet == "maven-local-inputs-v1"
+	legacy := r.Version == resolutionrules.Version && r.RuleSet == resolutionrules.Legacy
 	for _, u := range r.Units {
 		if u.ID == "" || ids[u.ID] || u.Ecosystem == "" || validatePath(u.Root) != nil || u.Members == nil || u.Inputs == nil || u.ReasonCodes == nil || u.Relationships == nil || u.ExternalReferences == nil {
 			return fmt.Errorf("invalid or duplicate unit")
 		}
 		ids[u.ID] = true
-		if mavenV1 && (u.Ecosystem != "maven" || u.Coverage.ExternalInputs != "unknown") {
-			return fmt.Errorf("invalid Maven inventory ecosystem or external coverage")
+		known := resolutionrules.Supported(r.Version, r.RuleSet, u.Ecosystem, u.AdapterVersion)
+		if legacy && !known {
+			return fmt.Errorf("invalid Maven inventory adapter")
 		}
-		if u.Ecosystem == "maven" {
-			manifest := strings.TrimPrefix(u.ID, "maven:")
-			if manifest == u.ID || !resolutionFilePath(manifest) || path.Base(manifest) != "pom.xml" || path.Dir(manifest) != u.Root {
-				return fmt.Errorf("invalid maven unit identity")
-			}
+		manifest, hasPrefix := strings.CutPrefix(u.ID, u.Ecosystem+":")
+		if known && (!hasPrefix || !resolutionFilePath(manifest) || path.Dir(manifest) != u.Root || u.Coverage.ExternalInputs != "unknown") {
+			return fmt.Errorf("invalid unit identity or external coverage")
+		}
+		if u.Ecosystem == "maven" && (!hasPrefix || !resolutionFilePath(manifest) || path.Base(manifest) != "pom.xml" || path.Dir(manifest) != u.Root) {
+			return fmt.Errorf("invalid maven unit identity")
 		}
 		for _, reason := range u.ReasonCodes {
 			if strings.TrimSpace(reason) == "" {
@@ -308,10 +316,22 @@ func validateResolution(r *ResolutionReport) error {
 					return fmt.Errorf("maven member missing manifest role")
 				}
 			}
-			if u.Ecosystem == "maven" && !slices.Contains(u.Members, strings.TrimPrefix(u.ID, "maven:")) {
-				return fmt.Errorf("maven unit missing root member")
+			if known {
+				if !slices.Contains(u.Members, manifest) || len(u.ReasonCodes) > 0 {
+					return fmt.Errorf("complete unit has no root member or has qualification reasons")
+				}
+				for _, ref := range u.ExternalReferences {
+					if rolesByPath[ref.From] == nil {
+						return fmt.Errorf("complete unit external reference missing input")
+					}
+				}
+				for _, edge := range u.Relationships {
+					if edge.Evidence != edge.From || rolesByPath[edge.From] == nil || edge.Kind != "workspace-excluded" && rolesByPath[edge.To] == nil {
+						return fmt.Errorf("complete unit relationship missing input evidence")
+					}
+				}
 			}
-			if mavenV1 || u.Ecosystem == "maven" && u.AdapterVersion == "maven-local-inputs-v1" {
+			if known && u.Ecosystem == "maven" {
 				if err := validateMavenEvidence(u, rolesByPath); err != nil {
 					return err
 				}
@@ -339,14 +359,6 @@ func validateResolution(r *ResolutionReport) error {
 // Module aggregation and input consumption are separate graphs. A child can
 // inherit from its aggregator without creating a cycle in either graph.
 func validateMavenEvidence(u ResolutionUnit, roles map[string][]string) error {
-	if len(u.ReasonCodes) > 0 {
-		return fmt.Errorf("complete unit has qualification reasons")
-	}
-	for _, ref := range u.ExternalReferences {
-		if roles[ref.From] == nil {
-			return fmt.Errorf("complete unit external reference missing input")
-		}
-	}
 	root := strings.TrimPrefix(u.ID, "maven:")
 	members := make(map[string]bool, len(u.Members))
 	for _, p := range u.Members {
@@ -356,9 +368,6 @@ func validateMavenEvidence(u ResolutionUnit, roles map[string][]string) error {
 	type targetRole struct{ path, role string }
 	supported := map[targetRole]bool{}
 	for _, edge := range u.Relationships {
-		if edge.Evidence != edge.From || roles[edge.From] == nil || roles[edge.To] == nil {
-			return fmt.Errorf("complete unit relationship missing input evidence")
-		}
 		switch edge.Kind {
 		case "module":
 			if !members[edge.From] || !members[edge.To] || edge.To == root {

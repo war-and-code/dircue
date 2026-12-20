@@ -1,14 +1,17 @@
 // Package resolution inventories observed dependency inputs without evaluating builds.
 package resolution
 
-import "github.com/war-and-code/dircue/pkg/mapdoc"
+import (
+	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
+)
 
 // DefaultWork bounds membership traversal and repeated evidence across units.
 const DefaultWork = 100_000
 const MaxWork = 1_000_000
 
-const Version = "1"
-const RuleSet = "multi-ecosystem-local-inputs-v1"
+const Version = resolutionrules.Version
+const RuleSet = resolutionrules.Current
 const FingerprintRuleSet = mapdoc.ResolutionFingerprintRuleSet
 
 // InputObservation contains a bounded selected-source read, never retained bytes.

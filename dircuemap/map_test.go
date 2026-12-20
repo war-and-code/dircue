@@ -130,7 +130,7 @@ func TestMavenInputQualifications(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := doc.ResolutionUnits
-		if !r.InventoryComplete || len(r.Units) != 2 || r.Units[0].ID != "maven:app/pom.xml" {
+		if !r.InventoryComplete || len(r.Units) < 2 || r.Units[0].ID != "maven:app/pom.xml" || r.Units[1].ID != "maven:platform/pom.xml" {
 			t.Fatalf("inventory: %+v", r)
 		}
 		return r.Units[0]

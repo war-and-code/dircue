@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -108,7 +109,7 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	switch {
 	case a == nil || b == nil:
 		c.Reason = "missing_inventory"
-	case a.Version != b.Version || a.RuleSet != b.RuleSet || a.Version != "1" || (a.RuleSet != "maven-local-inputs-v1" && a.RuleSet != "multi-ecosystem-local-inputs-v1"):
+	case a.Version != b.Version || a.RuleSet != b.RuleSet || a.Version != resolutionrules.Version || a.RuleSet != resolutionrules.Legacy && a.RuleSet != resolutionrules.Current:
 		c.Reason = "incompatible_rules"
 	case !a.InventoryComplete || !b.InventoryComplete:
 		c.Reason = "incomplete_inventory"
@@ -137,6 +138,9 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 		change := UnitChange{ID: id, Inputs: []InputChange{}, Reason: c.Reason, Status: "unmappable"}
 		switch {
 		case c.Reason != "":
+		case had && !resolutionrules.Supported(a.Version, a.RuleSet, old.Ecosystem, old.AdapterVersion) ||
+			has && !resolutionrules.Supported(b.Version, b.RuleSet, next.Ecosystem, next.AdapterVersion):
+			change.Reason = "incompatible_rules"
 		case had && old.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet || has && next.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet:
 			change.Reason = "incompatible_fingerprints"
 		case !had || !has:
@@ -153,8 +157,6 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 			} else {
 				change.Status = "removed"
 			}
-		case old.AdapterVersion != next.AdapterVersion:
-			change.Reason = "incompatible_fingerprints"
 		case old.Fingerprint.Status != "complete" || next.Fingerprint.Status != "complete":
 			change.Reason = "incomplete_inputs"
 		default:

@@ -157,3 +157,41 @@ func TestStrictReaderRejectsLossyUTF8(t *testing.T) {
 		t.Fatal("invalid UTF-8 was silently replaced")
 	}
 }
+
+func TestAdapterEvidenceValidation(t *testing.T) {
+	build := func() mapdoc.Document {
+		d := resolutionDoc()
+		r := d.ResolutionUnits
+		r.RuleSet = "multi-ecosystem-local-inputs-v1"
+		u := &r.Units[0]
+		u.Ecosystem, u.AdapterVersion, u.ID = "npm", "npm-local-inputs-v1", "npm:package.json"
+		u.Members = []string{"package.json", "a/package.json"}
+		for i := range u.Inputs {
+			u.Inputs[i].Path = u.Members[i]
+			u.Inputs[i].Roles = []string{"manifest"}
+		}
+		u.Relationships = []mapdoc.ResolutionRelationship{{From: "package.json", To: "a/package.json", Kind: "workspace-member", Evidence: "package.json"}}
+		u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+		return d
+	}
+	if _, err := mapdoc.Normalize(build()); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*mapdoc.ResolutionUnit){
+		"root mismatch":         func(u *mapdoc.ResolutionUnit) { u.Root = "elsewhere" },
+		"wrong ecosystem":       func(u *mapdoc.ResolutionUnit) { u.ID = "pnpm:package.json" },
+		"missing root":          func(u *mapdoc.ResolutionUnit) { u.Members = u.Members[1:] },
+		"unobserved evidence":   func(u *mapdoc.ResolutionUnit) { u.Relationships[0].Evidence = "unselected/package.json" },
+		"unobserved workspace":  func(u *mapdoc.ResolutionUnit) { u.Relationships[0].To = "unselected/package.json" },
+		"unsupported certainty": func(u *mapdoc.ResolutionUnit) { u.Coverage.ExternalInputs = "complete" },
+		"unqualified reason":    func(u *mapdoc.ResolutionUnit) { u.ReasonCodes = []string{"adapter_limit"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := build()
+			mutate(&d.ResolutionUnits.Units[0])
+			if _, err := mapdoc.Normalize(d); err == nil {
+				t.Fatal("accepted inconsistent saved adapter evidence")
+			}
+		})
+	}
+}

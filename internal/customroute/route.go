@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -151,7 +152,9 @@ func Parse(data []byte) (File, error) {
 	return file, nil
 }
 func validVersion(v string) bool {
-	return len(v) <= 128 && semver.IsValid("v"+v) && strings.Count(strings.SplitN(v, "-", 2)[0], ".") == 2
+	core, _, _ := strings.Cut(v, "-")
+	core, _, _ = strings.Cut(core, "+")
+	return len(v) <= 128 && semver.IsValid("v"+v) && strings.Count(core, ".") == 2
 }
 
 // ValidateJSON rejects duplicate object keys, invalid UTF-8, excess nesting and trailing values.
@@ -281,9 +284,7 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 				p.State = "unknown"
 				p.Reasons = append(p.Reasons, "source_binding_not_established")
 			}
-			legacy := doc.ResolutionUnits.RuleSet == "maven-local-inputs-v1" && unit.Ecosystem == "maven" && unit.AdapterVersion == ""
-			current := doc.ResolutionUnits.RuleSet == "multi-ecosystem-local-inputs-v1" && unit.AdapterVersion == unit.Ecosystem+"-local-inputs-v1"
-			if doc.ResolutionUnits.Version != "1" || !(legacy || current) {
+			if !resolutionrules.Supported(doc.ResolutionUnits.Version, doc.ResolutionUnits.RuleSet, unit.Ecosystem, unit.AdapterVersion) {
 				p.State = "unknown"
 				p.Reasons = append(p.Reasons, "unsupported_resolution_version")
 			}
@@ -304,10 +305,13 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 					}
 					p.Reasons = append(p.Reasons, "expected_input_digest_unavailable")
 				} else if want != p.InputDigest {
-					p.State = "blocked"
+					if p.State != "not_applicable" {
+						p.State = "blocked"
+					}
 					p.Reasons = append(p.Reasons, "expected_input_digest_mismatch")
 				}
 			}
+			prerequisiteUnknown, prerequisitePartial := false, false
 			for _, name := range d.Prerequisites {
 				v := Prerequisite{Name: name, Status: "unknown", Reason: "not_observed"}
 				switch name {
@@ -335,16 +339,19 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 					v.Reason = ""
 				} else if v.Status == "partial" {
 					v.Reason = "evidence_incomplete"
-					if p.State == "proposed" {
-						p.State = "blocked"
-					}
+					prerequisitePartial = true
 				} else {
 					v.Reason = "not_established"
-					if p.State == "proposed" {
-						p.State = "unknown"
-					}
+					prerequisiteUnknown = true
 				}
 				p.Prerequisites = append(p.Prerequisites, v)
+			}
+			if p.State == "proposed" {
+				if prerequisiteUnknown {
+					p.State = "unknown"
+				} else if prerequisitePartial {
+					p.State = "blocked"
+				}
 			}
 			encoded, err := json.MarshalIndent(p, "    ", "  ")
 			if err != nil {

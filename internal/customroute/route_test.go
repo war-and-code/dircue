@@ -41,7 +41,7 @@ func TestUnitRoutesEvidenceAndBindings(t *testing.T) {
 	}
 	doc := mapdoc.Document{ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", Units: []mapdoc.ResolutionUnit{
 		{ID: "workspace", Root: ".", Ecosystem: "maven", Members: []string{"a/pom.xml", "b/pom.xml"}, Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}},
-		{ID: "unknown", Root: "other", Ecosystem: "maven", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "partial"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "partial"}},
+		{ID: "unknown", Root: "other", Ecosystem: "maven", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete", ExternalInputs: "partial"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "partial"}},
 		{ID: "other", Root: "third", Ecosystem: "npm", Fingerprint: mapdoc.ResolutionFingerprint{Status: "partial"}},
 	}}}
 	result, err := Build(doc, []byte("map"), []byte(descriptor), file, map[string]string{"workspace": strings.Repeat("b", 64)})
@@ -154,5 +154,90 @@ func TestVersionedSchemasMatchRuntime(t *testing.T) {
 	proposals[0].(map[string]any)["executable"] = true
 	if err := outputSchema.Validate(raw); err == nil {
 		t.Fatal("schema accepted executable proposal")
+	}
+}
+
+func TestRoutingStateIndependentOfPrerequisiteOrder(t *testing.T) {
+	file, err := Parse([]byte(descriptor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: "tree"}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{ID: "unit", Ecosystem: "maven", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "partial"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
+	for _, prerequisites := range [][]string{{"external_inputs", "tool_available"}, {"tool_available", "external_inputs"}} {
+		file.Descriptors[0].Prerequisites = prerequisites
+		result, err := Build(doc, nil, nil, file, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := result.Proposals[0].State; got != "unknown" {
+			t.Errorf("prerequisites %v: got %s, want unknown", prerequisites, got)
+		}
+	}
+}
+
+func TestNonmatchingUnitRemainsNotApplicableWithDigestMismatch(t *testing.T) {
+	file, err := Parse([]byte(descriptor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := mapdoc.Document{ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{ID: "npm:package.json", Ecosystem: "npm", AdapterVersion: "npm-local-inputs-v1", Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
+	result, err := Build(doc, nil, nil, file, map[string]string{"npm:package.json": strings.Repeat("b", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.Proposals[0].State; got != "not_applicable" {
+		t.Fatalf("got %s, want not_applicable", got)
+	}
+}
+
+func TestEscapedDuplicateDescriptorKeys(t *testing.T) {
+	input := strings.Replace(descriptor, `"id":"jvm"`, `"id":"jvm","\u0069d":"other"`, 1)
+	if _, err := Parse([]byte(input)); err == nil {
+		t.Fatal("accepted duplicate escaped key")
+	}
+}
+
+func TestUnknownAdapterCannotProduceProposal(t *testing.T) {
+	file, err := Parse([]byte(descriptor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Descriptors[0].Ecosystems = []string{"future"}
+	doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: "tree"}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{ID: "future:manifest", Ecosystem: "future", AdapterVersion: "future-local-inputs-v1", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
+	result, err := Build(doc, nil, nil, file, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := result.Proposals[0]; p.State != "unknown" || !slices.Contains(p.Reasons, "unsupported_resolution_version") {
+		t.Fatalf("unknown adapter treated as supported: %+v", p)
+	}
+}
+
+func TestPinnedVersionWithDottedBuildMetadata(t *testing.T) {
+	input := strings.Replace(descriptor, `"1.2.3"`, `"1.2.3+linux.amd64"`, 1)
+	if _, err := Parse([]byte(input)); err != nil {
+		t.Fatalf("valid pinned semantic version rejected: %v", err)
+	}
+}
+
+func TestUnsupportedInventoryVersionsRemainUnknown(t *testing.T) {
+	file, err := Parse([]byte(descriptor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ version, rule, adapter string }{
+		{"2", "maven-local-inputs-v1", ""},
+		{"1", "future-local-inputs-v1", ""},
+		{"1", "multi-ecosystem-local-inputs-v1", "maven-local-inputs-v2"},
+		{"1", "maven-local-inputs-v1", "maven-local-inputs-v1"},
+	} {
+		doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: "tree"}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: tc.version, RuleSet: tc.rule, Units: []mapdoc.ResolutionUnit{{ID: "unit", Ecosystem: "maven", AdapterVersion: tc.adapter, Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
+		result, err := Build(doc, nil, nil, file, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := result.Proposals[0]; p.State != "unknown" || !slices.Contains(p.Reasons, "unsupported_resolution_version") {
+			t.Errorf("%+v produced %+v", tc, p)
+		}
 	}
 }

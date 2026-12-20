@@ -172,9 +172,11 @@ func Marker(name string) bool {
 func condition(name, code string) mapdoc.ResolutionCondition {
 	state := "observed"
 	switch {
-	case code == "maven_unresolved_property", code == "maven_plugin_extensions_unresolved":
+	case code == "maven_unresolved_property", code == "maven_plugin_extensions_unresolved",
+		code == "gradle_dependency_unresolved", code == "gradle_catalog_alias_unresolved", code == "gradle_build_syntax_unsupported":
 		state = "unresolved"
-	case strings.HasPrefix(code, "maven_activation_"), code == "maven_profile", code == "maven_version_range":
+	case strings.HasPrefix(code, "maven_activation_"), code == "maven_profile", code == "maven_version_range",
+		code == "gradle_build_logic_unresolved":
 		state = "unevaluated"
 	}
 	return mapdoc.ResolutionCondition{Path: name, Code: code, State: state}
