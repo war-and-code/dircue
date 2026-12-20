@@ -2628,7 +2628,10 @@
             "maven-version",
             "maven-packaging",
             "maven-dependency",
+            "maven-managed-dependency",
+            "maven-bom-import",
             "maven-plugin",
+            "maven-managed-plugin",
             "java-release",
             "java-source",
             "java-target",
@@ -2639,12 +2642,20 @@
             "manifest-discovery"
           ]
         },
-        "value": {"type": "string", "minLength": 1},
+        "value": {"type": "string"},
         "state": {
           "enum": ["declared", "conditional", "unresolved"]
         },
         "evidence": {"type": "string", "minLength": 1},
-        "condition": {"type": "string", "minLength": 1}
+        "condition": {"type": "string", "minLength": 1},
+        "maven": {"type": "object", "additionalProperties": false, "properties": {"scope": {"type": "string"}, "optional": {"type": "string"}, "type": {"type": "string"}}}
+      },
+      "if": {"properties": {"value": {"const": ""}}},
+      "then": {
+        "properties": {
+          "kind": {"enum": ["maven-groupId", "maven-version"]},
+          "state": {"const": "unresolved"}
+        }
       }
     },
     "reference": {
@@ -2653,7 +2664,7 @@
       "required": ["kind", "value", "state", "target_status", "evidence"],
       "properties": {
         "kind": {
-          "enum": ["project-reference", "solution-member", "import", "parent", "module", "gradle-module"]
+          "enum": ["project-reference", "solution-member", "import", "parent", "module", "gradle-module", "local-artifact"]
         },
         "value": {"type": "string", "minLength": 1},
         "state": {

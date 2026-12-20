@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/scanner"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/scanner"
 )
 
 // statsDoc is the JSON document written to --stats-json PATH.

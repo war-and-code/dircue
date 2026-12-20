@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 def main():
     before = json.loads(gzip.decompress((HERE / 'baseline/sources.json.gz').read_bytes()))
     after = json.loads(gzip.decompress((HERE / 'candidate/sources.json.gz').read_bytes()))
-    old, new = (snapshot['pkg/structure/functions.go'] for snapshot in (before, after))
+    old, new = (snapshot['internal/structure/functions.go'] for snapshot in (before, after))
     signature = 'func decodeFunctions(data []byte, content []byte, syntaxErrors bool, syntaxNodes uint64) (*FunctionSpaces, bool) {\n'
     helper = signature.replace('decodeFunctions(', 'decodeValidatedFunctions(')
     old_header, old_body = old.split(signature, 1)
@@ -28,7 +28,7 @@ def main():
     assert old_header == new_header and old_tail == new_tail, 'other function-package behavior changed'
     old_call = '\t\tdecoded, ok := decodeFunctions(response.Functions, content, *response.SyntaxErrors, response.Observations["syntax_nodes"])'
     new_call = '\t\t// strictFunctionResponse already checked every nested function metric.\n' + old_call.replace('decodeFunctions(', 'decodeValidatedFunctions(')
-    assert before['pkg/structure/structure.go'].replace(old_call, new_call, 1) == after['pkg/structure/structure.go'], 'other response behavior changed'
+    assert before['internal/structure/structure.go'].replace(old_call, new_call, 1) == after['internal/structure/structure.go'], 'other response behavior changed'
     result = {'passed': True, 'proof': 'Original validation statements retained byte-for-byte in wrapper prefix plus shared decoder. Only response caller changes, after unchanged strict envelope validation. Runtime default path, metric validation/serialization and all other production bytes unchanged.',
               'before_sources_sha256': hashlib.sha256((HERE / 'baseline/sources.json.gz').read_bytes()).hexdigest(),
               'after_sources_sha256': hashlib.sha256((HERE / 'candidate/sources.json.gz').read_bytes()).hexdigest()}

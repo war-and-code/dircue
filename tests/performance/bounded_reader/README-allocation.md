@@ -2,7 +2,7 @@
 
 `profile_allocations.py` compares an instrumented 0.6.0 source baseline with the bounded-reader candidate. It builds the CLI twice and runs three fresh XML profiling processes per variant. **These runs attribute allocated bytes and live heap; they do not measure production latency or process RSS.**
 
-Run from the repository checkout after stopping source writers and other heavy local jobs:
+Run from the historical bounded-reader candidate checkout, where the scanner still lives in `pkg/scanner`. Stop source writers and other heavy local jobs before measuring.
 
 ```sh
 python3 tests/performance/bounded_reader/profile_allocations.py \
@@ -14,7 +14,7 @@ python3 tests/performance/bounded_reader/profile_allocations.py \
 
 Both output directories must be new. Pass `--go-binary /path/to/installed/go` if the default `go` launcher is older than the version in go.mod; automatic toolchain downloads are disabled. The fixture must contain at least 1 GiB of regular XML files, without symlinks or other content. Its complete file hashes are checked before and after the experiment; actual CLI runs read bounded prefixes.
 
-The baseline defaults to `bf211aeb0ba272bf5819dd326c805b68011dac7a`, the 0.6.0 release commit. Its overlay restores `pkg/scanner/scanner.go` and `git.go`, omits the new `read.go`, and replaces only `main.go` with the instrumentation template. The candidate overlays only `main.go`. Effective source differences must be exactly those three reader files. The script checks baseline repository compilation inputs against the selected revision, hashes effective Go/embedded/native source inputs and module metadata before and after building, and rechecks after profiling. Toolchain executables, the harness and the instrumentation template are hashed before execution and checked again at completion. Selected build settings are recorded. If the reader change has since been committed or other runtime changes exist, use a checkout containing only the baseline and that change; do not weaken the identity checks.
+The baseline defaults to `aa0492135186b84d3d34c57f0f27908dc73cfc24`, the 0.6.0 release commit. Its overlay restores `pkg/scanner/scanner.go` and `git.go`, omits the new `read.go`, and replaces only `main.go` with the instrumentation template. The candidate overlays only `main.go`. Effective source differences must be exactly those three reader files. The script checks baseline repository compilation inputs against the selected revision, hashes effective Go/embedded/native source inputs and module metadata before and after building, and rechecks after profiling. Toolchain executables, the harness and the instrumentation template are hashed before execution and checked again at completion. Selected build settings are recorded. If the reader change has since been committed or other runtime changes exist, use a checkout containing only the baseline and that change; do not weaken the identity checks.
 
 Both binaries report 0.6.0 for byte-exact comparison. They retain symbols and use `CGO_ENABLED=0`, `GOWORK=off`, `-trimpath`, and `-buildvcs=false`. Module selection is read-only, with `GOPROXY=off`, `GOTOOLCHAIN=local`, and `GOSUMDB=off`; the run uses only the installed toolchain and already available module files. They are instrumentation artifacts, not release binaries.
 

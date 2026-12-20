@@ -1,4 +1,4 @@
-VERSION ?= 1.5.0
+VERSION ?= 1.6.0
 REFERENCE_IMAGE ?= dircue-linguist:9.7.0
 RELEASE_DIR ?= dist
 WHEEL_DIR ?= $(RELEASE_DIR)/wheels
@@ -26,7 +26,7 @@ fmt-check:
 	if [ -n "$$unformatted" ]; then echo "$$unformatted"; exit 1; fi
 
 bench:
-	go test ./pkg/scanner -run '^$$' -bench . -benchmem
+	go test ./internal/scanner -run '^$$' -bench . -benchmem
 
 # Self-tests for the benchmark correctness gate and PyPI readiness validator.
 test-bench:
@@ -89,7 +89,7 @@ release-archives:
 #
 #   make fuzz-campaign                           # 60s per target, all packages
 #   make fuzz-campaign FUZZ_TIME=5               # 5s per target (quick smoke)
-#   make fuzz-campaign FUZZ_PKG=./pkg/mapdiff    # restrict to one package
+#   make fuzz-campaign FUZZ_PKG=./internal/mapdiff    # restrict to one package
 #   make fuzz-campaign FUZZ_CACHE=/tmp/fuzz-out  # store corpus in a known dir
 #
 # FUZZ_CACHE stores generated coverage inputs; failure reproducers still go
@@ -148,7 +148,7 @@ fetch-receipts: ## Restore archived evidence receipts from GitHub release eviden
 # formats, targeted analysis, context) against a version-stamped build. The release
 # workflow runs them on packaged artifacts; running them here catches drift
 # before a release. Offline.
-RELEASE_SMOKE_VERSION ?= 1.5.0-rc.1
+RELEASE_SMOKE_VERSION ?= 1.6.0-rc.1
 RELEASE_SMOKE_DIR ?= .cache/release-smoke
 .PHONY: release-smoke
 release-smoke: ## Run the offline core release smokes against a stamped binary

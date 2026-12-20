@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/environments"
+	"github.com/war-and-code/dircue/internal/environments"
 	"github.com/war-and-code/dircue/schema"
 )
 

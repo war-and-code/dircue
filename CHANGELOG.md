@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0 (2026-12-20)
+
+- Add the supported Go entry point `dircuemap.Build` and share map construction with the CLI. The supported document model stays in `pkg/mapdoc`. The other 32 previously unsupported implementation packages have moved from `pkg/` to `internal/`. External code importing them must migrate.
+- Preserve declared Maven scope, optionality and type. Report managed dependencies and imported BOMs separately from direct dependencies.
+- Add opt-in `map --resolution-units` for Maven projects, shared local inputs, SHA-256 fingerprints, external references and explicit uncertainty. Compare saved inventories with `map compare`. Existing maps remain readable. Older strict readers may reject new fields.
+
 ## 1.5.0 (2026-10-07)
 
 - Expand optional repository assessment with ecosystem/role populations for filename candidates, parsed projects, distinct roots, and explicit workspace and solution groups. Group totals are separate from bounded member samples; directory nesting does not establish membership or independence.

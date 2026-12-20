@@ -5,7 +5,7 @@ import (
 	"io"
 	"slices"
 
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/profile"
 )
 
 func writeFunctions(out io.Writer, r *profile.FunctionReport) error {

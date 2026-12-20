@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/pkg/capabilities"
-	"github.com/war-and-code/dircue/pkg/planning"
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/capabilities"
+	"github.com/war-and-code/dircue/internal/planning"
+	"github.com/war-and-code/dircue/internal/profile"
 )
 
 func TestCapabilityDescriptorSchema(t *testing.T) {

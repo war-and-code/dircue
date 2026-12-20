@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/pkg/capabilities"
+	"github.com/war-and-code/dircue/internal/capabilities"
 	"github.com/war-and-code/dircue/schema"
 )
 
@@ -83,6 +83,12 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 	}
 	if restrictions := strings.Join(mapCommand.Restrictions, " "); !strings.Contains(restrictions, "bifrost-code-query-json") {
 		t.Fatalf("map attachment contract omits a supported provider: %q", restrictions)
+	}
+	if !strings.Contains(strings.Join(mapCommand.Restrictions, " "), "--resolution-units cannot be used with --forest") {
+		t.Fatal("missing forest restriction")
+	}
+	if _, _, err := invoke("map", "--forest", "--resolution-units"); err == nil {
+		t.Fatal("accepted resolution units in forest mode")
 	}
 	for _, resource := range contract.SchemaResources {
 		if resource.Name == "hotspots" && (resource.Scope != "profile component" || resource.Pointer != "/structure/hotspots") {

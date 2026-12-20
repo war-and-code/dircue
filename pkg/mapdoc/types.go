@@ -70,6 +70,7 @@ const (
 )
 
 type Document struct {
+	ResolutionUnits    *ResolutionReport       `json:"resolution_units,omitempty"`
 	SchemaVersion      string                  `json:"schema_version"`
 	Kind               string                  `json:"kind"`
 	Status             CoverageStatus          `json:"status"`

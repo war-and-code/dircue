@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/pkg/mapdiff"
+	"github.com/war-and-code/dircue/internal/mapdiff"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -34,7 +35,7 @@ func newMapCompareCommand(opts *options) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectMapSavedInputFlags(cmd, opts); err != nil {
+			if err := rejectMapSavedInputFlags(cmd); err != nil {
 				return err
 			}
 			if format != "text" && format != "markdown" {
@@ -54,10 +55,7 @@ func newMapCompareCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			report, err := mapdiff.Compare(base, head)
-			if err != nil {
-				return err
-			}
+			report := mapdiff.CompareNormalized(base, head)
 			var writeErr error
 			switch {
 			case opts.json:
@@ -97,7 +95,10 @@ func (e *comparisonExit) Error() string { return "map comparison: " + e.status }
 
 func comparisonOutcome(report mapdiff.Report, onUncertain string) error {
 	unboundDirectory := func(source mapdoc.Source) bool { return source.Mode == "directory" && source.Digest == nil }
-	uncertain := report.Status == "indeterminate" || report.Counts.IndeterminateRemoval > 0 || report.SourceBinding == "unknown" || unboundDirectory(report.Base) || unboundDirectory(report.Head) || report.ObserverCompatibility == "different" || comparisonCoverageDecreased(report)
+	uncertain := report.Status == "indeterminate" || report.Counts.IndeterminateRemoval > 0 ||
+		report.ResolutionUnits != nil && report.ResolutionUnits.Uncertain ||
+		report.SourceBinding == "unknown" || unboundDirectory(report.Base) || unboundDirectory(report.Head) ||
+		report.ObserverCompatibility == "different" || comparisonCoverageDecreased(report)
 	if uncertain && onUncertain == "fail" {
 		return &comparisonExit{code: 2, status: "uncertain"}
 	}
@@ -183,6 +184,35 @@ func writeMapComparison(out io.Writer, report mapdiff.Report) error {
 	if _, err := fmt.Fprintf(out, "Map comparison: %s\nSource binding: %s\nObserver compatibility: %s\nMaterial changes: %d\nObserved entries: %d added, %d removed, %d changed, %d unchanged\n", report.Status, report.SourceBinding, report.ObserverCompatibility, report.Counts.Material, report.Counts.Added, report.Counts.Removed, report.Counts.Changed, report.Counts.Unchanged); err != nil {
 		return err
 	}
+	if c := report.ResolutionUnits; c != nil {
+		if _, err := fmt.Fprintln(out, "Dependency inputs: observed local inputs only. External state is unknown"); err != nil {
+			return err
+		}
+		if c.Reason != "" {
+			if _, err := fmt.Fprintf(out, "Dependency comparison: %s\n", terminalValue(c.Reason)); err != nil {
+				return err
+			}
+		}
+		for _, u := range c.Units {
+			reason := terminalValue(u.Reason)
+			if reason != "" {
+				reason = " (" + reason + ")"
+			}
+			if _, err := fmt.Fprintf(out, "Dependency unit %s: %s%s\n", terminalValue(u.ID), u.Status, reason); err != nil {
+				return err
+			}
+			for _, input := range u.Inputs {
+				if _, err := fmt.Fprintf(out, "  %s %s (base roles %s, head roles %s)\n", input.Status, terminalValue(input.Path), terminalValue(input.BaseLabel()), terminalValue(input.HeadLabel())); err != nil {
+					return err
+				}
+			}
+		}
+		for _, x := range c.Unmappable {
+			if _, err := fmt.Fprintf(out, "Unassigned input %s: %s\n", terminalValue(x.Path), terminalValue(x.Reason)); err != nil {
+				return err
+			}
+		}
+	}
 	if report.Counts.IndeterminateRemoval > 0 {
 		if _, err := fmt.Fprintf(out, "Indeterminate removals: %d\n", report.Counts.IndeterminateRemoval); err != nil {
 			return err
@@ -216,24 +246,16 @@ func writeMapComparison(out io.Writer, report mapdiff.Report) error {
 		}
 	}
 	for _, change := range report.Changes {
+		if change.Entity == "resolution_unit" {
+			continue // Already shown with its input evidence above.
+		}
 		fields := ""
 		if len(change.Fields) > 0 {
-			fields = " [" + joinComma(change.Fields) + "]"
+			fields = " [" + strings.Join(change.Fields, ", ") + "]"
 		}
-		if _, err := fmt.Fprintf(out, "%s %s %s (%s)%s\n", change.Status, change.Entity, change.ID, change.Certainty, fields); err != nil {
+		if _, err := fmt.Fprintf(out, "%s %s %s (%s)%s\n", change.Status, change.Entity, terminalValue(change.ID), change.Certainty, fields); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func joinComma(values []string) string {
-	result := ""
-	for i, value := range values {
-		if i > 0 {
-			result += ", "
-		}
-		result += value
-	}
-	return result
 }

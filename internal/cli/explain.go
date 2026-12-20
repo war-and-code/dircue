@@ -6,10 +6,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/pkg/explain"
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/reportdiff"
-	"github.com/war-and-code/dircue/pkg/scanner"
+	"github.com/war-and-code/dircue/internal/explain"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/reportdiff"
+	"github.com/war-and-code/dircue/internal/scanner"
 )
 
 func newExplainCommand(opts *options) *cobra.Command {

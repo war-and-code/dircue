@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/pkg/reportdiff"
+	"github.com/war-and-code/dircue/internal/reportdiff"
 )
 
 func newCompareCommand(opts *options) *cobra.Command {

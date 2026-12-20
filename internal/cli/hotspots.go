@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/war-and-code/dircue/pkg/structure"
+	"github.com/war-and-code/dircue/internal/structure"
 )
 
 func writeHotspots(out io.Writer, r *structure.HotspotReport) error {

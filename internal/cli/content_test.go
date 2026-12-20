@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/reportdiff"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/reportdiff"
 )
 
 func TestFormatsCommandsAndComparison(t *testing.T) {

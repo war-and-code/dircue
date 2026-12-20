@@ -47,6 +47,9 @@ func TestMapSettingsResolvesPresetAndOverride(t *testing.T) {
 	if got := byName["attachment.record_limit"]; got.Value != "100000" || got.Category != "coverage-affecting" || got.Origin != "default" {
 		t.Fatalf("attachment.record_limit = %+v", got)
 	}
+	if got := byName["resolution.work"]; got.Value != "100000" || got.Minimum != "1" || got.Maximum != "1000000" || got.Category != "coverage-affecting" || got.Origin != "default" {
+		t.Fatalf("resolution.work = %+v", got)
+	}
 	if !strings.Contains(strings.Join(report.Notes, " "), "not an RSS guarantee") {
 		t.Fatalf("resource qualification missing: %+v", report.Notes)
 	}
@@ -106,11 +109,50 @@ func TestMapSettingsPresetValuesAndValidation(t *testing.T) {
 		{"map", "settings", "--memory-limit", "nope"},
 		{"map", "settings", "--memory-limit", "1"},
 		{"map", "settings", "--set", "runtime.memory_bytes=-1"},
+		{"map", "settings", "--set", "resolution.work=0"},
+		{"map", "settings", "--set", "resolution.work=1000001"},
+		{"map", "settings", "--set", "content.file_bytes=9223372036854775807"},
+		{"map", "--max-file-bytes", "9223372036854775807"},
 		{"map", "settings", "--source", "directory"},
 	} {
 		if _, _, err := invoke(args...); err == nil {
 			t.Fatalf("invalid settings accepted: %v", args)
 		}
+	}
+}
+
+func TestMapResolutionWorkSetting(t *testing.T) {
+	out, _, err := invoke("map", "settings", "--preset", "thorough", "--set", "resolution.work=1", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report mapSettingsReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range report.Settings {
+		if s.Name == "resolution.work" {
+			if s.Value != "1" || s.Origin != "--set" {
+				t.Fatalf("setting = %+v", s)
+			}
+			return
+		}
+	}
+	t.Fatal("resolution.work missing")
+}
+
+func TestMapResolutionWorkWithoutInventoryDoesNotChangeMap(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte("<project><artifactId>app</artifactId></project>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base, _, err := invoke("map", "--json", "--source", "directory", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited, _, err := invoke("map", "--json", "--source", "directory", "--set", "resolution.work=1", root)
+	if err != nil || base != limited {
+		t.Fatalf("disabled inventory changed map: %v", err)
 	}
 }
 

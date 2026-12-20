@@ -203,6 +203,15 @@
                   "type": "string",
                   "maxLength": 8192
                 },
+                "maven": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "scope": {"type": "string", "maxLength": 8192},
+                    "optional": {"type": "string", "maxLength": 8192},
+                    "type": {"type": "string", "maxLength": 8192}
+                  }
+                },
                 "start_line": {
                   "type": "integer",
                   "minimum": 1

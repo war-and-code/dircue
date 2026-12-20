@@ -9,8 +9,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/assessment"
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/assessment"
+	"github.com/war-and-code/dircue/internal/profile"
 )
 
 // Graph metrics take their completeness from the evidence they rest on: a

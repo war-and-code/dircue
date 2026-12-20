@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdiff"
+	"github.com/war-and-code/dircue/internal/mapdiff"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -73,6 +73,19 @@ func TestMapCompareTextDisclosesIndeterminateRemoval(t *testing.T) {
 	}
 	if !strings.Contains(out, "Map comparison: indeterminate") || !strings.Contains(out, "Indeterminate removals: 1") || !strings.Contains(out, "Caveat:") {
 		t.Fatalf("text output hides uncertainty:\n%s", out)
+	}
+}
+
+func TestMapCompareTextResolutionEvidenceIsSafe(t *testing.T) {
+	var out strings.Builder
+	id := "maven:bad\x1b[2J/pom.xml"
+	report := mapdiff.Report{ResolutionUnits: &mapdiff.UnitComparison{Reason: "missing\x1b[2J", Units: []mapdiff.UnitChange{{ID: id, Reason: "bad\x1b[2J", Status: "changed", Inputs: []mapdiff.InputChange{{Path: "old\nfile/pom.xml", Status: "removed", BaseRoles: []string{"manifest"}, HeadRoles: []string{"parent"}}}}}}, Changes: []mapdiff.Change{{Entity: "resolution_unit", ID: id, Status: "changed"}}}
+	if err := writeMapComparison(&out, report); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if strings.ContainsAny(text, "\x1b") || strings.Contains(text, "old\nfile") || strings.Count(text, "Dependency unit ") != 1 || strings.Contains(text, "changed resolution_unit") || !strings.Contains(text, `old\nfile/pom.xml`) || !strings.Contains(text, "base roles manifest, head roles parent") || !strings.Contains(text, "External state is unknown") {
+		t.Fatalf("unexpected output: %q", text)
 	}
 }
 

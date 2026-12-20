@@ -1,0 +1,205 @@
+// Package dircuemap builds evidence-backed directory maps in process.
+package dircuemap
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/war-and-code/dircue/internal/deployables"
+	"github.com/war-and-code/dircue/internal/detectors"
+	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/mapbuild"
+	"github.com/war-and-code/dircue/internal/maphooks"
+	"github.com/war-and-code/dircue/internal/resolution"
+	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/internal/treehash"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
+)
+
+// Options controls source selection and resource bounds. Start with
+// DefaultOptions to match the CLI's balanced settings. A zero Options value
+// also selects those defaults. Source is auto, git, or directory; ErrorPolicy
+// is fail or continue. DigestScope is git, raw, or off. A zero DigestBytes
+// uses the default 16 GiB limit. Set it to -1 to remove the limit.
+// DisableTreeSummary opts out of directory tree summarization.
+// ResolutionWork bounds traversal when ResolutionUnits is enabled.
+// Zero selects the default traversal budget.
+type Options struct {
+	Source, Revision, Tree, ErrorPolicy string
+	Workers, MaxFiles                   int
+	MaxFileBytes, GitCacheBytes         int64
+	DigestScope, DigestFormat           string
+	DigestBytes                         int64
+	DisableTreeSummary                  bool
+	IntentObservations                  int
+	ResolutionUnits                     bool
+	ResolutionWork                      int
+}
+
+// DefaultOptions returns settings equivalent to the CLI's balanced preset.
+func DefaultOptions() Options {
+	return Options{
+		Source: "auto", ErrorPolicy: "fail", MaxFiles: scanner.DefaultMaxTreeSize,
+		GitCacheBytes: 96 << 20, DigestScope: "git", DigestFormat: "sha1", DigestBytes: 16 << 30,
+		ResolutionWork: resolution.DefaultWork,
+	}
+}
+
+// Build scans path and returns a normalized, validated map. It honors context
+// cancellation; errors wrap underlying scan or filesystem errors where possible.
+// No inspected content is executed. Provider attachments are a CLI-only feature.
+func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, error) {
+	if err := ctx.Err(); err != nil {
+		return mapdoc.Document{}, err
+	}
+	if path == "" {
+		return mapdoc.Document{}, fmt.Errorf("map requires a directory")
+	}
+	defaults := DefaultOptions()
+	if opts.Source == "" {
+		opts.Source = defaults.Source
+	}
+	if opts.ErrorPolicy == "" {
+		opts.ErrorPolicy = defaults.ErrorPolicy
+	}
+	if opts.MaxFiles == 0 {
+		opts.MaxFiles = defaults.MaxFiles
+	}
+	if opts.GitCacheBytes == 0 {
+		opts.GitCacheBytes = defaults.GitCacheBytes
+	}
+	if opts.ResolutionWork == 0 {
+		opts.ResolutionWork = defaults.ResolutionWork
+	}
+	if opts.DigestScope == "" {
+		opts.DigestScope = defaults.DigestScope
+	}
+	if opts.DigestBytes == 0 {
+		opts.DigestBytes = defaults.DigestBytes
+	}
+	if opts.DigestFormat == "" {
+		opts.DigestFormat = defaults.DigestFormat
+	}
+	if opts.Source == "auto" && (opts.Revision != "" || opts.Tree != "") {
+		opts.Source = "git"
+	}
+	switch {
+	case opts.Workers < 0 || opts.Workers > 1024:
+		return mapdoc.Document{}, fmt.Errorf("Workers must be between 0 and 1024")
+	case opts.MaxFiles < 1 || opts.MaxFiles > 10_000_000:
+		return mapdoc.Document{}, fmt.Errorf("MaxFiles must be between 1 and 10000000")
+	case opts.GitCacheBytes < 1<<20 || opts.GitCacheBytes > 2<<30:
+		return mapdoc.Document{}, fmt.Errorf("GitCacheBytes must be between 1 MiB and 2 GiB")
+	case opts.DigestBytes < -1 || opts.DigestBytes > 0 && opts.DigestBytes < 1<<20:
+		return mapdoc.Document{}, fmt.Errorf("DigestBytes must be -1, zero, or at least 1 MiB")
+	case opts.MaxFileBytes < 0 || opts.MaxFileBytes == math.MaxInt64:
+		return mapdoc.Document{}, fmt.Errorf("MaxFileBytes must be between 0 and %d", int64(math.MaxInt64-1))
+	case opts.Source != "auto" && opts.Source != "git" && opts.Source != "directory":
+		return mapdoc.Document{}, fmt.Errorf("unknown source %q", opts.Source)
+	case opts.ErrorPolicy != "fail" && opts.ErrorPolicy != "continue":
+		return mapdoc.Document{}, fmt.Errorf("unknown error policy %q", opts.ErrorPolicy)
+	case opts.Revision != "" && opts.Tree != "":
+		return mapdoc.Document{}, fmt.Errorf("revision and tree are mutually exclusive")
+	case strings.Contains(opts.Revision, ":"):
+		return mapdoc.Document{}, fmt.Errorf("revision must select a commit, not a rev:path expression")
+	case opts.Source == "directory" && (opts.Revision != "" || opts.Tree != ""):
+		return mapdoc.Document{}, fmt.Errorf("revision and tree require Git source")
+	case opts.IntentObservations < 0 || opts.IntentObservations > intentmap.MaxObservations:
+		return mapdoc.Document{}, fmt.Errorf("IntentObservations must be between 0 and %d", intentmap.MaxObservations)
+	case opts.ResolutionWork < 1 || opts.ResolutionWork > resolution.MaxWork:
+		return mapdoc.Document{}, fmt.Errorf("ResolutionWork must be between 0 and %d", resolution.MaxWork)
+	}
+	if opts.DigestScope != "git" && opts.DigestScope != "raw" && opts.DigestScope != "off" {
+		return mapdoc.Document{}, fmt.Errorf("invalid digest scope %q", opts.DigestScope)
+	}
+	if opts.DigestFormat != "sha1" && opts.DigestFormat != "sha256" {
+		return mapdoc.Document{}, fmt.Errorf("invalid digest format %q", opts.DigestFormat)
+	}
+	if st, err := os.Stat(path); err != nil {
+		return mapdoc.Document{}, err
+	} else if !st.IsDir() {
+		return mapdoc.Document{}, fmt.Errorf("map requires a directory")
+	}
+	digestBytes := opts.DigestBytes
+	if digestBytes == -1 {
+		digestBytes = 0
+	}
+	var digest *mapdoc.Digest
+	var binding *mapdoc.Coverage
+	var digestErr error
+	computeDigest := func(ctx context.Context) {
+		digest, binding, digestErr = mapbuild.DirectoryDigest(ctx, path, opts.DigestScope, treehash.Options{
+			Format: treehash.Format(opts.DigestFormat), MaxEntries: opts.MaxFiles, MaxBytes: digestBytes, Workers: opts.Workers,
+		})
+	}
+	var walk sync.WaitGroup
+	parallel := opts.DigestScope != "off" && (opts.Source == "directory" || opts.Source == "auto" && !hasRootDotGit(path))
+	if parallel {
+		digestCtx, cancel := context.WithCancel(ctx)
+		walk.Go(func() { computeDigest(digestCtx) })
+		// A failed scan must also stop and join its concurrent directory walk.
+		defer func() {
+			cancel()
+			walk.Wait()
+		}()
+	}
+	deploy := deployables.NewCollector(deployables.Options{})
+	intent := intentmap.New(intentmap.Options{MaxObservations: opts.IntentObservations})
+	hooks := append(detectors.Default(), deploy, intent)
+	scanOpts := scanner.Options{
+		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
+		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
+		SummarizeTrees: !opts.DisableTreeSummary, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
+		Availability: true, Environments: true, Registries: true, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork,
+	}
+	instrumentation := maphooks.From(ctx)
+	if instrumentation != nil {
+		scanOpts.RunCounters = instrumentation.Counters
+	}
+	report, err := scanner.Scan(ctx, path, scanOpts)
+	if err != nil {
+		return mapdoc.Document{}, err
+	}
+	if instrumentation != nil && instrumentation.AfterScan != nil {
+		if hookErr := instrumentation.AfterScan(report); hookErr != nil {
+			return mapdoc.Document{}, hookErr
+		}
+	}
+	if report.Declarations != nil {
+		intent.AddDeclarations(report.Declarations.Projects)
+	}
+	intentReport, err := intent.Finish(ctx)
+	if err != nil {
+		return mapdoc.Document{}, err
+	}
+	revision := opts.Revision
+	if opts.Tree != "" {
+		revision = "tree:" + opts.Tree
+	}
+	buildOpts := mapbuild.Options{Revision: revision, Commit: report.Discovery.Source.Commit, Deployables: deploy.Finish(), Intent: intentReport}
+	if report.Discovery.Source.Mode == "directory" {
+		if parallel {
+			walk.Wait()
+		} else {
+			computeDigest(ctx)
+		}
+		if digestErr != nil {
+			return mapdoc.Document{}, digestErr
+		}
+		buildOpts.SourceDigest, buildOpts.SourceBinding = digest, binding
+	}
+	if err := ctx.Err(); err != nil {
+		return mapdoc.Document{}, err
+	}
+	return mapbuild.Build(report, buildOpts)
+}
+
+func hasRootDotGit(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
+}
