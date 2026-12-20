@@ -221,7 +221,7 @@ func jvmRequirement(kind, value, evidence, condition string, props map[string]st
 		state = "unresolved"
 		resolved = value
 	}
-	return Requirement{Kind: kind, Value: resolved, State: state, Evidence: evidence, Condition: condition}
+	return Requirement{Kind: kind, Value: resolved, State: state, Evidence: evidence, Condition: condition, unresolvedProperty: state == "unresolved" && strings.Contains(value, "${")}
 }
 func jvmReference(name, kind, value, condition string, props map[string]string) Reference {
 	resolved, ok := jvmResolve(value, props)
@@ -576,6 +576,16 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 		}
 		requirement := jvmMavenRequirement(kind, value, name, condition, props, safeProps)
 		requirement.Maven = q
+		if q != nil {
+			for _, field := range []*string{q.Scope, q.Type, q.Optional, q.Classifier} {
+				if field != nil && strings.Contains(*field, "${") {
+					if _, ok := jvmResolve(*field, safeProps); !ok {
+						requirement.unresolvedProperty = true
+						break
+					}
+				}
+			}
+		}
 		requirement.PotentialBOM = potentialBOM
 		requirement.TestOnly = !managed && scopeOK && strings.EqualFold(scope, "test")
 		requirement.ScopeUncertain = !scopeOK

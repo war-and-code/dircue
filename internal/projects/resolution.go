@@ -13,7 +13,7 @@ func mavenConditions(root *jvmNode, p Project) []string {
 		seen[code] = true
 	}
 	for _, r := range p.Requirements {
-		if r.State == "unresolved" && strings.Contains(r.Value, "${") {
+		if r.unresolvedProperty {
 			seen["maven_unresolved_property"] = true
 		}
 		switch r.Kind {
@@ -23,6 +23,11 @@ func mavenConditions(root *jvmNode, p Project) []string {
 			if strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(") {
 				seen["maven_version_range"] = true
 			}
+		}
+	}
+	for _, ref := range p.References {
+		if ref.State == "unresolved" && strings.Contains(ref.Value, "${") {
+			seen["maven_unresolved_property"] = true
 		}
 	}
 	for _, profile := range root.child("profiles").list("profile") {

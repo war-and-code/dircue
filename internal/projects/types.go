@@ -16,6 +16,7 @@ type Requirement struct {
 	TestOnly            bool                       `json:"-"` // Maven test scope, including locally interpolated properties.
 	SystemScope         bool                       `json:"-"` // The declared scope resolves to system.
 	PotentialSystem     bool                       `json:"-"` // A dependency may use a local system artifact.
+	unresolvedProperty  bool
 }
 
 // TextFields lists every retained requirement string for parser and report limits.

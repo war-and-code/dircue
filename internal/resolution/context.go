@@ -257,6 +257,9 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit
 		}
 		if limited {
 			u.ReasonCodes = unique(append(u.ReasonCodes, "context_limit"))
+			u.Coverage.LocalInputs = "partial"
+			u.Fingerprint.Status = "partial"
+			u.Fingerprint.Digest = ""
 		}
 		slices.SortFunc(u.Conditions, func(a, b mapdoc.ResolutionCondition) int {
 			if a.Path != b.Path {
