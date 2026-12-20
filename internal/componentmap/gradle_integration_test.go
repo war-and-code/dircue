@@ -72,7 +72,7 @@ func TestActualGradleSettingsBecomeConditionalMapMembership(t *testing.T) {
 			t.Fatalf("existing Gradle component fact changed producer for %s: %+v", key, node)
 		}
 	}
-	if membership.Coverage.Status != mapdoc.CoveragePartial || membership.Properties["state"] != "conditional" || membership.Properties["condition"] != "condition-present; expression-withheld" {
+	if membership.Coverage.Status != mapdoc.CoveragePartial || membership.Properties["state"] != "conditional" || membership.Properties["condition"] != "Gradle script evaluation" {
 		t.Fatalf("Gradle membership overstated evaluation: %+v", membership)
 	}
 	if len(membership.Evidence) != 2 || membership.Evidence[0].Path != "settings.gradle" || membership.Evidence[1].Path != "app/build.gradle.kts" {
