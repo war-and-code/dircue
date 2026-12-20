@@ -2,6 +2,7 @@ package mapdoc_test
 
 import (
 	"bytes"
+	"path"
 	"strings"
 	"testing"
 
@@ -193,5 +194,38 @@ func TestAdapterEvidenceValidation(t *testing.T) {
 				t.Fatal("accepted inconsistent saved adapter evidence")
 			}
 		})
+	}
+}
+
+func TestAdapterMemberIdentityUsesManifestAndRole(t *testing.T) {
+	for _, tc := range []struct{ ecosystem, file, role string }{
+		{"npm", "App.csproj", "manifest"},
+		{"nuget", "app.csproj", "lockfile"},
+		{"gradle", "gradle/libs.versions.toml", "version-catalog"},
+		{"go", "go.sum", "checksum"},
+		{"python", "helper.txt", "manifest-or-include"},
+		{"pub", "pubspec.lock", "lockfile"},
+	} {
+		d := resolutionDoc()
+		r := d.ResolutionUnits
+		r.RuleSet = "multi-ecosystem-local-inputs-v1"
+		u := &r.Units[0]
+		u.Ecosystem = tc.ecosystem
+		u.AdapterVersion = tc.ecosystem + "-local-inputs-v1"
+		u.ID = tc.ecosystem + ":" + tc.file
+		u.Root = path.Dir(tc.file)
+		u.Members = []string{tc.file}
+		u.Inputs = u.Inputs[:1]
+		u.Inputs[0].Path = tc.file
+		u.Inputs[0].Roles = []string{tc.role}
+		u.Relationships = []mapdoc.ResolutionRelationship{}
+		u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+		if _, err := mapdoc.Marshal(d); err == nil {
+			t.Errorf("accepted %s with role %q", u.ID, tc.role)
+		}
+		u.AdapterVersion = "future"
+		if _, err := mapdoc.Marshal(d); err != nil {
+			t.Errorf("applied current semantics to unknown adapter: %v", err)
+		}
 	}
 }

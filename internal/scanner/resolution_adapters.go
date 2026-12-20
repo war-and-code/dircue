@@ -15,6 +15,7 @@ import (
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/resolution"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 )
 
 const adapterBytes = 16 << 20
@@ -56,7 +57,7 @@ func (a *resolutionInventory) observeAdapter(v result) {
 		a.omitAdapter(v.path)
 		return
 	}
-	text, root := resolution.RequirementsPath(v.path)
+	text, root := resolutionrules.RequirementsPath(v.path)
 	o := &adapterObservation{file: resolution.AdapterFile{Path: v.path, Status: "nonregular"}, selected: v.selectedJob, auxiliary: text && !root}
 	// The optional combined Projects scan parses JVM and MSBuild inputs in
 	// workers. On overflow, qualify the whole set rather than whichever worker
@@ -198,7 +199,7 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 			}
 		}
 		if f.Status == "complete" {
-			if text, _ := resolution.RequirementsPath(f.Path); text && len(pending) > 0 {
+			if text, _ := resolutionrules.RequirementsPath(f.Path); text && len(pending) > 0 {
 				for _, target := range resolution.RequirementsLinks(f.Path, f.Data) {
 					if next := pending[target]; next != nil {
 						queue = append(queue, next)

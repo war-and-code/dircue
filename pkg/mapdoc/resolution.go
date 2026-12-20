@@ -214,10 +214,10 @@ func validateResolution(r *ResolutionReport) error {
 			return fmt.Errorf("invalid Maven inventory adapter")
 		}
 		manifest, hasPrefix := strings.CutPrefix(u.ID, u.Ecosystem+":")
-		if known && (!hasPrefix || !resolutionFilePath(manifest) || path.Dir(manifest) != u.Root || u.Coverage.ExternalInputs != "unknown") {
+		if known && (!hasPrefix || !resolutionFilePath(manifest) || path.Dir(manifest) != u.Root || resolutionrules.MemberRole(u.Ecosystem, manifest) == "" || u.Coverage.ExternalInputs != "unknown") {
 			return fmt.Errorf("invalid unit identity or external coverage")
 		}
-		if u.Ecosystem == "maven" && (!hasPrefix || !resolutionFilePath(manifest) || path.Base(manifest) != "pom.xml" || path.Dir(manifest) != u.Root) {
+		if !known && u.Ecosystem == "maven" && (!hasPrefix || !resolutionFilePath(manifest) || path.Base(manifest) != "pom.xml" || path.Dir(manifest) != u.Root) {
 			return fmt.Errorf("invalid maven unit identity")
 		}
 		for _, reason := range u.ReasonCodes {
@@ -312,8 +312,8 @@ func validateResolution(r *ResolutionReport) error {
 				if rolesByPath[member] == nil {
 					return fmt.Errorf("complete unit member missing input")
 				}
-				if u.Ecosystem == "maven" && !slices.Contains(rolesByPath[member], "manifest") {
-					return fmt.Errorf("maven member missing manifest role")
+				if known && !slices.Contains(rolesByPath[member], resolutionrules.MemberRole(u.Ecosystem, member)) {
+					return fmt.Errorf("unit member missing its manifest role")
 				}
 			}
 			if known {

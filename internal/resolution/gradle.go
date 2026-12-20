@@ -11,6 +11,7 @@ import (
 
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -30,12 +31,10 @@ func IsGradleInput(p string) bool {
 	return strings.HasSuffix(b, ".lockfile") && path.Base(path.Dir(p)) == "dependency-locks" && path.Base(path.Dir(path.Dir(p))) == "gradle"
 }
 func gradleSettings(p string) bool {
-	b := path.Base(p)
-	return b == "settings.gradle" || b == "settings.gradle.kts"
+	return resolutionrules.MemberRole("gradle", p) == "settings"
 }
 func gradleBuild(p string) bool {
-	b := path.Base(p)
-	return b == "build.gradle" || b == "build.gradle.kts"
+	return resolutionrules.MemberRole("gradle", p) == "build-script"
 }
 func gradleUnder(p, root string) bool {
 	return root == "." || p == root || strings.HasPrefix(p, root+"/")

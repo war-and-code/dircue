@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/lockfiles"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/internal/xmlencoding"
 )
 
@@ -297,8 +298,7 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 }
 
 func nugetProject(name string) bool {
-	ext := strings.ToLower(path.Ext(name))
-	return ext == ".csproj" || ext == ".fsproj" || ext == ".vbproj"
+	return resolutionrules.MemberRole("nuget", name) != ""
 }
 
 func msbuildTarget(from, raw string) (string, bool) {

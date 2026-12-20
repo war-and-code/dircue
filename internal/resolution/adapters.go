@@ -48,7 +48,7 @@ func IsAdapterInput(p string) bool {
 	if ext == ".csproj" || ext == ".fsproj" || ext == ".vbproj" || ext == ".props" || ext == ".targets" || ext == ".gemspec" {
 		return true
 	}
-	text, _ := RequirementsPath(p)
+	text, _ := resolutionrules.RequirementsPath(p)
 	return text || lockfiles.IsNuGetLockCandidateName(b) || strings.EqualFold(b, "NuGet.Config") || strings.EqualFold(b, "global.json")
 }
 
@@ -215,7 +215,7 @@ func AdapterManifest(p string) bool {
 		return true
 	}
 	ext := strings.ToLower(path.Ext(p))
-	_, requirements := RequirementsPath(p)
+	_, requirements := resolutionrules.RequirementsPath(p)
 	return nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
 }
 func (a *adapterInventory) charge() bool {

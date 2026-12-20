@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 )
 
 func (a *adapterInventory) pythonPlans() []*adapterPlan {
@@ -86,7 +87,7 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 	plans = filtered
 	for _, name := range a.paths {
 		base := path.Base(name)
-		_, requirements := RequirementsPath(name)
+		_, requirements := resolutionrules.RequirementsPath(name)
 		if requirements {
 			p := a.newPlan("python", name)
 			a.pythonInputs(p, name, map[string]bool{}, 0)
@@ -205,7 +206,7 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 		seenRefs[key] = true
 		switch r.Kind {
 		case "python-requirements-include", "python-constraint":
-			targetIsText, _ := RequirementsPath(r.Target)
+			targetIsText, _ := resolutionrules.RequirementsPath(r.Target)
 			if !targetIsText {
 				a.external(p, name, r.Kind, "outside_selected_inventory")
 				continue
@@ -239,7 +240,7 @@ type pythonManifest struct {
 }
 
 func readPythonManifest(name string, data []byte) pythonManifest {
-	text, _ := RequirementsPath(name)
+	text, _ := resolutionrules.RequirementsPath(name)
 	var doc *declarations.Document
 	switch {
 	case text:

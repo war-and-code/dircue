@@ -3,22 +3,11 @@ package resolution
 import (
 	"bytes"
 	"iter"
-	"path"
 	"strings"
 	"unicode"
 
 	"github.com/war-and-code/dircue/internal/declarations"
 )
-
-// RequirementsPath distinguishes standalone requirements environments from
-// other text files that can contribute only through an explicit include.
-func RequirementsPath(name string) (isText, isRoot bool) {
-	if !strings.HasSuffix(name, ".txt") && !strings.HasSuffix(name, ".in") {
-		return false, false
-	}
-	base := path.Base(name)
-	return true, strings.HasPrefix(base, "requirements") || strings.HasPrefix(base, "constraints") || path.Base(path.Dir(name)) == "requirements"
-}
 
 // RequirementsLinks uses the same target rules for selected reads and for
 // recorded relationships. An empty target denotes an unsupported reference.
