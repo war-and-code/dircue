@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/internal/coverageledger"
 	"github.com/war-and-code/dircue/internal/providerjoin"
+	"github.com/war-and-code/dircue/internal/reconciliation"
 	"github.com/war-and-code/dircue/internal/sariflocate"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -50,6 +51,7 @@ func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs, identiti
 			return mapdoc.Document{}, err
 		}
 	}
+	doc.DependencyReconciliation = reconciliation.Build(doc)
 	return mapdoc.Normalize(doc)
 }
 
@@ -111,7 +113,7 @@ func newMapRouteCommand(opts *options) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectMapSavedInputFlags(cmd, opts); err != nil {
+			if err := rejectMapSavedInputFlags(cmd); err != nil {
 				return err
 			}
 			doc, err := loadMapDocument(args[0], "map document", n)
@@ -151,7 +153,7 @@ func newMapLocateCommand(opts *options) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := rejectMapSavedInputFlags(cmd, opts); err != nil {
+			if err := rejectMapSavedInputFlags(cmd); err != nil {
 				return err
 			}
 			doc, err := loadMapDocument(args[0], "map document", n)
@@ -195,7 +197,7 @@ func newMapLocateCommand(opts *options) *cobra.Command {
 	return cmd
 }
 
-func rejectMapSavedInputFlags(cmd *cobra.Command, _ *options) error {
+func rejectMapSavedInputFlags(cmd *cobra.Command) error {
 	for _, flag := range analysisFlagNames {
 		if cmd.Flags().Changed(flag) {
 			return fmt.Errorf("--%s does not apply to saved map input", flag)

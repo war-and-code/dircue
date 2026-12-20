@@ -3,13 +3,20 @@ package resolution
 
 import "github.com/war-and-code/dircue/pkg/mapdoc"
 
+// DefaultWork bounds membership traversal and repeated evidence across units.
+const DefaultWork = 100_000
+const MaxWork = 1_000_000
+
 const Version = "1"
 const RuleSet = "maven-local-inputs-v1"
 const FingerprintRuleSet = mapdoc.ResolutionFingerprintRuleSet
 
 // InputObservation contains a bounded selected-source read, never retained bytes.
 // Only complete regular files can supply a SHA256 digest.
-type InputObservation struct{ Path, SHA256, Status string }
+type InputObservation struct {
+	Path, SHA256, Status string
+	MavenConfig          bool
+}
 type Input = mapdoc.ResolutionInput
 type ExternalReference = mapdoc.ResolutionExternalReference
 type Relationship = mapdoc.ResolutionRelationship

@@ -648,7 +648,7 @@ func TestJSONCGlobalWithMSBuildSDKsDoesNotExcuseLostRequirements(t *testing.T) {
 // or that sit under an ancestor of a parsed dotnet/solution project.
 func TestNonDotnetGlobalJSONDoesNotCreateContext(t *testing.T) {
 	in := envInput(map[string]string{"_data/global.json": `[{"key":"val"},]`}, nil)
-	// Simulate what pkg/projects does with a filename-classified global.json
+	// Simulate what internal/projects does with a filename-classified global.json
 	// whose contents are not a .NET SDK document: retained as a
 	// dotnet-configuration record with Parsed=false.
 	in.ProjectRecords = []declarations.ProjectRecord{{Project: declarations.Project{ID: "_data/global.json", Root: "_data", Kind: "dotnet-configuration"}, Parsed: false, Complete: false}}

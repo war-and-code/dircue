@@ -250,3 +250,87 @@ func TestProjectsGitSchema(t *testing.T) {
 		t.Fatal("Git source without tree accepted")
 	}
 }
+
+func TestMavenRequirementsCLIConformToSchema(t *testing.T) {
+	compiled, err := jsonschema.Compile("profile.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, coordinates, want string }{
+		{"empty elements", `<groupId/><version/>`, ""},
+		{"empty property", `<properties><empty/></properties><groupId>${empty}</groupId><version>${empty}</version>`, "${empty}"},
+		{"profile override", `<properties><empty/></properties><groupId>${empty}</groupId><version>${empty}</version><profiles><profile><properties><empty>other</empty></properties></profile></profiles>`, "${empty}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			pom := `<project>` + tc.coordinates + `<artifactId>app</artifactId>
+<dependencies><dependency><groupId>example</groupId><artifactId>system</artifactId><scope>system</scope><systemPath>${basedir}/lib/system.jar</systemPath></dependency></dependencies>
+<dependencyManagement><dependencies>
+<dependency><groupId>example</groupId><artifactId>lib</artifactId><version>1</version><scope>test</scope><optional>false</optional><type>jar</type></dependency>
+<dependency><groupId>example</groupId><artifactId>bom</artifactId><version>2</version><scope>import</scope><type>pom</type></dependency>
+</dependencies></dependencyManagement>
+<build><pluginManagement><plugins><plugin><artifactId>managed</artifactId><version>3</version></plugin></plugins></pluginManagement></build></project>`
+			if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
+				t.Fatal(err)
+			}
+			value := schemaOutput(t, []string{"analyze", "projects", "--json", root})
+			validateProfile(t, compiled, value)
+			projects := value["projects"].(map[string]any)["projects"].([]any)
+			if len(projects) != 1 {
+				t.Fatalf("expected one project, got %d", len(projects))
+			}
+			reqs := projects[0].(map[string]any)["requirements"].([]any)
+			byKind := map[string]map[string]any{}
+			for _, item := range reqs {
+				req := item.(map[string]any)
+				byKind[req["kind"].(string)] = req
+			}
+			for kind, want := range map[string]string{
+				"maven-managed-dependency": "example:lib:1",
+				"maven-bom-import":         "example:bom:2",
+				"maven-managed-plugin":     "org.apache.maven.plugins:managed:3",
+				"maven-groupId":            tc.want,
+				"maven-version":            tc.want,
+			} {
+				req := byKind[kind]
+				if req["value"] != want {
+					t.Errorf("%s: got %v, want value %q", kind, req, want)
+				}
+				if (kind == "maven-groupId" || kind == "maven-version") && req["state"] != "unresolved" {
+					t.Errorf("%s: got state %v", kind, req["state"])
+				}
+			}
+			managed, _ := byKind["maven-managed-dependency"]["maven"].(map[string]any)
+			if managed["scope"] != "test" || managed["optional"] != "false" || managed["type"] != "jar" {
+				t.Errorf("managed qualifiers: %v", managed)
+			}
+			bom, _ := byKind["maven-bom-import"]["maven"].(map[string]any)
+			if bom["scope"] != "import" || bom["type"] != "pom" {
+				t.Errorf("BOM qualifiers: %v", bom)
+			}
+			refs := projects[0].(map[string]any)["references"].([]any)
+			if len(refs) != 1 || refs[0].(map[string]any)["kind"] != "local-artifact" {
+				t.Errorf("local artifact reference: %v", refs)
+			}
+		})
+	}
+}
+
+func TestProfileRejectsOtherEmptyRequirementValues(t *testing.T) {
+	compiled, err := jsonschema.Compile("profile.schema.json#/$defs/requirement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, state string }{
+		{"maven-groupId", "declared"},
+		{"maven-version", "conditional"},
+		{"maven-artifactId", "unresolved"},
+		{"maven-managed-plugin", "unresolved"},
+		{"java-release", "unresolved"},
+	} {
+		req := map[string]any{"kind": tc.kind, "value": "", "state": tc.state, "evidence": "pom.xml"}
+		if err := compiled.Validate(req); err == nil {
+			t.Errorf("empty value accepted for %s %s", tc.state, tc.kind)
+		}
+	}
+}

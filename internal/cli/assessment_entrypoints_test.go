@@ -244,11 +244,11 @@ func TestAssessmentSkaffoldNoMatchProducesUnassociated(t *testing.T) {
 }
 
 // TestAssessmentDeployableEntryPointTableClassifiesAllKnownKinds checks that
-// every provider:kind pair produced by pkg/deployables is present in
-// deployableEntryPointKinds. If pkg/deployables adds a new kind, this test
+// every provider:kind pair produced by internal/deployables is present in
+// deployableEntryPointKinds. If internal/deployables adds a new kind, this test
 // will fail until the table is updated with an explicit classification.
 func TestAssessmentDeployableEntryPointTableClassifiesAllKnownKinds(t *testing.T) {
-	// Exhaustive list from pkg/deployables/parse.go and pkg/deployables/types.go.
+	// Exhaustive list from internal/deployables/parse.go and internal/deployables/types.go.
 	knownKinds := []string{
 		"dockerfile:container_build",
 		"skaffold:container_build",
@@ -386,7 +386,7 @@ func TestAssessmentHelmLibraryChartExcluded(t *testing.T) {
 }
 
 // TestAssessmentObserversReasonsCoveredByBasisTable verifies that every reason
-// string produced by addRelationship in pkg/mapbuild/observers.go is present in
+// string produced by addRelationship in internal/mapbuild/observers.go is present in
 // the deploymentEntryBasis switch statement. Unlisted reasons fall through to
 // the edge evidence basis, which may be incorrect.
 func TestAssessmentObserversReasonsCoveredByBasisTable(t *testing.T) {

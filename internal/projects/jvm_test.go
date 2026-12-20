@@ -26,7 +26,7 @@ func TestMavenMultiModuleAndProperties(t *testing.T) {
 	if len(p.References) != 5 {
 		t.Fatalf("references: %+v", p.References)
 	}
-	for i, want := range []struct{ target, state string }{{"services/api/pom.xml", "declared"}, {"shared/pom.xml", "declared"}, {"", "unresolved"}, {"", "unresolved"}, {"services/extra/pom.xml", "conditional"}} {
+	for i, want := range []struct{ target, state string }{{"", "unresolved"}, {"shared/pom.xml", "declared"}, {"", "unresolved"}, {"", "unresolved"}, {"", "unresolved"}} {
 		if p.References[i].Target != want.target || p.References[i].State != want.state {
 			t.Errorf("ref %d: %+v", i, p.References[i])
 		}
@@ -80,7 +80,7 @@ func TestMavenSystemPathUsesOnlyConfinedLiteralOrBasedirPaths(t *testing.T) {
 		t.Fatalf("project: %+v", doc)
 	}
 	refs := doc.Projects[0].References
-	if len(refs) != 4 {
+	if len(refs) != 5 {
 		t.Fatalf("artifact references: %+v", refs)
 	}
 	if refs[0].Target != "modules/service/lib/known.jar" || refs[0].State != "declared" || refs[0].Value != "${basedir}/lib/known.jar" {
@@ -98,7 +98,7 @@ func TestMavenSystemPathUsesOnlyConfinedLiteralOrBasedirPaths(t *testing.T) {
 	}
 }
 
-func TestMavenDependencyScopeIsPrivateAndOnlyApplicationDependenciesAreTagged(t *testing.T) {
+func TestMavenScopePreservedAcrossDirectManagedAndProfileDeclarations(t *testing.T) {
 	doc := ParseJVM("pom.xml", []byte(`<project>
   <dependencies>
     <dependency><groupId>example</groupId><artifactId>same</artifactId><scope>test</scope></dependency>
@@ -122,12 +122,12 @@ func TestMavenDependencyScopeIsPrivateAndOnlyApplicationDependenciesAreTagged(t 
 		}
 		if strings.Contains(req.Value, "profile-only") {
 			profileSeen = true
-			if req.Scope != "test" || req.Condition == "" {
+			if (req.Maven == nil || req.Maven.Scope == nil || *req.Maven.Scope != "test") || req.Condition == "" {
 				t.Fatalf("profile dependency lost scope or profile condition: %+v", req)
 			}
 		}
 	}
-	if len(same) != 2 || same[0].Scope != "test" || same[1].Scope != "compile" || !profileSeen {
+	if len(same) != 2 || !same[0].TestOnly || same[1].TestOnly || (same[0].Maven == nil || same[0].Maven.Scope == nil || *same[0].Maven.Scope != "test") || (same[1].Maven == nil || same[1].Maven.Scope == nil || *same[1].Maven.Scope != "compile") || !profileSeen {
 		t.Fatalf("direct duplicate coordinates lost scope or identity: %+v", same)
 	}
 	encoded, err := json.Marshal(doc)
@@ -135,7 +135,7 @@ func TestMavenDependencyScopeIsPrivateAndOnlyApplicationDependenciesAreTagged(t 
 		t.Fatal(err)
 	}
 	if strings.Contains(string(encoded), `"Scope"`) || !strings.Contains(string(encoded), `"scope":"test"`) {
-		t.Fatalf("private scope metadata changed public JSON: %s", encoded)
+		t.Fatalf("unexpected Maven scope encoding: %s", encoded)
 	}
 }
 
@@ -530,5 +530,173 @@ func TestMavenManagedAndLiteralQualifiers(t *testing.T) {
 	profile := found["a:b:1"]
 	if profile.Kind != "maven-managed-dependency" || profile.Condition != "Maven profile extra" || profile.State != "conditional" {
 		t.Fatalf("profile: %+v", profile)
+	}
+}
+
+func TestMavenInterpolatedImportAndSystemMarkers(t *testing.T) {
+	doc := ParseJVM("pom.xml", []byte(`<project><properties><bom.type>pom</bom.type><bom.scope>import</bom.scope><sys>system</sys></properties><dependencyManagement><dependencies><dependency><groupId>a</groupId><artifactId>b</artifactId><version>1</version><type>${bom.type}</type><scope>${bom.scope}</scope></dependency><dependency><groupId>a</groupId><artifactId>unknown</artifactId><type>${unknown}</type><scope>import</scope></dependency><dependency><groupId>a</groupId><artifactId>not-bom</artifactId><type>jar</type><scope>${unknown}</scope></dependency></dependencies></dependencyManagement><dependencies><dependency><groupId>a</groupId><artifactId>system</artifactId><scope>${sys}</scope></dependency><dependency><groupId>a</groupId><artifactId>maybe-system</artifactId><scope>${unknown}</scope></dependency></dependencies></project>`))
+	byValue := map[string]Requirement{}
+	for _, req := range doc.Projects[0].Requirements {
+		byValue[req.Value] = req
+	}
+	if r := byValue["a:b:1"]; r.Kind != "maven-bom-import" || r.Maven == nil || *r.Maven.Type != "${bom.type}" || *r.Maven.Scope != "${bom.scope}" {
+		t.Fatalf("resolved BOM: %+v", r)
+	}
+	if !byValue["a:unknown"].PotentialBOM || byValue["a:not-bom"].PotentialBOM {
+		t.Fatalf("potential BOMs: %+v", byValue)
+	}
+	if !byValue["a:system"].PotentialSystem || !byValue["a:maybe-system"].PotentialSystem {
+		t.Fatalf("system markers: %+v", byValue)
+	}
+}
+
+func TestMavenAmbiguousProfileProperties(t *testing.T) {
+	doc := ParseJVM("pom.xml", []byte(`<project><properties><scope>test</scope><kind>pom</kind><module>api</module><indirect>${scope}</indirect></properties><modules><module>${module}</module></modules><dependencies><dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>${indirect}</scope></dependency></dependencies><dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>bom</artifactId><scope>import</scope><type>${kind}</type></dependency></dependencies></dependencyManagement><profiles><profile><id>other</id><properties><scope>runtime</scope><kind>jar</kind><module>other</module></properties></profile></profiles></project>`))
+	p := doc.Projects[0]
+	if len(p.References) != 1 || p.References[0].State != "unresolved" || p.References[0].Target != "" {
+		t.Fatalf("module: %+v", p.References)
+	}
+	var direct, managed Requirement
+	for _, r := range p.Requirements {
+		if r.Kind == "maven-dependency" {
+			direct = r
+		}
+		if r.Kind == "maven-managed-dependency" {
+			managed = r
+		}
+	}
+	if direct.TestOnly || !direct.ScopeUncertain || !direct.PotentialSystem {
+		t.Fatalf("scope: %+v", direct)
+	}
+	if !managed.PotentialBOM {
+		t.Fatalf("BOM: %+v", managed)
+	}
+}
+
+func TestMavenDuplicateSingletonsAndEmptyCoordinates(t *testing.T) {
+	for _, body := range []string{`<modules/><modules><module>lost</module></modules>`, `<dependencies/><dependencies><dependency/></dependencies>`, `<dependencyManagement><dependencies/><dependencies/></dependencyManagement>`, `<dependencies><dependency><scope>test</scope><scope>runtime</scope></dependency></dependencies>`, `<properties><x>1</x><x>2</x></properties>`} {
+		d := ParseJVM("pom.xml", []byte("<project>"+body+"</project>"))
+		if len(d.Diagnostics) == 0 || d.Diagnostics[0].Code != "duplicate-maven-field" {
+			t.Fatalf("duplicate %s: %+v", body, d.Diagnostics)
+		}
+	}
+	d := ParseJVM("pom.xml", []byte(`<project><groupId/><version/><artifactId>x</artifactId></project>`))
+	seen := map[string]bool{}
+	for _, r := range d.Projects[0].Requirements {
+		if (r.Kind == "maven-groupId" || r.Kind == "maven-version") && r.Value == "" && r.State == "unresolved" {
+			seen[r.Kind] = true
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("empty fields: %+v", d.Projects[0].Requirements)
+	}
+	d = ParseJVM("pom.xml", []byte(`<project><build><plugins><plugin><configuration><dependencies/><dependencies/></configuration></plugin></plugins></build></project>`))
+	if len(d.Diagnostics) != 0 {
+		t.Fatalf("plugin configuration: %+v", d.Diagnostics)
+	}
+}
+
+func TestMavenProfileCoordinateOverridesPreserveValuesAndUncertainty(t *testing.T) {
+	d := ParseJVM("pom.xml", []byte(`<project><properties><g>example</g><v>1</v><safe>fixed</safe></properties><groupId>${g}</groupId><artifactId>${safe}</artifactId><version>${v}</version><parent><groupId>${g}</groupId><artifactId>parent</artifactId><version>${v}</version></parent><dependencyManagement><dependencies><dependency><groupId>${g}</groupId><artifactId>bom</artifactId><version>${v}</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement><profiles><profile><properties><g>other</g><v>2</v></properties></profile></profiles></project>`))
+	expected := map[string]struct{ value, state string }{"maven-groupId": {"example", "unresolved"}, "maven-artifactId": {"fixed", "declared"}, "maven-version": {"1", "unresolved"}, "maven-parent": {"example:parent:1", "unresolved"}, "maven-bom-import": {"example:bom:1", "unresolved"}}
+	for _, r := range d.Projects[0].Requirements {
+		if want, ok := expected[r.Kind]; ok {
+			if r.Value != want.value || r.State != want.state {
+				t.Fatalf("%s: %+v", r.Kind, r)
+			}
+			delete(expected, r.Kind)
+		}
+	}
+	if len(expected) > 0 {
+		t.Fatalf("missing: %+v", expected)
+	}
+}
+
+func TestMavenManagedInputsAndAliases(t *testing.T) {
+	doc := ParseJVM("app/pom.xml", []byte(`<project><parent><groupId>example</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>app</artifactId><dependencyManagement><dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>bom</artifactId><version>${pom.version}</version><type>pom</type><scope>import</scope></dependency><dependency><groupId>x</groupId><artifactId>system</artifactId><scope>system</scope><systemPath>${basedir}/lib/a.jar</systemPath></dependency><dependency><groupId>x</groupId><artifactId>unknown</artifactId><scope>${unknown}</scope></dependency><dependency><groupId>${project.parent.groupId}</groupId><artifactId>${project.parent.artifactId}</artifactId><version>${project.parent.version}</version></dependency></dependencies></dependencyManagement><build><extensions><extension><artifactId>ext</artifactId></extension></extensions><pluginManagement><plugins><plugin><artifactId>managed</artifactId><dependencies><dependency><scope>${unknown}</scope><systemPath>${basedir}/lib/b.jar</systemPath></dependency></dependencies></plugin></plugins></pluginManagement></build></project>`))
+	p := doc.Projects[0]
+	if !p.MavenExtensions {
+		t.Fatal("missing extension marker")
+	}
+	var bom, system, unknown, parent, plugin bool
+	for _, r := range p.Requirements {
+		switch r.Value {
+		case "example:bom:1":
+			bom = r.Kind == "maven-bom-import" && r.State == "declared"
+		case "x:system":
+			system = r.Kind == "maven-managed-dependency" && r.PotentialSystem
+		case "x:unknown":
+			unknown = r.ScopeUncertain && r.PotentialSystem
+		case "example:parent:1":
+			if r.Kind == "maven-managed-dependency" {
+				parent = r.State == "declared"
+			}
+		case "org.apache.maven.plugins:managed":
+			plugin = r.Kind == "maven-managed-plugin" && r.PotentialSystem
+		}
+	}
+	if !bom || !system || !unknown || !parent || !plugin {
+		t.Fatalf("requirements: %+v", p.Requirements)
+	}
+	if len(p.References) != 3 || p.References[0].Target != "app/lib/a.jar" || p.References[1].Target != "app/lib/b.jar" || !p.References[2].ImplicitParent {
+		t.Fatalf("references: %+v", p.References)
+	}
+	encoded, err := json.Marshal(p)
+	if err != nil || strings.Contains(string(encoded), "ImplicitParent") || strings.Contains(string(encoded), "MavenExtensions") {
+		t.Fatalf("internal markers serialized: %s %v", encoded, err)
+	}
+}
+
+func TestMavenInheritedAliasesConflictSafety(t *testing.T) {
+	for _, tc := range []struct{ fields, parent, profiles, want string }{
+		{"<groupId/>", "<groupId>example</groupId><version>1</version>", "", "unresolved"},
+		{"", "<groupId>example</groupId><artifactId>bad:name</artifactId><version>1</version>", "", "unresolved"},
+		{"", "<groupId>${external}</groupId><version>1</version>", "", "unresolved"},
+		{"", "<groupId>example</groupId><version>1</version>", "<profiles><profile><properties><project.groupId>other</project.groupId></properties></profile></profiles>", "unresolved"},
+	} {
+		d := ParseJVM("pom.xml", []byte(`<project><parent>`+tc.parent+`</parent>`+tc.fields+`<dependencies><dependency><groupId>${project.groupId}</groupId><artifactId>x</artifactId></dependency></dependencies>`+tc.profiles+`</project>`))
+		for _, r := range d.Projects[0].Requirements {
+			if r.Kind == "maven-dependency" && r.State != tc.want {
+				t.Fatalf("dependency: %+v", r)
+			}
+		}
+	}
+}
+
+func TestMavenPluginExtensions(t *testing.T) {
+	for _, tc := range []struct {
+		name, body      string
+		want, duplicate bool
+	}{
+		{"absent", `<build><plugins><plugin><artifactId>x</artifactId></plugin></plugins></build>`, false, false},
+		{"true", `<build><plugins><plugin><extensions>true</extensions></plugin></plugins></build>`, true, false},
+		{"false", `<build><plugins><plugin><extensions> false </extensions></plugin></plugins></build>`, false, false},
+		{"unknown", `<build><plugins><plugin><extensions>${unknown}</extensions></plugin></plugins></build>`, true, false},
+		{"empty", `<build><plugins><plugin><extensions/></plugin></plugins></build>`, true, false},
+		{"property false", `<properties><enabled>false</enabled></properties><build><plugins><plugin><extensions>${enabled}</extensions></plugin></plugins></build>`, false, false},
+		{"mixed case false", `<build><plugins><plugin><extensions>FaLsE</extensions></plugin></plugins></build>`, false, false},
+		{"invalid", `<build><plugins><plugin><extensions>maybe</extensions></plugin></plugins></build>`, true, false},
+		{"property true", `<properties><enabled>true</enabled></properties><build><plugins><plugin><extensions>${enabled}</extensions></plugin></plugins></build>`, true, false},
+		{"profile override", `<properties><enabled>false</enabled></properties><build><plugins><plugin><extensions>${enabled}</extensions></plugin></plugins></build><profiles><profile><properties><enabled>true</enabled></properties></profile></profiles>`, true, false},
+		{"profile plugin", `<profiles><profile><build><plugins><plugin><extensions>true</extensions></plugin></plugins></build></profile></profiles>`, true, false},
+		{"management", `<build><pluginManagement><plugins><plugin><extensions>true</extensions></plugin></plugins></pluginManagement></build>`, true, false},
+		{"duplicate", `<build><plugins><plugin><extensions>false</extensions><extensions>true</extensions></plugin></plugins></build>`, true, true},
+		{"configuration", `<build><plugins><plugin><configuration><extensions>true</extensions><extensions>true</extensions></configuration></plugin></plugins></build>`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ParseJVM("pom.xml", []byte("<project>"+tc.body+"</project>"))
+			if len(d.Projects) != 1 || d.Projects[0].MavenExtensions != tc.want {
+				t.Fatalf("extension marker: %+v", d)
+			}
+			duplicate := false
+			for _, diag := range d.Diagnostics {
+				if diag.Code == "duplicate-maven-field" {
+					duplicate = true
+				}
+			}
+			if duplicate != tc.duplicate {
+				t.Fatalf("diagnostics: %+v", d.Diagnostics)
+			}
+		})
 	}
 }

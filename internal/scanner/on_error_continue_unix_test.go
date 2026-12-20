@@ -185,7 +185,7 @@ func TestEnvironmentsContinuePolicyDegradesUnreadableGlobalJSON(t *testing.T) {
 // F2: under --on-error continue, a single-file worker timeout or non-zero
 // exit must degrade to a per-file structural omission with a distinct
 // reason and preserve the rest of the scan. Protocol violations remain
-// fatal (unchanged and exercised by the existing pkg/structure tests).
+// fatal (unchanged and exercised by the existing internal/structure tests).
 //
 // The fake workers are POSIX shell scripts under testdata so the test
 // needs no Rust toolchain; capability probes never run because we do not

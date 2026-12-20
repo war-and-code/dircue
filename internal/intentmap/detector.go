@@ -33,14 +33,19 @@ type Detector struct {
 
 var _ profile.Detector = (*Detector)(nil)
 
+// MaxObservations is the largest supported retained observation limit.
+const MaxObservations = 1_000_000
+
 func New(options Options) *Detector {
 	maxBytes := options.MaxFileBytes
 	if maxBytes <= 0 || maxBytes > DefaultMaxFileBytes {
 		maxBytes = DefaultMaxFileBytes
 	}
 	maxObs := options.MaxObservations
-	if maxObs <= 0 || maxObs > DefaultMaxObservations {
+	if maxObs <= 0 {
 		maxObs = DefaultMaxObservations
+	} else if maxObs > MaxObservations {
+		maxObs = MaxObservations
 	}
 	return &Detector{maxBytes: maxBytes, maxObs: maxObs, omissions: map[string]int{}, projects: map[string]string{}, projectNames: map[string]string{}}
 }

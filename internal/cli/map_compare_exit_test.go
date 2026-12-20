@@ -20,6 +20,9 @@ func TestMapCompareOptInOutcomes(t *testing.T) {
 	baseDoc := mapComparisonFixture("before", "aaa", true)
 	base := writeComparisonMapFixture(t, "base.json", baseDoc)
 	changed := writeComparisonMapFixture(t, "changed.json", mapComparisonFixture("after", "bbb", true))
+	inventoryDoc := mapComparisonFixture("after", "bbb", true)
+	inventoryDoc.ResolutionUnits = &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", InventoryComplete: true, Units: []mapdoc.ResolutionUnit{}, Unassigned: []mapdoc.ResolutionUnassigned{}}
+	inventory := writeComparisonMapFixture(t, "inventory.json", inventoryDoc)
 	partialDoc := mapComparisonFixture("before", "bbb", false)
 	partialDoc.Nodes = nil
 	partial := writeComparisonMapFixture(t, "partial.json", partialDoc)
@@ -51,6 +54,8 @@ func TestMapCompareOptInOutcomes(t *testing.T) {
 		code       int
 	}{
 		{"default changed", changed, nil, 0},
+		{"missing inventory and changed", inventory, []string{"--exit-code"}, 2},
+		{"missing inventory allowed and changed", inventory, []string{"--exit-code", "--on-uncertain=allow"}, 1},
 		{"default partial", partial, nil, 0},
 		{"unchanged", base, []string{"--exit-code"}, 0},
 		{"changed", changed, []string{"--exit-code"}, 1},

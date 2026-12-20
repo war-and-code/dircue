@@ -21,7 +21,7 @@ import (
 // if delta resolution panics; the index decoder does not resolve deltas, but
 // the recover() must fire and not corrupt state).
 //
-// Seed corpus: pkg/treehash/testdata/fuzz/FuzzGitIndexParsing/
+// Seed corpus: internal/treehash/testdata/fuzz/FuzzGitIndexParsing/
 func FuzzGitIndexParsing(f *testing.F) {
 	// Seeds are loaded from testdata/fuzz/FuzzGitIndexParsing/ automatically
 	// by the testing framework when running with -test.fuzz.

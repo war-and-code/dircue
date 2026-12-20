@@ -15,10 +15,13 @@ func TestMavenParentEdgeRequiresMatchingCoordinates(t *testing.T) {
 		wantReason            string
 	}{
 		{"matching coordinates", "org.example:root:1.0", "1.0", "complete", ""},
+		{"malformed parent", "org:example:root:1", "1.0", "partial", ""},
 		{"different artifact", "org.springframework.boot:spring-boot-starter-parent:3.3.0", "1.0", "", "parent_coordinates_mismatch"},
 		{"case differs", "org.example:Root:1.0", "1.0", "", "parent_coordinates_mismatch"},
 		{"different version", "org.example:root:2.0", "1.0", "", "parent_version_mismatch"},
-		{"property version on target", "org.example:root:1.0", "${revision}", "complete", ""},
+		{"property version on target", "org.example:root:1.0", "${revision}", "partial", ""},
+		{"dynamic child version", "org.example:root:LATEST", "1.0", "partial", ""},
+		{"missing child version", "org.example:root:", "1.0", "partial", ""},
 		{"property coordinates on child", "${parent.group}:root:1.0", "1.0", "partial", ""},
 		{"property version on child", "org.example:root:${revision}", "1.0", "partial", ""},
 		{"coordinates left to Maven 4 inference", "::", "1.0", "partial", ""},

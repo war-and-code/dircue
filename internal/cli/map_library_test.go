@@ -3,9 +3,12 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/dircuemap"
@@ -21,14 +24,21 @@ func TestMapLibraryCLIParity(t *testing.T) {
 	}{
 		{name: "go", files: map[string]string{"go.mod": "module example.org/demo\n\ngo 1.22\n", "main.go": "package main\nfunc main() {}\n", "Dockerfile": "FROM scratch\n"}},
 		{name: "node_bounded", files: map[string]string{"package.json": "{\"name\":\"demo\",\"version\":\"1.0.0\"}", "app.js": "console.log('hello')\n"}, args: []string{"--budget-files", "1", "--set", "source.digest=off"}, options: func(o *dircuemap.Options) { o.MaxFiles = 1; o.DigestScope = "off" }},
-		{name: "raw_sha256_settings", files: map[string]string{"package.json": "{\"name\":\"demo\"}", "app.js": "hello\n"}, args: []string{"--workers", "1", "--set", "source.digest=raw", "--set", "source.digest_format=sha256", "--set", "source.digest_bytes=0", "--set", "content.summarize_trees=off"}, options: func(o *dircuemap.Options) {
+		{name: "raw_sha256_settings", files: map[string]string{"package.json": "{\"name\":\"demo\"}", "app.js": strings.Repeat("x", 1<<20+1)}, args: []string{"--workers", "1", "--set", "source.digest=raw", "--set", "source.digest_format=sha256", "--set", "source.digest_bytes=0", "--set", "content.summarize_trees=off"}, options: func(o *dircuemap.Options) {
 			o.Workers = 1
 			o.DigestScope = "raw"
 			o.DigestFormat = "sha256"
-			o.DigestBytes = 0
-			o.SummarizeTrees = false
+			o.DigestBytes = -1
+			o.DisableTreeSummary = true
 		}},
-		{name: "resolution_units", files: map[string]string{"go.mod": "module example.org/demo\n\ngo 1.22\n"}, args: []string{"--resolution-units"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true }},
+		{name: "resolution_units", files: map[string]string{
+			"pom.xml":     "<project><modules><module>app</module></modules></project>",
+			"app/pom.xml": "<project><artifactId>app</artifactId></project>",
+		}, args: []string{"--resolution-units"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true }},
+		{name: "resolution_budget", files: map[string]string{
+			"pom.xml":     "<project><modules><module>app</module></modules></project>",
+			"app/pom.xml": "<project><artifactId>app</artifactId></project>",
+		}, args: []string{"--resolution-units", "--set", "resolution.work=1"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true; o.ResolutionWork = 1 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,6 +60,20 @@ func TestMapLibraryCLIParity(t *testing.T) {
 			doc, err := dircuemap.Build(context.Background(), root, opts)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "resolution_budget" {
+				limited := false
+				if doc.ResolutionUnits != nil {
+					for _, u := range doc.ResolutionUnits.Units {
+						limited = limited || slices.Contains(u.ReasonCodes, "resolution_limit")
+					}
+					for _, u := range doc.ResolutionUnits.Unassigned {
+						limited = limited || u.Reason == "resolution_limit"
+					}
+				}
+				if !limited {
+					t.Fatalf("budget did not mark incomplete results: %+v", doc.ResolutionUnits)
+				}
 			}
 			want, err := mapdoc.Marshal(doc)
 			if err != nil {
@@ -96,5 +120,37 @@ func TestMapLibraryCLIGitParity(t *testing.T) {
 	}
 	if !bytes.Equal(out.Bytes(), want) {
 		t.Fatal("Git map differs between library and CLI")
+	}
+}
+
+func TestForestResidualObservations(t *testing.T) {
+	root := t.TempDir()
+	for name, data := range map[string]string{
+		"Dockerfile":   "FROM scratch\n",
+		"package.json": `{"name":"app","dependencies":{"pg":"8.0.0"}}`,
+		"app.js":       "console.log('app');\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, stderr, err := invoke("map", "--forest", "--source", "directory", "--json", root)
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	var forest ForestDocument
+	if err := json.Unmarshal([]byte(out), &forest); err != nil {
+		t.Fatal(err)
+	}
+	if forest.Residual == nil {
+		t.Fatal("missing residual map")
+	}
+	deployed, capable := false, false
+	for _, n := range forest.Residual.Nodes {
+		deployed = deployed || n.Kind == mapdoc.NodeDeployable
+		capable = capable || n.Kind == mapdoc.NodeCapability
+	}
+	if !deployed || !capable {
+		t.Fatalf("deployable=%v capability=%v", deployed, capable)
 	}
 }

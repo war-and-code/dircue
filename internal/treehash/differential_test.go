@@ -221,7 +221,7 @@ func iterations(def int) int {
 }
 
 // TestDifferential is the canonical name for the differential oracle test.
-// Run with: DIRCUE_TREEHASH_ITERATIONS=1500 go test ./pkg/treehash -run Differential -count=1 -v
+// Run with: DIRCUE_TREEHASH_ITERATIONS=1500 go test ./internal/treehash -run Differential -count=1 -v
 func TestDifferential(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("random trees use POSIX names, modes and symlinks; Windows digests are partial (windows_checkout_semantics)")

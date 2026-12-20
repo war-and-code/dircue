@@ -199,6 +199,19 @@ func TestStructureMavenCoordinatesNeedExplicitUnconditionalReactorMembership(t *
 			t.Fatalf("case-exact Maven reactor dependency was dropped: edges=%+v qualified=%+v", a.Structure.Dependencies.Edges, a.Structure.Dependencies.QualifiedReferences)
 		}
 	})
+	t.Run("exact and case differing dependencies remain independent", func(t *testing.T) {
+		root := project("pom.xml", "root", declarations.Reference{Kind: "module", Target: "app/pom.xml", TargetStatus: "present", State: "resolved", Evidence: "pom.xml"}, declarations.Reference{Kind: "module", Target: "lib/pom.xml", TargetStatus: "present", State: "resolved", Evidence: "pom.xml"})
+		app := project("app/pom.xml", "app")
+		app.Requirements = append(app.Requirements,
+			declarations.Requirement{Kind: "maven-dependency", Value: "x:lib", State: "declared", Evidence: app.ID},
+			declarations.Requirement{Kind: "maven-dependency", Value: "x:lib:2", State: "declared", Evidence: app.ID},
+			declarations.Requirement{Kind: "maven-dependency", Value: "X:Lib:1", State: "declared", Evidence: app.ID},
+			declarations.Requirement{Kind: "maven-dependency", Value: "x:lib:1", State: "declared", Evidence: app.ID})
+		a := finishStructureProjects(t, []declarations.Project{root, app, project("lib/pom.xml", "lib")})
+		if a.Structure.Dependencies.DefiniteEdges.Count != 1 || !hasQualifiedResolution(a.Structure.Dependencies, "maven", "maven-sibling-dependency", "coordinate_case_mismatch") || !coverageReason(a.Structure, "project_dependencies", "maven", "coordinate_case_mismatch") {
+			t.Fatalf("distinct coordinates lost: %+v coverage=%+v", a.Structure.Dependencies, a.Structure.Coverage)
+		}
+	})
 	t.Run("qualified versions do not produce an exact-case edge", func(t *testing.T) {
 		for _, tt := range []struct {
 			name, dependencyVersion, targetVersion, targetVersionState string
@@ -236,6 +249,17 @@ func TestStructureMavenCoordinatesNeedExplicitUnconditionalReactorMembership(t *
 					t.Fatalf("uncertain version did not qualify Maven dependency coverage: %+v", a.Structure.Coverage)
 				}
 			})
+		}
+	})
+	t.Run("unresolved competing coordinate does not become definite", func(t *testing.T) {
+		root := project("pom.xml", "root", declarations.Reference{Kind: "module", Target: "app/pom.xml", TargetStatus: "present", State: "resolved", Evidence: "pom.xml"}, declarations.Reference{Kind: "module", Target: "lib/pom.xml", TargetStatus: "present", State: "resolved", Evidence: "pom.xml"})
+		app := project("app/pom.xml", "app")
+		app.Requirements = append(app.Requirements, dependency)
+		other := project("other/pom.xml", "lib")
+		other.Requirements[1].State = "unresolved"
+		a := finishStructureProjects(t, []declarations.Project{root, app, project("lib/pom.xml", "lib"), other})
+		if a.Structure.Dependencies.DefiniteEdges.Count != 0 || !coverageReason(a.Structure, "project_dependencies", "maven", "ambiguous_coordinate_match") {
+			t.Fatalf("ambiguous target promoted: %+v coverage=%+v", a.Structure.Dependencies, a.Structure.Coverage)
 		}
 	})
 	t.Run("conditional reactor membership is insufficient", func(t *testing.T) {
@@ -1187,5 +1211,19 @@ func TestStructureEcosystemNamesAreCanonical(t *testing.T) {
 	// ValidateReport must accept the report (validator enforces the invariant).
 	if err := ValidateReport(a); err != nil {
 		t.Fatalf("ValidateReport failed for canonical-ecosystem report: %v", err)
+	}
+}
+
+func TestMavenReactorAncestry(t *testing.T) {
+	parents := map[string][]string{"child": {"aggregator"}, "aggregator": {"root"}, "sibling": {"root"}, "shared": {"root", "other"}, "loop": {"loop"}}
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"child", "sibling", true}, {"root", "child", true}, {"shared", "other", true}, {"root", "other", false}, {"loop", "root", false},
+	} {
+		if sameMavenReactor(parents, tc.a, tc.b) != tc.want || sameMavenReactor(parents, tc.b, tc.a) != tc.want {
+			t.Fatalf("incorrect membership for %s and %s", tc.a, tc.b)
+		}
 	}
 }

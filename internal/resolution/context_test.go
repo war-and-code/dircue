@@ -24,7 +24,7 @@ func TestNamespaceMatchesSharedParentInput(t *testing.T) {
 	child.Requirements = append(child.Requirements, declarations.Requirement{Kind: "maven-parent", Value: "example:parent:1", State: "declared"})
 	child.References = append(child.References, declarations.Reference{Kind: "parent", Target: parent.ID, State: "declared", Evidence: child.ID})
 	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{parent, child}}
-	r := Build(report, []InputObservation{observation(child.ID, "child"), observation(parent.ID, "parent")}, true)
+	r := Build(report, []InputObservation{observation(child.ID, "child"), observation(parent.ID, "parent")}, true, 0)
 	rules, err := ParseNamespaces([]string{"maven:org.example.*"})
 	if err != nil {
 		t.Fatal(err)

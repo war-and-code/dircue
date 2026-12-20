@@ -2,6 +2,7 @@ package mapdiff
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -37,34 +38,66 @@ func indexUnits(r *mapdoc.ResolutionReport) map[string]mapdoc.ResolutionUnit {
 	return m
 }
 
-func inputIndex(u mapdoc.ResolutionUnit) map[string]mapdoc.ResolutionInput {
-	m := make(map[string]mapdoc.ResolutionInput)
-	for _, i := range u.Inputs {
-		m[i.Path] = i
+func roleLabel(roles []string) string {
+	if len(roles) == 0 {
+		return "none"
 	}
-	return m
+	return strings.Join(roles, ", ")
 }
 
-func inputChanges(a, b mapdoc.ResolutionUnit) []InputChange {
-	left, right := inputIndex(a), inputIndex(b)
+func (c InputChange) BaseLabel() string { return roleLabel(c.BaseRoles) }
+func (c InputChange) HeadLabel() string { return roleLabel(c.HeadRoles) }
+
+// Both input lists are already sorted and unique after map normalization.
+func inputChanges(a, b mapdoc.ResolutionUnit, uncertain bool) []InputChange {
+	left, right := a.Inputs, b.Inputs
 	changes := []InputChange{}
-	for _, p := range unionKeys(left, right) {
-		x, old := left[p]
-		y, newer := right[p]
-		status := "changed"
+	for len(left) > 0 || len(right) > 0 {
+		var change InputChange
 		switch {
-		case !old:
-			status = "added"
-		case !newer:
-			status = "removed"
-		case x.Status != "complete" || y.Status != "complete":
-			status = "unmappable"
-		case x.SHA256 == y.SHA256 && slices.Equal(x.Roles, y.Roles):
-			continue
+		case len(right) == 0 || len(left) > 0 && left[0].Path < right[0].Path:
+			change = InputChange{Path: left[0].Path, Status: "removed", BaseRoles: left[0].Roles}
+			left = left[1:]
+		case len(left) == 0 || right[0].Path < left[0].Path:
+			change = InputChange{Path: right[0].Path, Status: "added", HeadRoles: right[0].Roles}
+			right = right[1:]
+		default:
+			x, y := left[0], right[0]
+			left, right = left[1:], right[1:]
+			if !uncertain && x.SHA256 == y.SHA256 && slices.Equal(x.Roles, y.Roles) {
+				continue
+			}
+			change = InputChange{Path: x.Path, Status: "changed", BaseRoles: x.Roles, HeadRoles: y.Roles}
 		}
-		changes = append(changes, InputChange{Path: p, Status: status, BaseRoles: x.Roles, HeadRoles: y.Roles})
+		if uncertain {
+			change.Status = "unmappable"
+		}
+		changes = append(changes, change)
 	}
 	return changes
+}
+
+func unassignedPaths(r *mapdoc.ResolutionReport) map[string]bool {
+	paths := make(map[string]bool)
+	if r != nil {
+		for _, x := range r.Unassigned {
+			paths[x.Path] = true
+		}
+	}
+	return paths
+}
+func overlapsUnassigned(u mapdoc.ResolutionUnit, paths map[string]bool) bool {
+	for _, p := range u.Members {
+		if paths[p] {
+			return true
+		}
+	}
+	for _, in := range u.Inputs {
+		if paths[in.Path] {
+			return true
+		}
+	}
+	return false
 }
 
 func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
@@ -75,7 +108,7 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	switch {
 	case a == nil || b == nil:
 		c.Reason = "missing_inventory"
-	case a.Version != b.Version || a.RuleSet != b.RuleSet:
+	case a.Version != b.Version || a.RuleSet != b.RuleSet || a.Version != "1" || a.RuleSet != "maven-local-inputs-v1":
 		c.Reason = "incompatible_rules"
 	case !a.InventoryComplete || !b.InventoryComplete:
 		c.Reason = "incomplete_inventory"
@@ -97,22 +130,29 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	c.Unmappable = slices.Compact(c.Unmappable)
 	c.Uncertain = c.Reason != "" || len(c.Unmappable) > 0
 	left, right := indexUnits(a), indexUnits(b)
+	leftUnassigned, rightUnassigned := unassignedPaths(a), unassignedPaths(b)
 	for _, id := range unionKeys(left, right) {
 		old, had := left[id]
 		next, has := right[id]
 		change := UnitChange{ID: id, Inputs: []InputChange{}, Reason: c.Reason, Status: "unmappable"}
 		switch {
 		case c.Reason != "":
+		case had && old.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet || has && next.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet:
+			change.Reason = "incompatible_fingerprints"
 		case !had || !has:
-			if len(c.Unmappable) > 0 {
+			present, other := old, rightUnassigned
+			if !had {
+				present, other = next, leftUnassigned
+			}
+			if present.Fingerprint.Status != "complete" {
+				change.Reason = "incomplete_inputs"
+			} else if overlapsUnassigned(present, other) {
 				change.Reason = "unassigned_manifests"
 			} else if !had {
 				change.Status = "added"
 			} else {
 				change.Status = "removed"
 			}
-		case old.Fingerprint.RuleSet != next.Fingerprint.RuleSet || old.Fingerprint.Algorithm != next.Fingerprint.Algorithm:
-			change.Reason = "incompatible_fingerprints"
 		case old.Fingerprint.Status != "complete" || next.Fingerprint.Status != "complete":
 			change.Reason = "incomplete_inputs"
 		default:
@@ -121,11 +161,9 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 				change.Status = "changed"
 			}
 		}
-		if c.Reason == "" {
-			change.Inputs = inputChanges(old, next)
-			if change.Status == "unchanged" && len(change.Inputs) > 0 {
-				change.Status = "changed"
-			}
+		change.Inputs = inputChanges(old, next, change.Status == "unmappable")
+		if change.Status == "unchanged" && len(change.Inputs) > 0 {
+			change.Status = "changed"
 		}
 		if change.Status == "unmappable" {
 			c.Uncertain = true
