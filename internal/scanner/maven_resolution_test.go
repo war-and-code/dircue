@@ -64,6 +64,7 @@ func TestMavenBOMCandidateUncertainty(t *testing.T) {
 		name, candidate, reason string
 		exact                   bool
 	}{
+		{"malformed parent", `<project><parent><groupId>org:invalid</groupId><artifactId>parent</artifactId><version>1</version><relativePath/></parent><artifactId>platform</artifactId><version>1</version></project>`, "local_bom_coordinates_unresolved", false},
 		{"unresolved version", strings.Replace(bom, ">1<", ">${revision}<", 1), "local_bom_coordinates_unresolved", false},
 		{"competing BOM", strings.Replace(bom, ">1<", ">${revision}<", 1), "ambiguous_bom_coordinates", true},
 		{"uncertain group", strings.Replace(bom, ">org<", ">${group}<", 1), "ambiguous_bom_coordinates", true},
@@ -142,6 +143,30 @@ func TestMavenIndirectLocalArtifacts(t *testing.T) {
 			}
 			if tc.external == "" && len(u.ExternalReferences) != 0 || tc.external != "" && (len(u.ExternalReferences) != 1 || u.ExternalReferences[0].Reason != tc.external) {
 				t.Fatal(u.ExternalReferences)
+			}
+		})
+	}
+}
+
+func TestMavenPluginExtensionQualifiesConsumers(t *testing.T) {
+	const coords = "<groupId>org</groupId><artifactId>parent</artifactId><version>1</version>"
+	const build = `<build><plugins><plugin><groupId>org.apache.felix</groupId><artifactId>maven-bundle-plugin</artifactId><version>5.1.9</version><extensions>${enabled}</extensions></plugin></plugins></build>`
+	for _, enabled := range []string{"true", "FALSE"} {
+		t.Run(enabled, func(t *testing.T) {
+			root, _, _ := gitFixture(t, map[string]string{
+				"pom.xml":       "<project>" + coords + "<properties><enabled>" + enabled + "</enabled></properties>" + build + "</project>",
+				"app/pom.xml":   "<project><parent>" + coords + "</parent><artifactId>app</artifactId></project>",
+				"other/pom.xml": "<project><artifactId>other</artifactId></project>",
+			})
+			r := scanMavenUnits(t, root, "git", 1)
+			if !reflect.DeepEqual(r, scanMavenUnits(t, root, "directory", 4)) || len(r.Units) != 3 {
+				t.Fatalf("unexpected units or source drift: %+v", r)
+			}
+			for _, u := range r.Units {
+				affected := enabled == "true" && u.Root != "other"
+				if slices.Contains(u.ReasonCodes, "maven_extension_uninspected") != affected || (u.Fingerprint.Digest == "") != affected || (u.Fingerprint.Status == "partial") != affected {
+					t.Fatalf("unexpected plugin extension result: %+v", u)
+				}
 			}
 		})
 	}

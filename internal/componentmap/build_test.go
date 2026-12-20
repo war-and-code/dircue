@@ -514,6 +514,7 @@ func TestComponentKindCounts(t *testing.T) {
 func TestMavenSiblingCoordinatesAreCaseSensitive(t *testing.T) {
 	for _, tc := range []struct{ declared, want string }{
 		{"org.Example:API:1", "complete"}, {"org.Example:API", "partial"},
+		{"org.Example:API:extra:1", ""},
 		{"org.example:API:1", ""}, {"org.Example:api", ""},
 	} {
 		t.Run(tc.declared, func(t *testing.T) {

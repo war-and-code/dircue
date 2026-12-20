@@ -650,6 +650,7 @@ func TestMavenManagedInputsAndAliases(t *testing.T) {
 func TestMavenInheritedAliasesConflictSafety(t *testing.T) {
 	for _, tc := range []struct{ fields, parent, profiles, want string }{
 		{"<groupId/>", "<groupId>example</groupId><version>1</version>", "", "unresolved"},
+		{"", "<groupId>example</groupId><artifactId>bad:name</artifactId><version>1</version>", "", "unresolved"},
 		{"", "<groupId>${external}</groupId><version>1</version>", "", "unresolved"},
 		{"", "<groupId>example</groupId><version>1</version>", "<profiles><profile><properties><project.groupId>other</project.groupId></properties></profile></profiles>", "unresolved"},
 	} {
@@ -659,5 +660,43 @@ func TestMavenInheritedAliasesConflictSafety(t *testing.T) {
 				t.Fatalf("dependency: %+v", r)
 			}
 		}
+	}
+}
+
+func TestMavenPluginExtensions(t *testing.T) {
+	for _, tc := range []struct {
+		name, body      string
+		want, duplicate bool
+	}{
+		{"absent", `<build><plugins><plugin><artifactId>x</artifactId></plugin></plugins></build>`, false, false},
+		{"true", `<build><plugins><plugin><extensions>true</extensions></plugin></plugins></build>`, true, false},
+		{"false", `<build><plugins><plugin><extensions> false </extensions></plugin></plugins></build>`, false, false},
+		{"unknown", `<build><plugins><plugin><extensions>${unknown}</extensions></plugin></plugins></build>`, true, false},
+		{"empty", `<build><plugins><plugin><extensions/></plugin></plugins></build>`, true, false},
+		{"property false", `<properties><enabled>false</enabled></properties><build><plugins><plugin><extensions>${enabled}</extensions></plugin></plugins></build>`, false, false},
+		{"mixed case false", `<build><plugins><plugin><extensions>FaLsE</extensions></plugin></plugins></build>`, false, false},
+		{"invalid", `<build><plugins><plugin><extensions>maybe</extensions></plugin></plugins></build>`, true, false},
+		{"property true", `<properties><enabled>true</enabled></properties><build><plugins><plugin><extensions>${enabled}</extensions></plugin></plugins></build>`, true, false},
+		{"profile override", `<properties><enabled>false</enabled></properties><build><plugins><plugin><extensions>${enabled}</extensions></plugin></plugins></build><profiles><profile><properties><enabled>true</enabled></properties></profile></profiles>`, true, false},
+		{"profile plugin", `<profiles><profile><build><plugins><plugin><extensions>true</extensions></plugin></plugins></build></profile></profiles>`, true, false},
+		{"management", `<build><pluginManagement><plugins><plugin><extensions>true</extensions></plugin></plugins></pluginManagement></build>`, true, false},
+		{"duplicate", `<build><plugins><plugin><extensions>false</extensions><extensions>true</extensions></plugin></plugins></build>`, true, true},
+		{"configuration", `<build><plugins><plugin><configuration><extensions>true</extensions><extensions>true</extensions></configuration></plugin></plugins></build>`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ParseJVM("pom.xml", []byte("<project>"+tc.body+"</project>"))
+			if len(d.Projects) != 1 || d.Projects[0].MavenExtensions != tc.want {
+				t.Fatalf("extension marker: %+v", d)
+			}
+			duplicate := false
+			for _, diag := range d.Diagnostics {
+				if diag.Code == "duplicate-maven-field" {
+					duplicate = true
+				}
+			}
+			if duplicate != tc.duplicate {
+				t.Fatalf("diagnostics: %+v", d.Diagnostics)
+			}
+		})
 	}
 }

@@ -35,7 +35,7 @@ func coordinatePart(value string, version bool) string {
 }
 
 func parseCoordinate(value string) coordinate {
-	parts := strings.SplitN(value, ":", 3)
+	parts := strings.Split(value, ":")
 	if len(parts) != 3 {
 		return coordinate{}
 	}

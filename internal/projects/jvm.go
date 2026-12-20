@@ -217,7 +217,7 @@ func jvmRequirement(kind, value, evidence, condition string, props map[string]st
 	if condition != "" {
 		state = "conditional"
 	}
-	if !ok {
+	if !ok || resolved == "" {
 		state = "unresolved"
 		resolved = value
 	}
@@ -327,9 +327,20 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 	// Only declarations in this POM are substituted; profile activation and
 	// cross-file inheritance still require Maven evaluation.
 	parent := root.child("parent")
-	for _, key := range []string{"groupId", "artifactId", "version"} {
-		inherited := parent.value(key)
-		if strings.Contains(inherited, "${") {
+	coordinateKeys := [...]string{"groupId", "artifactId", "version"}
+	// An extra separator makes the whole parent coordinate ambiguous, including
+	// aliases such as project.groupId and project.parent.version.
+	var parentParts [len(coordinateKeys)]string
+	validParent := true
+	for i, key := range coordinateKeys {
+		parentParts[i] = parent.value(key)
+		if strings.Contains(parentParts[i], ":") {
+			validParent = false
+		}
+	}
+	for i, key := range coordinateKeys {
+		inherited := parentParts[i]
+		if !validParent || strings.Contains(inherited, "${") {
 			inherited = ""
 		}
 		if inherited != "" {
@@ -384,7 +395,7 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 	safeProps := safeProperties(props)
 	jvmMavenSection(name, root, "", props, safeProps, d, budget)
 	if parent != nil && !budget.exceeded {
-		coords := parent.value("groupId") + ":" + parent.value("artifactId") + ":" + parent.value("version")
+		coords := strings.Join(parentParts[:], ":")
 		budget.requirement(jvmMavenRequirement("maven-parent", coords, name, "", props, safeProps))
 		relative := parent.child("relativePath")
 		if relative == nil {
@@ -436,7 +447,7 @@ var mavenSingletons = map[string]map[string]bool{
 	"parent":               {"groupId": true, "artifactId": true, "version": true, "relativePath": true},
 	"build":                {"plugins": true, "pluginManagement": true, "extensions": true},
 	"pluginManagement":     {"plugins": true},
-	"plugin":               {"groupId": true, "artifactId": true, "version": true, "dependencies": true},
+	"plugin":               {"groupId": true, "artifactId": true, "version": true, "dependencies": true, "extensions": true},
 }
 
 // Maven model fields and containers are singletons except for explicit lists.
@@ -487,7 +498,7 @@ func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 func jvmMavenRequirement(kind, value, evidence, condition string, props, safeProps map[string]string) Requirement {
 	r := jvmRequirement(kind, value, evidence, condition, safeProps)
 	if r.State == "unresolved" && len(safeProps) != len(props) {
-		if resolved, ok := jvmResolve(value, props); ok {
+		if resolved, ok := jvmResolve(value, props); ok && resolved != "" {
 			r.Value = resolved
 		}
 	}
@@ -588,10 +599,18 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 	directCount := len(plugins)
 	plugins = append(plugins, build.child("pluginManagement").child("plugins").list("plugin")...)
 	for i, plugin := range plugins {
-		managedPlugin := i >= directCount
 		if budget.exceeded {
 			return
 		}
+		// A duplicate flag can enable extensions even if the first says false.
+		for _, extension := range plugin.list("extensions") {
+			value, resolved := jvmResolve(strings.TrimSpace(extension.text.String()), safeProps)
+			if !resolved || !strings.EqualFold(value, "false") {
+				budget.project.MavenExtensions = true
+				break
+			}
+		}
+		managedPlugin := i >= directCount
 		// Maven plugin dependencies can also declare system-scoped local
 		// artifacts. They are build inputs even though they are not application
 		// dependencies, so retain only the local-artifact relationship here.

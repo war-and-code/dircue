@@ -782,8 +782,8 @@ func hasMavenRequirement(p declarations.Project, kind string) bool {
 // requirement value, stripping the optional ":version" suffix.
 func MavenDepGA(value string) string {
 	group, rest, ok := strings.Cut(value, ":")
-	artifact, _, _ := strings.Cut(rest, ":")
-	if !ok || !literalMavenPart(group) || !literalMavenPart(artifact) {
+	artifact, version, _ := strings.Cut(rest, ":")
+	if !ok || strings.Contains(version, ":") || !literalMavenPart(group) || !literalMavenPart(artifact) {
 		return ""
 	}
 	return group + ":" + artifact
