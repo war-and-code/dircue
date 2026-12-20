@@ -179,13 +179,30 @@ func TestNuGetReportsConcurrentLockfileQualifications(t *testing.T) {
 	}
 }
 
+func TestNuGetLockfileQualificationsWithoutDirectReferences(t *testing.T) {
+	const manifest = "App/App.csproj"
+	const lock = `{"version":2,"dependencies":{"net8.0":{"B":{"type":"Project"}},"net9.0":{}}}`
+	in := testInput([]declarations.ProjectRecord{nugetRecord("App", manifest)}, map[string]string{"App/packages.lock.json": lock}, true)
+	c := nugetReasonContext(t, in, manifest)
+	want := []string{"multiple-target-frameworks", "nuget-project-or-central-transitive-unexamined"}
+	if e := c.NuGetEvidence; e == nil || e.CheckState != "not_applicable" || !slices.Equal(e.CheckReasons, want) {
+		t.Fatalf("lockfile evidence without a direct comparison: %+v", e)
+	}
+}
+
 func TestNuGetPackageLimitKeepsLockfileQualifications(t *testing.T) {
-	rec := nugetRecord("App", "App/App.csproj")
-	e := &nugetEval{ids: map[string]nugetIDState{"b": nugetIDPresent, "a": nugetIDPresent}}
+	cause := NuGetCause{Path: "App/App.csproj", Reason: "nuget-package-reference-conditional"}
+	e := &nugetEval{
+		ids:     map[string]nugetIDState{"b": nugetIDPresent, "a": nugetIDPresent, "c": nugetIDMaybe},
+		idCause: map[string]NuGetCause{"c": cause},
+	}
 	lock := parsedLock{nugetTarget: 2, nugetHasExtendedKinds: true}
 	want := []string{"package-name-limit", "nuget-project-or-central-transitive-unexamined", "multiple-target-frameworks"}
 	for _, limit := range []int{0, 1} {
-		check, reasons, _ := compareNuGet(rec, e, lock, limit)
+		check, reasons, causes := compareNuGet(e, lock, limit)
+		if !slices.Equal(causes, []NuGetCause{cause}) {
+			t.Fatalf("limit %d: causes %v", limit, causes)
+		}
 		if check.Status != "indeterminate" || check.Compared != limit || !slices.Equal(reasons, want) {
 			t.Fatalf("limit %d: check %+v reasons %v", limit, check, reasons)
 		}

@@ -422,7 +422,7 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 		var lockReasons []string
 		var checkCauses []NuGetCause
 		if ecosystem == "nuget" {
-			check, lockReasons, checkCauses = compareNuGet(rec, nugetE, comparisonLock, limits.PackageNames-r.Coverage.PackageNames)
+			check, lockReasons, checkCauses = compareNuGet(nugetE, comparisonLock, limits.PackageNames-r.Coverage.PackageNames)
 			count = check.Compared
 		} else {
 			var reason string

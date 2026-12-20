@@ -194,36 +194,29 @@ func (c *nugetClaims) check(rec declarations.ProjectRecord, a association) assoc
 }
 
 // compareNuGet checks that every PackageReference identity the static
-// evaluation keeps occurs as a Direct entry in the lockfile.
-func compareNuGet(rec declarations.ProjectRecord, e *nugetEval, lock parsedLock, maxNames int) (Check, []string, []NuGetCause) {
+// evaluation keeps occurs as a Direct entry in the lockfile. An observed
+// association already requires a parsed, complete project and evaluation.
+func compareNuGet(e *nugetEval, lock parsedLock, maxNames int) (Check, []string, []NuGetCause) {
 	c := Check{Name: "nuget-observed-direct-package-presence", Status: "match", Explanation: "Checks that the PackageReference identities kept by a static evaluation of the project and its selected MSBuild imports occur as Direct entries in the lockfile target groups; it does not compare requested/resolved versions, run MSBuild, or establish restore consistency."}
-	if e == nil {
-		c.Status = "indeterminate"
-		return c, []string{"nuget-project-config-unresolved"}, nil
-	}
-	var causes []NuGetCause
-	var refs []string
+	causes := e.packageCauses()
+	var refs, reasons []string
 	if maxNames > 0 {
-		causes = e.packageCauses()
 		refs = e.presentIDs()
-		if len(refs) == 0 && len(causes) == 0 {
-			c.Status = "not_applicable"
-			c.Explanation = "The static evaluation kept no PackageReference identities for this project."
-			return c, nil, nil
-		}
 	}
-	if len(causes) > 0 {
-		c.Explanation += " Some PackageReference items are conditional, computed, or come from MSBuild input outside the static model; check_reasons names them."
-	}
-	if !rec.Parsed || !rec.Complete || len(causes) > 0 || lock.nugetTarget != 1 {
-		c.Status = "indeterminate"
-	}
-	var reasons []string
-	if maxNames <= 0 || len(refs) > maxNames {
+	switch {
+	case !e.mayHavePackages():
+		c.Status = "not_applicable"
+		c.Explanation = "The static evaluation kept no PackageReference identities for this project."
+	case maxNames <= 0 || len(refs) > maxNames:
 		c.Status = "indeterminate"
 		c.Explanation += " The package-name comparison budget was exhausted."
 		reasons = append(reasons, "package-name-limit")
 		refs = refs[:max(0, maxNames)]
+	case len(causes) > 0 || lock.nugetTarget > 1:
+		c.Status = "indeterminate"
+	}
+	if len(causes) > 0 {
+		c.Explanation += " Some PackageReference items are conditional, computed, or come from MSBuild input outside the static model; check_reasons names them."
 	}
 	for _, name := range refs {
 		c.Compared++
@@ -240,9 +233,6 @@ func compareNuGet(rec declarations.ProjectRecord, e *nugetEval, lock parsedLock,
 	}
 	if lock.nugetTarget > 1 {
 		reasons = append(reasons, "multiple-target-frameworks")
-	}
-	if !rec.Parsed || !rec.Complete {
-		reasons = append(reasons, "project-declarations-incomplete")
 	}
 	return c, reasons, causes
 }
