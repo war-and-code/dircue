@@ -74,6 +74,9 @@ type ResolutionReport struct {
 func ResolutionDigest(inputs []ResolutionInput) string {
 	pairs := map[string]string{}
 	for _, in := range inputs {
+		if (in.Status != "" && in.Status != "complete") || len(in.SHA256) != 2*sha256.Size || !resolutionFilePath(in.Path) {
+			return ""
+		}
 		if prior, ok := pairs[in.Path]; ok && prior != in.SHA256 {
 			return ""
 		}
@@ -89,7 +92,7 @@ func ResolutionDigest(inputs []ResolutionInput) string {
 	var n [8]byte
 	for _, p := range paths {
 		b, err := hex.DecodeString(pairs[p])
-		if !resolutionFilePath(p) || err != nil || len(b) != sha256.Size {
+		if err != nil {
 			return ""
 		}
 		binary.BigEndian.PutUint64(n[:], uint64(len(p)))
@@ -133,7 +136,7 @@ func normalizeResolution(r *ResolutionReport) {
 }
 
 func resolutionFilePath(p string) bool {
-	return p != "." && utf8.ValidString(p) && validatePath(p) == nil && !strings.ContainsRune(p, 0)
+	return p != "." && utf8.ValidString(p) && !strings.ContainsRune(p, 0) && validatePath(p) == nil
 }
 func resolutionHex(s string) bool {
 	if len(s) != 2*sha256.Size {
@@ -182,7 +185,7 @@ func validateResolution(r *ResolutionReport) error {
 
 		rolesByPath := map[string][]string{}
 		for _, x := range u.Inputs {
-			if rolesByPath[x.Path] != nil || !resolutionFilePath(x.Path) || x.Status == "" || len(x.Roles) == 0 {
+			if rolesByPath[x.Path] != nil || !resolutionFilePath(x.Path) || strings.TrimSpace(x.Status) == "" || len(x.Roles) == 0 {
 				return fmt.Errorf("invalid resolution input")
 			}
 
@@ -232,8 +235,17 @@ func validateResolution(r *ResolutionReport) error {
 			}
 			if r.RuleSet == "maven-local-inputs-v1" {
 				for _, edge := range u.Relationships {
-					if rolesByPath[edge.From] == nil || rolesByPath[edge.To] == nil || rolesByPath[edge.Evidence] == nil {
+					if edge.Evidence != edge.From || rolesByPath[edge.From] == nil || rolesByPath[edge.To] == nil {
 						return fmt.Errorf("complete unit relationship missing input evidence")
+					}
+					role := edge.Kind
+					if role == "module" {
+						role = "manifest"
+					} else if role != "parent" && role != "bom-import" {
+						return fmt.Errorf("unknown Maven relationship")
+					}
+					if !slices.Contains(rolesByPath[edge.To], role) {
+						return fmt.Errorf("Maven relationship missing target role")
 					}
 				}
 				for _, ref := range u.ExternalReferences {
@@ -257,7 +269,7 @@ func validateResolution(r *ResolutionReport) error {
 		}
 	}
 	for _, x := range r.Unassigned {
-		if !resolutionFilePath(x.Path) || owners[x.Path] || x.Reason == "" {
+		if !resolutionFilePath(x.Path) || owners[x.Path] || strings.TrimSpace(x.Reason) == "" {
 			return fmt.Errorf("invalid unassigned manifest")
 		}
 		owners[x.Path] = true

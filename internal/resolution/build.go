@@ -161,7 +161,7 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 			if r.Kind == "maven-parent" && !parentSeen {
 				link.external = append(link.external, ExternalReference{From: id, Kind: "parent", Value: r.Value, Reason: "repository_parent"})
 			}
-			if r.Kind == "maven-dependency" && !r.PotentialSystem || r.Kind == "maven-managed-dependency" || r.Kind == "maven-plugin" {
+			if (r.Kind == "maven-dependency" && !r.PotentialSystem) || r.Kind == "maven-managed-dependency" || r.Kind == "maven-plugin" {
 				link.external = append(link.external, ExternalReference{From: id, Kind: r.Kind, Value: r.Value, Reason: "external_artifact"})
 			}
 			if r.Kind != "maven-bom-import" {
@@ -266,7 +266,7 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 		return true
 	}
 	cycleRoots := map[string]bool{}
-	ownership := map[string][]string{}
+	owners := map[string]int{}
 	rootMembers := map[string][]string{}
 	for _, root := range roots {
 		seen := map[string]bool{}
@@ -285,7 +285,7 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			}
 			seen[id] = true
 			visiting[id] = true
-			ownership[id] = append(ownership[id], root)
+			owners[id]++
 			rootMembers[root] = append(rootMembers[root], id)
 			for _, c := range links[id].children {
 				visit(c)
@@ -296,15 +296,18 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			visiting[id] = false
 		}
 		visit(root)
+		if limited {
+			break
+		}
 	}
 	for _, id := range ids {
-		if len(ownership[id]) == 0 {
+		if owners[id] == 0 {
 			reason := "aggregation_cycle"
 			if limited {
 				reason = "resolution_limit"
 			}
 			f.Unassigned = append(f.Unassigned, Unassigned{Path: id, Reason: reason})
-		} else if len(ownership[id]) > 1 {
+		} else if owners[id] > 1 {
 			f.Unassigned = append(f.Unassigned, Unassigned{Path: id, Reason: "competing_roots"})
 		}
 	}
@@ -332,7 +335,6 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			roles[id][role] = true
 			if active[id] {
 				u.ReasonCodes = append(u.ReasonCodes, "input_cycle")
-				u.Coverage.LocalInputs = "partial"
 				return
 			}
 			if seen[id] {
@@ -366,7 +368,7 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			if !charge() {
 				break
 			}
-			if len(ownership[id]) != 1 {
+			if owners[id] != 1 {
 				u.Coverage.LocalMembership = "partial"
 				u.ReasonCodes = append(u.ReasonCodes, "competing_roots")
 				continue
@@ -420,14 +422,6 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 		}
 		sort.Strings(u.Members)
 		sort.Slice(u.Inputs, func(i, j int) bool { return u.Inputs[i].Path < u.Inputs[j].Path })
-		sort.Slice(u.Relationships, func(i, j int) bool {
-			a, b := u.Relationships[i], u.Relationships[j]
-			return a.From+"\x00"+a.Kind+"\x00"+a.To < b.From+"\x00"+b.Kind+"\x00"+b.To
-		})
-		sort.Slice(u.ExternalReferences, func(i, j int) bool {
-			a, b := u.ExternalReferences[i], u.ExternalReferences[j]
-			return a.From+"\x00"+a.Kind+"\x00"+a.Value < b.From+"\x00"+b.Kind+"\x00"+b.Value
-		})
 		u.ReasonCodes = unique(u.ReasonCodes)
 		u.Fingerprint = Fingerprint{Algorithm: "sha256", RuleSet: FingerprintRuleSet, Status: "partial"}
 		if limited && len(u.Members) == 0 {
