@@ -11,7 +11,7 @@ transitive; they are not unexpected or failing packages.
 
 A comparison saves the resolution unit ID, member manifest, component and tool
 node IDs, the declaration's value/state/condition and source evidence, parsed
-Maven group/artifact/version/type/scope/optional fields, matching package node
+Maven group, artifact, version, type, classifier, scope and optionality, matching package node
 IDs, report binding/scope/coverage and stable reason codes. The package and tool
 nodes retain the imported provider evidence. The output contains no pass/fail
 verdict. Managed dependencies, BOM imports, parents and plugins have `not_direct`
@@ -23,8 +23,11 @@ The states mean:
   Maven ecosystem, group, artifact, exact version and type, with verified
   source binding. The version and qualifiers come from a Maven package URL;
   the package's separate version field must agree. A missing type defaults to
-  `jar`. Unsupported qualifiers (including an unmatched classifier), duplicate
-  occurrences and conflicting versions remain indeterminate.
+  `jar`. A literal classifier must agree on both sides. For example,
+  `pkg:maven/org.example/lib@1?type=jar&classifier=tests` matches a declaration
+  of the tests artifact. Unsupported or repeated qualifiers, conflicting versions
+  and duplicate occurrences remain indeterminate. A missing classified artifact
+  stays indeterminate because scope alone cannot establish variant coverage.
 - `missing_from_report`: no member occurrence matches a comparable direct
   declaration, and caller-supplied coverage explicitly attests this member,
   scope and complete report inventory against a verified source snapshot.
@@ -38,6 +41,16 @@ The states mean:
 
 The [versioned example](examples/dependency-reconciliation-v1.json) includes
 member evidence, reason codes and coverage for an A-only report.
+The [executable example](../tests/reconciliation/test_cli_example.py) creates two
+independent Maven roots sharing a parent, a remote BOM reference and two small
+package reports. It checks source selection, scoped results, incomplete reports,
+a README edit and a parent edit. Run it offline with Git and an existing CLI:
+
+```sh
+DIRCUE_CANDIDATE=/absolute/path/to/dircue python3 -m unittest discover -s tests/reconciliation -v
+```
+
+Omit `DIRCUE_CANDIDATE` to build the CLI from this checkout with Go.
 
 A report covering only `a/pom.xml` cannot establish presence or absence for
 `b/pom.xml`, even when both declare `org.example:lib:1.0` and belong to the same

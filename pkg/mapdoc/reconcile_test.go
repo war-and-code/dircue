@@ -73,7 +73,7 @@ func TestScopesConditionsAndNonDirectDeclarations(t *testing.T) {
 		name                   string
 		properties             map[string]string
 		state, condition, want string
-	}{{"runtime test", map[string]string{"maven_scope": "test"}, "declared", "", "scope_excluded"}, {"provided", map[string]string{"maven_scope": "provided"}, "declared", "", "scope_excluded"}, {"optional", map[string]string{"maven_optional": "true"}, "declared", "", "indeterminate"}, {"profile", nil, "conditional", "profile=x", "indeterminate"}, {"property", nil, "unresolved", "", "indeterminate"}, {"empty scope", map[string]string{"maven_scope": ""}, "declared", "", "indeterminate"}} {
+	}{{"runtime test", map[string]string{"maven_scope": "test"}, "declared", "", "scope_excluded"}, {"classified test", map[string]string{"maven_scope": "test", "maven_classifier": "tests"}, "declared", "", "scope_excluded"}, {"provided", map[string]string{"maven_scope": "provided"}, "declared", "", "scope_excluded"}, {"optional", map[string]string{"maven_optional": "true"}, "declared", "", "indeterminate"}, {"profile", nil, "conditional", "profile=x", "indeterminate"}, {"property", nil, "unresolved", "", "indeterminate"}, {"empty scope", map[string]string{"maven_scope": ""}, "declared", "", "indeterminate"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := comparisonFixture()
 			d.Nodes[2].Properties["package_scope"] = "runtime"

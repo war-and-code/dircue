@@ -27,7 +27,10 @@ Version 0.8.0 adds [declared environment requirements](ENVIRONMENTS.md), a limit
 | Package-source declarations | Selected NuGet, npm, Maven, Gradle, pip and Cargo configuration | Bounded declarations and sanitized origins; no effective feed resolution. |
 | Lockfile observations | Selected npm and NuGet project/lockfile associations | Named direct-declaration checks with ownership and coverage qualifications; no restore or dependency-graph consistency claim. |
 | Caller rules | Explicit bounded JSON ruleset | Factual filename/path/literal matches; no automatic configuration or execution. |
-| Imported package evidence | Existing supported native Syft JSON | Explicit source binding and coordinate mapping; does not run Syft. |
+| Imported package evidence | Native Syft JSON | The standalone package inventory accepts saved Syft reports. |
+| [Map attachments](MAP.md) | Syft JSON and CycloneDX JSON 1.5 or 1.6 | Offline import, source binding and candidate attribution by location. |
+| [Dependency comparisons](DEPENDENCY_RECONCILIATION.md) | Maven members and explicitly attached package reports | Direct declarations, exact identity and scope. Absence requires caller-attested member coverage and a verified binding. |
+| [Resolution context](RESOLUTION.md) | Maven inputs, selected configuration markers and caller-supplied group patterns | Observed conditions and namespace matches, without evaluating profiles or selecting registries. |
 | Language identification | Maintained Enry/Linguist catalog | Language and byte totals, selected file metadata, and Linguist attributes. The [compatibility notes](../tests/conformance/DISCREPANCIES.md) describe the pinned reference and deliberate differences. |
 | Line metrics | Explicit [Enry-to-scc mappings](../internal/codemetrics/grammars.go) | Lines, code, comments, blanks, bytes, and lexical complexity. Unsupported mappings and read limits have omission reasons. See [metrics](METRICS.md). |
 | Structural metrics | 20 source languages listed below | Per-file BCA metrics and syntax health from one Tree-sitter parse. Optional native worker; no compiler type resolution or cross-file call graph. |

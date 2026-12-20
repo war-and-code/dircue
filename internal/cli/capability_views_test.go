@@ -87,8 +87,10 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 	if !strings.Contains(strings.Join(mapCommand.Restrictions, " "), "--resolution-units cannot be used with --forest") {
 		t.Fatal("missing forest restriction")
 	}
-	if _, _, err := invoke("map", "--forest", "--resolution-units"); err == nil {
-		t.Fatal("accepted resolution units in forest mode")
+	for _, extra := range [][]string{{"--resolution-units"}, {"--namespace", "maven:example"}, {"--attach", "syft-json=absent.json"}, {"--attach-binding", "caller-asserted"}} {
+		if _, _, err := invoke(append([]string{"map", "--forest"}, extra...)...); err == nil {
+			t.Fatalf("accepted %v in forest mode", extra)
+		}
 	}
 	for _, resource := range contract.SchemaResources {
 		if resource.Name == "hotspots" && (resource.Scope != "profile component" || resource.Pointer != "/structure/hotspots") {
