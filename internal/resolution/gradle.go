@@ -357,7 +357,8 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 					truncated = true
 				}
 				u.GradleDependencies = append(u.GradleDependencies, deps...)
-				for _, reason := range unique(reasons) {
+				reasons = unique(reasons)
+				for _, reason := range reasons {
 					u.Conditions = append(u.Conditions, condition(m, reason))
 				}
 				c.reasons = append(c.reasons, reasons...)

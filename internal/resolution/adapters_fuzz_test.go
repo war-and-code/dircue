@@ -22,7 +22,9 @@ func FuzzAdapterMapRoundTrip(f *testing.F) {
 		{"Gemfile", "eval_gemfile 'a/Gemfile'\n"},
 		{"go.work", "go 1.23\nuse ./a\n"},
 		{"settings.gradle", "include ':a'\n"},
-		{"build.gradle.kts", `dependencies { implementation("org.example:helper:1") }`},
+		{"build.gradle.kts", `plugins { id("java") }
+apply(plugin = "java-library")
+dependencies { implementation("org.example:helper:1") }`},
 	}
 	for i, seed := range seeds {
 		f.Add(uint8(i), seed.body, uint16(1000))

@@ -345,3 +345,29 @@ func TestGradleCatalogVersionReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestGradleRepeatedQualificationsStayScopedToEachScript(t *testing.T) {
+	units, _ := Gradle([]AdapterFile{
+		gradleFile("settings.gradle", "include ':app'"),
+		gradleFile("build.gradle", "plugins { id 'java' }\napply plugin: 'idea'"),
+		gradleFile("app/build.gradle.kts", `dependencies {
+    implementation(libs.unknown)
+    testImplementation(libs.missing)
+}`),
+	})
+	if len(units) != 1 {
+		t.Fatalf("units: %+v", units)
+	}
+	u := units[0]
+	want := []string{"gradle_build_logic_unresolved", "gradle_catalog_alias_unresolved"}
+	if u.Fingerprint.Status != "partial" || !reflect.DeepEqual(u.ReasonCodes, want) {
+		t.Fatalf("fingerprint %+v, qualifications %q", u.Fingerprint, u.ReasonCodes)
+	}
+	got := map[string]string{}
+	for _, c := range u.Conditions {
+		got[c.Path] = c.Code
+	}
+	if len(u.Conditions) != 2 || got["build.gradle"] != want[0] || got["app/build.gradle.kts"] != want[1] {
+		t.Fatalf("expected one condition per script, got %+v", u.Conditions)
+	}
+}
