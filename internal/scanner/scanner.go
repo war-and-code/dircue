@@ -964,6 +964,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	}
 	if opts.ResolutionUnits {
 		report.ResolutionUnits = unitFiles.finish(report.Declarations)
+		if err := unitFiles.extend(ctx, root, opts, report); err != nil {
+			return nil, err
+		}
 	}
 	if formatCollector != nil {
 		report.Formats, err = formatCollector.Finish(ctx)

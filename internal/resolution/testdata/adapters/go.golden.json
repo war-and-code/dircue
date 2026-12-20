@@ -1,0 +1,138 @@
+{
+  "units": [
+    {
+      "adapter_version": "go-local-inputs-v1",
+      "id": "go:go.work",
+      "ecosystem": "go",
+      "root": ".",
+      "members": [
+        "a/go.mod",
+        "b/go.mod",
+        "go.work"
+      ],
+      "inputs": [
+        {
+          "path": "a/go.mod",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "2874230adedfceef2a077ca689f6ae4eeecfc3fe9632e6d7aaced244d1bf45fa",
+          "status": "complete"
+        },
+        {
+          "path": "a/go.sum",
+          "roles": [
+            "checksum"
+          ],
+          "sha256": "d2002b0ad2d0b1337511fec9fea14234f30ec11148a36fb86b033625a419a471",
+          "status": "complete"
+        },
+        {
+          "path": "b/go.mod",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "6ac3d991cb4f06201ffac1c1165998248c3f4aec39319d8a81a32826e1146d08",
+          "status": "complete"
+        },
+        {
+          "path": "go.work",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "63d7767e4dfd59e12849bf0147888969b5fe97bd62928551c7f844631c123cf0",
+          "status": "complete"
+        },
+        {
+          "path": "go.work.sum",
+          "roles": [
+            "checksum"
+          ],
+          "sha256": "d2002b0ad2d0b1337511fec9fea14234f30ec11148a36fb86b033625a419a471",
+          "status": "complete"
+        },
+        {
+          "path": "shared/go.mod",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "ab62031cb3784b2710665195e1bef7b920a3d7cf93bfaa8566156c269a5fec29",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "a/go.mod",
+          "to": "shared/go.mod",
+          "kind": "local-replacement",
+          "evidence": "a/go.mod"
+        },
+        {
+          "from": "b/go.mod",
+          "to": "shared/go.mod",
+          "kind": "local-replacement",
+          "evidence": "b/go.mod"
+        },
+        {
+          "from": "go.work",
+          "to": "a/go.mod",
+          "kind": "workspace-member",
+          "evidence": "go.work"
+        },
+        {
+          "from": "go.work",
+          "to": "b/go.mod",
+          "kind": "workspace-member",
+          "evidence": "go.work"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "f4750fa52223116aa09476277b1a9dcbe00b10f5b43159e90f6044c8595b5d1b",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "go-local-inputs-v1",
+      "id": "go:shared/go.mod",
+      "ecosystem": "go",
+      "root": "shared",
+      "members": [
+        "shared/go.mod"
+      ],
+      "inputs": [
+        {
+          "path": "shared/go.mod",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "ab62031cb3784b2710665195e1bef7b920a3d7cf93bfaa8566156c269a5fec29",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "2eaa9bb1d3c447265e41c8e7afdc152eaf115ddeb1ed1bf9a4c9409bf0911a54",
+        "status": "complete"
+      }
+    }
+  ],
+  "unassigned": []
+}

@@ -1,0 +1,26 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://dircue.invalid/examples/unit-routes-v1.schema.json",
+  "title":"Dircue inert unit routes 1.0.0",
+  "type":"object","additionalProperties":false,
+  "required":["version","kind","report_sha256","descriptor_sha256","proposals","reasons"],
+  "properties":{
+    "version":{"const":"1.0.0"},"kind":{"const":"unit_routes"},
+    "report_sha256":{"$ref":"#/$defs/hash"},"descriptor_sha256":{"$ref":"#/$defs/hash"},
+    "reasons":{"$ref":"#/$defs/reasons"},"proposals":{"type":"array","maxItems":4096,"items":{"$ref":"#/$defs/proposal"}}
+  },
+  "$defs":{
+    "hash":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "reasons":{"type":"array","items":{"type":"string"}},
+    "prerequisite":{"type":"object","additionalProperties":false,"required":["name","status","reason"],"properties":{"name":{"type":"string"},"status":{"enum":["complete","partial","unknown"]},"reason":{"type":"string"}}},
+    "proposal":{"type":"object","additionalProperties":false,
+      "required":["descriptor_id","descriptor_version","descriptor_sha256","report_sha256","unit_id","unit_root","tool","tool_version","state","reasons","prerequisites","expected_coverage","observed_coverage","output_kind","argv","executable"],
+      "properties":{
+        "descriptor_id":{"type":"string"},"descriptor_version":{"type":"string"},"descriptor_sha256":{"$ref":"#/$defs/hash"},"report_sha256":{"$ref":"#/$defs/hash"},
+        "unit_id":{"type":"string"},"unit_root":{"type":"string"},"input_digest":{"$ref":"#/$defs/hash"},"tool":{"type":"string"},"tool_version":{"type":"string"},
+        "state":{"enum":["proposed","blocked","unknown","not_applicable"]},"reasons":{"$ref":"#/$defs/reasons"},"prerequisites":{"type":"array","items":{"$ref":"#/$defs/prerequisite"}},
+        "expected_coverage":{"type":"string"},"observed_coverage":{"const":"unknown"},"output_kind":{"type":"string"},"argv":{"type":"array","items":{"type":"string"}},"executable":{"const":false}
+      }
+    }
+  }
+}

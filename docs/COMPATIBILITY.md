@@ -133,3 +133,7 @@ The optional [resolution inventory](RESOLUTION.md) is independently versioned. M
 ## 1.7 package evidence
 
 The registry observer advances from 1.1.0 to 1.2.0. Its supported configuration list adds Maven POMs, Gradle scripts and Python pip inputs, including on skipped or empty inventories. This intentionally changes four inherited registry JSON captures. Existing scope, diagnostic and exit meanings remain. The map gains optional resolution context, namespace evidence and direct-dependency comparisons. Older strict readers may reject these additions. Only caller-supplied report and source identities establish a verified package report binding.
+
+## 1.8 dependency adapters and routing
+
+The optional resolution inventory now uses `multi-ecosystem-local-inputs-v1`. The original version 1 Maven-only documents remain readable. A comparison across different inventory rules or adapter versions cannot establish equivalent inputs. Generate both maps with matching rules when comparing revisions. Per-unit `adapter_version` and `gradle_dependencies` are additive. The opt-in [custom route format](MAP.md) has its own version. Omitting the descriptor preserves built-in routing.

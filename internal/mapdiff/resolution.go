@@ -111,7 +111,7 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 			} else {
 				change.Status = "removed"
 			}
-		case old.Fingerprint.RuleSet != next.Fingerprint.RuleSet || old.Fingerprint.Algorithm != next.Fingerprint.Algorithm:
+		case old.AdapterVersion != next.AdapterVersion || old.Fingerprint.RuleSet != next.Fingerprint.RuleSet || old.Fingerprint.Algorithm != next.Fingerprint.Algorithm:
 			change.Reason = "incompatible_fingerprints"
 		case old.Fingerprint.Status != "complete" || next.Fingerprint.Status != "complete":
 			change.Reason = "incomplete_inputs"

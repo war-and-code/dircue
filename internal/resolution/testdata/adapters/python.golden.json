@@ -1,0 +1,148 @@
+{
+  "units": [
+    {
+      "adapter_version": "python-local-inputs-v1",
+      "id": "python:a/requirements.txt",
+      "ecosystem": "python",
+      "root": "a",
+      "members": [
+        "a/requirements.txt"
+      ],
+      "inputs": [
+        {
+          "path": "a/requirements.txt",
+          "roles": [
+            "manifest-or-include"
+          ],
+          "sha256": "894747a727741a1a2ffbf76b18a3a32d13f6e11f44a75e5ebfbea52e3192372b",
+          "status": "complete"
+        },
+        {
+          "path": "shared/base.txt",
+          "roles": [
+            "manifest-or-include"
+          ],
+          "sha256": "ae088cffd812f69e7081fb296dd3776edcd37df67adee649dbcfff2e9cced1f3",
+          "status": "complete"
+        },
+        {
+          "path": "shared/constraints.txt",
+          "roles": [
+            "manifest-or-include"
+          ],
+          "sha256": "881ef27b2855ebefa12718ca0397e3f9d3e96afcb2d9e3533dac7d3916a0221d",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "a/requirements.txt",
+          "to": "shared/constraints.txt",
+          "kind": "python-constraint",
+          "evidence": "a/requirements.txt"
+        },
+        {
+          "from": "a/requirements.txt",
+          "to": "shared/base.txt",
+          "kind": "python-requirements-include",
+          "evidence": "a/requirements.txt"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "b917564c43625b9ff1db4892170bd48524f69b52e87aff526318dc5c8571282a",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "python-local-inputs-v1",
+      "id": "python:b/requirements.txt",
+      "ecosystem": "python",
+      "root": "b",
+      "members": [
+        "b/requirements.txt"
+      ],
+      "inputs": [
+        {
+          "path": "b/requirements.txt",
+          "roles": [
+            "manifest-or-include"
+          ],
+          "sha256": "edf1f374b165f536c6ac831ee8ec1e7bff04afbfd41bf577fc36cd08dc9b304b",
+          "status": "complete"
+        },
+        {
+          "path": "shared/base.txt",
+          "roles": [
+            "manifest-or-include"
+          ],
+          "sha256": "ae088cffd812f69e7081fb296dd3776edcd37df67adee649dbcfff2e9cced1f3",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "b/requirements.txt",
+          "to": "shared/base.txt",
+          "kind": "python-requirements-include",
+          "evidence": "b/requirements.txt"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "ad58e8cf199933f8902074fde1cf14e294e6e750a64a2f2ff31c6b9b6c96762d",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "python-local-inputs-v1",
+      "id": "python:shared/constraints.txt",
+      "ecosystem": "python",
+      "root": "shared",
+      "members": [
+        "shared/constraints.txt"
+      ],
+      "inputs": [
+        {
+          "path": "shared/constraints.txt",
+          "roles": [
+            "manifest-or-include"
+          ],
+          "sha256": "881ef27b2855ebefa12718ca0397e3f9d3e96afcb2d9e3533dac7d3916a0221d",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "61990a49bf97553756c5561a1d38239f12b9201951c893564e3900bab76ef441",
+        "status": "complete"
+      }
+    }
+  ],
+  "unassigned": []
+}

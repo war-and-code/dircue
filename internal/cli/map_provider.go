@@ -99,6 +99,8 @@ func mergeQuestionCoverage(base, extra []mapdoc.QuestionCoverage) []mapdoc.Quest
 
 func newMapRouteCommand(opts *options) *cobra.Command {
 	n := opts.displayName
+	var descriptorPath string
+	var expectedInputs []string
 	cmd := &cobra.Command{
 		Use:     "route <map.json>",
 		Short:   "Create inert analyzer follow-up plans from a saved map",
@@ -113,6 +115,15 @@ func newMapRouteCommand(opts *options) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := rejectMapSavedInputFlags(cmd, opts); err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("descriptor") {
+				if descriptorPath == "" {
+					return fmt.Errorf("--descriptor requires a path")
+				}
+				return runCustomUnitRoutes(cmd, args[0], descriptorPath, expectedInputs, opts.json)
+			}
+			if len(expectedInputs) > 0 {
+				return fmt.Errorf("--expect-unit-input requires --descriptor")
 			}
 			doc, err := loadMapDocument(args[0], "map document", n)
 			if err != nil {
@@ -130,6 +141,8 @@ func newMapRouteCommand(opts *options) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&descriptorPath, "descriptor", "", "Read caller-supplied unit routing descriptors from JSON")
+	cmd.Flags().StringArrayVar(&expectedInputs, "expect-unit-input", nil, "Require saved unit input digest as UNIT_ID=SHA256 (repeatable)")
 	setSavedReportHelp(cmd)
 	return cmd
 }

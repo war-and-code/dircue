@@ -42,6 +42,9 @@ type ResolutionFingerprint struct {
 	Status    string `json:"status"`
 }
 type ResolutionUnit struct {
+	AdapterVersion     string             `json:"adapter_version,omitempty"`
+	GradleDependencies []GradleDependency `json:"gradle_dependencies,omitempty"`
+
 	Conditions         []ResolutionCondition         `json:"conditions,omitempty"`
 	NamespaceEvidence  *NamespaceEvidence            `json:"namespace_evidence,omitempty"`
 	PackageSources     []PackageSource               `json:"package_sources,omitempty"`
@@ -144,6 +147,11 @@ func validateResolution(r *ResolutionReport) error {
 		for _, ref := range u.ExternalReferences {
 			if validatePath(ref.From) != nil || ref.Kind == "" || ref.Reason == "" {
 				return fmt.Errorf("invalid external reference")
+			}
+		}
+		for _, d := range u.GradleDependencies {
+			if u.Ecosystem != "gradle" || !paths[d.Evidence] || d.Configuration == "" || d.Value == "" || !slices.Contains([]string{"dependency", "platform", "constraint", "constraint_platform"}, d.Kind) || !slices.Contains([]string{"declared", "unresolved"}, d.State) {
+				return fmt.Errorf("invalid Gradle dependency")
 			}
 		}
 		for _, c := range u.Conditions {

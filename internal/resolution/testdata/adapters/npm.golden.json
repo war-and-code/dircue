@@ -1,0 +1,150 @@
+{
+  "units": [
+    {
+      "adapter_version": "npm-local-inputs-v1",
+      "id": "npm:a/package.json",
+      "ecosystem": "npm",
+      "root": "a",
+      "members": [
+        "a/package.json"
+      ],
+      "inputs": [
+        {
+          "path": "a/package-lock.json",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "821efc9eb6d101b9462d3e51d1aa1e4edb0a5d4a7885f7a5879665ade86e0ec7",
+          "status": "complete"
+        },
+        {
+          "path": "a/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "db1d2040df23ae3ffe907a334368d2d72c2f65302ff2212bec9d3599b0779ddb",
+          "status": "complete"
+        },
+        {
+          "path": "shared/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "81e60ad3bf284efc41532f185c9120c762b0e27b7b362c155ae8fac3a03f7f58",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "a/package.json",
+          "to": "shared/package.json",
+          "kind": "local-package-dependency",
+          "evidence": "a/package.json"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "1279c48c0844e8e2ec45007d6421d48e2df1acff64c7ddb303cdff48941d816a",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "npm-local-inputs-v1",
+      "id": "npm:b/package.json",
+      "ecosystem": "npm",
+      "root": "b",
+      "members": [
+        "b/package.json"
+      ],
+      "inputs": [
+        {
+          "path": "b/package-lock.json",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "821efc9eb6d101b9462d3e51d1aa1e4edb0a5d4a7885f7a5879665ade86e0ec7",
+          "status": "complete"
+        },
+        {
+          "path": "b/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "2192085bed7c6c1bcfcc9cc9036aa9ec08ec20c00a4516f16d17edd5cd0a2342",
+          "status": "complete"
+        },
+        {
+          "path": "shared/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "81e60ad3bf284efc41532f185c9120c762b0e27b7b362c155ae8fac3a03f7f58",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "b/package.json",
+          "to": "shared/package.json",
+          "kind": "local-package-dependency",
+          "evidence": "b/package.json"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "9d67be795017e8deabeed8123f2fe563aeb34022beeebd675c71232071ddbf68",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "npm-local-inputs-v1",
+      "id": "npm:shared/package.json",
+      "ecosystem": "npm",
+      "root": "shared",
+      "members": [
+        "shared/package.json"
+      ],
+      "inputs": [
+        {
+          "path": "shared/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "81e60ad3bf284efc41532f185c9120c762b0e27b7b362c155ae8fac3a03f7f58",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "55368d2a38bcd098899636855c22d15ec266319c46a28fa71e5e26c085bd6d6d",
+        "status": "complete"
+      }
+    }
+  ],
+  "unassigned": []
+}

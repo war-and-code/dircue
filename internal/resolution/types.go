@@ -1,10 +1,10 @@
-// Package resolution inventories observed Maven dependency inputs without evaluating builds.
+// Package resolution inventories observed dependency inputs without evaluating builds.
 package resolution
 
 import "github.com/war-and-code/dircue/pkg/mapdoc"
 
 const Version = "1"
-const RuleSet = "maven-local-inputs-v1"
+const RuleSet = "multi-ecosystem-local-inputs-v1"
 const FingerprintRuleSet = mapdoc.ResolutionFingerprintRuleSet
 
 // InputObservation contains a bounded selected-source read, never retained bytes.

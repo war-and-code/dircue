@@ -16,6 +16,8 @@ import (
 // Capture the exact bytes the declaration reader accepts. A second lookup
 // could bind a newly edited file to facts from the old one in directory mode.
 type resolutionInventory struct {
+	adapters             []*adapterObservation
+	bytes                int64
 	codes                map[string][]string
 	observations         []*resolution.InputObservation
 	incomplete, overflow bool
@@ -41,6 +43,7 @@ func (a *resolutionInventory) observe(v result) {
 			a.overflow = true
 		}
 	}
+	a.observeAdapter(v)
 	if !resolution.IsInput(v.path) {
 		return
 	}

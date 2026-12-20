@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.0 (2026-12-20)
+
+- Extend the optional dependency input inventory to Gradle, npm, pnpm, Yarn, NuGet, Go, Python, Ruby and Pub. Track local ownership, shared files, observed conditions and uncertainty by adapter. Comparing inventories with incompatible rules reports uncertainty.
+- Preserve literal Gradle configuration names, catalog references, constraints and platform declarations. Record selected npm lifecycle and Python setup scripts without their contents.
+- Accept explicit versioned descriptors in `map route` for unit-level proposals. Report prerequisites and source and input bindings. Proposals never execute commands.
+
 ## 1.7.0 (2026-12-20)
 
 - Import bounded CycloneDX 1.5 and 1.6 JSON. Bind attached package reports to an explicit Git tree and exact report SHA-256. Compare direct Maven declarations by unit member and scope, retaining unmatched or uncertain evidence.
