@@ -12,6 +12,8 @@ The Go equivalent sets `ResolutionUnits` on [the map options](GO_API.md). The de
 
 ## Reading the inventory
 
+Inventory completeness and comparison results cover only the supported adapter rules for Maven, Gradle, npm, pnpm, Yarn, NuGet, Go, Python, Ruby and Pub. For example, a Cargo-only repository can have `inventory_complete: true` with no units. A change to its `Cargo.lock` will then produce no unit changes. Check that the expected projects appear as members before relying on a comparison.
+
 For Maven, the inventory uses the following ownership rules. Each root has an ID derived from its manifest path. A reactor owns unconditional module members. A local parent or matching BOM may contribute to several units without merging those roots. A local coordinate match describes a candidate in the selected inventory. It cannot establish which bytes a build would load from a registry. The module list, dependency management and dependency declarations describe different relationships.
 
 For example, if A and B share a local parent POM, editing that parent changes both fingerprints. Editing a README leaves them alone. A BOM imported by coordinate alone stays visible even if its contents are unavailable. External input coverage remains unknown. Only selected `pom.xml` files contribute bytes to `maven-local-inputs-v1`. Registry state, settings, profile activation, plugin behavior and resolver versions are outside the digest. A match establishes equality of the observed local inputs under the stated rules.
