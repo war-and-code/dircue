@@ -115,8 +115,8 @@ The following local measurements use the macOS ARM64 CLI on an Apple M1 Max. Eac
 
 | Tree | Default language scan | Plain map | Map with `--resolution-units` |
 | --- | ---: | ---: | ---: |
-| 1,200 source and text files, no units | 109 ms / 25.8 MiB | 278 ms / 28.7 MiB | 284 ms / 28.7 MiB |
-| 1,528 files, 160 units across ten ecosystems | 147 ms / 25.9 MiB | 439 ms / 32.8 MiB | 456 ms / 34.6 MiB |
+| 1,200 source and text files, no units | 105 ms / 25.8 MiB | 269 ms / 28.6 MiB | 274 ms / 28.6 MiB |
+| 1,528 files, 160 units across ten ecosystems | 154 ms / 26.1 MiB | 446 ms / 32.8 MiB | 470 ms / 34.6 MiB |
 
 `BenchmarkAdapterSelection` isolates additional reader calls. It performs zero content reads for 2,000 unrelated source files or 2,000 unrelated text files. With a requirements file pointing to one other text file, it reads exactly those two files (32 bytes in the fixture). Run the selection and shared-input benchmarks locally with the following commands.
 
