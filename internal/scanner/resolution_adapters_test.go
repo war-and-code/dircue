@@ -89,3 +89,87 @@ func TestAdapterCandidateLimitKeepsManifestPrefix(t *testing.T) {
 		first = got
 	}
 }
+
+func TestAdapterDroppedIncludeIsNotMissing(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		var inv resolutionInventory
+		names := []string{"requirements.txt", "z.in"}
+		for i := range declarations.MaxDocuments - 1 {
+			names = append(names, fmt.Sprintf("p%04d.in", i))
+		}
+		if reverse {
+			slices.Reverse(names)
+		}
+		reads := 0
+		for _, name := range names {
+			body := []byte("-r z.in\n-r absent.in\n")
+			inv.observe(result{path: name, selectedJob: &job{path: name, size: int64(len(body)), read: func(int64) ([]byte, int64, error) {
+				reads++
+				return body, int64(len(body)), nil
+			}}}, 0)
+		}
+		report := &profile.Report{ResolutionUnits: inv.finish(&declarations.Report{Status: "complete"})}
+		if err := inv.extend(t.Context(), nil, Options{}, report); err != nil {
+			t.Fatal(err)
+		}
+		if reads != 1 || len(report.ResolutionUnits.Units) != 1 {
+			t.Fatalf("reads=%d, units=%d", reads, len(report.ResolutionUnits.Units))
+		}
+		u := report.ResolutionUnits.Units[0]
+		statuses := map[string]string{}
+		for _, input := range u.Inputs {
+			statuses[input.Path] = input.Status
+		}
+		if statuses["absent.in"] != "missing" || statuses["z.in"] != "adapter_limit" || u.Fingerprint.Digest != "" {
+			t.Errorf("reverse=%t: lost omission evidence: %+v", reverse, u)
+		}
+	}
+}
+
+func BenchmarkAdapterSelection(b *testing.B) {
+	for _, tc := range []struct {
+		name, suffix string
+		matching     bool
+	}{
+		{"source-only", ".go", false}, {"unrelated-text", ".txt", false}, {"requirements-with-include", ".txt", true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			const count = 2000
+			files := make([]result, count)
+			reads, total := 0, 0
+			for i := range files {
+				name := fmt.Sprintf("src/file-%04d%s", i, tc.suffix)
+				body := []byte("example==1\n")
+				if tc.matching && i == 0 {
+					name = "requirements.txt"
+					body = []byte("-r src/file-1999.txt\n")
+				}
+				files[i] = result{path: name, selectedJob: &job{path: name, size: int64(len(body)), read: func(int64) ([]byte, int64, error) {
+					reads++
+					total += len(body)
+					return body, int64(len(body)), nil
+				}}}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				var inv resolutionInventory
+				for _, v := range files {
+					inv.observe(v, 0)
+				}
+				report := &profile.Report{ResolutionUnits: inv.finish(&declarations.Report{Status: "complete"})}
+				if err := inv.extend(b.Context(), nil, Options{}, report); err != nil {
+					b.Fatal(err)
+				}
+			}
+			want := 0
+			if tc.matching {
+				want = 2
+			}
+			if reads != b.N*want {
+				b.Fatalf("unexpected reads %d", reads)
+			}
+			b.ReportMetric(float64(reads)/float64(b.N), "reads/op")
+			b.ReportMetric(float64(total)/float64(b.N), "read-bytes/op")
+		})
+	}
+}

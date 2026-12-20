@@ -295,7 +295,7 @@ func TestAdapterBudgetAndMalformedInputs(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		raw[fmt.Sprintf("a/b/c/d/e/f/g/h/i/j/p%d/package.json", i)] = `{}`
 	}
-	units, _, limited := buildAdapters(adapterFiles(raw), nil, 64)
+	units, _, limited := buildAdapters(adapterFiles(raw), nil, AdapterLimits{Work: 64})
 	if !limited {
 		t.Fatal("expected work limit")
 	}
@@ -370,7 +370,7 @@ func TestPythonSharedUVSource(t *testing.T) {
 }
 
 func Adapters(files []AdapterFile, report *declarations.Report) ([]Unit, []Unassigned) {
-	u, ua, _ := buildAdapters(files, report, DefaultWork)
+	u, ua, _ := buildAdapters(files, report, AdapterLimits{Work: DefaultWork})
 	return u, ua
 }
 
@@ -392,7 +392,7 @@ func TestAdapterLimitsQualifySharedInventory(t *testing.T) {
 		{"settings.gradle": "include ':a', ':b'\n", "a/build.gradle": "", "b/build.gradle": ""},
 	} {
 		r := &Fragment{InventoryComplete: true}
-		Extend(r, adapterFiles(files), nil, 1)
+		Extend(r, adapterFiles(files), nil, AdapterLimits{Work: 1})
 		if r.InventoryComplete {
 			t.Fatal("work limit did not qualify inventory")
 		}
@@ -432,4 +432,17 @@ func hasAdapterRelation(u Unit, kind string) bool {
 		}
 	}
 	return false
+}
+
+func TestAdapterRecordBudgetBoundsShortPaths(t *testing.T) {
+	a := adapterInventory{limits: AdapterLimits{Work: MaxWork}, textRemaining: 1024}
+	p := a.newPlan("npm", "package.json")
+	for i := range 32 {
+		name := fmt.Sprintf("%d/package.json", i)
+		a.add(p, name, "manifest")
+		a.relation(p, "package.json", name, "workspace-member")
+	}
+	if !a.limited || len(p.inputs) == 0 || len(p.inputs) > 6 || len(p.unit.Relationships) > 6 {
+		t.Fatalf("metadata budget ineffective: %d inputs and %d relationships", len(p.inputs), len(p.unit.Relationships))
+	}
 }

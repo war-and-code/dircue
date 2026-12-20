@@ -482,7 +482,7 @@ func (a *adapterInventory) nodeLocalInputs(p *adapterPlan, name string, packages
 	if n.partial {
 		a.partial(p, "qualified_package_manager_semantics")
 	}
-	if n.lifecycle && a.retain(len(name)+len("npm_lifecycle_script")) {
+	if n.lifecycle && a.retain(len(name)+len("npm_lifecycle_script")+96) {
 		p.unit.Conditions = append(p.unit.Conditions, condition(name, "npm_lifecycle_script"))
 	}
 	if len(n.local) == 0 {

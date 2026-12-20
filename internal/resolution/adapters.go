@@ -20,12 +20,13 @@ const adapterMaxInputs = 4096
 const adapterMaxBytes = 16 << 20
 
 type adapterInventory struct {
-	files               map[string]AdapterFile
-	paths               []string
-	projects            map[string]declarations.Project
-	python              map[string]pythonManifest
-	work, textRemaining int
-	limited             bool
+	files         map[string]AdapterFile
+	paths         []string
+	projects      map[string]declarations.Project
+	python        map[string]pythonManifest
+	limits        AdapterLimits
+	textRemaining int
+	limited       bool
 }
 type adapterPlan struct {
 	unit    mapdoc.ResolutionUnit
@@ -54,19 +55,19 @@ func IsAdapterInput(p string) bool {
 
 // Extend adds the separately bounded Gradle and workspace inventories. A
 // truncated inventory cannot establish that a new or deleted unit is absent.
-func Extend(r *Fragment, files []AdapterFile, report *declarations.Report, maxWork int) {
+func Extend(r *Fragment, files []AdapterFile, report *declarations.Report, limits AdapterLimits) {
 	for i := range r.Units {
 		r.Units[i].AdapterVersion = resolutionrules.Legacy
 	}
 	if len(files) == 0 {
 		return
 	}
-	if maxWork <= 0 {
-		maxWork = DefaultWork
+	if limits.Work <= 0 {
+		limits.Work = DefaultWork
 	}
-	maxWork = min(maxWork, MaxWork)
-	g, gu, gl := buildGradle(files, maxWork)
-	other, ou, ol := buildAdapters(files, report, maxWork)
+	limits.Work = min(limits.Work, MaxWork)
+	g, gu, gl := buildGradle(files, limits.Work)
+	other, ou, ol := buildAdapters(files, report, limits)
 	r.Units = append(append(r.Units, g...), other...)
 	r.Unassigned = append(append(r.Unassigned, gu...), ou...)
 	slices.SortFunc(r.Units, func(x, y Unit) int { return strings.Compare(x.ID, y.ID) })
@@ -84,10 +85,10 @@ func Extend(r *Fragment, files []AdapterFile, report *declarations.Report, maxWo
 	}
 }
 
-func buildAdapters(files []AdapterFile, report *declarations.Report, maxWork int) ([]Unit, []Unassigned, bool) {
+func buildAdapters(files []AdapterFile, report *declarations.Report, limits AdapterLimits) ([]Unit, []Unassigned, bool) {
 	units := []Unit{}
 	unassigned := []Unassigned{}
-	a := &adapterInventory{files: map[string]AdapterFile{}, projects: map[string]declarations.Project{}, work: maxWork, textRemaining: declarations.MaxOutputBytes}
+	a := &adapterInventory{files: map[string]AdapterFile{}, projects: map[string]declarations.Project{}, limits: limits, textRemaining: declarations.MaxOutputBytes}
 	sorted := append([]AdapterFile{}, files...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
 	bytes := 0
@@ -223,13 +224,17 @@ func (a *adapterInventory) spend(steps int) bool {
 	if steps == 0 {
 		return true
 	}
-	if steps > a.work || a.limited {
+	if steps > a.limits.Work || a.limited {
 		a.limited = true
 		return false
 	}
-	a.work -= steps
+	a.limits.Work -= steps
 	return true
 }
+
+// Account for record metadata as well as text, as in the Gradle inventory.
+// Short paths can otherwise multiply into hundreds of thousands of records
+// when callers raise the traversal allowance for a dense workspace.
 func (a *adapterInventory) retain(size int) bool {
 	if !a.charge() || size > a.textRemaining {
 		a.limited = true
@@ -247,7 +252,11 @@ func (a *adapterInventory) partial(p *adapterPlan, reason string) {
 	p.unit.ReasonCodes = append(p.unit.ReasonCodes, reason)
 }
 func (a *adapterInventory) add(p *adapterPlan, target, role string) bool {
-	if !a.retain(len(target)+len(role)) || len(p.inputs) >= adapterMaxInputs && p.inputs[target] == nil {
+	cost := len(role)
+	if p.inputs[target] == nil {
+		cost += len(target) + 160
+	}
+	if !a.retain(cost) || len(p.inputs) >= adapterMaxInputs && p.inputs[target] == nil {
 		a.partial(p, "adapter_limit")
 		return false
 	}
@@ -272,7 +281,7 @@ func (a *adapterInventory) optional(p *adapterPlan, target, role string) {
 	}
 }
 func (a *adapterInventory) external(p *adapterPlan, from, kind, reason string) {
-	if !a.retain(len(from) + len(kind) + len(reason)) {
+	if !a.retain(len(from) + len(kind) + len(reason) + 128) {
 		return
 	}
 	p.unit.ExternalReferences = append(p.unit.ExternalReferences, mapdoc.ResolutionExternalReference{From: from, Kind: kind, Value: "[unresolved-selected-reference]", Reason: reason})
@@ -283,7 +292,7 @@ func (a *adapterInventory) relation(p *adapterPlan, from, to, kind string) {
 		a.partial(p, "outside_selected_inventory")
 		return
 	}
-	if !a.retain(2*len(from) + len(to) + len(kind)) {
+	if !a.retain(2*len(from) + len(to) + len(kind) + 96) {
 		return
 	}
 	p.unit.Relationships = append(p.unit.Relationships, mapdoc.ResolutionRelationship{From: from, To: to, Kind: kind, Evidence: from})
@@ -293,7 +302,7 @@ func (a *adapterInventory) finish(p *adapterPlan) {
 		f, ok := a.files[name]
 		status := f.Status
 		if !ok {
-			status = "missing"
+			status = a.limits.missingStatus(name)
 		}
 		in := mapdoc.ResolutionInput{Path: name, Roles: []string{}, Status: status}
 		for role := range roles {

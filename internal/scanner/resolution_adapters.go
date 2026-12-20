@@ -58,6 +58,7 @@ func (a *resolutionInventory) observeAdapter(v result) {
 		return
 	}
 	text, root := resolutionrules.RequirementsPath(v.path)
+	a.hasRequirementsRoot = a.hasRequirementsRoot || root
 	o := &adapterObservation{file: resolution.AdapterFile{Path: v.path, Status: "nonregular"}, selected: v.selectedJob, auxiliary: text && !root}
 	// The optional combined Projects scan parses JVM and MSBuild inputs in
 	// workers. On overflow, qualify the whole set rather than whichever worker
@@ -93,8 +94,13 @@ func (a *resolutionInventory) observeAdapter(v result) {
 			a.adapters[0] = o
 			heap.Fix(&a.adapters, 0)
 		}
+		cutoff := &a.adapterLimits.FirstOmittedText
 		if !dropped.auxiliary {
 			a.omitAdapter(dropped.file.Path)
+			cutoff = &a.adapterLimits.FirstOmitted
+		}
+		if *cutoff == "" || dropped.file.Path < *cutoff {
+			*cutoff = dropped.file.Path
 		}
 		if dropped == o {
 			return
@@ -161,6 +167,9 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 	queue := a.adapters[:0]
 	for _, o := range a.adapters {
 		if o.auxiliary {
+			if !a.hasRequirementsRoot {
+				continue
+			}
 			if pending == nil {
 				pending = make(map[string]*adapterObservation)
 			}
@@ -212,12 +221,12 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 				a.codes[f.Path] = []string{"python_setup_script"}
 			case "gradle-wrapper.properties":
 				a.codes[f.Path] = []string{"gradle_wrapper_properties"}
-
 			}
 		}
 		files = append(files, *f)
 	}
-	resolution.Extend(report.ResolutionUnits, files, report.Declarations, a.work)
+	a.adapterLimits.Work = a.work
+	resolution.Extend(report.ResolutionUnits, files, report.Declarations, a.adapterLimits)
 	a.adapters = nil
 	return ctx.Err()
 }

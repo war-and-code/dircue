@@ -177,7 +177,7 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 	defer delete(active, name)
 	file, ok := index.parsed[name]
 	if !ok {
-		file = readMSBuild(a.files[name].Data, a.work)
+		file = readMSBuild(a.files[name].Data, a.limits.Work)
 		index.parsed[name] = file
 	}
 	// An import consumes the same budget at the same position in each

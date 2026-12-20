@@ -17,6 +17,8 @@ import (
 // could bind a newly edited file to facts from the old one in directory mode.
 type resolutionInventory struct {
 	adapters                      adapterHeap
+	adapterLimits                 resolution.AdapterLimits
+	hasRequirementsRoot           bool
 	bytes                         int64
 	adapterHeapReady, legacyLimit bool
 	work, omitted                 int

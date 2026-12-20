@@ -199,7 +199,7 @@ func BenchmarkNuGetSharedImports(b *testing.B) {
 		files[fmt.Sprintf("src/project%03d/project%03d.csproj", i, i)] = `<Project Sdk="Microsoft.NET.Sdk"><Import Project="../../shared/common.props"/></Project>`
 	}
 	input := adapterFiles(files)
-	units, unassigned, limited := buildAdapters(input, nil, DefaultWork)
+	units, unassigned, limited := buildAdapters(input, nil, AdapterLimits{Work: DefaultWork})
 	if limited || len(units) != 128 || len(unassigned) != 0 {
 		b.Fatalf("unexpected inventory: units=%d unassigned=%d limited=%t", len(units), len(unassigned), limited)
 	}
@@ -210,7 +210,7 @@ func BenchmarkNuGetSharedImports(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		buildAdapters(input, nil, DefaultWork)
+		buildAdapters(input, nil, AdapterLimits{Work: DefaultWork})
 	}
 }
 
@@ -224,7 +224,7 @@ func TestNuGetSharedImportReplaysEvidenceAtWorkLimit(t *testing.T) {
 	} {
 		run := func(second string, work int) ([]Unit, bool) {
 			files := map[string]string{"A.csproj": "<Project><Import Project='a.props'/></Project>", "B.csproj": "<Project><Import Project='" + second + "'/></Project>", "a.props": body, "b.props": body, "common.props": "<Project/>"}
-			units, _, limited := buildAdapters(adapterFiles(files), nil, work)
+			units, _, limited := buildAdapters(adapterFiles(files), nil, AdapterLimits{Work: work})
 			return units, limited
 		}
 		for work := 1; work <= 50; work++ {

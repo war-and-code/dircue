@@ -53,7 +53,7 @@ func TestPythonStandaloneProjectsAreLinear(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		files[fmt.Sprintf("p%03d/pyproject.toml", i)] = "[project]\nname='p'\n"
 	}
-	units, _, limited := buildAdapters(adapterFiles(files), nil, 3000)
+	units, _, limited := buildAdapters(adapterFiles(files), nil, AdapterLimits{Work: 3000})
 	if limited || len(units) != 100 {
 		t.Fatalf("limited=%v units=%d", limited, len(units))
 	}
@@ -153,7 +153,7 @@ func BenchmarkPythonSharedSource(b *testing.B) {
 	selected := adapterFiles(files)
 	b.ReportAllocs()
 	for b.Loop() {
-		units, _, limited := buildAdapters(selected, nil, DefaultWork)
+		units, _, limited := buildAdapters(selected, nil, AdapterLimits{Work: DefaultWork})
 		if limited || len(units) != 129 || len(units[0].Inputs) != 2 {
 			b.Fatal("incomplete inventory")
 		}
