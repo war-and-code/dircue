@@ -23,7 +23,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	if len(projects) == 0 {
 		return nil
 	}
-	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}}
+	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}}
 	for _, name := range a.paths {
 		key := strings.ToLower(name)
 		index.paths[key] = append(index.paths[key], name)
@@ -45,6 +45,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 type nugetIndex struct {
 	paths  map[string][]string
 	owners map[string]int
+	parsed map[string]msbuildFile
 }
 
 // Keep the generic fallback when only a case variant of a specific lock
@@ -174,14 +175,68 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 	p.visited[name] = true
 	active[name] = true
 	defer delete(active, name)
-	data, err := xmlencoding.Decode(a.files[name].Data)
+	file, ok := index.parsed[name]
+	if !ok {
+		file = readMSBuild(a.files[name].Data, a.work)
+		index.parsed[name] = file
+	}
+	// An import consumes the same budget at the same position in each
+	// traversal. Only XML decoding is shared between restore units.
+	visited := 0
+	for _, event := range file.events {
+		if !a.spend(event.node - visited) {
+			a.partial(p, "adapter_limit")
+			return
+		}
+		visited = event.node
+		switch event.kind {
+		case "reason":
+			a.partial(p, event.value)
+		case "project-reference":
+			// Item paths in shared imports depend on the consuming project.
+			target, valid := msbuildTarget(name, event.value)
+			if !nugetProject(name) || !valid || !nugetProject(target) {
+				a.external(p, name, event.kind, "unsupported_msbuild_project_reference")
+				continue
+			}
+			a.relation(p, name, target, event.kind)
+			a.nugetProjectInputs(p, target, active, depth+1, index)
+		case "msbuild-import":
+			target, valid := msbuildTarget(name, event.value)
+			if !valid || (path.Ext(target) != ".props" && path.Ext(target) != ".targets") {
+				a.external(p, name, event.kind, "unsupported_msbuild_import")
+				continue
+			}
+			a.relation(p, name, target, event.kind)
+			a.nugetInputs(p, target, active, depth+1, index)
+		}
+	}
+	if !a.spend(file.nodes - visited) {
+		a.partial(p, "adapter_limit")
+	}
+}
+
+type msbuildFile struct {
+	nodes  int
+	events []msbuildEvent
+}
+type msbuildEvent struct {
+	node        int
+	kind, value string
+}
+
+// Retain only references and qualifications, not the XML tree or property values.
+// The available work only decreases, so a capped parse cannot be reused later
+// with a larger allowance.
+func readMSBuild(input []byte, remaining int) (file msbuildFile) {
+	record := func(kind, value string) { file.events = append(file.events, msbuildEvent{file.nodes, kind, value}) }
+	data, err := xmlencoding.Decode(input)
 	if err != nil {
-		a.partial(p, "unsupported_msbuild_xml")
+		record("reason", "unsupported_msbuild_xml")
 		return
 	}
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var namespace string
-	nodes := 0
 	depthXML := 0
 	root := false
 	for {
@@ -190,11 +245,11 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 			break
 		}
 		if err != nil {
-			a.partial(p, "unsupported_msbuild_xml")
+			record("reason", "unsupported_msbuild_xml")
 			return
 		}
 		if _, ok := token.(xml.Directive); ok {
-			a.partial(p, "unsupported_msbuild_xml")
+			record("reason", "unsupported_msbuild_xml")
 			return
 		}
 		if _, ok := token.(xml.EndElement); ok {
@@ -202,7 +257,7 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 			continue
 		}
 		if chars, ok := token.(xml.CharData); ok && depthXML == 0 && strings.TrimSpace(string(chars)) != "" {
-			a.partial(p, "unsupported_msbuild_xml")
+			record("reason", "unsupported_msbuild_xml")
 			return
 		}
 		start, ok := token.(xml.StartElement)
@@ -210,7 +265,7 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 			continue
 		}
 		if depthXML == 0 && root {
-			a.partial(p, "unsupported_msbuild_xml")
+			record("reason", "unsupported_msbuild_xml")
 			return
 		}
 		depthXML++
@@ -218,18 +273,21 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 			namespace = start.Name.Space
 		}
 		if depthXML > 128 || start.Name.Space != namespace || namespace != "" && namespace != "http://schemas.microsoft.com/developer/msbuild/2003" {
-			a.partial(p, "unsupported_msbuild_xml")
+			record("reason", "unsupported_msbuild_xml")
 			return
 		}
-		nodes++
-		if nodes > 8192 || !a.charge() {
-			a.partial(p, "adapter_limit")
+		if file.nodes >= 8192 {
+			record("reason", "adapter_limit")
+			return
+		}
+		file.nodes++
+		if file.nodes > remaining {
 			return
 		}
 		if !root {
 			root = true
 			if start.Name.Local != "Project" {
-				a.partial(p, "unsupported_msbuild_root")
+				record("reason", "unsupported_msbuild_root")
 				return
 			}
 		}
@@ -240,61 +298,42 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 			}
 			key := strings.ToLower(attr.Name.Local)
 			if _, duplicate := attrs[key]; duplicate || attr.Name.Space != "" {
-				a.partial(p, "unsupported_msbuild_xml")
+				record("reason", "unsupported_msbuild_xml")
 				return
 			}
 			attrs[key] = attr.Value
 		}
 		if _, conditional := attrs["condition"]; conditional {
-			a.partial(p, "conditional_msbuild_input")
+			record("reason", "conditional_msbuild_input")
 		}
 		property := strings.ToLower(start.Name.Local)
 		switch {
 		case strings.HasPrefix(property, "custombefore"), strings.HasPrefix(property, "customafter"):
-			a.partial(p, "msbuild_automatic_import_override")
+			record("reason", "msbuild_automatic_import_override")
 		case property == "directorybuildpropspath", property == "directorybuildtargetspath", property == "importdirectorybuildprops", property == "importdirectorybuildtargets", property == "directorypackagespropspath", property == "importdirectorypackagesprops", property == "alternatecommonprops", property == "commontargetspath", property == "msbuildextensionspath", property == "msbuildextensionspath32", property == "msbuildextensionspath64", property == "msbuilduserextensionspath":
-			a.partial(p, "msbuild_automatic_import_override")
+			record("reason", "msbuild_automatic_import_override")
 		}
 		if property == "nugetlockfilepath" {
-			a.partial(p, "custom_nuget_lock_path_unmodeled")
+			record("reason", "custom_nuget_lock_path_unmodeled")
 		}
 		if property == "projectreference" {
-			if !nugetProject(name) {
-				// Item paths in imported files are relative to the consuming project,
-				// which this shared import traversal does not retain as context.
-				a.external(p, name, "project-reference", "unsupported_msbuild_project_reference")
-				continue
+			record("project-reference", attrs["include"])
+		}
+		if start.Name.Local == "Import" {
+			raw := attrs["project"]
+			if _, sdk := attrs["sdk"]; sdk {
+				raw = ""
 			}
-			target, ok := msbuildTarget(name, attrs["include"])
-			if !ok || !nugetProject(target) {
-				a.external(p, name, "project-reference", "unsupported_msbuild_project_reference")
-			} else {
-				a.relation(p, name, target, "project-reference")
-				a.nugetProjectInputs(p, target, active, depth+1, index)
+			if suffix, ok := strings.CutPrefix(raw, "$(MSBuildThisFileDirectory)"); ok {
+				raw = "./" + suffix
 			}
+			record("msbuild-import", raw)
 		}
-		if start.Name.Local != "Import" {
-			continue
-		}
-		if _, sdk := attrs["sdk"]; sdk {
-			a.external(p, name, "msbuild-import", "unsupported_msbuild_import")
-			continue
-		}
-		raw := attrs["project"]
-		if suffix, ok := strings.CutPrefix(raw, "$(MSBuildThisFileDirectory)"); ok {
-			raw = "./" + suffix
-		}
-		target, ok := msbuildTarget(name, raw)
-		if !ok || (path.Ext(target) != ".props" && path.Ext(target) != ".targets") {
-			a.external(p, name, "msbuild-import", "unsupported_msbuild_import")
-			continue
-		}
-		a.relation(p, name, target, "msbuild-import")
-		a.nugetInputs(p, target, active, depth+1, index)
 	}
 	if !root {
-		a.partial(p, "unsupported_msbuild_xml")
+		record("reason", "unsupported_msbuild_xml")
 	}
+	return
 }
 
 func nugetProject(name string) bool {

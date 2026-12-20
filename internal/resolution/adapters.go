@@ -218,12 +218,16 @@ func AdapterManifest(p string) bool {
 	_, requirements := resolutionrules.RequirementsPath(p)
 	return nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
 }
-func (a *adapterInventory) charge() bool {
-	if a.work <= 0 || a.limited {
+func (a *adapterInventory) charge() bool { return a.spend(1) }
+func (a *adapterInventory) spend(steps int) bool {
+	if steps == 0 {
+		return true
+	}
+	if steps > a.work || a.limited {
 		a.limited = true
 		return false
 	}
-	a.work--
+	a.work -= steps
 	return true
 }
 func (a *adapterInventory) retain(size int) bool {

@@ -3,6 +3,7 @@ package resolution
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -178,6 +179,64 @@ func TestNuGetCaseDependentOwnersAndAncestorFallbacks(t *testing.T) {
 		u := adapterUnit(t, map[string]string{"src/App.csproj": "<Project/>", "src/" + pair[0]: "<Project/>", pair[1]: "<Project/>"}, "nuget:src/App.csproj")
 		if u.Fingerprint.Status != "partial" || !hasAdapterInput(u, "src/"+pair[0]) || !hasAdapterInput(u, pair[1]) {
 			t.Errorf("lost case-sensitive fallback for %s: %+v", pair[0], u)
+		}
+	}
+}
+
+// BenchmarkNuGetSharedImports measures a 128-project repository with a
+// central package file and one explicit import shared by all projects.
+func BenchmarkNuGetSharedImports(b *testing.B) {
+	files := make(map[string]string, 130)
+	var central strings.Builder
+	central.WriteString("<Project><ItemGroup>")
+	for i := 0; i < 128; i++ {
+		fmt.Fprintf(&central, `<PackageVersion Include="Example.Package%03d" Version="1.2.3"/>`, i)
+	}
+	central.WriteString("</ItemGroup></Project>")
+	files["Directory.Packages.props"] = central.String()
+	files["shared/common.props"] = `<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`
+	for i := 0; i < 128; i++ {
+		files[fmt.Sprintf("src/project%03d/project%03d.csproj", i, i)] = `<Project Sdk="Microsoft.NET.Sdk"><Import Project="../../shared/common.props"/></Project>`
+	}
+	input := adapterFiles(files)
+	units, unassigned, limited := buildAdapters(input, nil, DefaultWork)
+	if limited || len(units) != 128 || len(unassigned) != 0 {
+		b.Fatalf("unexpected inventory: units=%d unassigned=%d limited=%t", len(units), len(unassigned), limited)
+	}
+	for _, u := range units {
+		if u.Fingerprint.Status != "complete" || len(u.Inputs) != 3 || len(u.Relationships) != 1 {
+			b.Fatalf("unexpected unit: %+v", u)
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		buildAdapters(input, nil, DefaultWork)
+	}
+}
+
+func TestNuGetSharedImportReplaysEvidenceAtWorkLimit(t *testing.T) {
+	// The second restore must spend the same traversal work whether the
+	// projects import identical copies or the same selected file.
+	for _, body := range []string{
+		"<Project><ItemGroup><PackageVersion Include='x' Version='1'/></ItemGroup></Project>",
+		"<Project><Import Project='common.props' Condition='x'/></Project><Project/>",
+		"<Project><Import Project='common.props'/><PropertyGroup><NuGetLockFilePath>custom</NuGetLockFilePath></PropertyGroup></Project>",
+	} {
+		run := func(second string, work int) ([]Unit, bool) {
+			files := map[string]string{"A.csproj": "<Project><Import Project='a.props'/></Project>", "B.csproj": "<Project><Import Project='" + second + "'/></Project>", "a.props": body, "b.props": body, "common.props": "<Project/>"}
+			units, _, limited := buildAdapters(adapterFiles(files), nil, work)
+			return units, limited
+		}
+		for work := 1; work <= 50; work++ {
+			shared, limit := run("a.props", work)
+			copies, other := run("b.props", work)
+			if limit != other || len(shared) != 2 || len(copies) != 2 {
+				t.Fatalf("work %d: inconsistent cap or unit count", work)
+			}
+			a, b := shared[1], copies[1]
+			if !reflect.DeepEqual(a.ReasonCodes, b.ReasonCodes) || a.Coverage != b.Coverage || len(a.Inputs) != len(b.Inputs) || len(a.Relationships) != len(b.Relationships) {
+				t.Fatalf("shared and copied imports differ at work %d: %+v vs %+v", work, a, b)
+			}
 		}
 	}
 }
