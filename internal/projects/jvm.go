@@ -443,7 +443,7 @@ var mavenSingletons = map[string]map[string]bool{
 	"project":              {"groupId": true, "artifactId": true, "version": true, "packaging": true, "parent": true, "properties": true, "modules": true, "subprojects": true, "profiles": true, "dependencies": true, "dependencyManagement": true, "build": true},
 	"profile":              {"id": true, "properties": true, "modules": true, "subprojects": true, "dependencies": true, "dependencyManagement": true, "build": true},
 	"dependencyManagement": {"dependencies": true},
-	"dependency":           {"groupId": true, "artifactId": true, "version": true, "scope": true, "type": true, "optional": true, "systemPath": true},
+	"dependency":           {"groupId": true, "artifactId": true, "version": true, "scope": true, "type": true, "optional": true, "classifier": true, "systemPath": true},
 	"parent":               {"groupId": true, "artifactId": true, "version": true, "relativePath": true},
 	"build":                {"plugins": true, "pluginManagement": true, "extensions": true},
 	"pluginManagement":     {"plugins": true},
@@ -488,8 +488,8 @@ func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 		v := strings.TrimSpace(n.text.String())
 		return &v
 	}
-	q := &MavenDependencyQualifiers{Scope: value("scope"), Optional: value("optional"), Type: value("type")}
-	if q.Scope == nil && q.Optional == nil && q.Type == nil {
+	q := &MavenDependencyQualifiers{Scope: value("scope"), Optional: value("optional"), Type: value("type"), Classifier: value("classifier")}
+	if q.Scope == nil && q.Optional == nil && q.Type == nil && q.Classifier == nil {
 		return nil
 	}
 	return q

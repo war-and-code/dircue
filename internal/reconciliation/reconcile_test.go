@@ -85,12 +85,30 @@ func TestScopesConditionsAndNonDirectDeclarations(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"maven-managed-dependency", "maven-bom-import", "maven-plugin", "maven-parent"} {
+	for _, kind := range []string{"maven-managed-dependency", "maven-bom-import", "maven-plugin", "maven-managed-plugin", "maven-parent"} {
 		d := fixture()
 		d.Nodes[1].Facts[0].Name = kind
 		if got := Build(d).Comparisons[1]; got.State != "not_direct" {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestWorkLimitMarksTruncated(t *testing.T) {
+	d := fixture()
+	d.Nodes[0].Facts = make([]mapdoc.Fact, 635)
+	for i := range d.Nodes[0].Facts {
+		d.Nodes[0].Facts[i] = fixture().Nodes[0].Facts[0]
+	}
+	for i := 1; i < 635; i++ {
+		n := d.Nodes[3]
+		n.ID = fmt.Sprintf("package-%d", i)
+		d.Nodes = append(d.Nodes, n)
+		d.Edges = append(d.Edges, mapdoc.NewEdge(mapdoc.EdgeAnalyzedBy, n.ID, d.Nodes[2].ID, ""), mapdoc.NewEdge(mapdoc.EdgePackagedIn, n.ID, d.Nodes[0].ID, "provider_location"))
+	}
+	got := Build(d)
+	if !got.Truncated || got.Coverage.Status != mapdoc.CoveragePartial {
+		t.Fatalf("work limit not reported: %+v", got.Coverage)
 	}
 }
 func TestIdentityAmbiguityMissingPURLAndLocations(t *testing.T) {
@@ -121,6 +139,46 @@ func TestIdentityAmbiguityMissingPURLAndLocations(t *testing.T) {
 				t.Fatal("missing purl falsely proved absence")
 			}
 		})
+	}
+}
+
+func TestUncertainAttributionAndExplicitMemberCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*mapdoc.Document)
+	}{
+		{"member outside explicit assertion", func(d *mapdoc.Document) { d.Nodes[2].Properties["covered_member_ids"] = `["b/pom.xml"]` }},
+		{"withheld location", func(d *mapdoc.Document) {
+			d.Nodes[3].Coverage.Reasons = []string{"component_location_withheld_or_unconfined"}
+		}},
+		{"classifier declaration", func(d *mapdoc.Document) {
+			d.Nodes[0].Facts[0].Properties = map[string]string{"maven_classifier": "tests"}
+			d.Nodes[1].Facts[0].Properties = map[string]string{"maven_classifier": "tests"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := fixture()
+			tc.mutate(&d)
+			got := Build(d)
+			if got.Comparisons[0].State != "indeterminate" {
+				t.Fatalf("false presence: %+v", got.Comparisons[0])
+			}
+			if tc.name == "classifier declaration" && got.Comparisons[0].Identity.Classifier != "tests" {
+				t.Fatalf("classifier omitted: %+v", got.Comparisons[0].Identity)
+			}
+			if (tc.name == "withheld location" || tc.name == "classifier declaration") && got.Comparisons[1].State != "indeterminate" {
+				t.Fatalf("false absence: %+v", got.Comparisons[1])
+			}
+		})
+	}
+}
+
+func TestDeclarationWithoutVersionRetainsIdentity(t *testing.T) {
+	d := fixture()
+	d.Nodes[1].Facts[0].Value = "org.example:lib"
+	got := Build(d).Comparisons[1]
+	if got.Identity.Namespace != "org.example" || got.Identity.Name != "lib" || got.Identity.Version != "" || got.State != "indeterminate" {
+		t.Fatalf("versionless declaration: %+v", got)
 	}
 }
 func TestOptionalDeterministicAndBounded(t *testing.T) {

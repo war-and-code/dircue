@@ -22,6 +22,7 @@ type report struct {
 	node                  mapdoc.Node
 	kind, scope, coverage string
 	members               map[string]bool
+	membersAsserted       bool
 	incompleteIdentities  bool
 }
 type occurrence struct {
@@ -56,6 +57,7 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 					r.coverage = "unknown"
 				}
 				var ms []string
+				_, r.membersAsserted = n.Properties["covered_member_ids"]
 				if json.Unmarshal([]byte(n.Properties["covered_member_ids"]), &ms) == nil {
 					for _, m := range ms {
 						r.members[m] = true
@@ -118,7 +120,7 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 			continue
 		}
 		owner := ""
-		if len(owners[n.ID]) == 1 {
+		if len(owners[n.ID]) == 1 && !uncertainAttribution(n) {
 			for o := range owners[n.ID] {
 				if occurrenceUnder(n, componentByID[o]) {
 					owner = o
@@ -190,6 +192,10 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 					}
 					r := reports[rid]
 					row := compare(u, member, c, fact, r, index[rid+"\x00"+identityKey(declarationIdentity(fact))], &work)
+					if work > maxWork {
+						stop()
+						return out
+					}
 					if row.State == "missing_from_report" && !d.ResolutionUnits.InventoryComplete {
 						row.State = "indeterminate"
 						row.ReasonCodes = append(row.ReasonCodes, "local_inventory_incomplete")
@@ -214,7 +220,7 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 }
 func relevant(k string) bool {
 	switch k {
-	case "maven-dependency", "maven-managed-dependency", "maven-bom-import", "maven-plugin", "maven-parent":
+	case "maven-dependency", "maven-managed-dependency", "maven-bom-import", "maven-plugin", "maven-managed-plugin", "maven-parent":
 		return true
 	}
 	return false
@@ -226,10 +232,13 @@ func identityKey(i mapdoc.DependencyIdentity) string {
 func declarationIdentity(f mapdoc.Fact) mapdoc.DependencyIdentity {
 	id := mapdoc.DependencyIdentity{Ecosystem: "maven", Type: "jar", Scope: "compile", Optional: "false"}
 	p := strings.Split(f.Value, ":")
-	if len(p) == 3 {
-		id.Namespace, id.Name, id.Version = p[0], p[1], p[2]
+	if len(p) == 2 || len(p) == 3 {
+		id.Namespace, id.Name = p[0], p[1]
+		if len(p) == 3 {
+			id.Version = p[2]
+		}
 	}
-	for key, dest := range map[string]*string{"maven_type": &id.Type, "maven_scope": &id.Scope, "maven_optional": &id.Optional} {
+	for key, dest := range map[string]*string{"maven_type": &id.Type, "maven_scope": &id.Scope, "maven_optional": &id.Optional, "maven_classifier": &id.Classifier} {
 		if v, ok := f.Properties[key]; ok {
 			*dest = v
 		}
@@ -310,6 +319,12 @@ func compare(u mapdoc.ResolutionUnit, member string, c mapdoc.Node, f mapdoc.Fac
 	}
 	if id.Optional != "false" {
 		add("optional_or_unresolved_dependency")
+	}
+	if _, present := f.Properties["maven_classifier"]; present {
+		add("unsupported_dependency_classifier")
+	}
+	if r.membersAsserted && !r.members[member] {
+		add("member_report_coverage_not_attested")
 	}
 	if id.Type == "" || !exact(id.Type) {
 		add("unresolved_dependency_type")
@@ -428,4 +443,16 @@ func occurrenceUnder(n, c mapdoc.Node) bool {
 		}
 	}
 	return found
+}
+
+// Some providers retain a usable location alongside a withheld or conflicting
+// one. The remaining path alone cannot establish exclusive member ownership.
+func uncertainAttribution(n mapdoc.Node) bool {
+	for _, reason := range n.Coverage.Reasons {
+		switch reason {
+		case "component_location_withheld_or_unconfined", "component_location_unavailable", "component_unassigned", "duplicate_component_reference", "conflicting_component_identity", "package_location_withheld_or_unconfined", "attachment_record_limit_reached":
+			return true
+		}
+	}
+	return false
 }

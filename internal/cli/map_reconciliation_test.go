@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,5 +88,48 @@ func TestMapUnitReconciliationAttachedReports(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMavenReconciliationRetainsDeclarationRoles(t *testing.T) {
+	root := t.TempDir()
+	pom := `<project><parent><groupId>org.example</groupId><artifactId>parent</artifactId><version>1</version><relativePath/></parent>
+	<artifactId>app</artifactId>
+	<dependencies><dependency><groupId>org.example</groupId><artifactId>lib</artifactId><version>1</version><classifier>tests</classifier></dependency></dependencies>
+	<dependencyManagement><dependencies>
+	<dependency><groupId>org.example</groupId><artifactId>managed</artifactId><version>1</version></dependency>
+	<dependency><groupId>org.example</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+	</dependencies></dependencyManagement>
+	<build><plugins><plugin><artifactId>compiler</artifactId></plugin></plugins>
+	<pluginManagement><plugins><plugin><artifactId>managed</artifactId></plugin></plugins></pluginManagement></build></project>`
+	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "report.json")
+	if err := os.WriteFile(file, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := invoke("map", "--source", "directory", "--json", "--resolution-units", "--attach", "cyclonedx-json="+file, root)
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	doc, err := mapdoc.UnmarshalStrict([]byte(out))
+	if err != nil || doc.DependencyReconciliation == nil {
+		t.Fatalf("expected valid comparisons: %v", err)
+	}
+	states := make(map[string]string)
+	for _, row := range doc.DependencyReconciliation.Comparisons {
+		states[row.Declaration.Kind] = row.State
+		if row.Declaration.Kind == "maven-dependency" && !slices.Contains(row.ReasonCodes, "unsupported_dependency_classifier") {
+			t.Errorf("classifier lost: %+v", row)
+		}
+	}
+	for _, kind := range []string{"maven-parent", "maven-managed-dependency", "maven-bom-import", "maven-plugin", "maven-managed-plugin"} {
+		if states[kind] != "not_direct" {
+			t.Errorf("%s reported as %q", kind, states[kind])
+		}
+	}
+	if states["maven-dependency"] != "indeterminate" {
+		t.Errorf("classified declaration reported as %q", states["maven-dependency"])
 	}
 }

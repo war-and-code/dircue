@@ -10,13 +10,14 @@ type DependencyReconciliation struct {
 	Comparisons []DependencyComparison `json:"comparisons"`
 }
 type DependencyIdentity struct {
-	Ecosystem string `json:"ecosystem"`
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Type      string `json:"type"`
-	Scope     string `json:"scope"`
-	Optional  string `json:"optional"`
+	Ecosystem  string `json:"ecosystem"`
+	Namespace  string `json:"namespace"`
+	Name       string `json:"name"`
+	Version    string `json:"version"`
+	Type       string `json:"type"`
+	Scope      string `json:"scope"`
+	Optional   string `json:"optional"`
+	Classifier string `json:"classifier,omitempty"`
 }
 type DependencyDeclaration struct {
 	Kind      string     `json:"kind"`

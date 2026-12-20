@@ -2650,7 +2650,7 @@
         },
         "evidence": {"type": "string", "minLength": 1},
         "condition": {"type": "string", "minLength": 1},
-        "maven": {"type": "object", "additionalProperties": false, "properties": {"scope": {"type": "string"}, "optional": {"type": "string"}, "type": {"type": "string"}}}
+        "maven": {"type": "object", "additionalProperties": false, "properties": {"scope": {"type": "string"}, "optional": {"type": "string"}, "type": {"type": "string"}, "classifier": {"type": "string"}}}
       },
       "if": {"properties": {"value": {"const": ""}}},
       "then": {

@@ -762,7 +762,7 @@ func addLegacyRequirement(d *Document, r Requirement) {
 			}
 			return new(safeValue(*v))
 		}
-		r.Maven = &MavenDependencyQualifiers{Scope: safeQualifier(q.Scope), Optional: safeQualifier(q.Optional), Type: safeQualifier(q.Type)}
+		r.Maven = &MavenDependencyQualifiers{Scope: safeQualifier(q.Scope), Optional: safeQualifier(q.Optional), Type: safeQualifier(q.Type), Classifier: safeQualifier(q.Classifier)}
 	}
 	AddRequirement(d, r)
 }

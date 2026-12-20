@@ -425,11 +425,11 @@ func TestGradleComponentNameFromSettingsRootProjectName(t *testing.T) {
 func TestMavenQualifierUnsafeTextWithheldWithoutMutation(t *testing.T) {
 	unsafe := "https://example.invalid/secret"
 	empty := ""
-	q := &MavenDependencyQualifiers{Scope: &unsafe, Type: &empty}
+	q := &MavenDependencyQualifiers{Scope: &unsafe, Type: &empty, Classifier: &unsafe}
 	d := NewDocument("pom.xml", "maven")
 	addLegacyRequirement(d, Requirement{Kind: "maven-dependency", Value: "a:b", State: "declared", Evidence: "pom.xml", Maven: q})
 	got := d.Project.Requirements[0]
-	if got.Maven == nil || *got.Maven.Scope != "[value-withheld]" || got.Maven.Optional != nil || *got.Maven.Type != "" || got.State != "unresolved" || *q.Scope != unsafe {
+	if got.Maven == nil || *got.Maven.Scope != "[value-withheld]" || got.Maven.Optional != nil || *got.Maven.Type != "" || *got.Maven.Classifier != "[value-withheld]" || got.State != "unresolved" || *q.Scope != unsafe {
 		t.Fatalf("unsafe qualifier handling: %+v / %+v", got, q)
 	}
 }

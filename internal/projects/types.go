@@ -21,7 +21,7 @@ type Requirement struct {
 func (r Requirement) TextFields() []string {
 	fields := []string{r.Kind, r.Value, r.State, r.Evidence, r.Condition}
 	if q := r.Maven; q != nil {
-		for _, v := range []*string{q.Scope, q.Optional, q.Type} {
+		for _, v := range []*string{q.Scope, q.Optional, q.Type, q.Classifier} {
 			if v != nil {
 				fields = append(fields, *v)
 			}
@@ -33,9 +33,10 @@ func (r Requirement) TextFields() []string {
 // MavenDependencyQualifiers preserves the literal source text of dependency
 // qualifiers. Nil means omitted; an empty string means explicitly empty.
 type MavenDependencyQualifiers struct {
-	Scope    *string `json:"scope,omitempty"`
-	Optional *string `json:"optional,omitempty"`
-	Type     *string `json:"type,omitempty"`
+	Scope      *string `json:"scope,omitempty"`
+	Optional   *string `json:"optional,omitempty"`
+	Type       *string `json:"type,omitempty"`
+	Classifier *string `json:"classifier,omitempty"`
 }
 
 // Reference is an edge declared by a manifest. Target is root-relative when
