@@ -901,10 +901,13 @@ func TestAdditionalImportScannersBoundaries(t *testing.T) {
 	}
 }
 
-func TestMavenTestScopeFilteringIsMapPrivate(t *testing.T) {
-	// A test declaration by itself grants no capability.
+func TestMavenTestScopeFiltering(t *testing.T) {
+	dependency := func(value, scope string) declarations.Requirement {
+		return declarations.Requirement{Kind: "maven-dependency", Value: value, State: "declared", Evidence: "pom.xml", TestOnly: scope == "test"}
+	}
+	const h2 = "com.h2database:h2:2.2"
 	d := New(Options{})
-	d.AddDeclarations([]declarations.Project{{ID: "pom.xml", Requirements: []declarations.Requirement{{Kind: "maven-dependency", Value: "com.h2database:h2:2.2", State: "declared", Evidence: "pom.xml", Scope: "test"}}}})
+	d.AddDeclarations([]declarations.Project{{ID: "pom.xml", Requirements: []declarations.Requirement{dependency(h2, "test")}}})
 	r, _ := d.Finish(context.Background())
 	for _, o := range r.Observations {
 		if o.Name == "datastore:relational" {
@@ -913,7 +916,9 @@ func TestMavenTestScopeFilteringIsMapPrivate(t *testing.T) {
 	}
 	// The same coordinate with runtime scope still grants evidence; filtering one test occurrence must not suppress its runtime sibling.
 	d = New(Options{})
-	reqs := []declarations.Requirement{{Kind: "maven-dependency", Value: "com.h2database:h2:2.2", State: "declared", Evidence: "pom.xml", Scope: "test"}, {Kind: "maven-dependency", Value: "com.h2database:h2:2.2", State: "declared", Evidence: "pom.xml", Scope: "compile"}, {Kind: "maven-dependency", Value: "org.postgresql:postgresql:42", State: "declared", Evidence: "pom.xml", Scope: "provided"}}
+	reqs := []declarations.Requirement{
+		dependency(h2, "test"), dependency(h2, "compile"), dependency("org.postgresql:postgresql:42", "provided"),
+	}
 	d.AddDeclarations([]declarations.Project{{ID: "pom.xml", Requirements: reqs}})
 	r, _ = d.Finish(context.Background())
 	relational, postgres := false, false
@@ -927,10 +932,6 @@ func TestMavenTestScopeFilteringIsMapPrivate(t *testing.T) {
 	}
 	if !relational || !postgres {
 		t.Fatalf("runtime duplicate or provided scope lost: %+v", r.Observations)
-	}
-	raw, _ := json.Marshal(reqs)
-	if strings.Contains(string(raw), "Scope") || strings.Contains(string(raw), "scope") {
-		t.Fatalf("map-private Maven scope leaked to declaration JSON: %s", raw)
 	}
 }
 
@@ -1375,4 +1376,39 @@ func TestJSImportLongSubpathRetainsOnlyPackageRoot(t *testing.T) {
 			t.Fatal("package-root evidence retained the complete large source backing storage")
 		}
 	}
+}
+
+func TestMavenManagedDeclarationsDoNotImplyCapabilities(t *testing.T) {
+	d := New(Options{})
+	d.AddDeclarations([]declarations.Project{{ID: "pom.xml", Requirements: []declarations.Requirement{
+		{Kind: "maven-managed-dependency", Value: "org.postgresql:postgresql:42", State: "declared", Evidence: "pom.xml"},
+		{Kind: "maven-bom-import", Value: "org.springframework.boot:spring-boot-dependencies:3", State: "declared", Evidence: "pom.xml"},
+	}}})
+	report, err := d.Finish(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range report.Observations {
+		if o.Kind == KindCapability {
+			t.Fatalf("managed declaration inferred runtime capability: %+v", o)
+		}
+	}
+}
+
+func TestMavenUnknownScopeRetainsPartialCapability(t *testing.T) {
+	d := New(Options{})
+	d.AddDeclarations([]declarations.Project{{ID: "pom.xml", Requirements: []declarations.Requirement{{Kind: "maven-dependency", Value: "org.postgresql:postgresql:42", State: "declared", Evidence: "pom.xml", ScopeUncertain: true}}}})
+	r, err := d.Finish(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range r.Observations {
+		if o.Name == "datastore:postgresql" {
+			if o.State != "partial" {
+				t.Fatalf("observation: %+v", o)
+			}
+			return
+		}
+	}
+	t.Fatalf("capability missing: %+v", r.Observations)
 }

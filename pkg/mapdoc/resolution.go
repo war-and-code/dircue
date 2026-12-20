@@ -1,46 +1,62 @@
 package mapdoc
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"slices"
-	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
+// ResolutionFingerprintRuleSet identifies the path and content hashing format used by ResolutionDigest.
 const ResolutionFingerprintRuleSet = "path-content-sha256-v1"
 
+// ResolutionInput describes an observed local input and its content digest when complete.
 type ResolutionInput struct {
 	Path   string   `json:"path"`
 	Roles  []string `json:"roles"`
 	SHA256 string   `json:"sha256,omitempty"`
 	Status string   `json:"status"`
 }
+
+// ResolutionExternalReference describes a reference whose target is outside the observed local inputs.
 type ResolutionExternalReference struct {
 	From   string `json:"from"`
 	Kind   string `json:"kind"`
 	Value  string `json:"value"`
 	Reason string `json:"reason"`
 }
+
+// ResolutionRelationship records a relationship between local inputs and its evidence path.
 type ResolutionRelationship struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Kind     string `json:"kind"`
 	Evidence string `json:"evidence"`
 }
+
+// ResolutionCoverage distinguishes known unit membership from local input
+// coverage. The Maven adapter always reports unknown external inputs.
 type ResolutionCoverage struct {
 	LocalMembership string `json:"local_membership"`
 	LocalInputs     string `json:"local_inputs"`
 	ExternalInputs  string `json:"external_inputs"`
 }
+
+// ResolutionFingerprint identifies the hashing rule for a unit's local inputs.
+// Status is "complete" with a digest or "partial" without one.
 type ResolutionFingerprint struct {
 	Algorithm string `json:"algorithm"`
 	RuleSet   string `json:"rule_set"`
 	Digest    string `json:"digest,omitempty"`
 	Status    string `json:"status"`
 }
+
+// ResolutionUnit groups related local manifests, inputs, relationships, and their coverage.
 type ResolutionUnit struct {
 	AdapterVersion     string             `json:"adapter_version,omitempty"`
 	GradleDependencies []GradleDependency `json:"gradle_dependencies,omitempty"`
@@ -59,11 +75,19 @@ type ResolutionUnit struct {
 	ReasonCodes        []string                      `json:"reason_codes"`
 	Fingerprint        ResolutionFingerprint         `json:"fingerprint"`
 }
+
+// ResolutionUnassigned records a manifest that could not be assigned to a unit and the reason.
 type ResolutionUnassigned struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
 }
+
+// ResolutionReport groups the observed manifests for one versioned rule set.
+// InventoryComplete describes discovery. Individual units may still be partial.
+// OmittedManifests counts known Maven paths that could not be retained. It
+// excludes retained but unassigned paths and cannot count unseen subtrees.
 type ResolutionReport struct {
+	OmittedManifests  int                    `json:"omitted_manifests,omitempty"`
 	InventoryComplete bool                   `json:"inventory_complete"`
 	Version           string                 `json:"version"`
 	RuleSet           string                 `json:"rule_set"`
@@ -73,49 +97,128 @@ type ResolutionReport struct {
 
 // ResolutionDigest hashes the ASCII domain followed by sorted unique UTF-8 paths, each
 // framed with its unsigned big-endian uint64 byte length, followed by the raw
-// 32-byte SHA-256 content digest. Roles do not alter the digest.
+// 32-byte SHA-256 content digest. Roles do not alter the digest. It returns an
+// empty string for invalid paths, non-lowercase digests, incomplete inputs, or
+// conflicting digests for the same path.
 func ResolutionDigest(inputs []ResolutionInput) string {
-	pairs := map[string]string{}
-	for _, in := range inputs {
-		if prior, ok := pairs[in.Path]; ok && prior != in.SHA256 {
-			return ""
-		}
-		pairs[in.Path] = in.SHA256
+	if !slices.IsSortedFunc(inputs, compareInputPath) {
+		inputs = slices.Clone(inputs)
+		slices.SortFunc(inputs, compareInputPath)
 	}
-	paths := []string{}
-	for p := range pairs {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
 	h := sha256.New()
 	h.Write([]byte("dircue-resolution-inputs\x00" + ResolutionFingerprintRuleSet + "\x00"))
 	var n [8]byte
-	for _, p := range paths {
-		b, err := hex.DecodeString(pairs[p])
-		if validatePath(p) != nil || p == "." || err != nil || len(b) != 32 {
+	var digest [sha256.Size]byte
+	for i, in := range inputs {
+		if (in.Status != "" && in.Status != "complete") || !resolutionFilePath(in.Path) || !decodeResolutionHex(in.SHA256, &digest) {
 			return ""
 		}
-		binary.BigEndian.PutUint64(n[:], uint64(len([]byte(p))))
+		if i > 0 && in.Path == inputs[i-1].Path {
+			if in.SHA256 != inputs[i-1].SHA256 {
+				return ""
+			}
+			continue
+		}
+		binary.BigEndian.PutUint64(n[:], uint64(len(in.Path)))
 		h.Write(n[:])
-		h.Write([]byte(p))
-		h.Write(b)
+		h.Write([]byte(in.Path))
+		h.Write(digest[:])
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func compareInputPath(a, b ResolutionInput) int { return strings.Compare(a.Path, b.Path) }
+
+// normalizeResolution treats unordered evidence collections as sets while
+// leaving duplicate keyed records for validation to reject.
+func normalizeResolution(r *ResolutionReport) {
+	for i := range r.Units {
+		u := &r.Units[i]
+		slices.Sort(u.Members)
+		u.Members = slices.Compact(u.Members)
+		slices.Sort(u.ReasonCodes)
+		u.ReasonCodes = slices.Compact(u.ReasonCodes)
+		slices.SortFunc(u.Conditions, func(a, b ResolutionCondition) int {
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State))
+		})
+		u.Conditions = slices.Compact(u.Conditions)
+		slices.SortFunc(u.PackageSources, func(a, b PackageSource) int {
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Section, b.Section), strings.Compare(a.Status, b.Status), strings.Compare(a.Origin, b.Origin))
+		})
+		u.PackageSources = slices.Compact(u.PackageSources)
+		if ns := u.NamespaceEvidence; ns != nil {
+			slices.SortFunc(ns.Matches, func(a, b NamespaceMatch) int {
+				return cmp.Or(strings.Compare(a.Manifest, b.Manifest), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Coordinate, b.Coordinate), strings.Compare(a.RuleID, b.RuleID))
+			})
+			ns.Matches = slices.Compact(ns.Matches)
+		}
+		for j := range u.Inputs {
+			slices.Sort(u.Inputs[j].Roles)
+			u.Inputs[j].Roles = slices.Compact(u.Inputs[j].Roles)
+		}
+		slices.SortFunc(u.Inputs, compareInputPath)
+		slices.SortFunc(u.Relationships, func(a, b ResolutionRelationship) int {
+			return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.Kind, b.Kind), strings.Compare(a.To, b.To), strings.Compare(a.Evidence, b.Evidence))
+		})
+		u.Relationships = slices.Compact(u.Relationships)
+		slices.SortFunc(u.ExternalReferences, func(a, b ResolutionExternalReference) int {
+			return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Value, b.Value), strings.Compare(a.Reason, b.Reason))
+		})
+		u.ExternalReferences = slices.Compact(u.ExternalReferences)
+	}
+	slices.SortFunc(r.Units, func(a, b ResolutionUnit) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(r.Unassigned, func(a, b ResolutionUnassigned) int {
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Reason, b.Reason)
+	})
+}
+
+func resolutionFilePath(p string) bool {
+	return p != "." && utf8.ValidString(p) && !strings.ContainsRune(p, 0) && validatePath(p) == nil
+}
+func decodeResolutionHex(s string, dst *[sha256.Size]byte) bool {
+	if len(s) != 2*sha256.Size || strings.ContainsAny(s, "ABCDEF") {
+		return false
+	}
+	_, err := hex.Decode(dst[:], []byte(s))
+	return err == nil
+}
+
 func validateResolution(r *ResolutionReport) error {
+	if r.OmittedManifests < 0 || r.OmittedManifests > 0 && r.InventoryComplete {
+		return fmt.Errorf("inconsistent omitted manifest count")
+	}
 	if r.Version == "" || r.RuleSet == "" || r.Units == nil || r.Unassigned == nil {
 		return fmt.Errorf("missing inventory metadata")
 	}
+	var digest [sha256.Size]byte
 	ids := map[string]bool{}
 	owners := map[string]bool{}
+	digests := map[string]string{}
+	mavenV1 := r.Version == "1" && r.RuleSet == "maven-local-inputs-v1"
 	for _, u := range r.Units {
 		if u.ID == "" || ids[u.ID] || u.Ecosystem == "" || validatePath(u.Root) != nil || u.Members == nil || u.Inputs == nil || u.ReasonCodes == nil || u.Relationships == nil || u.ExternalReferences == nil {
 			return fmt.Errorf("invalid or duplicate unit")
 		}
 		ids[u.ID] = true
+		if mavenV1 && (u.Ecosystem != "maven" || u.Coverage.ExternalInputs != "unknown") {
+			return fmt.Errorf("invalid Maven inventory ecosystem or external coverage")
+		}
+		if u.Ecosystem == "maven" {
+			manifest := strings.TrimPrefix(u.ID, "maven:")
+			if manifest == u.ID || !resolutionFilePath(manifest) || path.Base(manifest) != "pom.xml" || path.Dir(manifest) != u.Root {
+				return fmt.Errorf("invalid maven unit identity")
+			}
+		}
+		for _, reason := range u.ReasonCodes {
+			if strings.TrimSpace(reason) == "" {
+				return fmt.Errorf("empty reason code")
+			}
+		}
 		for _, p := range u.Members {
-			if owners[p] || validatePath(p) != nil {
+			if owners[p] || !resolutionFilePath(p) {
 				return fmt.Errorf("invalid or ambiguous member")
 			}
 			owners[p] = true
@@ -125,14 +228,25 @@ func validateResolution(r *ResolutionReport) error {
 				return fmt.Errorf("invalid unit coverage")
 			}
 		}
-		paths := map[string]bool{}
+
+		rolesByPath := map[string][]string{}
 		for _, x := range u.Inputs {
-			if paths[x.Path] || validatePath(x.Path) != nil || x.Status == "" || len(x.Roles) == 0 {
+			if rolesByPath[x.Path] != nil || !resolutionFilePath(x.Path) || strings.TrimSpace(x.Status) == "" || len(x.Roles) == 0 {
 				return fmt.Errorf("invalid resolution input")
 			}
-			paths[x.Path] = true
+
+			rolesByPath[x.Path] = x.Roles
+			for _, role := range x.Roles {
+				if strings.TrimSpace(role) == "" {
+					return fmt.Errorf("empty input role")
+				}
+			}
 			if x.Status == "complete" {
-				if _, err := hex.DecodeString(x.SHA256); err != nil || len(x.SHA256) != 64 || x.SHA256 != strings.ToLower(x.SHA256) {
+				if prior, ok := digests[x.Path]; ok && prior != x.SHA256 {
+					return fmt.Errorf("conflicting content digests for %q", x.Path)
+				}
+				digests[x.Path] = x.SHA256
+				if !decodeResolutionHex(x.SHA256, &digest) {
 					return fmt.Errorf("invalid content digest")
 				}
 			} else if x.SHA256 != "" || u.Fingerprint.Status == "complete" {
@@ -140,36 +254,39 @@ func validateResolution(r *ResolutionReport) error {
 			}
 		}
 		for _, edge := range u.Relationships {
-			if validatePath(edge.From) != nil || validatePath(edge.To) != nil || validatePath(edge.Evidence) != nil || edge.Kind == "" {
+			if !resolutionFilePath(edge.From) || !resolutionFilePath(edge.To) || !resolutionFilePath(edge.Evidence) || edge.Kind == "" {
 				return fmt.Errorf("invalid input relationship")
 			}
 		}
 		for _, ref := range u.ExternalReferences {
-			if validatePath(ref.From) != nil || ref.Kind == "" || ref.Reason == "" {
+			if !resolutionFilePath(ref.From) || ref.Kind == "" || ref.Reason == "" {
 				return fmt.Errorf("invalid external reference")
 			}
 		}
 		for _, d := range u.GradleDependencies {
-			if u.Ecosystem != "gradle" || !paths[d.Evidence] || d.Configuration == "" || d.Value == "" || !slices.Contains([]string{"dependency", "platform", "constraint", "constraint_platform"}, d.Kind) || !slices.Contains([]string{"declared", "unresolved"}, d.State) {
+			if u.Ecosystem != "gradle" || rolesByPath[d.Evidence] == nil || d.Configuration == "" || d.Value == "" || !slices.Contains([]string{"dependency", "platform", "constraint", "constraint_platform"}, d.Kind) || !slices.Contains([]string{"declared", "unresolved"}, d.State) {
 				return fmt.Errorf("invalid Gradle dependency")
 			}
 		}
 		for _, c := range u.Conditions {
-			if c.Code == "" || validatePath(c.Path) != nil {
+			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) {
 				return fmt.Errorf("invalid resolution condition")
 			}
 		}
 		for _, s := range u.PackageSources {
-			if !paths[s.Path] || s.Status == "" || s.Section == "" {
+			if rolesByPath[s.Path] == nil || s.Section == "" || !validPackageSource(s) {
 				return fmt.Errorf("invalid package source evidence")
 			}
 		}
 		if ns := u.NamespaceEvidence; ns != nil {
-			if len(ns.RulesSHA256) != 64 || !fullObjectID.MatchString(ns.RulesSHA256) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
+			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
 				return fmt.Errorf("invalid namespace evidence")
 			}
+			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && (!r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete") {
+				return fmt.Errorf("inconsistent namespace coverage")
+			}
 			for _, m := range ns.Matches {
-				if !paths[m.Manifest] || m.Kind == "" || m.Coordinate == "" || len(m.RuleID) != 32 {
+				if rolesByPath[m.Manifest] == nil || m.Kind == "" || m.Coordinate == "" || len(m.RuleID) != 32 || strings.Trim(m.RuleID, "0123456789abcdef") != "" {
 					return fmt.Errorf("invalid namespace match")
 				}
 			}
@@ -180,8 +297,24 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		switch fp.Status {
 		case "complete":
-			if !r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" || len(u.Members) == 0 || len(paths) == 0 || len(fp.Digest) != 64 {
+			if !r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
 				return fmt.Errorf("unqualified fingerprint")
+			}
+			for _, member := range u.Members {
+				if rolesByPath[member] == nil {
+					return fmt.Errorf("complete unit member missing input")
+				}
+				if u.Ecosystem == "maven" && !slices.Contains(rolesByPath[member], "manifest") {
+					return fmt.Errorf("maven member missing manifest role")
+				}
+			}
+			if u.Ecosystem == "maven" && !slices.Contains(u.Members, strings.TrimPrefix(u.ID, "maven:")) {
+				return fmt.Errorf("maven unit missing root member")
+			}
+			if mavenV1 || u.Ecosystem == "maven" && u.AdapterVersion == "maven-local-inputs-v1" {
+				if err := validateMavenEvidence(u, rolesByPath); err != nil {
+					return err
+				}
 			}
 			if fp.RuleSet == ResolutionFingerprintRuleSet && fp.Digest != ResolutionDigest(u.Inputs) {
 				return fmt.Errorf("fingerprint mismatch")
@@ -195,10 +328,89 @@ func validateResolution(r *ResolutionReport) error {
 		}
 	}
 	for _, x := range r.Unassigned {
-		if validatePath(x.Path) != nil || owners[x.Path] || x.Reason == "" {
+		if !resolutionFilePath(x.Path) || owners[x.Path] || strings.TrimSpace(x.Reason) == "" {
 			return fmt.Errorf("invalid unassigned manifest")
 		}
 		owners[x.Path] = true
 	}
 	return nil
+}
+
+// Module aggregation and input consumption are separate graphs. A child can
+// inherit from its aggregator without creating a cycle in either graph.
+func validateMavenEvidence(u ResolutionUnit, roles map[string][]string) error {
+	if len(u.ReasonCodes) > 0 {
+		return fmt.Errorf("complete unit has qualification reasons")
+	}
+	for _, ref := range u.ExternalReferences {
+		if roles[ref.From] == nil {
+			return fmt.Errorf("complete unit external reference missing input")
+		}
+	}
+	root := strings.TrimPrefix(u.ID, "maven:")
+	members := make(map[string]bool, len(u.Members))
+	for _, p := range u.Members {
+		members[p] = true
+	}
+	modules, consumed := make(map[string][]string), make(map[string][]string)
+	type targetRole struct{ path, role string }
+	supported := map[targetRole]bool{}
+	for _, edge := range u.Relationships {
+		if edge.Evidence != edge.From || roles[edge.From] == nil || roles[edge.To] == nil {
+			return fmt.Errorf("complete unit relationship missing input evidence")
+		}
+		switch edge.Kind {
+		case "module":
+			if !members[edge.From] || !members[edge.To] || edge.To == root {
+				return fmt.Errorf("invalid module membership")
+			}
+			modules[edge.To] = append(modules[edge.To], edge.From)
+		case "parent", "bom-import":
+			if !slices.Contains(roles[edge.To], edge.Kind) {
+				return fmt.Errorf("Maven relationship missing target role")
+			}
+			supported[targetRole{edge.To, edge.Kind}] = true
+			consumed[edge.To] = append(consumed[edge.To], edge.From)
+		default:
+			return fmt.Errorf("unknown Maven relationship")
+		}
+	}
+	for p, rs := range roles {
+		if path.Base(p) != "pom.xml" || members[p] != slices.Contains(rs, "manifest") || members[p] && p != root && len(modules[p]) == 0 {
+			return fmt.Errorf("unsupported Maven membership")
+		}
+		for _, role := range rs {
+			if role != "manifest" && !supported[targetRole{p, role}] {
+				return fmt.Errorf("unsupported Maven input role")
+			}
+		}
+	}
+	if cyclic(modules) || cyclic(consumed) {
+		return fmt.Errorf("cyclic Maven evidence")
+	}
+	return nil
+}
+
+func cyclic(graph map[string][]string) bool {
+	state := map[string]uint8{}
+	var visit func(string) bool
+	visit = func(p string) bool {
+		if state[p] != 0 {
+			return state[p] == 1
+		}
+		state[p] = 1
+		for _, next := range graph[p] {
+			if visit(next) {
+				return true
+			}
+		}
+		state[p] = 2
+		return false
+	}
+	for p := range graph {
+		if visit(p) {
+			return true
+		}
+	}
+	return false
 }

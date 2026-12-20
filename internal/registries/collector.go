@@ -1,20 +1,21 @@
 package registries
 
 import (
-	"bytes"
+	"container/heap"
 	"context"
 	"errors"
 	"math"
 	"path"
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
+
+const maxPipIncludes = 128
 
 type Collector struct {
 	report          Report
 	pending         map[string][]Candidate
-	sources         []Candidate
+	sources         sourceHeap
 	sourceTruncated bool
 	finished        bool
 	// errorPolicy controls per-file read handling at Finish time. "continue"
@@ -116,9 +117,24 @@ func (c *Collector) Add(file Candidate) error {
 	return nil
 }
 
-// AddSource retains a bounded, deterministic selected-file inventory for pip
-// includes. Callbacks are invoked only after a supported requirements file names
-// a confined literal target.
+// Retain a lexical prefix independently of worker arrival order. Delay heap
+// construction until overflow, and sort only if an include needs a lookup.
+type sourceHeap []Candidate
+
+func (h sourceHeap) Len() int           { return len(h) }
+func (h sourceHeap) Less(i, j int) bool { return h[i].Path > h[j].Path }
+func (h sourceHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *sourceHeap) Push(v any)        { *h = append(*h, v.(Candidate)) }
+func (h *sourceHeap) Pop() any {
+	n := len(*h) - 1
+	v := (*h)[n]
+	(*h)[n] = Candidate{}
+	*h = (*h)[:n]
+	return v
+}
+
+// AddSource is called once per selected regular file. Only a confined
+// literal include can trigger an additional read.
 func (c *Collector) AddSource(file Candidate) error {
 	if c.finished {
 		return ErrState
@@ -130,19 +146,18 @@ func (c *Collector) AddSource(file Candidate) error {
 		return ErrCandidate
 	}
 	const maxSources = 4096
-	i, exists := slices.BinarySearchFunc(c.sources, file.Path, func(a Candidate, p string) int { return strings.Compare(a.Path, p) })
-	if exists {
+	if len(c.sources) < maxSources {
+		c.sources = append(c.sources, file)
 		return nil
 	}
-	if len(c.sources) == maxSources {
+	if !c.sourceTruncated {
+		heap.Init(&c.sources)
 		c.sourceTruncated = true
-		if i == len(c.sources) {
-			return nil
-		}
-		c.sources[len(c.sources)-1] = Candidate{}
-		c.sources = c.sources[:len(c.sources)-1]
 	}
-	c.sources = slices.Insert(c.sources, i, file)
+	if file.Path < c.sources[0].Path {
+		c.sources[0] = file
+		heap.Fix(&c.sources, 0)
+	}
 	return nil
 }
 
@@ -196,7 +211,8 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 		eco, _ := MatchPath(file.Path)
 		seen[file.Path] = eco
 	}
-	included := map[string]bool{}
+	included := 0
+	sourcesSorted := false
 	includeCount := 0
 	for fileIndex := 0; fileIndex < len(files); fileIndex++ {
 		file := files[fileIndex]
@@ -238,33 +254,26 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 			if size != file.Size || int64(len(content)) != size || int64(len(content)) > c.report.Scope.MaxFileBytes {
 				cfg.fail("incomplete_content", "incomplete")
 			} else {
-				var includes []string
-				if included[file.Path] {
-					if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
-						cfg.fail("unsupported_encoding", "unsupported")
-					} else {
-						includes = pipRequirements(&cfg, bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf}))
-					}
-				} else {
-					cfg, err = Parse(file.Path, content)
-					if err == nil && eco == "python" && path.Base(file.Path) != "pip.conf" && cfg.DeclarationCountComplete {
-						scratch := configuration(file.Path, "python")
-						includes = pipRequirements(&scratch, bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf}))
-					}
-				}
+				includes := parseConfiguration(&cfg, content)
 				for _, target := range includes {
 					includeCount++
-					if includeCount > 128 || depth[file.Path] >= 16 {
+					if includeCount > maxPipIncludes || depth[file.Path] >= 16 {
 						cfg.omit("pip_include_limit")
 						cfg.DeclarationCountComplete = false
 						continue
 					}
 					edges[file.Path] = append(edges[file.Path], target)
-					if targetEco, ok := seen[target]; ok {
-						if targetEco != "python" {
-							cfg.omit("unsupported_pip_include_target")
-						}
+					if targetEco, known := MatchPath(target); known && (targetEco != "python" || path.Base(target) == "pip.conf") {
+						cfg.omit("unsupported_pip_include_target")
+						cfg.DeclarationCountComplete = false
 						continue
+					}
+					if _, ok := seen[target]; ok {
+						continue
+					}
+					if !sourcesSorted {
+						slices.SortFunc(c.sources, func(a, b Candidate) int { return strings.Compare(a.Path, b.Path) })
+						sourcesSorted = true
 					}
 					j, ok := slices.BinarySearchFunc(c.sources, target, func(a Candidate, p string) int { return strings.Compare(a.Path, p) })
 					if !ok {
@@ -273,25 +282,23 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 							cfg.DeclarationCountComplete = false
 						} else {
 							cfg.omit("pip_include_unavailable")
+							cfg.DeclarationCountComplete = false
 						}
 						continue
 					}
-					if len(c.pending["python"])+len(included) >= MaxConfigurationsPerEcosystem {
+					if len(c.pending["python"])+included >= MaxConfigurationsPerEcosystem {
 						cfg.omit("pip_include_limit")
 						cfg.DeclarationCountComplete = false
 						continue
 					}
 					c.report.Coverage.CandidateFiles++
 					seen[target] = "python"
-					included[target] = true
+					included++
 					depth[target] = depth[file.Path] + 1
 					files = append(files, c.sources[j])
 				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
-				}
-				if err != nil {
-					return nil, ErrCandidate
 				}
 				if cfg.DeclarationCountComplete {
 					c.report.Coverage.ParsedFiles++

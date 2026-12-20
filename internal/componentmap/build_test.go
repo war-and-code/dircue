@@ -510,3 +510,32 @@ func TestComponentKindCounts(t *testing.T) {
 		t.Errorf("component kinds = %d, ecosystem values = %d; want 36 and 27", len(componentKinds), len(ecosystems))
 	}
 }
+
+func TestMavenSiblingCoordinatesAreCaseSensitive(t *testing.T) {
+	for _, tc := range []struct{ declared, want string }{
+		{"org.Example:API:1", "complete"}, {"org.Example:API", "partial"},
+		{"org.Example:API:extra:1", ""},
+		{"org.example:API:1", ""}, {"org.Example:api", ""},
+	} {
+		t.Run(tc.declared, func(t *testing.T) {
+			target := declarations.Project{ID: "api/pom.xml", Kind: "maven", Root: "api", Requirements: []declarations.Requirement{
+				{Kind: "maven-groupId", Value: "org.Example", State: "declared"},
+				{Kind: "maven-artifactId", Value: "API", State: "declared"},
+				{Kind: "maven-version", Value: "1", State: "declared"},
+			}}
+			app := declarations.Project{ID: "app/pom.xml", Kind: "maven", Root: "app", Requirements: []declarations.Requirement{
+				{Kind: "maven-dependency", Value: tc.declared, State: "declared", Evidence: "app/pom.xml"},
+			}}
+			f := Build(&declarations.Report{Status: "complete", Projects: []declarations.Project{app, target}})
+			got := ""
+			for _, r := range f.Relationships {
+				if r.DeclarationKind == "maven-sibling-dependency" && r.From == app.ID && r.To == target.ID {
+					got = r.Coverage
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("coverage %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

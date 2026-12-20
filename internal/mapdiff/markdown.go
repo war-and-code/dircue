@@ -4,7 +4,20 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 )
+
+func markdownLabel(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		if r == '`' {
+			return '‵'
+		}
+		return r
+	}, s)
+}
 
 // WriteMarkdown renders the comparison report as a concise Markdown summary
 // suitable for $GITHUB_STEP_SUMMARY or a pull-request comment body. It never
@@ -77,7 +90,7 @@ func WriteMarkdown(out io.Writer, report Report) error {
 		}
 	}
 	for _, c := range report.Changes {
-		if !c.Material {
+		if !c.Material || c.Entity == "resolution_unit" {
 			continue
 		}
 		idx := kindBucket(c)
@@ -101,13 +114,11 @@ func WriteMarkdown(out io.Writer, report Report) error {
 			name := c.Label
 			if name == "" {
 				name = c.ID
-				if c.Entity == "resolution_unit" {
-					name = strings.NewReplacer("\n", " ", "\r", " ", "`", "‵").Replace(name)
-				}
 			}
 			if b.label == "Other" && c.Kind != "" {
 				name = c.Kind + ": " + name
 			}
+			name = markdownLabel(name)
 			certainty := ""
 			if c.Certainty == "indeterminate" || c.Certainty == "incomplete_coverage" {
 				certainty = " _(coverage incomplete)_"
@@ -118,10 +129,49 @@ func WriteMarkdown(out io.Writer, report Report) error {
 			}
 			reason := ""
 			if c.Reason != "" {
-				reason = ": " + c.Reason
+				reason = ": " + markdownLabel(c.Reason)
 			}
 			if _, err := fmt.Fprintf(out, "- `%s` **%s** `%s`%s%s%s\n", icon, c.Status, name, certainty, fields, reason); err != nil {
 				return err
+			}
+		}
+		if _, err := fmt.Fprintln(out); err != nil {
+			return err
+		}
+	}
+	if c := report.ResolutionUnits; c != nil {
+		if _, err := fmt.Fprint(out, "### Dependency inputs\n\nObserved local inputs only. External state is unknown.\n\n"); err != nil {
+			return err
+		}
+		if c.Reason != "" {
+			if _, err := fmt.Fprintf(out, "**Dependency comparison:** %s\n\n", markdownLabel(c.Reason)); err != nil {
+				return err
+			}
+		}
+		for _, x := range c.Unmappable {
+			if _, err := fmt.Fprintf(out, "- Unassigned input `%s`: `%s`\n", markdownLabel(x.Path), markdownLabel(x.Reason)); err != nil {
+				return err
+			}
+		}
+		for _, unit := range c.Units {
+			if unit.Status != "unchanged" {
+				hasSection = true
+				if _, err := fmt.Fprintf(out, "- Dependency unit `%s`: %s", markdownLabel(unit.ID), unit.Status); err != nil {
+					return err
+				}
+				if unit.Reason != "" {
+					if _, err := fmt.Fprintf(out, " (%s)", markdownLabel(unit.Reason)); err != nil {
+						return err
+					}
+				}
+				if _, err := fmt.Fprintln(out); err != nil {
+					return err
+				}
+				for _, input := range unit.Inputs {
+					if _, err := fmt.Fprintf(out, "  - %s `%s` (base roles `%s`, head roles `%s`)\n", input.Status, markdownLabel(input.Path), markdownLabel(input.BaseLabel()), markdownLabel(input.HeadLabel())); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if _, err := fmt.Fprintln(out); err != nil {

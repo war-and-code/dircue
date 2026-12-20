@@ -22,8 +22,8 @@ class ReleaseTreeGuardTests(unittest.TestCase):
             "pkg/init.go": b"package pkg\nfunc init() { register() }\n",
             "pkg/platform_windows.go": b"//go:build windows\npackage pkg\n",
             "native/unused.c": b"int released_constant = 1;\n",
-            "internal/scanner/scanner.go": b"package scanner\n// release scanner\n",
-            "internal/scanner/git.go": b"package scanner\n// release Git reader\n",
+            "pkg/scanner/scanner.go": b"package scanner\n// release scanner\n",
+            "pkg/scanner/git.go": b"package scanner\n// release Git reader\n",
             "assets/model.bin": b"\x00embedded model\xff",
             "go.mod": b"module example\n",
             "README.md": b"Release documentation\n",
@@ -87,7 +87,7 @@ class ReleaseTreeGuardTests(unittest.TestCase):
         instrumented = self.root / "instrumentation.go"
         instrumented.write_bytes(b"package main\nfunc main() { collect() }\n")
         replacements[str(self.root / "main.go")] = str(instrumented)
-        replacements[str(self.root / "internal/scanner/read.go")] = ""
+        replacements[str(self.root / "pkg/scanner/read.go")] = ""
         result = self.check(replacements, instrumentation_main_sha256=HARNESS.sha(instrumented))
         self.assertTrue(result["instrumentation_main_exception"])
         with self.assertRaisesRegex(AssertionError, "expected hash"):

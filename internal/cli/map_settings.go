@@ -4,13 +4,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/internal/treehash"
 )
 
 var mapPresetNames = []string{"balanced", "low-memory", "thorough"}
@@ -46,7 +49,7 @@ type resolvedMapSettings struct {
 	MaxFiles              int
 	MaxFileBytes          int64
 	GitCacheBytes         int64
-	DigestScope           string // "" disables the directory digest
+	DigestScope           string // git, raw or off
 	DigestFormat          string
 	DigestBytes           int64
 	CPULimit              int
@@ -54,6 +57,7 @@ type resolvedMapSettings struct {
 	SummarizeTrees        bool
 	AttachmentRecordLimit int
 	IntentObservations    int // intentmap MaxObservations; 0 uses the intentmap package default
+	ResolutionWork        int
 	Report                mapSettingsReport
 }
 
@@ -68,14 +72,16 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	if !slices.Contains(mapPresetNames, flags.Preset) {
 		return resolvedMapSettings{}, enumValueError("--preset", strings.Join(mapPresetNames, ", "), flags.Preset, mapPresetNames)
 	}
-	workers, maxFiles, maxFileBytes := 0, scanner.DefaultMaxTreeSize, int64(0)
-	gitCacheBytes := int64(96 << 20)
+	defaults := dircuemap.DefaultOptions()
+	workers, maxFiles, maxFileBytes := defaults.Workers, defaults.MaxFiles, defaults.MaxFileBytes
+	gitCacheBytes := defaults.GitCacheBytes
 	cpuLimit, memoryLimit := 0, int64(0)
-	digestMode, digestFormat, digestBytes := "git", "sha1", int64(defaultDigestBytes)
-	summarizeTrees := true // default on
+	digestMode, digestFormat, digestBytes := defaults.DigestScope, defaults.DigestFormat, defaults.DigestBytes
+	summarizeTrees := !defaults.DisableTreeSummary
 	attachmentRecordLimit := defaultAttachmentRecordLimit
 	intentObservations := 0 // 0 means use intentmap.DefaultMaxObservations
-	origins := map[string]string{"workers": "default", "inventory.files": "default", "content.file_bytes": "default", "git.object_cache_bytes": "default", "runtime.cpu": "inherited", "runtime.memory_bytes": "inherited", "source.digest": "default", "source.digest_format": "default", "source.digest_bytes": "default", "content.summarize_trees": "default", "attachment.record_limit": "default", "content.intent_observations": "default"}
+	resolutionWork := defaults.ResolutionWork
+	origins := map[string]string{"workers": "default", "inventory.files": "default", "content.file_bytes": "default", "git.object_cache_bytes": "default", "runtime.cpu": "inherited", "runtime.memory_bytes": "inherited", "source.digest": "default", "source.digest_format": "default", "source.digest_bytes": "default", "content.summarize_trees": "default", "attachment.record_limit": "default", "content.intent_observations": "default", "resolution.work": "default"}
 	switch flags.Preset {
 	case "low-memory":
 		workers, origins["workers"] = 2, "preset:low-memory"
@@ -107,8 +113,8 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 			maxFiles = parsed
 		case "content.file_bytes":
 			parsed, err := strconv.ParseInt(value, 10, 64)
-			if err != nil || parsed < 0 {
-				return resolvedMapSettings{}, fmt.Errorf("--set %s requires an integer of zero or greater", name)
+			if err != nil || parsed < 0 || parsed == math.MaxInt64 {
+				return resolvedMapSettings{}, fmt.Errorf("--set %s requires an integer between 0 and %d", name, int64(math.MaxInt64-1))
 			}
 			maxFileBytes = parsed
 		case "git.object_cache_bytes":
@@ -157,18 +163,24 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 			}
 			attachmentRecordLimit = parsed
 		case "content.intent_observations":
-			parsed, err := parseMapSettingInt(name, value, 0, 1000000)
+			parsed, err := parseMapSettingInt(name, value, 0, intentmap.MaxObservations)
 			if err != nil {
 				return resolvedMapSettings{}, err
 			}
 			intentObservations = parsed
+		case "resolution.work":
+			parsed, err := parseMapSettingInt(name, value, 1, resolution.MaxWork)
+			if err != nil {
+				return resolvedMapSettings{}, err
+			}
+			resolutionWork = parsed
 		default:
 			for _, fixed := range fixedMapSettings() {
 				if name == fixed.Name {
 					return resolvedMapSettings{}, fmt.Errorf("map setting %q is a fixed bound and cannot be overridden", diagnosticValue(name))
 				}
 			}
-			return resolvedMapSettings{}, fmt.Errorf("unknown map setting %q; supported settings: workers, inventory.files, content.file_bytes, git.object_cache_bytes, runtime.cpu, runtime.memory_bytes, source.digest, source.digest_format, source.digest_bytes, content.summarize_trees, attachment.record_limit, content.intent_observations", diagnosticValue(name))
+			return resolvedMapSettings{}, fmt.Errorf("unknown map setting %q; supported settings: workers, inventory.files, content.file_bytes, git.object_cache_bytes, runtime.cpu, runtime.memory_bytes, source.digest, source.digest_format, source.digest_bytes, content.summarize_trees, attachment.record_limit, content.intent_observations, resolution.work", diagnosticValue(name))
 		}
 		origins[name] = "--set"
 	}
@@ -202,8 +214,8 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	if maxFiles < 1 || maxFiles > 10000000 {
 		return resolvedMapSettings{}, fmt.Errorf("inventory file limit must be between 1 and 10000000")
 	}
-	if maxFileBytes < 0 {
-		return resolvedMapSettings{}, fmt.Errorf("content file byte limit must be zero or greater")
+	if maxFileBytes < 0 || maxFileBytes == math.MaxInt64 {
+		return resolvedMapSettings{}, fmt.Errorf("content file byte limit must be between 0 and %d", int64(math.MaxInt64-1))
 	}
 	if cpuLimit < 0 || cpuLimit > 1024 {
 		return resolvedMapSettings{}, fmt.Errorf("CPU limit must be between 0 and 1024")
@@ -212,7 +224,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		{Name: "workers", Value: strconv.Itoa(workers), Unit: "workers", Category: "performance-only", Origin: origins["workers"], Description: "Concurrent file workers; 0 selects min(GOMAXPROCS, 16).", Minimum: "0", Maximum: "1024"},
 		{Name: "git.object_cache_bytes", Value: strconv.FormatInt(gitCacheBytes, 10), Unit: "bytes", Category: "performance-only", Origin: origins["git.object_cache_bytes"], Description: "Retained decoded Git object cache; lower values may save memory and cost extra object reads.", Minimum: "1048576", Maximum: "2147483648"},
 		{Name: "inventory.files", Value: strconv.Itoa(maxFiles), Unit: "entries", Category: "coverage-affecting", Origin: origins["inventory.files"], Description: "Maximum selected-source entries inventoried before partial coverage.", Minimum: "1", Maximum: "10000000"},
-		{Name: "content.file_bytes", Value: strconv.FormatInt(maxFileBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["content.file_bytes"], Description: "Skip larger files with explicit partial coverage; 0 disables this optional limit.", Minimum: "0"},
+		{Name: "content.file_bytes", Value: strconv.FormatInt(maxFileBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["content.file_bytes"], Description: "Skip larger files with explicit partial coverage; 0 disables this optional limit.", Minimum: "0", Maximum: strconv.FormatInt(math.MaxInt64-1, 10)},
 		{Name: "runtime.cpu", Value: strconv.Itoa(cpuLimit), Unit: "logical CPUs", Category: "performance-only", Origin: origins["runtime.cpu"], Description: "Cooperative GOMAXPROCS setting scoped to this command; 0 inherits the process setting.", Minimum: "0", Maximum: "1024"},
 		{Name: "runtime.memory_bytes", Value: strconv.FormatInt(memoryLimit, 10), Unit: "bytes", Category: "performance-only", Origin: origins["runtime.memory_bytes"], Description: "Cooperative Go-managed memory target scoped to this command; 0 inherits the process setting and nonzero values must be at least 1048576.", Minimum: "0", Maximum: "9223372036854775807"},
 		{Name: "source.digest", Value: digestMode, Unit: "mode", Category: "coverage-affecting", Origin: origins["source.digest"], Description: "Directory content identity: git computes the Git-compatible tree ID (ignore rules and line-ending normalization applied), raw hashes every entry byte for byte, off skips it and leaves source binding unknown. Git sources always use their selected tree."},
@@ -225,18 +237,12 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 			return "off"
 		}(), Unit: "flag", Category: "coverage-affecting", Origin: origins["content.summarize_trees"], Description: "Recognize and summarize environment and build-output trees (node_modules, virtualenvs, Rust target/, .gradle, etc.) rather than walking them; on by default in directory mode. Off disables summarization and counts their contents in the language inventory."},
 		{Name: "classification.prefix_bytes", Value: strconv.FormatInt(scanner.ClassificationBytes, 10), Unit: "bytes", Category: "conformance-locked", Origin: "fixed:linguist-parity", Description: "Fixed classifier input window. Changing this value can change language results and invalidates the current Linguist conformance claim.", Minimum: strconv.FormatInt(scanner.ClassificationBytes, 10), Maximum: strconv.FormatInt(scanner.ClassificationBytes, 10)},
-		{Name: "attachment.record_limit", Value: strconv.Itoa(attachmentRecordLimit), Unit: "records", Category: "coverage-affecting", Origin: origins["attachment.record_limit"], Description: "Maximum combined records (artifacts, relationships, endpoints, results) per attached report before coverage degrades to partial with reason attachment_record_limit_reached. Reports exceeding this limit are still recorded in the coverage ledger; they do not cause map to exit non-zero.", Minimum: "1", Maximum: "10000000"},
-		{Name: "content.intent_observations", Value: strconv.Itoa(intentObservations), Unit: "observations", Category: "coverage-affecting", Origin: origins["content.intent_observations"], Description: "Maximum retained interface and capability observations from static intent analysis; 0 uses the built-in default (4096). Raise for large repos where many entry points are expected; lower to reduce memory pressure.", Minimum: "0", Maximum: "1000000"},
+		{Name: "attachment.record_limit", Value: strconv.Itoa(attachmentRecordLimit), Unit: "records", Category: "coverage-affecting", Origin: origins["attachment.record_limit"], Description: "Maximum combined records (artifacts, locations, relationships, components, occurrences, endpoints, results) per attached report before coverage degrades to partial with reason attachment_record_limit_reached. Reports exceeding this limit are still recorded in the coverage ledger; they do not cause map to exit non-zero.", Minimum: "1", Maximum: "10000000"},
+		{Name: "content.intent_observations", Value: strconv.Itoa(intentObservations), Unit: "observations", Category: "coverage-affecting", Origin: origins["content.intent_observations"], Description: "Maximum retained interface and capability observations from static intent analysis; 0 uses the built-in default (4096). Raise for large repos where many entry points are expected; lower to reduce memory pressure.", Minimum: "0", Maximum: strconv.Itoa(intentmap.MaxObservations)},
+		{Name: "resolution.work", Value: strconv.Itoa(resolutionWork), Unit: "traversal steps", Category: "coverage-affecting", Origin: origins["resolution.work"], Description: "Maximum dependency input traversal steps when --resolution-units is enabled; reaching the limit qualifies incomplete results.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxWork)},
 	}
 	settings = append(settings, fixedMapSettings()...)
-	digestScope := ""
-	switch digestMode {
-	case "git":
-		digestScope = string(treehash.ScopeGit)
-	case "raw":
-		digestScope = string(treehash.ScopeRaw)
-	}
-	return resolvedMapSettings{Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestScope, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, Report: mapSettingsReport{
+	return resolvedMapSettings{Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, Report: mapSettingsReport{
 		SchemaVersion: "1.0.0", Kind: "map_settings", Preset: flags.Preset, Settings: settings,
 		Notes: []string{
 			"balanced is the default preset; it suits most repositories and serves as the reference for answer-stability guarantees",
@@ -250,10 +256,6 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		},
 	}}, nil
 }
-
-// defaultDigestBytes bounds directory hashing so an unexpectedly large input
-// (for example a whole disk) cannot turn one map into an unbounded read.
-const defaultDigestBytes = 16 << 30
 
 // defaultAttachmentRecordLimit is the per-attachment record cap. Attachments
 // with more combined records degrade to partial coverage with a named reason

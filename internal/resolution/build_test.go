@@ -8,11 +8,12 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func observation(p, contents string) InputObservation {
 	s := sha256.Sum256([]byte(contents))
-	return InputObservation{p, hex.EncodeToString(s[:]), "complete"}
+	return InputObservation{Path: p, SHA256: hex.EncodeToString(s[:]), Status: "complete"}
 }
 
 func project(id, artifact string) declarations.Project {
@@ -30,7 +31,7 @@ func TestSharedParentFingerprintIsolation(t *testing.T) {
 	parent(&b, p.ID)
 	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{b, p, a}}
 	obs := []InputObservation{observation(a.ID, "a"), observation(b.ID, "b"), observation(p.ID, "p"), observation("README.md", "readme")}
-	base := Build(report, obs, true)
+	base := Build(report, obs, true, 0)
 	if len(base.Units) != 3 {
 		t.Fatal(base)
 	}
@@ -40,7 +41,7 @@ func TestSharedParentFingerprintIsolation(t *testing.T) {
 	}{{0, []int{0}}, {1, []int{1}}, {2, []int{0, 1, 2}}, {3, nil}} {
 		next := append([]InputObservation{}, obs...)
 		next[tc.index] = observation(next[tc.index].Path, "changed")
-		got := Build(report, next, true)
+		got := Build(report, next, true, 0)
 		for i, u := range base.Units {
 			want := false
 			for _, j := range tc.changed {
@@ -57,7 +58,7 @@ func TestSharedParentFingerprintIsolation(t *testing.T) {
 		}
 	}
 	reversed := []InputObservation{obs[3], obs[2], obs[1], obs[0]}
-	if !reflect.DeepEqual(base, Build(report, reversed, true)) {
+	if !reflect.DeepEqual(base, Build(report, reversed, true, 0)) {
 		t.Fatal("input order changed result")
 	}
 }
@@ -69,7 +70,7 @@ func TestAggregationAndAmbiguity(t *testing.T) {
 	b.References = []declarations.Reference{module}
 	obs := []InputObservation{observation(a.ID, "a"), observation(b.ID, "b"), observation(c.ID, "c")}
 	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{a, b, c}}
-	got := Build(report, obs, true)
+	got := Build(report, obs, true, 0)
 	if len(got.Unassigned) != 1 || got.Unassigned[0].Reason != "competing_roots" {
 		t.Fatal(got)
 	}
@@ -79,7 +80,7 @@ func TestAggregationAndAmbiguity(t *testing.T) {
 		}
 	}
 	report.Projects = []declarations.Project{a, c}
-	got = Build(report, obs[:1], true)
+	got = Build(report, obs[:1], true, 0)
 	if got.Units[0].Coverage.LocalInputs != "partial" {
 		t.Fatal("missing bytes complete")
 	}
@@ -90,7 +91,7 @@ func TestUncertaintyAndCoordinateChecks(t *testing.T) {
 	parent(&a, p.ID)
 	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{a, p}}
 	obs := []InputObservation{observation(a.ID, "a"), observation(p.ID, "p"), {Path: "unparsed/pom.xml", Status: "oversize"}}
-	got := Build(report, obs, true)
+	got := Build(report, obs, true, 0)
 	if got.Units[0].Fingerprint.Digest != "" || got.Units[0].ExternalReferences[0].Reason != "parent_coordinates_unconfirmed" || len(got.Unassigned) != 1 {
 		t.Fatal(got)
 	}
@@ -98,12 +99,12 @@ func TestUncertaintyAndCoordinateChecks(t *testing.T) {
 	report.Projects[1] = p
 	for _, status := range []string{"unreadable", "oversize", "nonregular", "changed"} {
 		obs[1].Status = status
-		got = Build(report, obs, true)
+		got = Build(report, obs, true, 0)
 		if got.Units[0].Fingerprint.Digest != "" {
 			t.Fatal(status)
 		}
 	}
-	got = Build(report, obs, false)
+	got = Build(report, obs, false, 0)
 	if got.InventoryComplete || got.Units[0].Coverage.LocalMembership != "partial" {
 		t.Fatal(got)
 	}
@@ -115,14 +116,14 @@ func TestCyclesAndConditionalModules(t *testing.T) {
 	b.References = []declarations.Reference{{Kind: "module", Target: a.ID, State: "declared"}}
 	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{a, b}}
 	obs := []InputObservation{observation(a.ID, "a"), observation(b.ID, "b")}
-	got := Build(report, obs, true)
+	got := Build(report, obs, true, 0)
 	if len(got.Unassigned) != 2 || len(got.Units) != 0 {
 		t.Fatal(got)
 	}
 	report.Projects[0].References[0].Condition = "profile=x"
 	report.Projects[1].References = nil
-	got = Build(report, obs, true)
-	if len(got.Units) != 2 || got.Units[0].Fingerprint.Digest != "" {
+	got = Build(report, obs, true, 0)
+	if len(got.Units) != 2 || got.Units[0].Fingerprint.Digest != "" || got.Units[1].Fingerprint.Digest != "" {
 		t.Fatal(got)
 	}
 }
@@ -130,17 +131,17 @@ func TestCyclesAndConditionalModules(t *testing.T) {
 func TestDigestFramingAndRoles(t *testing.T) {
 	h := observation("pom.xml", "<project/>").SHA256
 	in := []Input{{Path: "pom.xml", SHA256: h, Roles: []string{"manifest"}}}
-	got := Digest(in)
+	got := mapdoc.ResolutionDigest(in)
 	const want = "51aa03e5c04bc0c75acb6269f5794888d58e4657786a51a5d2d02e1f5e28c799"
 	if got != want {
 		t.Fatalf("vector = %s", got)
 	}
 	in = append(in, Input{Path: "pom.xml", SHA256: h, Roles: []string{"parent"}})
-	if Digest(in) != got {
+	if mapdoc.ResolutionDigest(in) != got {
 		t.Fatal("duplicate role changed digest")
 	}
 	in[0].Path = "é/pom.xml"
-	if Digest(in) == got {
+	if mapdoc.ResolutionDigest(in) == got {
 		t.Fatal("path missing from digest")
 	}
 }
@@ -150,7 +151,7 @@ func TestReachableAggregationCycle(t *testing.T) {
 	a.References = []declarations.Reference{{Kind: "module", Target: b.ID, State: "declared"}}
 	b.References = []declarations.Reference{{Kind: "module", Target: c.ID, State: "declared"}}
 	c.References = []declarations.Reference{{Kind: "module", Target: b.ID, State: "declared"}}
-	got := Build(&declarations.Report{Status: "complete", Projects: []declarations.Project{a, b, c}}, []InputObservation{observation(a.ID, "a"), observation(b.ID, "b"), observation(c.ID, "c")}, true)
+	got := Build(&declarations.Report{Status: "complete", Projects: []declarations.Project{a, b, c}}, []InputObservation{observation(a.ID, "a"), observation(b.ID, "b"), observation(c.ID, "c")}, true, 0)
 	if len(got.Units) != 1 || got.Units[0].Fingerprint.Digest != "" {
 		t.Fatal(got)
 	}
@@ -159,7 +160,7 @@ func TestReachableAggregationCycle(t *testing.T) {
 func TestBOMAndDisabledParentLookup(t *testing.T) {
 	a, b := project("a/pom.xml", "a"), project("bom/pom.xml", "bom")
 	a.Requirements = append(a.Requirements, declarations.Requirement{Kind: "maven-parent", Value: "external:parent:1", State: "declared"}, declarations.Requirement{Kind: "maven-parent-lookup", Value: "repository_only", State: "declared"}, declarations.Requirement{Kind: "maven-bom-import", Value: "example:bom:1", State: "declared"})
-	got := Build(&declarations.Report{Status: "complete", Projects: []declarations.Project{a, b}}, []InputObservation{observation(a.ID, "a"), observation(b.ID, "b")}, true)
+	got := Build(&declarations.Report{Status: "complete", Projects: []declarations.Project{a, b}}, []InputObservation{observation(a.ID, "a"), observation(b.ID, "b")}, true, 0)
 	u := got.Units[0]
 	if len(u.Inputs) != 2 || u.Inputs[1].Roles[0] != "bom-import" || u.ExternalReferences[0].Value != "external:parent:1" || u.Coverage.ExternalInputs != "unknown" {
 		t.Fatal(u)
@@ -188,13 +189,34 @@ func TestLargeSharingBound(t *testing.T) {
 		report.Projects = append(report.Projects, p)
 		obs = append(obs, observation(id, "x"))
 	}
-	got := Build(report, obs, true)
+	got := Build(report, obs, true, 0)
+	if !got.InventoryComplete || len(got.Units) != 400 || len(got.Unassigned) != 400 {
+		t.Fatalf("shared chain: complete=%t, roots=%d, unassigned=%d", got.InventoryComplete, len(got.Units), len(got.Unassigned))
+	}
+	for _, u := range got.Units {
+		if len(u.Members) != 1 || u.Fingerprint.Status != "partial" || len(u.ReasonCodes) != 1 || u.ReasonCodes[0] != "competing_roots" {
+			t.Fatal(u)
+		}
+	}
+	got = Build(report, obs, true, 1000)
 	if got.InventoryComplete {
 		t.Fatal("work limit not reported")
 	}
+	accounted := map[string]int{}
+	for _, x := range got.Unassigned {
+		accounted[x.Path]++
+	}
 	for _, u := range got.Units {
+		for _, id := range u.Members {
+			accounted[id]++
+		}
 		if u.Fingerprint.Digest != "" {
 			t.Fatal("limited traversal retained digest")
+		}
+	}
+	for _, p := range report.Projects {
+		if accounted[p.ID] != 1 {
+			t.Fatalf("%s accounted for %d times", p.ID, accounted[p.ID])
 		}
 	}
 }
@@ -204,18 +226,46 @@ func TestInputSetChangesAndConflictingObservations(t *testing.T) {
 	base := []Input{{Path: "pom.xml", SHA256: h}}
 	renamed := []Input{{Path: "other/pom.xml", SHA256: h}}
 	added := append(append([]Input{}, base...), renamed...)
-	if Digest(base) == Digest(renamed) || Digest(added) == Digest(base) || Digest(added) == Digest(renamed) {
+	if mapdoc.ResolutionDigest(base) == mapdoc.ResolutionDigest(renamed) || mapdoc.ResolutionDigest(added) == mapdoc.ResolutionDigest(base) || mapdoc.ResolutionDigest(added) == mapdoc.ResolutionDigest(renamed) {
 		t.Fatal("path addition/removal/rename collision")
 	}
-	if Digest([]Input{{Path: "pom.xml", SHA256: h}, {Path: "pom.xml", SHA256: observation("pom.xml", "different").SHA256}}) != "" {
+	if mapdoc.ResolutionDigest([]Input{{Path: "pom.xml", SHA256: h}, {Path: "pom.xml", SHA256: observation("pom.xml", "different").SHA256}}) != "" {
 		t.Fatal("conflicting evidence accepted")
 	}
 	p := project("pom.xml", "a")
 	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{p}}
 	one := observation(p.ID, "same")
 	two := observation(p.ID, "different")
-	a, b := Build(report, []InputObservation{one, two}, true), Build(report, []InputObservation{two, one}, true)
+	a, b := Build(report, []InputObservation{one, two}, true, 0), Build(report, []InputObservation{two, one}, true, 0)
 	if !reflect.DeepEqual(a, b) || a.Units[0].Fingerprint.Digest != "" {
 		t.Fatal("conflicting observations not deterministic partial")
+	}
+}
+
+func TestExplicitUnresolvedCoordinateDoesNotInherit(t *testing.T) {
+	for _, index := range []int{0, 2} {
+		p := project("parent/pom.xml", "parent")
+		parent(&p, "base/pom.xml")
+		p.Requirements[index].State = "unresolved"
+		p.Requirements[index].Value = "${unknown}"
+		if c, _ := coordinates(p); c.complete() {
+			t.Fatalf("accepted unresolved %s", p.Requirements[index].Kind)
+		}
+	}
+	for _, version := range []string{"RELEASE", "LATEST", "[1,2)"} {
+		if parseCoordinate("example:parent:" + version).complete() {
+			t.Fatalf("accepted dynamic version %q", version)
+		}
+	}
+}
+
+func TestModuleReachableFromRootAndCycleIsUnassigned(t *testing.T) {
+	root, cycle, child := project("pom.xml", "root"), project("b/pom.xml", "b"), project("c/pom.xml", "c")
+	root.References = []declarations.Reference{{Kind: "module", State: "declared", Target: child.ID, Evidence: root.ID}}
+	cycle.References = []declarations.Reference{{Kind: "module", State: "declared", Target: child.ID, Evidence: cycle.ID}, {Kind: "module", State: "declared", Target: cycle.ID, Evidence: cycle.ID}}
+	r := &declarations.Report{Status: "complete", Projects: []declarations.Project{root, cycle, child}}
+	got := Build(r, []InputObservation{observation(root.ID, "root"), observation(cycle.ID, "cycle"), observation(child.ID, "child")}, true, 0)
+	if len(got.Unassigned) != 2 || got.Unassigned[1].Path != child.ID || len(got.Units) != 1 || len(got.Units[0].Members) != 1 || got.Units[0].Fingerprint.Status != "partial" {
+		t.Fatalf("ambiguous ownership: %+v", got)
 	}
 }

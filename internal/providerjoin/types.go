@@ -12,9 +12,12 @@ import (
 const Version = "1.0.0"
 
 type Attachment struct {
-	Kind             string
-	Path             string
-	ReportSHA256     string
+	Kind string
+	Path string
+}
+
+// PackageAssertion describes caller-supplied evidence about one exact report.
+type PackageAssertion struct {
 	SourceTree       string
 	PackageScope     string
 	CoverageStatus   string
@@ -36,11 +39,13 @@ type Input struct {
 	Nodes      []mapdoc.Node
 	Edges      []mapdoc.Edge
 	reportTree string
+	reportHash string
 }
 
 type Options struct {
-	MaxReportBytes int64
-	MaxRecords     int
+	PackageAssertions map[string]PackageAssertion // keyed by lowercase SHA-256
+	MaxReportBytes    int64
+	MaxRecords        int
 }
 
 type Diagnostic struct {

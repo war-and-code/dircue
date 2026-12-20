@@ -19,7 +19,12 @@ func gradleTokens(src string) ([]gradleToken, bool) {
 			return nil, false
 		}
 		ch := src[i]
-		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+		if ch == '\n' {
+			tokens = append(tokens, gradleToken{kind: '\n'})
+			i++
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' {
 			i++
 			continue
 		}
@@ -34,6 +39,9 @@ func gradleTokens(src string) ([]gradleToken, bool) {
 			end := strings.Index(src[i+2:], "*/")
 			if end < 0 {
 				return nil, false
+			}
+			if strings.Contains(src[i+2:i+2+end], "\n") {
+				tokens = append(tokens, gradleToken{kind: '\n'})
 			}
 			i += end + 4
 			continue
@@ -101,8 +109,12 @@ func parseGradle(c *Configuration, content []byte) {
 		t := tokens[i]
 		if t.kind == '{' {
 			name := ""
-			if i > 0 && tokens[i-1].kind == 'w' {
-				name = tokens[i-1].text
+			previous := i - 1
+			for previous >= 0 && tokens[previous].kind == '\n' {
+				previous--
+			}
+			if previous >= 0 && tokens[previous].kind == 'w' {
+				name = tokens[previous].text
 			}
 			stack = append(stack, name)
 			if len(stack) > MaxXMLDepth {
@@ -126,7 +138,8 @@ func parseGradle(c *Configuration, content []byte) {
 			continue
 		}
 		if t.kind == 'w' && len(stack) > 0 && stack[len(stack)-1] == "repositories" {
-			if t.text != "maven" || i+1 >= len(tokens) || tokens[i+1].kind != '{' {
+			next := gradleSkipNewlines(tokens, i+1)
+			if t.text != "maven" || next >= len(tokens) || tokens[next].kind != '{' {
 				c.omit("unsupported_gradle_repository_syntax")
 			}
 		}
@@ -137,18 +150,33 @@ func parseGradle(c *Configuration, content []byte) {
 			continue
 		}
 		mavenSeen[len(stack)] = true
-		j := i + 1
+		// Only a bare statement can assign the repository property. Local
+		// declarations and references within another expression are not setters.
+		previous := i - 1
+		for previous >= 0 && tokens[previous].kind == '\n' {
+			previous--
+		}
+		if previous >= 0 && tokens[previous].kind == 'w' && (tokens[previous].text == "def" || tokens[previous].text == "val" || tokens[previous].text == "var") ||
+			i > 0 && tokens[i-1].kind != '\n' && tokens[i-1].kind != '{' && tokens[i-1].kind != ';' && tokens[i-1].kind != '}' {
+			c.omit("unsupported_gradle_repository_url")
+			continue
+		}
+		j := gradleSkipNewlines(tokens, i+1)
 		if j < len(tokens) && tokens[j].kind == '=' {
-			j++
+			j = gradleSkipNewlines(tokens, j+1)
+		} else if j != i+1 {
+			// A bare `url` followed by a new statement is not a setter call.
+			c.omit("unsupported_gradle_repository_url")
+			continue
 		}
 		wrapped := false
 		if j < len(tokens) && tokens[j].kind == 'w' && tokens[j].text == "uri" {
-			j++
+			j = gradleSkipNewlines(tokens, j+1)
 			if j >= len(tokens) || tokens[j].kind != '(' {
 				c.omit("unsupported_gradle_repository_url")
 				continue
 			}
-			j++
+			j = gradleSkipNewlines(tokens, j+1)
 			wrapped = true
 		}
 		if j >= len(tokens) || (tokens[j].kind != 's' && tokens[j].kind != 'd') {
@@ -158,14 +186,21 @@ func parseGradle(c *Configuration, content []byte) {
 		value := tokens[j]
 		j++
 		if wrapped {
+			j = gradleSkipNewlines(tokens, j)
 			if j >= len(tokens) || tokens[j].kind != ')' {
 				c.omit("unsupported_gradle_repository_url")
 				continue
 			}
 			j++
 		}
-		// Reject concatenation and method calls, rather than reporting a prefix as a complete literal.
-		if j < len(tokens) && (tokens[j].kind == '+' || tokens[j].kind == '.' || tokens[j].kind == '(') {
+		// A newline may separate statements, but operators and casts can continue
+		// an expression on the following line. Never retain a literal prefix.
+		next := j
+		for next < len(tokens) && tokens[next].kind == '\n' {
+			next++
+		}
+		continued := next < len(tokens) && (strings.ContainsRune("+?.[?:*/%<>=!&|", rune(tokens[next].kind)) || tokens[next].kind == 'w' && (tokens[next].text == "as" || tokens[next].text == "in"))
+		if j < len(tokens) && (tokens[j].kind != '\n' && tokens[j].kind != ';' && tokens[j].kind != '}' || tokens[j].kind == '\n' && continued) {
 			c.omit("unsupported_gradle_repository_url")
 			continue
 		}
@@ -187,4 +222,13 @@ func parseGradle(c *Configuration, content []byte) {
 	if len(stack) != 0 {
 		c.fail("invalid_gradle_blocks", "invalid")
 	}
+}
+
+// gradleSkipNewlines handles whitespace only at grammar positions where a
+// line break cannot terminate the declaration or the uri argument.
+func gradleSkipNewlines(tokens []gradleToken, i int) int {
+	for i < len(tokens) && tokens[i].kind == '\n' {
+		i++
+	}
+	return i
 }

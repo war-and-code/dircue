@@ -30,14 +30,16 @@ type Interface struct {
 }
 
 type Project struct {
-	ID           string        `json:"id"`
-	Root         string        `json:"root"`
-	Kind         string        `json:"kind"`
-	Name         string        `json:"name,omitempty"`
-	Version      string        `json:"version,omitempty"`
-	Requirements []Requirement `json:"requirements"`
-	References   []Reference   `json:"references"`
-	Interfaces   []Interface   `json:"interfaces"`
+	MavenConditions []string      `json:"-"`
+	MavenExtensions bool          `json:"-"` // Presence only. Extensions are never loaded.
+	ID              string        `json:"id"`
+	Root            string        `json:"root"`
+	Kind            string        `json:"kind"`
+	Name            string        `json:"name,omitempty"`
+	Version         string        `json:"version,omitempty"`
+	Requirements    []Requirement `json:"requirements"`
+	References      []Reference   `json:"references"`
+	Interfaces      []Interface   `json:"interfaces"`
 }
 
 // Data belongs to an adapter and is discarded after inventory-only resolution.

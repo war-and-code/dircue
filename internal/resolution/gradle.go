@@ -276,7 +276,7 @@ func Gradle(files []AdapterFile) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUn
 				deps, reasons := gradleDependencies(m, byPath[m].Data, aliases)
 				u.GradleDependencies = append(u.GradleDependencies, deps...)
 				for _, reason := range unique(reasons) {
-					u.Conditions = append(u.Conditions, mapdoc.ResolutionCondition{Path: m, Code: reason})
+					u.Conditions = append(u.Conditions, condition(m, reason))
 				}
 				c.reasons = append(c.reasons, reasons...)
 			}

@@ -61,10 +61,10 @@ jobs:
           root = Path.cwd().resolve()
           failed = []
           for package in packages:
-              if (not re.fullmatch(r'\./(?:pkg|internal)/[A-Za-z0-9_/-]+', package)
+              if (not re.fullmatch(r'\./(?:dircuemap|(?:pkg|internal)/[A-Za-z0-9_/-]+)', package)
                       or not (root / package).is_dir()
-                      or not any((root / package).resolve().is_relative_to(root / base) for base in ('pkg', 'internal'))):
-                  raise SystemExit('packages must name existing local pkg/ or internal/ directories')
+                      or not any((root / package).resolve().is_relative_to(root / base) for base in ('pkg', 'internal', 'dircuemap'))):
+                  raise SystemExit('select ./dircuemap or existing packages under ./pkg/ or ./internal/')
           for index, package in enumerate(packages):
               output = root / 'tests/mutation/run' / f'{index:02d}-{package[2:].replace("/", "-")}.json'
               command = [str(Path(os.environ['RUNNER_TEMP']) / 'gremlins/gremlins'),

@@ -1,21 +1,40 @@
 package mapdoc
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func reconciliationValidationFixture() Document {
-	d := Document{ResolutionUnits: &ResolutionReport{InventoryComplete: true, Units: []ResolutionUnit{{ID: "unit", Ecosystem: "maven", Members: []string{"pom.xml"}, Coverage: ResolutionCoverage{LocalMembership: "complete", LocalInputs: "complete"}}}}, Nodes: []Node{{ID: "component", Kind: NodeComponent, Paths: []string{"pom.xml"}}, {ID: "report", Kind: NodeToolRun, Properties: map[string]string{"report_kind": "syft-json", "binding": "verified", "package_scope": "all", "report_coverage": "complete", "covered_member_ids": `["pom.xml"]`}}}}
-	d.DependencyReconciliation = &DependencyReconciliation{Version: "1", RuleSet: "maven-direct-package-comparison-v1", Coverage: Coverage{Status: CoverageComplete}, Comparisons: []DependencyComparison{{UnitID: "unit", Member: "pom.xml", ComponentID: "component", ReportID: "report", ReportKind: "syft-json", SourceBinding: "verified", ReportScope: "all", ReportCoverage: "complete", Declaration: DependencyDeclaration{Kind: "maven-dependency", Value: "example:lib:1", State: "declared", Evidence: []Evidence{{Basis: BasisDeclaredConfig, Path: "pom.xml", SourceKind: SourceConfiguration, Rule: &Producer{ID: "componentmap", Version: "1"}}}}, Identity: DependencyIdentity{Ecosystem: "maven", Namespace: "example", Name: "lib", Version: "1", Type: "jar", Scope: "compile", Optional: "false"}, State: "missing_from_report", ReasonCodes: []string{"comparable_direct_declaration_not_in_attested_member_report"}, PackageIDs: []string{}}}}
-	return d
-}
 func TestValidateReconciliation(t *testing.T) {
-	if err := validateDependencyReconciliation(reconciliationValidationFixture()); err != nil {
-		t.Fatal(err)
-	}
-	for _, mutate := range []func(*Document){func(d *Document) { d.DependencyReconciliation.Version = "unknown" }, func(d *Document) { d.DependencyReconciliation.Comparisons[0].Member = "other/pom.xml" }, func(d *Document) { d.DependencyReconciliation.Comparisons[0].SourceBinding = "unknown" }, func(d *Document) { d.DependencyReconciliation.Comparisons[0].State = "pass" }, func(d *Document) { d.DependencyReconciliation.Comparisons[0].ReportID = "missing" }, func(d *Document) { d.Nodes[1].Properties["report_coverage"] = "partial" }, func(d *Document) { d.DependencyReconciliation.Comparisons[0].PackageIDs = []string{"missing-package"} }, func(d *Document) { d.DependencyReconciliation.Truncated = true }} {
-		d := reconciliationValidationFixture()
-		mutate(&d)
-		if validateDependencyReconciliation(d) == nil {
-			t.Fatal("invalid comparison accepted")
-		}
+	for name, mutate := range map[string]func(*Document){
+		"version":           func(d *Document) { d.DependencyReconciliation.Version = "unknown" },
+		"member":            func(d *Document) { d.DependencyReconciliation.Comparisons[0].Member = "other/pom.xml" },
+		"binding":           func(d *Document) { d.DependencyReconciliation.Comparisons[0].SourceBinding = "unknown" },
+		"state":             func(d *Document) { d.DependencyReconciliation.Comparisons[0].State = "pass" },
+		"report":            func(d *Document) { d.DependencyReconciliation.Comparisons[0].ReportID = "missing" },
+		"coverage":          func(d *Document) { d.Nodes[2].Properties["report_coverage"] = "partial" },
+		"package":           func(d *Document) { d.DependencyReconciliation.Comparisons[0].PackageIDs = []string{"missing-package"} },
+		"truncation":        func(d *Document) { d.DependencyReconciliation.Truncated = true },
+		"missing row":       func(d *Document) { d.DependencyReconciliation.Comparisons = d.DependencyReconciliation.Comparisons[:1] },
+		"scope":             func(d *Document) { d.DependencyReconciliation.Comparisons[1].Identity.Scope = "provided" },
+		"empty report hash": func(d *Document) { delete(d.Nodes[2].Properties, "report_sha256") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := comparisonFixture()
+			d.Source = Source{Mode: "git", Tree: strings.Repeat("1", 40)}
+			props := d.Nodes[2].Properties
+			props["reported_tree"] = d.Source.Tree
+			props["report_sha256"] = strings.Repeat("a", 64)
+			props["source_binding_basis"] = "caller_supplied_report_sha256_and_tree"
+			props["coverage_basis"] = "caller_asserted"
+			d.DependencyReconciliation = reconcileDependencies(d)
+			if err := validateDependencyReconciliation(d); err != nil {
+				t.Fatal(err)
+			}
+			mutate(&d)
+			if validateDependencyReconciliation(d) == nil {
+				t.Fatal("invalid comparison accepted")
+			}
+		})
 	}
 }

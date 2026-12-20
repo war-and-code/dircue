@@ -1,9 +1,9 @@
 # Project mapping validation
 
-Parser tests in `pkg/projects` cover .NET and JVM declarations, conditions, dynamic references, malformed manifests, bounded XML, and omitted credentials. Schema tests validate actual CLI reports and reject invalid version/field combinations.
+Parser tests in `internal/projects` cover .NET and JVM declarations, conditions, dynamic references, malformed manifests, bounded XML, and omitted credentials. Schema tests validate actual CLI reports and reject invalid version/field combinations.
 
 ```sh
-go test ./pkg/projects ./schema
+go test ./internal/projects ./schema
 ```
 
 Set `DIRCUE_STRUCTURAL_WORKER` to a built native worker to also validate combined project/metrics/structural CLI reports against schema `1.2.0`.

@@ -41,6 +41,7 @@ const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
 	ResolutionUnits bool
+	ResolutionWork  int
 	// Assessment aggregates factual repository measurements without external tools.
 	Assessment bool
 	// Lockfiles performs named static checks on selected manifest/lockfile pairs.
@@ -159,6 +160,7 @@ type result struct {
 	selectedJob         *job
 	formatFile          *formats.Candidate
 	declarationFile     *declarations.Candidate
+	legacyInput         *resolution.InputObservation
 	declarationSelected bool
 	registryFile        *registries.Candidate
 	registrySource      *registries.Candidate
@@ -324,7 +326,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	defer root.Close()
 	environmentCollector := newEnvironmentAccumulator(opts)
 	lockfileCollector := newLockfileAccumulator(opts)
-	var unitFiles resolutionInventory
+	unitFiles := resolutionInventory{work: opts.ResolutionWork}
 	availabilityCollector := newAvailabilityAccumulator(opts, snapshot)
 	focusCollector, err := newFocusAccumulator(opts, snapshot)
 	if err != nil {
@@ -715,7 +717,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	targetNonRegular := false
 	for value := range results {
 		if opts.ResolutionUnits {
-			unitFiles.observe(value)
+			unitFiles.observe(value, opts.MaxFileBytes)
 		}
 		// Env tree summaries are a distinct result kind; handle them first.
 		if value.envTree != nil {
@@ -1100,7 +1102,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		return strings.Compare(a.Message, b.Message)
 	})
 	if opts.ResolutionUnits {
-		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, report.Declarations, report.Registries)
+		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
 	}
 	return report, nil
 }

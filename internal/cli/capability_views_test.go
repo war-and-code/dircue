@@ -84,6 +84,14 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 	if restrictions := strings.Join(mapCommand.Restrictions, " "); !strings.Contains(restrictions, "bifrost-code-query-json") {
 		t.Fatalf("map attachment contract omits a supported provider: %q", restrictions)
 	}
+	if !strings.Contains(strings.Join(mapCommand.Restrictions, " "), "--resolution-units cannot be used with --forest") {
+		t.Fatal("missing forest restriction")
+	}
+	for _, extra := range [][]string{{"--resolution-units"}, {"--namespace", "maven:example"}, {"--attach", "syft-json=absent.json"}, {"--attach-binding", "caller-asserted"}} {
+		if _, _, err := invoke(append([]string{"map", "--forest"}, extra...)...); err == nil {
+			t.Fatalf("accepted %v in forest mode", extra)
+		}
+	}
 	for _, resource := range contract.SchemaResources {
 		if resource.Name == "hotspots" && (resource.Scope != "profile component" || resource.Pointer != "/structure/hotspots") {
 			t.Fatal("component schema mislabeled")

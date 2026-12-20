@@ -1,6 +1,7 @@
 package componentmap
 
 import (
+	"cmp"
 	"path"
 	"slices"
 	"strings"
@@ -233,7 +234,20 @@ func Build(report *declarations.Report) Fragment {
 	for _, p := range projects {
 		projectsByID[p.ID] = p
 	}
-	seen := map[string]bool{}
+	seen := map[string]int{}
+	addRelationship := func(r Relationship) {
+		key := relationshipKey(r)
+		if i, ok := seen[key]; ok {
+			// An exact declaration supports the edge even when the same POM
+			// also contains a reference with no literal version.
+			if r.Coverage == "complete" {
+				f.Relationships[i] = r
+			}
+			return
+		}
+		seen[key] = len(f.Relationships)
+		f.Relationships = append(f.Relationships, r)
+	}
 	for _, p := range projects {
 		if _, ok := byManifest[p.ID]; !ok {
 			continue
@@ -294,11 +308,7 @@ func Build(report *declarations.Report) Fragment {
 				}
 			}
 			r := Relationship{Type: typ, From: from, To: to, DeclarationKind: ref.Kind, Evidence: ref.Evidence, State: ref.State, Condition: ref.Condition, Coverage: coverage}
-			key := relationshipKey(r)
-			if !seen[key] {
-				seen[key] = true
-				f.Relationships = append(f.Relationships, r)
-			}
+			addRelationship(r)
 		}
 	}
 
@@ -324,7 +334,7 @@ func Build(report *declarations.Report) Fragment {
 			if req.Kind != "maven-dependency" {
 				continue
 			}
-			coords := mavenDepGA(req.Value)
+			coords := MavenDepGA(req.Value)
 			if coords == "" {
 				continue
 			}
@@ -347,11 +357,7 @@ func Build(report *declarations.Report) Fragment {
 				coverage = "partial"
 			}
 			r := Relationship{Type: "depends_on_local", From: from, To: to, DeclarationKind: "maven-sibling-dependency", Evidence: req.Evidence, State: req.State, Condition: req.Condition, Coverage: coverage}
-			k := relationshipKey(r)
-			if !seen[k] {
-				seen[k] = true
-				f.Relationships = append(f.Relationships, r)
-			}
+			addRelationship(r)
 		}
 	}
 	sortFragment(&f)
@@ -383,14 +389,14 @@ func declaredRequirements(p declarations.Project) []DeclaredRequirement {
 		add(r.Kind, r.Value, r.State, r.Evidence, r.Condition, nil)
 	}
 	slices.SortFunc(out, func(a, b DeclaredRequirement) int {
-		return strings.Compare(a.Kind+"\x00"+a.Value+"\x00"+a.Evidence, b.Kind+"\x00"+b.Value+"\x00"+b.Evidence)
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.Value, b.Value), strings.Compare(a.Evidence, b.Evidence))
 	})
 	return out
 }
 
 func packageRequirementKind(kind string) bool {
 	switch kind {
-	case "npm-dependency", "go-require", "cargo-dependency", "cargo-workspace-dependency", "python-dependency", "python-build-requirement", "package-reference", "maven-dependency", "maven-managed-dependency", "maven-bom-import", "gradle-dependency":
+	case "npm-dependency", "go-require", "cargo-dependency", "cargo-workspace-dependency", "python-dependency", "python-build-requirement", "package-reference", "maven-dependency", "maven-managed-dependency", "maven-bom-import", "maven-parent", "maven-plugin", "maven-managed-plugin", "gradle-dependency":
 		return true
 	default:
 		return false
@@ -660,62 +666,57 @@ func sortFragment(f *Fragment) {
 // the groupId from the first part of its maven-parent requirement value
 // ("parentGroupId:parentArtifactId:...").
 func buildMavenCoordIndex(projects []declarations.Project, byManifest map[string]Component) map[string]string {
-	type entry struct {
-		key string
-		n   int
-	}
-	coordCount := map[string]*entry{}
+	out := make(map[string]string)
 	for _, p := range projects {
-		if _, ok := byManifest[p.ID]; !ok {
-			continue
-		}
 		if p.Kind != "maven" {
 			continue
 		}
-		groupID := mavenRequirement(p, "maven-groupId")
-		if groupID == "" {
-			// Inherit from parent: first colon-delimited field of maven-parent value.
-			if parent := mavenRequirement(p, "maven-parent"); parent != "" {
-				if i := strings.IndexByte(parent, ':'); i > 0 {
-					groupID = parent[:i]
-				}
-			}
-		}
-		artifactID := mavenRequirement(p, "maven-artifactId")
-		if groupID == "" || artifactID == "" {
+		if _, ok := byManifest[p.ID]; !ok {
 			continue
 		}
-		coords := groupID + ":" + artifactID
-		if e, exists := coordCount[coords]; exists {
-			e.n++
-			e.key = "" // ambiguous
-		} else {
-			coordCount[coords] = &entry{key: p.ID, n: 1}
+		coords := MavenProjectGA(p)
+		if coords == "" {
+			continue
 		}
-	}
-	out := make(map[string]string, len(coordCount))
-	for coords, e := range coordCount {
-		if e.n == 1 {
-			out[coords] = e.key
+		if _, duplicate := out[coords]; duplicate {
+			out[coords] = ""
 		} else {
-			out[coords] = "" // ambiguous
+			out[coords] = p.ID
 		}
 	}
 	return out
+}
+
+// MavenProjectGA returns a literal group and artifact, inheriting the group only when absent.
+func MavenProjectGA(p declarations.Project) string {
+	group, ok := literalMavenRequirement(p, "maven-groupId")
+	if !ok && !hasMavenRequirement(p, "maven-groupId") {
+		if parent, found := literalMavenRequirement(p, "maven-parent"); found {
+			if fields := strings.Split(parent, ":"); len(fields) == 3 {
+				group = fields[0]
+			}
+		}
+	}
+	artifact, _ := literalMavenRequirement(p, "maven-artifactId")
+	if !literalMavenPart(group) || !literalMavenPart(artifact) {
+		return ""
+	}
+	return group + ":" + artifact
 }
 
 // MavenParentCheck compares a Maven project's declared parent coordinates with
 // the coordinates the candidate parent POM declares. It returns "" when they
 // agree or the project declares no parent, "parent_coordinates_mismatch" for a
 // different groupId:artifactId (case-sensitive), "parent_version_mismatch" for
-// different literal versions, and "parent_coordinates_unresolved" when either
-// side's groupId:artifactId is not literal or the declared parent uses a
-// property. A target that inherits its version from its own parent is compared
-// by groupId:artifactId only.
+// different literal versions, and "parent_coordinates_unresolved" when
+// either the child or the target lacks a confirmed coordinate.
 func MavenParentCheck(source, target declarations.Project) string {
 	parent := ""
 	for _, req := range source.Requirements {
 		if req.Kind == "maven-parent" {
+			if req.State != "declared" || req.Condition != "" {
+				return "parent_coordinates_unresolved"
+			}
 			parent = req.Value
 			break
 		}
@@ -725,32 +726,26 @@ func MavenParentCheck(source, target declarations.Project) string {
 	}
 	// A property anywhere, or coordinates left for Maven 4 to infer, leave the
 	// declared parent unknown until Maven evaluates the model.
-	parts := strings.SplitN(parent, ":", 3)
-	if strings.Contains(parent, "${") || len(parts) < 2 || !literalMavenPart(parts[0]) || !literalMavenPart(parts[1]) {
+	wanted := MavenDepGA(parent)
+	if wanted == "" {
 		return "parent_coordinates_unresolved"
 	}
 	if target.Kind != "maven" {
 		return "parent_coordinates_unresolved"
 	}
-	group, groupOK := literalMavenRequirement(target, "maven-groupId")
-	if !groupOK && mavenRequirement(target, "maven-groupId") == "" {
-		if inherited, ok := literalMavenRequirement(target, "maven-parent"); ok {
-			if fields := strings.Split(inherited, ":"); len(fields) == 3 && literalMavenPart(fields[0]) {
-				group, groupOK = fields[0], true
-			}
-		}
-	}
-	artifact, artifactOK := literalMavenRequirement(target, "maven-artifactId")
-	if !groupOK || !artifactOK || !literalMavenPart(group) || !literalMavenPart(artifact) {
+	coords := MavenProjectGA(target)
+	if coords == "" {
 		return "parent_coordinates_unresolved"
 	}
-	if parts[0]+":"+parts[1] != group+":"+artifact {
+	if wanted != coords {
 		return "parent_coordinates_mismatch"
 	}
-	if len(parts) == 3 && literalMavenPart(parts[2]) && !strings.EqualFold(parts[2], "LATEST") && !strings.EqualFold(parts[2], "RELEASE") {
-		if version, ok := literalMavenRequirement(target, "maven-version"); ok && literalMavenPart(version) && parts[2] != version {
-			return "parent_version_mismatch"
-		}
+	declared, actual := mavenDepVersion(parent), mavenProjectVersion(target)
+	if declared == "" || actual == "" {
+		return "parent_coordinates_unresolved"
+	}
+	if declared != actual {
+		return "parent_version_mismatch"
 	}
 	return ""
 }
@@ -779,55 +774,37 @@ func literalMavenPart(value string) bool {
 	return literalMavenValue(value) && !strings.Contains(value, ":")
 }
 
-// mavenRequirement returns the first requirement value for the given kind, or "".
-func mavenRequirement(p declarations.Project, kind string) string {
-	for _, r := range p.Requirements {
-		if r.Kind == kind {
-			return r.Value
-		}
-	}
-	return ""
+func hasMavenRequirement(p declarations.Project, kind string) bool {
+	return slices.ContainsFunc(p.Requirements, func(r declarations.Requirement) bool { return r.Kind == kind })
 }
 
-// mavenDepGA returns the "groupId:artifactId" portion of a maven-dependency
+// MavenDepGA returns the "groupId:artifactId" portion of a maven-dependency
 // requirement value, stripping the optional ":version" suffix.
-func mavenDepGA(value string) string {
-	// Value may be "groupId:artifactId" or "groupId:artifactId:version".
-	first := strings.IndexByte(value, ':')
-	if first < 0 {
+func MavenDepGA(value string) string {
+	group, rest, ok := strings.Cut(value, ":")
+	artifact, version, _ := strings.Cut(rest, ":")
+	if !ok || strings.Contains(version, ":") || !literalMavenPart(group) || !literalMavenPart(artifact) {
 		return ""
 	}
-	second := strings.IndexByte(value[first+1:], ':')
-	if second < 0 {
-		return strings.ToLower(value) // already "g:a"
-	}
-	return strings.ToLower(value[:first+1+second])
+	return group + ":" + artifact
 }
 
 func mavenDepVersion(value string) string {
 	parts := strings.SplitN(value, ":", 3)
-	if len(parts) != 3 || strings.Contains(parts[2], "${") || strings.ContainsAny(parts[2], "[](),") || parts[2] == "LATEST" || parts[2] == "RELEASE" {
+	if len(parts) != 3 || !literalMavenPart(parts[2]) || strings.EqualFold(parts[2], "LATEST") || strings.EqualFold(parts[2], "RELEASE") {
 		return ""
 	}
 	return parts[2]
 }
 
 func mavenProjectVersion(p declarations.Project) string {
-	for _, r := range p.Requirements {
-		if r.Kind == "maven-version" && r.Condition == "" {
-			if r.State == "declared" {
-				return r.Value
-			}
+	if hasMavenRequirement(p, "maven-version") {
+		version, ok := literalMavenRequirement(p, "maven-version")
+		if !ok || !literalMavenPart(version) || strings.EqualFold(version, "LATEST") || strings.EqualFold(version, "RELEASE") {
 			return ""
 		}
+		return version
 	}
-	for _, r := range p.Requirements {
-		if r.Kind == "maven-parent" && r.Condition == "" && r.State == "declared" {
-			parts := strings.SplitN(r.Value, ":", 3)
-			if len(parts) == 3 && !strings.Contains(parts[2], "${") {
-				return parts[2]
-			}
-		}
-	}
-	return ""
+	parent, _ := literalMavenRequirement(p, "maven-parent")
+	return mavenDepVersion(parent)
 }

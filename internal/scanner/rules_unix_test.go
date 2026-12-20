@@ -29,7 +29,7 @@ func TestRulesFIFOIsNotOpened(t *testing.T) {
 // TestAttachFIFOSIGTERMTerminatesProcess is a regression test for the FIFO
 // hang found in the #94 review: `dircue map --attach sarif=<FIFO> DIR` used to
 // block reading the FIFO and ignore SIGTERM. The fix (open with O_NONBLOCK in
-// pkg/providerjoin/open_unix.go) means the process must exit within 2 seconds
+// internal/providerjoin/open_unix.go) means the process must exit within 2 seconds
 // of receiving SIGTERM.
 //
 // This test builds the dircue binary and exercises the SIGTERM-terminates

@@ -36,3 +36,28 @@ func TestPOMRejectsMalformedAndUnsupportedXML(t *testing.T) {
 		}
 	}
 }
+
+func TestMavenRejectsDuplicateExpandedAttributes(t *testing.T) {
+	for _, tc := range []struct{ filename, root string }{{"pom.xml", "project"}, {"settings.xml", "settings"}} {
+		for _, attrs := range []string{
+			`xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="secret-one" xsi:schemaLocation="secret-two"`,
+			`xmlns:a="http://www.w3.org/2001/XMLSchema-instance" xmlns:b="http://www.w3.org/2001/XMLSchema-instance" a:schemaLocation="secret-one" b:schemaLocation="secret-two"`,
+		} {
+			c := mustParse(t, tc.filename, "<"+tc.root+" "+attrs+"/>")
+			if c.Status != "partial" || c.SyntaxStatus != "invalid" || c.DeclarationCountComplete || len(c.Declarations) != 0 {
+				t.Fatalf("duplicate attributes: %+v", c)
+			}
+			b, _ := json.Marshal(c)
+			if strings.Contains(string(b), "secret") {
+				t.Fatalf("leaked attribute: %s", b)
+			}
+		}
+	}
+}
+
+func TestPOMRootRepositoryUnsupportedFieldsQualified(t *testing.T) {
+	c := mustParse(t, "pom.xml", `<project><repositories><repository><id>central</id><url>https://repo.example</url><releases><enabled>false</enabled></releases></repository></repositories></project>`)
+	if len(c.Declarations) != 1 || c.Omissions["unsupported_maven_registry_field"] == 0 || c.Status != "partial" {
+		t.Fatalf("unqualified unsupported field: %+v", c)
+	}
+}

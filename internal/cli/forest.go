@@ -20,6 +20,7 @@ import (
 	"github.com/war-and-code/dircue/internal/mapbuild"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/internal/treehash"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -170,6 +171,8 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 	}
 
 	// Phase 3: residual map (directory mode, excluding roots and env trees).
+	deployObserver := deployables.NewCollector(deployables.Options{})
+	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
 	residualReport, err := scanner.Scan(ctx, abs, scanner.Options{
 		Source:              "directory",
 		ErrorPolicy:         scanner.ErrorPolicy(opts.onError),
@@ -179,7 +182,7 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 		GitObjectCacheBytes: settings.GitCacheBytes,
 		SummarizeTrees:      false, // env trees already discovered in phase 1
 		ExcludePaths:        excludedPaths,
-		Detectors:           []profile.Detector{},
+		Detectors:           append(detectors.Default(), deployObserver, intentObserver),
 		Discovery:           true,
 		Declarations:        true,
 		Formats:             true,
@@ -216,9 +219,13 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 		residualTotals = &ResidualTotals{Files: totalFiles, Bytes: totalBytes}
 	}
 
-	deployObserver := deployables.NewCollector(deployables.Options{})
-	intentObserver := intentmap.New(intentmap.Options{})
-	residualIntent, _ := intentObserver.Finish(ctx)
+	if residualReport.Declarations != nil {
+		intentObserver.AddDeclarations(residualReport.Declarations.Projects)
+	}
+	residualIntent, err := intentObserver.Finish(ctx)
+	if err != nil {
+		return err
+	}
 	residualDoc, err := mapbuild.Build(residualReport, mapbuild.Options{
 		Deployables: deployObserver.Finish(),
 		Intent:      residualIntent,
@@ -290,7 +297,7 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 
 	// The input root's content identity covers everything under it, with
 	// nested repositories recorded as gitlinks at their checked-out commits.
-	sourceDigest, sourceBinding, err := directorySourceDigest(ctx, abs, settings)
+	sourceDigest, sourceBinding, err := mapbuild.DirectoryDigest(ctx, abs, settings.DigestScope, treehash.Options{Format: treehash.Format(settings.DigestFormat), MaxEntries: settings.MaxFiles, MaxBytes: settings.DigestBytes, Workers: settings.Workers})
 	if err != nil {
 		return err
 	}
@@ -355,7 +362,7 @@ type rootMapResult struct {
 // whether the root is a bare repo or a working tree.
 func buildRootMap(ctx context.Context, rootPath string, settings resolvedMapSettings) rootMapResult {
 	deployObserver := deployables.NewCollector(deployables.Options{})
-	intentObserver := intentmap.New(intentmap.Options{})
+	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
 	hooks := append(detectors.Default(), deployObserver, intentObserver)
 	report, err := scanner.Scan(ctx, rootPath, scanner.Options{
 		Source:              "git",

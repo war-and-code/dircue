@@ -1,10 +1,13 @@
 package mapdoc
 
+import "net/url"
+
 // ResolutionCondition names an observed construct. Presence alone does not
 // establish which build path, profile, or command would run.
 type ResolutionCondition struct {
-	Path string `json:"path"`
-	Code string `json:"code"`
+	Path  string `json:"path"`
+	Code  string `json:"code"`
+	State string `json:"state"`
 }
 
 // NamespaceEvidence records matches within the declarations the adapter read.
@@ -26,4 +29,17 @@ type PackageSource struct {
 	Section string `json:"section"`
 	Origin  string `json:"origin,omitempty"`
 	Status  string `json:"status"`
+}
+
+// A saved package source can contain an origin, never a URL with credentials,
+// path, query or fragment. A qualified omission cannot claim an origin.
+func validPackageSource(s PackageSource) bool {
+	switch s.Status {
+	case "origin":
+		u, err := url.Parse(s.Origin)
+		return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.Scheme+"://"+u.Host == s.Origin
+	case "invalid", "local_path", "unresolved", "unsupported":
+		return s.Origin == ""
+	}
+	return false
 }

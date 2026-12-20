@@ -13,16 +13,16 @@ parser.add_argument('--go-binary', default='go')
 args = parser.parse_args()
 OUT = args.output.resolve()
 OUT.mkdir(parents=True, exist_ok=False)
-source = (ROOT / 'internal/scanner/read.go').read_bytes()
+source = (ROOT / 'pkg/scanner/read.go').read_bytes()
 if source.count(b'maxAttributesBytes+1') != 1:
     raise ValueError('reader reservation expression changed; inspect before adapting this experiment')
 for lane, cap in [('growth', None), ('growth128', 128 << 10), ('growth512', 512 << 10)]:
     data = source if cap is None else source.replace(b'maxAttributesBytes+1', str(cap).encode() + b'+1')
     target = OUT / f'read-{lane}.go'
     target.write_bytes(data)
-    (OUT / f'{lane}.overlay.json').write_text(json.dumps({'Replace': {str(ROOT / 'internal/scanner/read.go'): str(target)}}))
+    (OUT / f'{lane}.overlay.json').write_text(json.dumps({'Replace': {str(ROOT / 'pkg/scanner/read.go'): str(target)}}))
 for name in ['git.go', 'scanner.go']:
-    (OUT / name).write_bytes((ROOT / 'internal/scanner' / name).read_bytes())
+    (OUT / name).write_bytes((ROOT / 'pkg/scanner' / name).read_bytes())
 spec = importlib.util.spec_from_file_location('attrib', ROOT / 'tests/performance/bounded_reader/profile_allocations.py')
 a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
@@ -33,13 +33,13 @@ if a.sha(ROOT / 'main.go') != a.digest(a.tracked_at(rev, 'main.go')):
 env = dict(os.environ, CGO_ENABLED='0', GOWORK='off', GOFLAGS='', GOPROXY='off', GOTOOLCHAIN='local', GOSUMDB='off')
 for p in OUT.glob('*.overlay.json'):
     x = json.loads(p.read_text())
-    x['Replace'].update({str(ROOT / 'internal/scanner' / name): str(OUT / name) for name in ['git.go', 'scanner.go']})
+    x['Replace'].update({str(ROOT / 'pkg/scanner' / name): str(OUT / name) for name in ['git.go', 'scanner.go']})
     p.write_text(json.dumps(x))
-base = {str(ROOT / 'internal/scanner/read.go'): ''}
+base = {str(ROOT / 'pkg/scanner/read.go'): ''}
 for name in ['scanner.go', 'git.go']:
     p = OUT / f'baseline-{name}'
-    p.write_bytes(a.tracked_at(rev, 'internal/scanner/' + name))
-    base[str(ROOT / 'internal/scanner' / name)] = str(p)
+    p.write_bytes(a.tracked_at(rev, 'pkg/scanner/' + name))
+    base[str(ROOT / 'pkg/scanner' / name)] = str(p)
 a.write_json(OUT / 'baseline.overlay.json', {'Replace': base})
 start_harness = {p.name: a.sha(p) for p in [Path(__file__), ROOT / 'tests/performance/bounded_reader/profile_allocations.py']}
 goenv = json.loads(a.command(['go', 'env', '-json', 'GOVERSION', 'GOTOOLDIR', 'GOOS', 'GOARCH'], env=env))

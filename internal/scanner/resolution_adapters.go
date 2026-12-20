@@ -78,8 +78,11 @@ func (a *resolutionInventory) captureAdapter(f *resolution.AdapterFile, data []b
 }
 
 func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Options, report *profile.Report) error {
+	if a.codes == nil && len(a.adapters) > 0 {
+		a.codes = make(map[string][]string)
+	}
 	if a.overflow {
-		return nil
+		a.adapters = nil
 	}
 	slices.SortFunc(a.adapters, func(x, y *adapterObservation) int { return strings.Compare(x.file.Path, y.file.Path) })
 	limit := declarations.MaxManifestBytes
@@ -148,6 +151,7 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 		}
 		if !r.InventoryComplete {
 			u.Coverage.LocalMembership = "partial"
+			u.Coverage.LocalInputs = "partial"
 			u.Fingerprint.Status = "partial"
 			u.Fingerprint.Digest = ""
 		}

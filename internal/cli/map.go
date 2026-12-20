@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -16,9 +16,7 @@ import (
 	"github.com/war-and-code/dircue/dircuemap"
 	"github.com/war-and-code/dircue/internal/maphooks"
 	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/reconciliation"
 	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/internal/treehash"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -39,8 +37,8 @@ func newMapCommand(opts *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "map [path]",
 		Short:   "Map directory content and evidence-backed relationships in one pass",
-		Long:    "Produce a portable, deterministic map from the selected Git tree or directory. Cheap native observers run together. JSON is the default when stdout is redirected; a terminal gets a compact summary. Use --json to force the map document or --summary to force the summary. Use --forest to discover nested Git roots and produce a forest document. Supported declarations include literal Gradle workspace includes, root Procfile processes and direct Aspire project calls backed by AppHost SDK and project references. Launch relationships remain partial; commands and arguments are withheld. Use map settings --json for observer limits. Unknown questions and limits remain visible as coverage. Inspected content is never executed.",
-		Example: "  " + opts.displayName + " map --json /checkout\n  " + opts.displayName + " map --summary --source directory /content\n  " + opts.displayName + " map --forest /disk\n  " + opts.displayName + " map --budget-files 50000 --json /checkout",
+		Long:    "Produce a portable, deterministic map from the selected Git tree or directory. Cheap native observers run together. JSON is the default when stdout is redirected; a terminal gets a compact summary. Use --json to force the map document or --summary to force the summary. Use --forest to discover nested Git roots and produce a forest document. Use --resolution-units to inspect Maven dependency inputs and local fingerprints. This option is incompatible with --forest. Supported declarations include literal Gradle workspace includes, root Procfile processes and direct Aspire project calls backed by AppHost SDK and project references. Launch relationships remain partial; commands and arguments are withheld. Use map settings --json for observer limits. Unknown questions and limits remain visible as coverage. Inspected content is never executed.",
+		Example: "  " + opts.displayName + " map --json /checkout\n  " + opts.displayName + " map --summary --source directory /content\n  " + opts.displayName + " map --forest /disk\n  " + opts.displayName + " map --resolution-units --json /checkout\n  " + opts.displayName + " map --budget-files 50000 --json /checkout",
 		Args:    pathArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for _, name := range []string{"breakdown", "strategies"} {
@@ -102,13 +100,10 @@ func newMapCommand(opts *options) *cobra.Command {
 			if len(args) == 1 {
 				root = args[0]
 			}
-			if st, err := os.Stat(root); err == nil && !st.IsDir() {
-				return fmt.Errorf("map requires a directory")
-			}
 			// Forest mode: discover nested roots and produce a forest document.
 			if forestMode {
-				if len(attachIdentities) > 0 || len(attachCoverage) > 0 {
-					return fmt.Errorf("attachment assertions require a single map")
+				if len(attachments) > 0 || len(attachIdentities) > 0 || len(attachCoverage) > 0 || attachBinding != "" {
+					return fmt.Errorf("attachments and assertions require a single map")
 				}
 				if resolutionUnits || len(namespaces) > 0 {
 					return fmt.Errorf("--resolution-units cannot be used with --forest")
@@ -128,28 +123,24 @@ func newMapCommand(opts *options) *cobra.Command {
 					rec.endScan()
 				}
 				report = scanned
-				if scanned != nil {
-					for _, w := range scanned.Warnings {
-						if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s (%s)\n", terminalValue(w.Path), terminalValue(w.Message), w.Code); err != nil {
-							return err
-						}
+				for _, w := range scanned.Warnings {
+					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s (%s)\n", terminalValue(w.Path), terminalValue(w.Message), w.Code); err != nil {
+						return err
 					}
 				}
 				return nil
 			}})
-			digestScope := "off"
-			switch settings.DigestScope {
-			case string(treehash.ScopeGit):
-				digestScope = "git"
-			case string(treehash.ScopeRaw):
-				digestScope = "raw"
+			digestBytes := settings.DigestBytes
+			if digestBytes == 0 {
+				digestBytes = -1
 			}
 			doc, err := dircuemap.Build(buildCtx, root, dircuemap.Options{
 				Source: opts.source, Revision: revision, Tree: opts.tree, ErrorPolicy: opts.onError,
 				Workers: settings.Workers, MaxFiles: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes,
-				GitCacheBytes: settings.GitCacheBytes, DigestScope: digestScope, DigestFormat: settings.DigestFormat,
-				DigestBytes: settings.DigestBytes, SummarizeTrees: settings.SummarizeTrees,
-				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, NamespacePatterns: strings.Join(namespaces, ","),
+				GitCacheBytes: settings.GitCacheBytes, DigestScope: settings.DigestScope, DigestFormat: settings.DigestFormat,
+				DigestBytes: digestBytes, DisableTreeSummary: !settings.SummarizeTrees,
+				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, ResolutionWork: settings.ResolutionWork,
+				NamespacePatterns: strings.Join(namespaces, ","),
 			})
 			if err != nil {
 				return missingPathCommandHint(cmd, args, err)
@@ -161,17 +152,9 @@ func newMapCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			doc.DependencyReconciliation = reconciliation.Build(doc)
-			doc, err = mapdoc.Normalize(doc)
-			if err != nil {
-				return err
-			}
 			if rec != nil {
 				rec.endBuild()
-			}
-			// Write stats JSON before map output; errors are non-fatal (the
-			// map document is still written, and the error goes to stderr).
-			if rec != nil && statsJSONPath != "" {
+				// Stats failures are non-fatal. The map is still written.
 				sourceMode := report.Discovery.Source.Mode
 				statsDoc := buildStatsDoc("map", sourceMode, report, counters, rec)
 				if statsErr := writeStatsJSON(statsJSONPath, statsDoc); statsErr != nil {
@@ -191,10 +174,12 @@ func newMapCommand(opts *options) *cobra.Command {
 			if summary || !opts.json && terminalOutput(cmd.OutOrStdout()) {
 				return writeMapSummary(cmd.OutOrStdout(), doc)
 			}
-			data, err := mapdoc.Marshal(doc)
+			// Build and attachment joins already normalize the document.
+			data, err := json.MarshalIndent(doc, "", "  ")
 			if err != nil {
 				return err
 			}
+			data = append(data, '\n')
 			n, err := cmd.OutOrStdout().Write(data)
 			if err != nil {
 				return err
@@ -383,6 +368,9 @@ func writeMapSummary(out io.Writer, d mapdoc.Document) error {
 			}
 		}
 		line("Dependency units: %d (%d local fingerprints, %d unassigned manifests, inventory complete: %t)", len(r.Units), complete, len(r.Unassigned), r.InventoryComplete)
+		if r.OmittedManifests > 0 {
+			line("Omitted dependency manifests: %d", r.OmittedManifests)
+		}
 	}
 	line("Relationship declarations: %d runs, %d builds", declarationCounts[mapdoc.EdgeRuns], declarationCounts[mapdoc.EdgeBuilds])
 	// Segregate components by role: primary components headline the summary;
@@ -760,36 +748,6 @@ func mapCoverageSummary(q mapdoc.QuestionCoverage, mode string, counts mapCounts
 	default:
 		return safeMapLabel(strings.ReplaceAll(q.Question, "_", " ")) + ": needs review"
 	}
-}
-
-// directorySourceDigest computes the directory's content identity for the map
-// source block. Scope problems qualify source binding instead of failing the
-// map; only cancellation is returned as an error.
-func directorySourceDigest(ctx context.Context, dir string, settings resolvedMapSettings) (*mapdoc.Digest, *mapdoc.Coverage, error) {
-	if settings.DigestScope == "" {
-		return nil, &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{"source_digest_disabled"}}, nil
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{treehash.ReasonUnreadableEntry}}, nil
-	}
-	defer root.Close()
-	result, err := treehash.Compute(ctx, root, treehash.Options{
-		Format: treehash.Format(settings.DigestFormat), Scope: treehash.Scope(settings.DigestScope),
-		MaxEntries: settings.MaxFiles, MaxBytes: settings.DigestBytes, Workers: settings.Workers,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	switch result.Status {
-	case treehash.StatusUnavailable:
-		return nil, &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: result.Reasons}, nil
-	case treehash.StatusPartial:
-		digest := &mapdoc.Digest{Algorithm: result.Algorithm, Scope: result.Scope.ScopeFilter(), Normalization: result.Scope.Normalization(), Value: result.TreeID}
-		return digest, &mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: result.Reasons}, nil
-	}
-	digest := &mapdoc.Digest{Algorithm: result.Algorithm, Scope: result.Scope.ScopeFilter(), Normalization: result.Scope.Normalization(), Value: result.TreeID}
-	return digest, &mapdoc.Coverage{Status: mapdoc.CoverageComplete, Reasons: []string{}}, nil
 }
 
 // runnableDeployableKind returns true for deployable kinds that describe

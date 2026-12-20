@@ -17,13 +17,13 @@ import (
 )
 
 // deployableEntryPointKinds classifies every known provider:kind pair produced
-// by pkg/deployables. True means the kind represents a deployment entry point
+// by internal/deployables. True means the kind represents a deployment entry point
 // (a runnable or shippable unit). False means the kind is excluded: it describes
 // supporting infrastructure, a CI/CD orchestration workflow, or build tooling
 // rather than a deployable workload.
 //
 // Any provider:kind pair not present in this map is unclassified. Tests enforce
-// that the map stays complete whenever new kinds are added to pkg/deployables.
+// that the map stays complete whenever new kinds are added to internal/deployables.
 var deployableEntryPointKinds = map[string]bool{
 	// Container runtimes and image builders
 	"dockerfile:container_build": true,

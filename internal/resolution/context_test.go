@@ -1,10 +1,13 @@
 package resolution
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func TestNamespaceBounds(t *testing.T) {
@@ -24,7 +27,7 @@ func TestNamespaceMatchesSharedParentInput(t *testing.T) {
 	child.Requirements = append(child.Requirements, declarations.Requirement{Kind: "maven-parent", Value: "example:parent:1", State: "declared"})
 	child.References = append(child.References, declarations.Reference{Kind: "parent", Target: parent.ID, State: "declared", Evidence: child.ID})
 	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{parent, child}}
-	r := Build(report, []InputObservation{observation(child.ID, "child"), observation(parent.ID, "parent")}, true)
+	r := Build(report, []InputObservation{observation(child.ID, "child"), observation(parent.ID, "parent")}, true, 0)
 	rules, err := ParseNamespaces([]string{"maven:org.example.*"})
 	if err != nil {
 		t.Fatal(err)
@@ -34,5 +37,41 @@ func TestNamespaceMatchesSharedParentInput(t *testing.T) {
 		if len(u.NamespaceEvidence.Matches) != 1 || u.NamespaceEvidence.Matches[0].Manifest != parent.ID {
 			t.Fatal(u)
 		}
+	}
+}
+
+func TestContextLimitOnlyQualifiesOmittedEvidence(t *testing.T) {
+	paths := make([]string, 65536)
+	for i := range paths {
+		paths[i] = "observed_" + strconv.Itoa(i)
+	}
+	r := &Fragment{Units: []Unit{
+		{Inputs: []Input{{Path: "first"}}},
+		{Inputs: []Input{{Path: "empty"}}},
+		{Inputs: []Input{{Path: "last"}}},
+	}}
+	Annotate(r, map[string][]string{"first": paths, "last": {"unseen"}}, false, nil, nil)
+	for i, u := range r.Units {
+		if (len(u.ReasonCodes) > 0) != (i == 2) {
+			t.Fatalf("unit %d: %v", i, u.ReasonCodes)
+		}
+	}
+}
+
+func TestMarkerOverflowProducesUsablePartialMap(t *testing.T) {
+	p := project("pom.xml", "app")
+	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{p}}
+	r := Build(report, []InputObservation{observation(p.ID, "app")}, true, 0)
+	if r.Units[0].Fingerprint.Status != "complete" {
+		t.Fatal("bad fixture")
+	}
+	Annotate(r, nil, true, report, nil)
+	u := r.Units[0]
+	if u.Coverage.LocalInputs != "partial" || u.Fingerprint.Status != "partial" || u.Fingerprint.Digest != "" || !slices.Equal(u.ReasonCodes, []string{"context_limit"}) {
+		t.Errorf("unit not qualified: %+v", u)
+	}
+	_, err := mapdoc.Normalize(mapdoc.Document{Kind: "map", SchemaVersion: mapdoc.SchemaVersion, Status: mapdoc.CoveragePartial, Source: mapdoc.Source{Mode: "git", Revision: "HEAD", Tree: strings.Repeat("a", 40)}, ResolutionUnits: r})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
