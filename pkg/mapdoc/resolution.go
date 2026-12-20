@@ -135,6 +135,20 @@ func normalizeResolution(r *ResolutionReport) {
 		u.Members = slices.Compact(u.Members)
 		slices.Sort(u.ReasonCodes)
 		u.ReasonCodes = slices.Compact(u.ReasonCodes)
+		slices.SortFunc(u.Conditions, func(a, b ResolutionCondition) int {
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State))
+		})
+		u.Conditions = slices.Compact(u.Conditions)
+		slices.SortFunc(u.PackageSources, func(a, b PackageSource) int {
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Section, b.Section), strings.Compare(a.Status, b.Status), strings.Compare(a.Origin, b.Origin))
+		})
+		u.PackageSources = slices.Compact(u.PackageSources)
+		if ns := u.NamespaceEvidence; ns != nil {
+			slices.SortFunc(ns.Matches, func(a, b NamespaceMatch) int {
+				return cmp.Or(strings.Compare(a.Manifest, b.Manifest), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Coordinate, b.Coordinate), strings.Compare(a.RuleID, b.RuleID))
+			})
+			ns.Matches = slices.Compact(ns.Matches)
+		}
 		for j := range u.Inputs {
 			slices.Sort(u.Inputs[j].Roles)
 			u.Inputs[j].Roles = slices.Compact(u.Inputs[j].Roles)
@@ -247,21 +261,24 @@ func validateResolution(r *ResolutionReport) error {
 			}
 		}
 		for _, c := range u.Conditions {
-			if c.Code == "" || validatePath(c.Path) != nil {
+			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) {
 				return fmt.Errorf("invalid resolution condition")
 			}
 		}
 		for _, s := range u.PackageSources {
-			if rolesByPath[s.Path] == nil || s.Status == "" || s.Section == "" {
+			if rolesByPath[s.Path] == nil || s.Section == "" || !validPackageSource(s) {
 				return fmt.Errorf("invalid package source evidence")
 			}
 		}
 		if ns := u.NamespaceEvidence; ns != nil {
-			if len(ns.RulesSHA256) != 64 || !fullObjectID.MatchString(ns.RulesSHA256) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
+			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
 				return fmt.Errorf("invalid namespace evidence")
 			}
+			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && (!r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete") {
+				return fmt.Errorf("inconsistent namespace coverage")
+			}
 			for _, m := range ns.Matches {
-				if rolesByPath[m.Manifest] == nil || m.Kind == "" || m.Coordinate == "" || len(m.RuleID) != 32 {
+				if rolesByPath[m.Manifest] == nil || m.Kind == "" || m.Coordinate == "" || len(m.RuleID) != 32 || strings.Trim(m.RuleID, "0123456789abcdef") != "" {
 					return fmt.Errorf("invalid namespace match")
 				}
 			}

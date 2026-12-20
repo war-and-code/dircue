@@ -436,6 +436,7 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 		}
 		jvmMavenSection(name, profile, condition, profileProps, safeProperties(profileProps), d, budget)
 	}
+	p.MavenConditions = mavenConditions(root, p)
 	d.Projects = append(d.Projects, p)
 }
 
@@ -497,6 +498,14 @@ func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 
 func jvmMavenRequirement(kind, value, evidence, condition string, props, safeProps map[string]string) Requirement {
 	r := jvmRequirement(kind, value, evidence, condition, safeProps)
+	if r.State == "unresolved" {
+		// The display value below can contain a root property overridden by
+		// a profile. Do not treat that fallback as a definite namespace.
+		if group, _, found := strings.Cut(value, ":"); found {
+			_, known := jvmResolve(group, safeProps)
+			r.MavenGroupUncertain = !known
+		}
+	}
 	if r.State == "unresolved" && len(safeProps) != len(props) {
 		if resolved, ok := jvmResolve(value, props); ok && resolved != "" {
 			r.Value = resolved
@@ -594,6 +603,7 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 	build := n.child("build")
 	if build.child("extensions").child("extension") != nil {
 		budget.project.MavenExtensions = true
+		budget.project.MavenConditions = append(budget.project.MavenConditions, "maven_build_extensions")
 	}
 	plugins := build.child("plugins").list("plugin")
 	directCount := len(plugins)
@@ -607,6 +617,11 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 			value, resolved := jvmResolve(strings.TrimSpace(extension.text.String()), safeProps)
 			if !resolved || !strings.EqualFold(value, "false") {
 				budget.project.MavenExtensions = true
+				code := "maven_plugin_extensions_unresolved"
+				if resolved && strings.EqualFold(value, "true") {
+					code = "maven_plugin_extensions"
+				}
+				budget.project.MavenConditions = append(budget.project.MavenConditions, code)
 				break
 			}
 		}

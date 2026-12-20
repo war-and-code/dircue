@@ -74,3 +74,71 @@ func TestResolutionContext(t *testing.T) {
 		t.Errorf("bad origin: %+v", u.PackageSources)
 	}
 }
+
+func TestNamespaceUncertaintyAndDuplicates(t *testing.T) {
+	for _, tc := range []struct {
+		name, group, artifact, properties, status string
+		matches                                   int
+	}{
+		{"duplicate", "org.example", "lib", "", "complete", 1},
+		{"unresolved", "${external}", "lib", "", "partial", 0},
+		{"override", "${prefix}", "lib", "<properties><prefix>org.example</prefix></properties><profiles><profile><properties><prefix>other</prefix></properties></profile></profiles>", "partial", 0},
+		{"malformed", "org.example:extra", "lib", "", "partial", 0},
+		{"different case", "ORG.example", "lib", "", "complete", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dep := "<dependency><groupId>" + tc.group + "</groupId><artifactId>" + tc.artifact + "</artifactId><version>1</version></dependency>"
+			pom := "<project><artifactId>app</artifactId>" + tc.properties + "<dependencies>" + dep + dep + "</dependencies></project>"
+			if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
+				t.Fatal(err)
+			}
+			d, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: "maven:org.example"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := d.ResolutionUnits.Units[0].NamespaceEvidence
+			if got.Status != tc.status || len(got.Matches) != tc.matches {
+				t.Fatalf("namespace evidence: %+v", got)
+			}
+		})
+	}
+}
+
+func TestResolutionContextRejectsContradictions(t *testing.T) {
+	root := t.TempDir()
+	pom := `<project><artifactId>app</artifactId>
+	<repositories><repository><id>repo</id><url>https://example.org/path</url></repository></repositories>
+	<profiles><profile><id>build</id></profile></profiles>
+	<dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version></dependency></dependencies></project>`
+	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: "maven:g"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, compiled := compileExportPair(t, "map")
+	for name, mutate := range map[string]func(*mapdoc.ResolutionUnit){
+		"credential in origin":       func(u *mapdoc.ResolutionUnit) { u.PackageSources[0].Origin = "https://user:canary@example.org" },
+		"path in origin":             func(u *mapdoc.ResolutionUnit) { u.PackageSources[0].Origin = "https://example.org/private" },
+		"invalid status with origin": func(u *mapdoc.ResolutionUnit) { u.PackageSources[0].Status = "invalid" },
+		"no origin":                  func(u *mapdoc.ResolutionUnit) { u.PackageSources[0].Origin = "" },
+		"unknown condition state":    func(u *mapdoc.ResolutionUnit) { u.Conditions[0].State = "evaluated" },
+		"malformed rule ID":          func(u *mapdoc.ResolutionUnit) { u.NamespaceEvidence.Matches[0].RuleID = strings.Repeat("z", 32) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed, err := mapdoc.Normalize(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutate(&changed.ResolutionUnits.Units[0])
+			if err := mapdoc.Validate(changed); err == nil {
+				t.Error("saved map reader accepted contradictory evidence")
+			}
+			if err := compiled.Validate(exportJSONValue(t, changed)); err == nil {
+				t.Error("map schema accepted contradictory evidence")
+			}
+		})
+	}
+}

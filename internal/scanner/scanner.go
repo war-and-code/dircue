@@ -1099,7 +1099,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		return strings.Compare(a.Message, b.Message)
 	})
 	if opts.ResolutionUnits {
-		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, report.Declarations, report.Registries)
+		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
 	}
 	return report, nil
 }

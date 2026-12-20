@@ -5,35 +5,29 @@ import (
 	"strings"
 )
 
-// MavenConditions inspects only the already bounded POM bytes. Never return
-// property text, plugin configuration, activation values or command lines.
-func MavenConditions(data []byte) []string {
-	root, ok := jvmXML(data)
-	if !ok || root.name.Local != "project" || !jvmKnownMavenNamespace(root.name.Space) {
-		return []string{"maven_pom_uninterpreted"}
+// Reuse the declaration parser's tree. Only fixed condition codes leave the
+// reader, never activation values, command lines or configuration contents.
+func mavenConditions(root *jvmNode, p Project) []string {
+	seen := make(map[string]bool)
+	for _, code := range p.MavenConditions {
+		seen[code] = true
 	}
-	seen := map[string]bool{}
-	section := func(n *jvmNode) {
-		for _, plugins := range []*jvmNode{n.child("build").child("plugins"), n.child("build").child("pluginManagement").child("plugins")} {
-			for _, plugin := range plugins.list("plugin") {
-				if strings.EqualFold(plugin.value("extensions"), "true") {
-					seen["maven_plugin_extensions"] = true
-				}
-			}
+	for _, r := range p.Requirements {
+		if r.State == "unresolved" && strings.Contains(r.Value, "${") {
+			seen["maven_unresolved_property"] = true
 		}
-		for _, deps := range []*jvmNode{n.child("dependencies"), n.child("dependencyManagement").child("dependencies")} {
-			for _, dep := range deps.list("dependency") {
-				if v := dep.value("version"); strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(") {
-					seen["maven_version_range"] = true
-				}
+		switch r.Kind {
+		case "maven-parent", "maven-plugin", "maven-managed-plugin", "maven-dependency", "maven-managed-dependency", "maven-bom-import":
+			_, rest, _ := strings.Cut(r.Value, ":")
+			_, v, _ := strings.Cut(rest, ":")
+			if strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(") {
+				seen["maven_version_range"] = true
 			}
 		}
 	}
-	section(root)
-	for _, p := range root.child("profiles").list("profile") {
+	for _, profile := range root.child("profiles").list("profile") {
 		seen["maven_profile"] = true
-		section(p)
-		a := p.child("activation")
+		a := profile.child("activation")
 		for _, kind := range []string{"property", "jdk", "os", "file"} {
 			if a.child(kind) != nil {
 				seen["maven_activation_"+kind] = true
@@ -46,20 +40,22 @@ func MavenConditions(data []byte) []string {
 	var walk func(*jvmNode)
 	walk = func(n *jvmNode) {
 		s := n.text.String()
-		if strings.Contains(s, "${env.") {
-			seen["maven_environment_reference"] = true
-		}
-		for _, token := range []string{"${revision}", "${sha1}", "${changelist}"} {
-			if strings.Contains(s, token) {
+		if strings.Contains(s, "${") {
+			if strings.Contains(s, "${env.") {
+				seen["maven_environment_reference"] = true
+			}
+			if strings.Contains(s, "${revision}") || strings.Contains(s, "${sha1}") || strings.Contains(s, "${changelist}") {
 				seen["maven_ci_property"] = true
 			}
 		}
 		for _, c := range n.children {
-			walk(c)
+			if c.name.Space == root.name.Space {
+				walk(c)
+			}
 		}
 	}
 	walk(root)
-	codes := make([]string, 0, len(seen))
+	var codes []string
 	for code := range seen {
 		codes = append(codes, code)
 	}

@@ -34,6 +34,11 @@ func ParseNamespaces(values []string) (NamespaceRules, error) {
 	if len(values) > 64 {
 		return NamespaceRules{}, fmt.Errorf("at most 64 namespace rules are supported")
 	}
+	for _, v := range values {
+		if len(v) > 256 {
+			return NamespaceRules{}, fmt.Errorf("namespace patterns may contain at most 256 bytes")
+		}
+	}
 	sorted := slices.Clone(values)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
@@ -41,7 +46,7 @@ func ParseNamespaces(values []string) (NamespaceRules, error) {
 	for _, v := range sorted {
 		prefix, ok := strings.CutPrefix(v, "maven:")
 		group, wild := strings.CutSuffix(prefix, ".*")
-		if !ok || len(v) > 256 || !groupPattern.MatchString(group) {
+		if !ok || !groupPattern.MatchString(group) {
 			return NamespaceRules{}, fmt.Errorf("expected a Maven namespace such as maven:org.example.*")
 		}
 		id := sha256.Sum256([]byte(v))
@@ -64,7 +69,7 @@ func (rules NamespaceRules) Apply(r *mapdoc.ResolutionReport, decl *declarations
 			}
 		}
 	}
-	budget := 100000
+	budget, textBudget := 100000, declarations.MaxOutputBytes
 	for i := range r.Units {
 		u := &r.Units[i]
 		ns := &mapdoc.NamespaceEvidence{RulesSHA256: rules.digest, Status: "complete", Matches: []mapdoc.NamespaceMatch{}}
@@ -73,9 +78,10 @@ func (rules NamespaceRules) Apply(r *mapdoc.ResolutionReport, decl *declarations
 			ns.Status = "unsupported"
 			continue
 		}
-		if u.Coverage.LocalInputs != "complete" {
+		if !r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" {
 			ns.Status = "partial"
 		}
+		seen := make(map[mapdoc.NamespaceMatch]bool)
 		for _, input := range u.Inputs {
 			manifest := input.Path
 			if _, ok := byID[manifest]; !ok || input.Status != "complete" {
@@ -93,8 +99,8 @@ func (rules NamespaceRules) Apply(r *mapdoc.ResolutionReport, decl *declarations
 				default:
 					continue
 				}
-				group, _, found := strings.Cut(d.Value, ":")
-				if !found || !groupPattern.MatchString(group) {
+				group, rest, found := strings.Cut(d.Value, ":")
+				if !found || d.MavenGroupUncertain || strings.Count(rest, ":") > 1 || !groupPattern.MatchString(group) {
 					ns.Status = "partial"
 					continue
 				}
@@ -106,11 +112,18 @@ func (rules NamespaceRules) Apply(r *mapdoc.ResolutionReport, decl *declarations
 					if !matches {
 						continue
 					}
-					if len(ns.Matches) >= 1024 || budget <= 0 {
+					match := mapdoc.NamespaceMatch{RuleID: rule.ID, Manifest: manifest, Kind: d.Kind, Coordinate: d.Value}
+					if seen[match] {
+						continue
+					}
+					cost := len(rule.ID) + len(manifest) + len(d.Kind) + len(d.Value)
+					if len(ns.Matches) >= 1024 || budget <= 0 || cost > textBudget {
 						ns.Status = "partial"
 						break
 					}
-					ns.Matches = append(ns.Matches, mapdoc.NamespaceMatch{RuleID: rule.ID, Manifest: manifest, Kind: d.Kind, Coordinate: d.Value})
+					seen[match] = true
+					ns.Matches = append(ns.Matches, match)
+					textBudget -= cost
 					budget--
 				}
 			}
@@ -118,20 +131,58 @@ func (rules NamespaceRules) Apply(r *mapdoc.ResolutionReport, decl *declarations
 	}
 }
 
-var markerNames = map[string]string{"mvnw": "maven_wrapper", "mvnw.cmd": "maven_wrapper", ".mvn/maven.config": "maven_config", ".mvn/extensions.xml": "maven_extensions", ".mvn/wrapper/maven-wrapper.properties": "maven_wrapper_properties"}
-
-func Marker(name string) bool {
-	for rel := range markerNames {
-		if name == rel || strings.HasSuffix(name, "/"+rel) {
-			return true
+// markerScope associates selected files with a directory, without inspecting
+// wrapper distributions, command arguments or host configuration.
+func markerScope(name string) (string, string) {
+	base := path.Base(name)
+	switch base {
+	case "mvnw", "mvnw.cmd":
+		return path.Dir(name), "maven_wrapper"
+	case "maven-wrapper.properties":
+		dir := path.Dir(name)
+		if path.Base(dir) == "wrapper" && path.Base(path.Dir(dir)) == ".mvn" {
+			return path.Dir(path.Dir(dir)), "maven_wrapper_properties"
+		}
+	case "settings.xml":
+		dir := path.Dir(name)
+		if path.Base(dir) == ".mvn" {
+			dir = path.Dir(dir)
+		}
+		return dir, "maven_settings"
+	case "maven.config", "jvm.config", "extensions.xml":
+		dir := path.Dir(name)
+		if path.Base(dir) == ".mvn" {
+			code := "maven_config"
+			if base == "jvm.config" {
+				code = "maven_jvm_config"
+			} else if base == "extensions.xml" {
+				code = "maven_extensions"
+			}
+			return path.Dir(dir), code
 		}
 	}
-	return false
+	return "", ""
 }
 
-// Annotate associates only observed paths. Marker files describe presence,
-// without interpreting wrapper URLs, command arguments or host settings.
-func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, decl *declarations.Report, registry *registries.Report) {
+func Marker(name string) bool {
+	_, code := markerScope(name)
+	return code != "" && !declarations.InstalledNPM(name)
+}
+
+func condition(name, code string) mapdoc.ResolutionCondition {
+	state := "observed"
+	switch {
+	case code == "maven_unresolved_property", code == "maven_plugin_extensions_unresolved":
+		state = "unresolved"
+	case strings.HasPrefix(code, "maven_activation_"), code == "maven_profile", code == "maven_version_range":
+		state = "unevaluated"
+	}
+	return mapdoc.ResolutionCondition{Path: name, Code: code, State: state}
+}
+
+// Annotate attaches selected evidence to every consumer, including those using
+// a shared parent or BOM. Markers in unrelated sibling trees remain separate.
+func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit bool, decl *declarations.Report, registry *registries.Report) {
 	if r == nil {
 		return
 	}
@@ -139,60 +190,72 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, decl *decla
 	if registry != nil {
 		for _, c := range registry.Configurations {
 			for _, d := range c.Declarations {
-				if d.Endpoint == nil {
-					continue
+				if d.Endpoint != nil {
+					sources[c.Path] = append(sources[c.Path], mapdoc.PackageSource{Path: c.Path, Section: d.Section, Origin: d.Endpoint.Origin, Status: d.Endpoint.Status})
 				}
-				sources[c.Path] = append(sources[c.Path], mapdoc.PackageSource{Path: c.Path, Section: d.Section, Origin: d.Endpoint.Origin, Status: d.Endpoint.Status})
 			}
 		}
 	}
+	markers := make(map[string][]mapdoc.ResolutionCondition)
+	for name := range codes {
+		if dir, code := markerScope(name); code != "" {
+			markers[dir] = append(markers[dir], condition(name, code))
+		}
+	}
+	for _, group := range markers {
+		slices.SortFunc(group, func(a, b mapdoc.ResolutionCondition) int { return strings.Compare(a.Path, b.Path) })
+	}
 	if codes == nil {
-		codes = map[string][]string{}
+		codes = make(map[string][]string)
 	}
 	if decl != nil {
 		for _, p := range decl.Projects {
-			if p.Kind == "maven" {
-				for _, d := range p.Requirements {
-					if d.State == "unresolved" && strings.Contains(d.Value, "${") {
-						codes[p.ID] = append(codes[p.ID], "maven_unresolved_property")
-						break
-					}
-				}
+			if len(p.MavenConditions) > 0 {
+				codes[p.ID] = p.MavenConditions
 			}
 		}
 	}
-	budget := 65536
+	budget, textBudget := 65536, declarations.MaxOutputBytes
 	for i := range r.Units {
 		u := &r.Units[i]
-		add := func(name, code string) {
-			if budget == 0 {
-				return
+		limited := u.Ecosystem == "maven" && markerLimit
+		take := func(cost int) bool {
+			if budget == 0 || cost > textBudget {
+				limited = true
+				return false
 			}
 			budget--
-			u.Conditions = append(u.Conditions, mapdoc.ResolutionCondition{Path: name, Code: code})
+			textBudget -= cost
+			return true
 		}
+		visited := make(map[string]bool)
 		for _, input := range u.Inputs {
 			for _, code := range codes[input.Path] {
-				add(input.Path, code)
-			}
-			for _, source := range sources[input.Path] {
-				if budget == 0 {
+				if !take(len(input.Path) + len(code)) {
 					break
 				}
-				budget--
+				u.Conditions = append(u.Conditions, condition(input.Path, code))
+			}
+			for _, source := range sources[input.Path] {
+				if !take(len(source.Path) + len(source.Section) + len(source.Origin) + len(source.Status)) {
+					break
+				}
 				u.PackageSources = append(u.PackageSources, source)
 			}
-		}
-		if u.Ecosystem == "maven" {
-			for _, rel := range []string{"mvnw", "mvnw.cmd", ".mvn/maven.config", ".mvn/extensions.xml", ".mvn/wrapper/maven-wrapper.properties"} {
-				code := markerNames[rel]
-				name := path.Join(u.Root, rel)
-				if _, ok := codes[name]; ok {
-					add(name, code)
+			if u.Ecosystem != "maven" || len(markers) == 0 {
+				continue
+			}
+			for dir := path.Dir(input.Path); !visited[dir]; dir = path.Dir(dir) {
+				visited[dir] = true
+				for _, marker := range markers[dir] {
+					if !take(len(marker.Path) + len(marker.Code)) {
+						break
+					}
+					u.Conditions = append(u.Conditions, marker)
 				}
 			}
 		}
-		if budget == 0 {
+		if limited {
 			u.ReasonCodes = unique(append(u.ReasonCodes, "context_limit"))
 		}
 		slices.SortFunc(u.Conditions, func(a, b mapdoc.ResolutionCondition) int {

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/projects"
 	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -22,6 +21,7 @@ type resolutionInventory struct {
 	configRoots           map[string]bool
 	incomplete, heapReady bool
 	codes                 map[string][]string
+	markerLimit           bool
 }
 
 // Keep the same lexical prefix as declaration selection. Delay heap setup
@@ -43,14 +43,16 @@ func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 			a.incomplete = true
 		}
 	}
-	if a.codes == nil {
-		a.codes = make(map[string][]string)
-	}
-	if v.selectedJob != nil && resolution.Marker(v.path) {
-		if len(a.codes) < declarations.MaxDocuments {
-			a.codes[v.path] = nil
+	if !a.markerLimit && v.selectedJob != nil && resolution.Marker(v.path) {
+		if !resolution.ValidPath(v.path) || len(a.codes) >= declarations.MaxDocuments {
+			// Worker arrival order cannot decide which markers survive a cap.
+			a.markerLimit = true
+			a.codes = nil
 		} else {
-			a.incomplete = true
+			if a.codes == nil {
+				a.codes = make(map[string][]string)
+			}
+			a.codes[v.path] = nil
 		}
 	}
 	if !resolution.IsInput(v.path) {
@@ -103,9 +105,6 @@ func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 			o.Status = "oversize"
 		default:
 			*o = observedInput(o.Path, c.Size, data, size)
-			if o.Status == "complete" {
-				a.codes[o.Path] = projects.MavenConditions(data)
-			}
 		}
 		return data, size, err
 	}

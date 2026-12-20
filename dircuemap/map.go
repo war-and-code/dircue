@@ -29,6 +29,8 @@ import (
 // DisableTreeSummary opts out of directory tree summarization.
 // ResolutionWork bounds traversal when ResolutionUnits is enabled.
 // Zero selects the default traversal budget.
+// NamespacePatterns is a comma-separated list of up to 64 Maven group
+// expressions (for example maven:org.example.*). It implies ResolutionUnits.
 type Options struct {
 	Source, Revision, Tree, ErrorPolicy string
 	Workers, MaxFiles                   int
@@ -64,7 +66,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	defaults := DefaultOptions()
 	var patterns []string
 	if opts.NamespacePatterns != "" {
-		patterns = strings.Split(opts.NamespacePatterns, ",")
+		patterns = strings.SplitN(opts.NamespacePatterns, ",", 65)
 		opts.ResolutionUnits = true
 	}
 	rules, err := resolution.ParseNamespaces(patterns)

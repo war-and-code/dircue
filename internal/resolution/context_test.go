@@ -36,3 +36,21 @@ func TestNamespaceMatchesSharedParentInput(t *testing.T) {
 		}
 	}
 }
+
+func TestContextLimitOnlyQualifiesOmittedEvidence(t *testing.T) {
+	paths := make([]string, 65536)
+	for i := range paths {
+		paths[i] = "observed"
+	}
+	r := &Fragment{Units: []Unit{
+		{Inputs: []Input{{Path: "first"}}},
+		{Inputs: []Input{{Path: "empty"}}},
+		{Inputs: []Input{{Path: "last"}}},
+	}}
+	Annotate(r, map[string][]string{"first": paths, "last": {"unseen"}}, false, nil, nil)
+	for i, u := range r.Units {
+		if (len(u.ReasonCodes) > 0) != (i == 2) {
+			t.Fatalf("unit %d: %v", i, u.ReasonCodes)
+		}
+	}
+}
