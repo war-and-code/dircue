@@ -14,6 +14,7 @@ func Descriptors() []Descriptor {
 	return []Descriptor{
 		{Tool: "bca", Version: "1", Languages: []string{"go", "java", "kotlin", "python", "javascript", "typescript", "rust", "c", "c++", "c#"}, ReportKind: "sarif"},
 		{Tool: "bifrost", Version: "1", Languages: []string{"go", "java", "kotlin", "python", "javascript", "typescript", "rust", "c", "c++", "c#", "ruby", "php", "swift"}, ReportKind: "bifrost-code-query-json"},
+		{Tool: "cyclonedx", Version: "1", Languages: []string{"generic"}, ReportKind: "cyclonedx-json"},
 		{Tool: "codeql", Version: "1", Languages: []string{"c", "c++", "c#", "go", "java", "kotlin", "javascript", "typescript", "python", "ruby", "swift"}, ReportKind: "sarif"},
 		{Tool: "noir", Version: "1", RequiresFramework: true, ReportKind: "noir-json"},
 		{Tool: "opengrep", Version: "1", Languages: []string{"generic"}, ReportKind: "sarif"},

@@ -12,8 +12,13 @@ import (
 const Version = "1.0.0"
 
 type Attachment struct {
-	Kind string
-	Path string
+	Kind             string
+	Path             string
+	ReportSHA256     string
+	SourceTree       string
+	PackageScope     string
+	CoverageStatus   string
+	CoveredMemberIDs []string
 }
 
 type Snapshot struct {
@@ -26,10 +31,11 @@ type Snapshot struct {
 }
 
 type Input struct {
-	Root     string
-	Snapshot Snapshot
-	Nodes    []mapdoc.Node
-	Edges    []mapdoc.Edge
+	Root       string
+	Snapshot   Snapshot
+	Nodes      []mapdoc.Node
+	Edges      []mapdoc.Edge
+	reportTree string
 }
 
 type Options struct {

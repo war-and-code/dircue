@@ -37,7 +37,11 @@ type mavenFrame struct {
 
 // parseMavenSettings retains only bounded, allowlisted declaration fields.
 // It deliberately ignores servers, proxies, localRepository and properties.
-func parseMavenSettings(c *Configuration, content []byte) {
+func parseMavenSettings(c *Configuration, content []byte) { parseMavenXML(c, content, false) }
+
+func parseMavenPOM(c *Configuration, content []byte) { parseMavenXML(c, content, true) }
+
+func parseMavenXML(c *Configuration, content []byte, pom bool) {
 	decoder := xml.NewDecoder(bytes.NewReader(content))
 	stack := make([]mavenFrame, 0, 8)
 	rootSeen, closed := false, false
@@ -84,7 +88,7 @@ func parseMavenSettings(c *Configuration, content []byte) {
 				return
 			}
 			if len(stack) == 0 {
-				if rootSeen || node.Name.Local != "settings" || !supportedMavenNamespace(node.Name.Space) {
+				if rootSeen || (!pom && (node.Name.Local != "settings" || !supportedMavenNamespace(node.Name.Space))) || (pom && (node.Name.Local != "project" || (node.Name.Space != "" && node.Name.Space != "http://maven.apache.org/POM/4.0.0" && node.Name.Space != "http://maven.apache.org/POM/4.1.0"))) {
 					c.fail("unsupported_xml_root", "unsupported")
 					return
 				}
@@ -110,7 +114,7 @@ func parseMavenSettings(c *Configuration, content []byte) {
 			frame := mavenFrame{name: name}
 			pathNames := appendFrameNames(stack, name)
 			switch strings.Join(pathNames, "/") {
-			case "settings/mirrors/mirror", "settings/profiles/profile", "settings/profiles/profile/repositories/repository", "settings/profiles/profile/pluginRepositories/pluginRepository":
+			case "settings/mirrors/mirror", "settings/profiles/profile", "settings/profiles/profile/repositories/repository", "settings/profiles/profile/pluginRepositories/pluginRepository", "project/profiles/profile", "project/profiles/profile/repositories/repository", "project/profiles/profile/pluginRepositories/pluginRepository", "project/repositories/repository", "project/pluginRepositories/pluginRepository":
 				frame.entry = newMavenEntry()
 			}
 			if isMavenCapturePath(pathNames) {
@@ -119,10 +123,10 @@ func parseMavenSettings(c *Configuration, content []byte) {
 				captureOverflow = false
 				captureNested = false
 			}
-			if len(stack) == 1 && name != "mirrors" && name != "profiles" && name != "activeProfiles" && name != "localRepository" && name != "interactiveMode" && name != "offline" && name != "pluginGroups" && name != "servers" && name != "proxies" {
+			if !pom && len(stack) == 1 && name != "mirrors" && name != "profiles" && name != "activeProfiles" && name != "localRepository" && name != "interactiveMode" && name != "offline" && name != "pluginGroups" && name != "servers" && name != "proxies" {
 				c.omit("unsupported_maven_section")
 			}
-			if len(stack) == 1 && (name == "servers" || name == "proxies" || name == "localRepository" || name == "pluginGroups") {
+			if !pom && len(stack) == 1 && (name == "servers" || name == "proxies" || name == "localRepository" || name == "pluginGroups") {
 				c.omit("unsupported_maven_section")
 			}
 			if len(stack) == 2 && stack[1].name == "profiles" && name != "profile" {
@@ -176,8 +180,12 @@ func parseMavenSettings(c *Configuration, content []byte) {
 						profileID = ""
 					}
 					for _, repo := range frame.entry.repositories {
-						emitMavenRepository(c, repo.entry, repo.section, profileID)
+						emitMavenRepository(c, repo.entry, repo.section, profileID, true)
 					}
+				case pom && len(pathNames) == 3 && pathNames[1] == "repositories" && pathNames[2] == "repository":
+					emitMavenRepository(c, frame.entry, "repositories", "", false)
+				case pom && len(pathNames) == 3 && pathNames[1] == "pluginRepositories" && pathNames[2] == "pluginRepository":
+					emitMavenRepository(c, frame.entry, "pluginRepositories", "", false)
 				case len(pathNames) == 5 && pathNames[1] == "profiles" && pathNames[2] == "profile" && pathNames[3] == "repositories":
 					queueMavenRepository(c, stack, frame.entry, "repositories")
 				case len(pathNames) == 5 && pathNames[1] == "profiles" && pathNames[2] == "profile" && pathNames[3] == "pluginRepositories":
@@ -253,7 +261,10 @@ func isMavenCapturePath(p []string) bool {
 	case "settings/mirrors/mirror/id", "settings/mirrors/mirror/mirrorOf", "settings/mirrors/mirror/url",
 		"settings/profiles/profile/id", "settings/profiles/profile/repositories/repository/id", "settings/profiles/profile/repositories/repository/url",
 		"settings/profiles/profile/pluginRepositories/pluginRepository/id", "settings/profiles/profile/pluginRepositories/pluginRepository/url",
-		"settings/activeProfiles/activeProfile":
+		"settings/activeProfiles/activeProfile",
+		"project/profiles/profile/id", "project/profiles/profile/repositories/repository/id", "project/profiles/profile/repositories/repository/url",
+		"project/profiles/profile/pluginRepositories/pluginRepository/id", "project/profiles/profile/pluginRepositories/pluginRepository/url",
+		"project/repositories/repository/id", "project/repositories/repository/url", "project/pluginRepositories/pluginRepository/id", "project/pluginRepositories/pluginRepository/url":
 		return true
 	default:
 		return false
@@ -279,14 +290,16 @@ func queueMavenRepository(c *Configuration, stack []mavenFrame, entry *mavenEntr
 	c.omit("unsupported_maven_repository_scope")
 }
 
-func emitMavenRepository(c *Configuration, entry *mavenEntry, section, profileID string) {
+func emitMavenRepository(c *Configuration, entry *mavenEntry, section, profileID string, profile bool) {
 	if entry.duplicate {
 		c.omit("duplicate_maven_field")
 		return
 	}
 	d := Declaration{Section: section, Operation: "add", Semantics: "declared", Applicability: "unresolved", Name: label(entry.fields["id"], "name"), Endpoint: endpoint(entry.fields["url"])}
-	if profileID != "" {
+	if profile && profileID != "" {
 		d.Scope = label(profileID, "name")
+	} else if profile {
+		c.omit("unresolved_maven_profile_scope")
 	}
 	c.add(qualify(c, d))
 }

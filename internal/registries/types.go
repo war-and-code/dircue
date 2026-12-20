@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	RuleVersion                           = "1.1.0"
+	RuleVersion                           = "1.2.0"
 	MaxConfigurationsPerEcosystem         = 64
 	MaxFileBytes                    int64 = 256 * 1024
 	MaxDeclarationsPerConfiguration       = 256

@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -340,4 +343,62 @@ func TestCallerAssertedBindingContractEndToEnd(t *testing.T) {
 			t.Fatalf("binding = %q, want mismatch (comparable mismatch must not be overridden)", b)
 		}
 	})
+}
+
+func TestCycloneDXAttachmentAssertions(t *testing.T) {
+	root := t.TempDir()
+	report := filepath.Join(root, "bom.json")
+	data := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"name":"demo","purl":"pkg:npm/demo@1"}]}`)
+	if err := os.WriteFile(report, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	tree := strings.Repeat("a", 40)
+	specs := []providerjoin.Attachment{{Kind: "cyclonedx-json", Path: report}}
+	coverage := hash + `={"scope":"runtime","status":"complete","members":["member one:two"]}`
+	if err := applyAttachmentAssertions(context.Background(), specs, []string{hash + "=" + tree}, []string{coverage}); err != nil {
+		t.Fatal(err)
+	}
+	if specs[0].SourceTree != tree || specs[0].CoveredMemberIDs[0] != "member one:two" {
+		t.Fatalf("bad assertion %+v", specs[0])
+	}
+	for _, bad := range [][]string{{"bad=" + tree}, {hash + "=" + tree, hash + "=" + tree}, {strings.Repeat("b", 64) + "=" + tree}} {
+		if err := applyAttachmentAssertions(context.Background(), []providerjoin.Attachment{{Kind: "cyclonedx-json", Path: report}}, bad, nil); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+}
+
+func TestCycloneDXMapAttachmentEndToEnd(t *testing.T) {
+	t.Setenv("PATH", "")
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.org/demo\n\ngo 1.22\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(t.TempDir(), "bom.json")
+	data := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"type":"library","name":"widget","version":"1","purl":"pkg:npm/widget@1"}]}`)
+	if err := os.WriteFile(report, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := invoke("map", "--source", "directory", "--json", "--attach", "cyclonedx-json="+report, root)
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	doc, err := mapdoc.UnmarshalStrict([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.CoverageLedger) != 1 || doc.CoverageLedger[0].ReportKind != "cyclonedx-json" || doc.CoverageLedger[0].Binding != "unknown" {
+		t.Fatalf("ledger: %+v", doc.CoverageLedger)
+	}
+	found := false
+	for _, n := range doc.Nodes {
+		if n.Kind == mapdoc.NodePackage && n.Properties["purl"] == "pkg:npm/widget@1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("package missing")
+	}
 }

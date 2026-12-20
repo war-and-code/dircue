@@ -1,0 +1,38 @@
+package resolution
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/war-and-code/dircue/internal/declarations"
+)
+
+func TestNamespaceBounds(t *testing.T) {
+	for _, s := range []string{"maven:.*", "maven:org.*.pkg", "maven:foo..bar", "maven:", "npm:org", "maven:org.example/secret", "maven:" + strings.Repeat("a", 260)} {
+		if _, err := ParseNamespaces([]string{s}); err == nil {
+			t.Errorf("accepted %q", s)
+		}
+	}
+	if _, err := ParseNamespaces(make([]string, 65)); err == nil {
+		t.Fatal("accepted too many rules")
+	}
+}
+
+func TestNamespaceMatchesSharedParentInput(t *testing.T) {
+	parent, child := project("parent/pom.xml", "parent"), project("app/pom.xml", "app")
+	parent.Requirements = append(parent.Requirements, declarations.Requirement{Kind: "maven-managed-dependency", Value: "org.example.lib:x:1", State: "declared"})
+	child.Requirements = append(child.Requirements, declarations.Requirement{Kind: "maven-parent", Value: "example:parent:1", State: "declared"})
+	child.References = append(child.References, declarations.Reference{Kind: "parent", Target: parent.ID, State: "declared", Evidence: child.ID})
+	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{parent, child}}
+	r := Build(report, []InputObservation{observation(child.ID, "child"), observation(parent.ID, "parent")}, true)
+	rules, err := ParseNamespaces([]string{"maven:org.example.*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules.Apply(r, report)
+	for _, u := range r.Units {
+		if len(u.NamespaceEvidence.Matches) != 1 || u.NamespaceEvidence.Matches[0].Manifest != parent.ID {
+			t.Fatal(u)
+		}
+	}
+}

@@ -1,18 +1,22 @@
 package registries
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type Collector struct {
-	report   Report
-	pending  map[string][]Candidate
-	finished bool
+	report          Report
+	pending         map[string][]Candidate
+	sources         []Candidate
+	sourceTruncated bool
+	finished        bool
 	// errorPolicy controls per-file read handling at Finish time. "continue"
 	// records a per-configuration "file_read_error" omission and keeps the
 	// remaining candidates; anything else fails hard, preserving the
@@ -112,6 +116,36 @@ func (c *Collector) Add(file Candidate) error {
 	return nil
 }
 
+// AddSource retains a bounded, deterministic selected-file inventory for pip
+// includes. Callbacks are invoked only after a supported requirements file names
+// a confined literal target.
+func (c *Collector) AddSource(file Candidate) error {
+	if c.finished {
+		return ErrState
+	}
+	if !safePath(file.Path) {
+		return nil
+	}
+	if file.Size < 0 || file.Read == nil {
+		return ErrCandidate
+	}
+	const maxSources = 4096
+	i, exists := slices.BinarySearchFunc(c.sources, file.Path, func(a Candidate, p string) int { return strings.Compare(a.Path, p) })
+	if exists {
+		return nil
+	}
+	if len(c.sources) == maxSources {
+		c.sourceTruncated = true
+		if i == len(c.sources) {
+			return nil
+		}
+		c.sources[len(c.sources)-1] = Candidate{}
+		c.sources = c.sources[:len(c.sources)-1]
+	}
+	c.sources = slices.Insert(c.sources, i, file)
+	return nil
+}
+
 // Omit accepts only fixed reason codes. Tree-size omissions do not imply that
 // the number of unvisited configuration files is known.
 func (c *Collector) Omit(reason string, count int64) error {
@@ -147,7 +181,7 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 		return nil, err
 	}
 	c.finished = true
-	defer func() { clear(c.pending); c.pending = nil }()
+	defer func() { clear(c.pending); c.pending = nil; clear(c.sources); c.sources = nil }()
 	var files []Candidate
 	for _, group := range c.pending {
 		files = append(files, group...)
@@ -155,11 +189,21 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 	slices.SortFunc(files, func(a, b Candidate) int { return strings.Compare(a.Path, b.Path) })
 	retained := map[string]int{}
 	c.report.Coverage.AdmittedFiles = int64(len(files))
+	seen := map[string]string{}
+	depth := map[string]int{}
+	edges := map[string][]string{}
 	for _, file := range files {
+		eco, _ := MatchPath(file.Path)
+		seen[file.Path] = eco
+	}
+	included := map[string]bool{}
+	includeCount := 0
+	for fileIndex := 0; fileIndex < len(files); fileIndex++ {
+		file := files[fileIndex]
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		eco, _ := MatchPath(file.Path)
+		eco := seen[file.Path]
 		cfg := configuration(file.Path, eco)
 		if file.Size > c.report.Scope.MaxFileBytes {
 			cfg.fail("file_size_limit", "not_read")
@@ -194,7 +238,55 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 			if size != file.Size || int64(len(content)) != size || int64(len(content)) > c.report.Scope.MaxFileBytes {
 				cfg.fail("incomplete_content", "incomplete")
 			} else {
-				cfg, err = Parse(file.Path, content)
+				var includes []string
+				if included[file.Path] {
+					if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
+						cfg.fail("unsupported_encoding", "unsupported")
+					} else {
+						includes = pipRequirements(&cfg, bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf}))
+					}
+				} else {
+					cfg, err = Parse(file.Path, content)
+					if err == nil && eco == "python" && path.Base(file.Path) != "pip.conf" && cfg.DeclarationCountComplete {
+						scratch := configuration(file.Path, "python")
+						includes = pipRequirements(&scratch, bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf}))
+					}
+				}
+				for _, target := range includes {
+					includeCount++
+					if includeCount > 128 || depth[file.Path] >= 16 {
+						cfg.omit("pip_include_limit")
+						cfg.DeclarationCountComplete = false
+						continue
+					}
+					edges[file.Path] = append(edges[file.Path], target)
+					if targetEco, ok := seen[target]; ok {
+						if targetEco != "python" {
+							cfg.omit("unsupported_pip_include_target")
+						}
+						continue
+					}
+					j, ok := slices.BinarySearchFunc(c.sources, target, func(a Candidate, p string) int { return strings.Compare(a.Path, p) })
+					if !ok {
+						if c.sourceTruncated {
+							cfg.omit("pip_include_inventory_limit")
+							cfg.DeclarationCountComplete = false
+						} else {
+							cfg.omit("pip_include_unavailable")
+						}
+						continue
+					}
+					if len(c.pending["python"])+len(included) >= MaxConfigurationsPerEcosystem {
+						cfg.omit("pip_include_limit")
+						cfg.DeclarationCountComplete = false
+						continue
+					}
+					c.report.Coverage.CandidateFiles++
+					seen[target] = "python"
+					included[target] = true
+					depth[target] = depth[file.Path] + 1
+					files = append(files, c.sources[j])
+				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
@@ -223,6 +315,35 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 		}
 		c.report.Configurations = append(c.report.Configurations, cfg)
 	}
+	c.report.Coverage.AdmittedFiles = int64(len(files))
+	// Detect cycles without retaining include text or following an edge twice.
+	byPath := map[string]*Configuration{}
+	for i := range c.report.Configurations {
+		cfg := &c.report.Configurations[i]
+		byPath[cfg.Path] = cfg
+	}
+	colors := map[string]uint8{}
+	var visit func(string)
+	visit = func(name string) {
+		colors[name] = 1
+		for _, target := range edges[name] {
+			if colors[target] == 1 {
+				if cfg := byPath[name]; cfg != nil {
+					cfg.omit("pip_include_cycle")
+					c.report.Status = "partial"
+				}
+			} else if colors[target] == 0 {
+				visit(target)
+			}
+		}
+		colors[name] = 2
+	}
+	for _, cfg := range c.report.Configurations {
+		if colors[cfg.Path] == 0 {
+			visit(cfg.Path)
+		}
+	}
+	slices.SortFunc(c.report.Configurations, func(a, b Configuration) int { return strings.Compare(a.Path, b.Path) })
 	for i := range c.report.Configurations {
 		cfg := &c.report.Configurations[i]
 		if cfg.Ecosystem != "nuget" {

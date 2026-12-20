@@ -39,9 +39,10 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 		}
 		return result{path: item.path, skipped: true, declarationSelected: true, declarationFile: declarationFile}, nil
 	}
-	var registryFile *registries.Candidate
+	var registryFile, registrySource *registries.Candidate
 	if opts.Registries {
 		registryFile = registryCandidate(root, item)
+		registrySource = registrySourceCandidate(root, item)
 	}
 	var ruleFile *rules.File
 	originalRead := item.read
@@ -66,7 +67,7 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 		if err := ctx.Err(); err != nil {
 			return result{}, err
 		}
-		return result{path: item.path, skipped: true, discoveryFile: metadata, registryFile: registryFile}, nil
+		return result{path: item.path, skipped: true, discoveryFile: metadata, registryFile: registryFile, registrySource: registrySource}, nil
 	}
 	if opts.RulesOnly {
 		if err := ctx.Err(); err != nil {
@@ -83,6 +84,7 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 	value.declarationSelected = opts.Declarations
 	value.discoveryFile = metadata
 	value.registryFile = registryFile
+	value.registrySource = registrySource
 	if err != nil && registryFile != nil {
 		err = registryReadError(err)
 	}

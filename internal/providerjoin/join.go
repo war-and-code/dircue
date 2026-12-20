@@ -3,6 +3,8 @@ package providerjoin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,12 +47,28 @@ func join(ctx context.Context, in Input, attachments []Attachment, opts Options)
 		if err != nil {
 			return Result{}, fmt.Errorf("attach %s: %w", a.Kind, err)
 		}
+		attachmentInput := in
+		if a.ReportSHA256 != "" {
+			sum := sha256.Sum256(data)
+			if !strings.EqualFold(a.ReportSHA256, hex.EncodeToString(sum[:])) {
+				return Result{}, fmt.Errorf("attachment report hash mismatch")
+			}
+			attachmentInput.reportTree = a.SourceTree
+		}
 		switch strings.ToLower(a.Kind) {
 		case "syft", "syft-json":
-			r, err := ingestSyft(data, in, opts.MaxRecords, fmt.Sprintf("attachment:%d", attachmentIndex))
+			r, err := ingestSyft(data, attachmentInput, opts.MaxRecords, fmt.Sprintf("attachment:%d", attachmentIndex))
 			if err != nil {
 				return Result{}, fmt.Errorf("attach syft-json: %w", err)
 			}
+			setPackageCoverage(&r, a)
+			merge(&out, r)
+		case "cyclonedx", "cyclonedx-json":
+			r, err := ingestCycloneDX(data, attachmentInput, opts.MaxRecords, fmt.Sprintf("attachment:%d", attachmentIndex))
+			if err != nil {
+				return Result{}, fmt.Errorf("attach cyclonedx-json: %w", err)
+			}
+			setPackageCoverage(&r, a)
 			merge(&out, r)
 		case "sarif":
 			r, err := ingestSARIF(data, in, opts.MaxRecords, fmt.Sprintf("attachment:%d", attachmentIndex))
@@ -349,6 +367,7 @@ func coverageFor(r Result) []mapdoc.QuestionCoverage {
 	analyzerStatus := mapdoc.CoverageUnknown
 	analyzerReasons := []string{"no_provider_reports_attached"}
 	hasSyft := false
+	hasCyclone := false
 	if len(r.Ledger) > 0 {
 		analyzerStatus = mapdoc.CoveragePartial
 		analyzerReasons = []string{"provider_artifacts_do_not_prove_complete_coverage"}
@@ -361,9 +380,17 @@ func coverageFor(r Result) []mapdoc.QuestionCoverage {
 			packageStatus = mapdoc.CoveragePartial
 			packageReasons = []string{"syft_cataloger_scope_not_proven_exhaustive"}
 		}
+		if x.ReportKind == "cyclonedx-json" {
+			hasCyclone = true
+			packageStatus = mapdoc.CoveragePartial
+			if !hasSyft {
+				packageReasons = []string{}
+			}
+			packageReasons = append(packageReasons, "cyclonedx_component_scope_not_exhaustive")
+		}
 		if x.Binding != BindingVerified {
 			analyzerReasons = append(analyzerReasons, x.Reason)
-			if x.ReportKind == "syft-json" {
+			if x.ReportKind == "syft-json" || x.ReportKind == "cyclonedx-json" {
 				packageStatus = mapdoc.CoveragePartial
 				packageReasons = append(packageReasons, x.Reason)
 			}
@@ -373,13 +400,13 @@ func coverageFor(r Result) []mapdoc.QuestionCoverage {
 		}
 		if x.Reason == "attachment_record_limit_reached" {
 			analyzerReasons = append(analyzerReasons, "attachment_record_limit_reached")
-			if x.ReportKind == "syft-json" {
+			if x.ReportKind == "syft-json" || x.ReportKind == "cyclonedx-json" {
 				packageStatus = mapdoc.CoveragePartial
 				packageReasons = append(packageReasons, "attachment_record_limit_reached")
 			}
 		}
 	}
-	if !hasSyft {
+	if !hasSyft && !hasCyclone {
 		packageStatus = mapdoc.CoverageUnknown
 	}
 	packageReasons = compact(packageReasons)
@@ -412,4 +439,30 @@ func sortResult(r *Result) {
 	sort.Slice(r.Plans, func(i, j int) bool {
 		return r.Plans[i].Tool+r.Plans[i].ComponentID < r.Plans[j].Tool+r.Plans[j].ComponentID
 	})
+}
+
+// setPackageCoverage preserves explicit caller assertions separately from report contents.
+func setPackageCoverage(r *Result, a Attachment) {
+	if len(r.Nodes) == 0 {
+		return
+	}
+	p := r.Nodes[0].Properties
+	p["report_kind"] = r.Ledger[0].ReportKind
+	p["package_scope"] = "unknown"
+	p["report_coverage"] = "partial"
+	if a.ReportSHA256 != "" {
+		p["report_sha256"] = a.ReportSHA256
+		p["reported_tree"] = a.SourceTree
+		p["source_binding_basis"] = "caller_supplied_report_sha256_and_tree"
+	}
+	if a.PackageScope != "" && a.ReportSHA256 != "" {
+		p["package_scope"] = a.PackageScope
+		p["report_coverage"] = a.CoverageStatus
+		if r.Ledger[0].Reason == "attachment_record_limit_reached" {
+			p["report_coverage"] = "partial"
+		}
+		raw, _ := json.Marshal(a.CoveredMemberIDs)
+		p["covered_member_ids"] = string(raw)
+		p["coverage_basis"] = "caller_asserted"
+	}
 }

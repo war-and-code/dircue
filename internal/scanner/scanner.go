@@ -29,6 +29,7 @@ import (
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/projects"
 	"github.com/war-and-code/dircue/internal/registries"
+	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/internal/rules"
 	"github.com/war-and-code/dircue/internal/structure"
 	enry "github.com/war-and-code/dircue/third_party/go-enry"
@@ -160,6 +161,7 @@ type result struct {
 	declarationFile     *declarations.Candidate
 	declarationSelected bool
 	registryFile        *registries.Candidate
+	registrySource      *registries.Candidate
 	discoveryFile       *discovery.File
 	rulesFile           *rules.File
 	rulesRead           func(int64) ([]byte, int64, error)
@@ -1094,6 +1096,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		}
 		return strings.Compare(a.Message, b.Message)
 	})
+	if opts.ResolutionUnits {
+		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, report.Declarations, report.Registries)
+	}
 	return report, nil
 }
 

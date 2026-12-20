@@ -129,3 +129,7 @@ Saved-report comparison includes structural aggregates, scoped coverage, distinc
 ## 1.6 dependency inputs and Go API
 
 The optional [resolution inventory](RESOLUTION.md) is independently versioned. Map and comparison schema 1.0.0 gain additive properties and comparisons may identify a `resolution_unit` entity. Maven requirement qualifiers, managed entries and BOM imports are additive evidence. Older strict readers may reject these additions. The [Go API](GO_API.md) now supports map construction and the document model. External importers of other previously unsupported packages must migrate to the public API or CLI.
+
+## 1.7 package evidence
+
+The registry observer advances from 1.1.0 to 1.2.0. Its supported configuration list adds Maven POMs, Gradle scripts and Python pip inputs, including on skipped or empty inventories. This intentionally changes four inherited registry JSON captures. Existing scope, diagnostic and exit meanings remain. The map gains optional resolution context, namespace evidence and direct-dependency comparisons. Older strict readers may reject these additions. Only caller-supplied report and source identities establish a verified package report binding.

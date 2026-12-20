@@ -34,6 +34,10 @@ func registryCandidate(root *os.Root, item job) *registries.Candidate {
 	if _, ok := registries.MatchPath(item.path); !ok {
 		return nil
 	}
+	return registrySourceCandidate(root, item)
+}
+
+func registrySourceCandidate(root *os.Root, item job) *registries.Candidate {
 	originalRead, filename := item.read, item.path
 	return &registries.Candidate{
 		Path: filename,
@@ -79,6 +83,11 @@ func registryReadError(err error) error {
 }
 
 func (a *registryAccumulator) add(value result) error {
+	if value.registrySource != nil {
+		if err := a.collector.AddSource(*value.registrySource); err != nil {
+			return err
+		}
+	}
 	if value.registryFile != nil {
 		return a.collector.Add(*value.registryFile)
 	}

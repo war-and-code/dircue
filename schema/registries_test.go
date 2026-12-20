@@ -92,3 +92,28 @@ func TestRegistriesSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistrySourceAdaptersValidateSchema(t *testing.T) {
+	s, err := jsonschema.Compile("profile.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	inputs := map[string]string{"pom.xml": `<project><repositories><repository><id>main</id><url>https://pom.example/private</url></repository></repositories></project>`, "settings.gradle.kts": `dependencyResolutionManagement { repositories { maven { url = uri("https://gradle.example/private") } } }`, "requirements.txt": "--index-url https://python.example/private\n-r other.in\n", "other.in": "--extra-index-url https://extra.example/private\n", "pip.conf": "[global]\nindex-url = https://pip.example/private\n"}
+	for name, content := range inputs {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, stderr bytes.Buffer
+	if err := cli.Execute(context.Background(), []string{"analyze", "registries", "--source", "directory", "--json", root}, &out, &stderr); err != nil {
+		t.Fatalf("%v %s", err, stderr.String())
+	}
+	var value any
+	if err := json.Unmarshal(out.Bytes(), &value); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Validate(value); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+}

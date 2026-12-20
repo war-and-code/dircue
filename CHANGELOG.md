@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0 (2026-12-20)
+
+- Import bounded CycloneDX 1.5 and 1.6 JSON. Bind attached package reports to an explicit Git tree and exact report SHA-256. Compare direct Maven declarations by unit member and scope, retaining unmatched or uncertain evidence.
+- Add caller-selected Maven namespace patterns, static resolution conditions and source origins to dependency units. No package manager or build runs.
+- Advance registry rules to 1.2.0 with selected POM, Gradle and pip declarations. Four inherited registry JSON cases differ only in the observer version and the three added supported configuration labels. Exit statuses and diagnostics stay the same.
+
 ## 1.6.0 (2026-12-20)
 
 - Add the supported Go entry point `dircuemap.Build` and share map construction with the CLI. The supported document model stays in `pkg/mapdoc`. The other 32 previously unsupported implementation packages have moved from `pkg/` to `internal/`. External code importing them must migrate.

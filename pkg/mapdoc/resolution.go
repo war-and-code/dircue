@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -41,6 +42,9 @@ type ResolutionFingerprint struct {
 	Status    string `json:"status"`
 }
 type ResolutionUnit struct {
+	Conditions         []ResolutionCondition         `json:"conditions,omitempty"`
+	NamespaceEvidence  *NamespaceEvidence            `json:"namespace_evidence,omitempty"`
+	PackageSources     []PackageSource               `json:"package_sources,omitempty"`
 	ID                 string                        `json:"id"`
 	Ecosystem          string                        `json:"ecosystem"`
 	Root               string                        `json:"root"`
@@ -140,6 +144,26 @@ func validateResolution(r *ResolutionReport) error {
 		for _, ref := range u.ExternalReferences {
 			if validatePath(ref.From) != nil || ref.Kind == "" || ref.Reason == "" {
 				return fmt.Errorf("invalid external reference")
+			}
+		}
+		for _, c := range u.Conditions {
+			if c.Code == "" || validatePath(c.Path) != nil {
+				return fmt.Errorf("invalid resolution condition")
+			}
+		}
+		for _, s := range u.PackageSources {
+			if !paths[s.Path] || s.Status == "" || s.Section == "" {
+				return fmt.Errorf("invalid package source evidence")
+			}
+		}
+		if ns := u.NamespaceEvidence; ns != nil {
+			if len(ns.RulesSHA256) != 64 || !fullObjectID.MatchString(ns.RulesSHA256) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
+				return fmt.Errorf("invalid namespace evidence")
+			}
+			for _, m := range ns.Matches {
+				if !paths[m.Manifest] || m.Kind == "" || m.Coordinate == "" || len(m.RuleID) != 32 {
+					return fmt.Errorf("invalid namespace match")
+				}
 			}
 		}
 		fp := u.Fingerprint

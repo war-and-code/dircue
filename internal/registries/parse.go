@@ -2,6 +2,7 @@ package registries
 
 import (
 	"bytes"
+	"path"
 	"unicode/utf8"
 )
 
@@ -31,7 +32,19 @@ func Parse(filename string, content []byte) (Configuration, error) {
 	case "npm":
 		parseNPM(&c, content)
 	case "maven":
-		parseMavenSettings(&c, content)
+		if path.Base(filename) == "pom.xml" {
+			parseMavenPOM(&c, content)
+		} else {
+			parseMavenSettings(&c, content)
+		}
+	case "python":
+		if path.Base(filename) == "pip.conf" {
+			parsePipConfig(&c, content)
+		} else {
+			pipRequirements(&c, content)
+		}
+	case "gradle":
+		parseGradle(&c, content)
 	case "cargo":
 		parseCargoConfig(&c, content)
 	}

@@ -212,6 +212,7 @@ These bounds protect parser work and report size. They are separate from a memor
 ```sh
 dircue map --json \
   --attach syft-json=syft.json \
+  --attach cyclonedx-json=bom.cdx.json \
   --attach sarif=analysis.sarif \
   --attach noir-json=noir.json \
   /path/to/checkout > enriched-map.json
@@ -224,12 +225,19 @@ dircue map --json --attach-binding caller-asserted \
 
 Supported attachment kinds are:
 
+- `cyclonedx-json`: CycloneDX JSON 1.5 or 1.6 component nodes and nested components, safe package URLs and relative occurrence locations. Component scope is partial; a location is a candidate association, not proof of source identity. Duplicate references, conflicting identities and unavailable locations remain qualified. Raw properties, relationships, remote references and package URLs with query qualifiers are withheld.
 - `syft-json`: package nodes, supported package relationships, reported file locations, provider metadata, and snapshot binding.
 - `sarif`: run/tool metadata, reported artifact coverage, invocation state, ownership links, and snapshot binding. Findings, rules, severity, and verdicts are intentionally outside this importer.
 - `noir-json`: endpoint interfaces, supported parameters, ownership links, reported files, and snapshot binding.
 - `bifrost-code-query-json`: selected neutral CodeQuery structure facts and reported files. Finding, witness, conflict, severity, and source-snippet fields stay with Bifrost.
 
 An attachment without comparable source identity is retained with an `unknown` binding. For a plain directory whose source digest has `complete` coverage, `--attach-binding caller-asserted` records the caller's explicit assertion; it never becomes `verified`. An identity mismatch cannot be overridden by that flag and does not become complete repository evidence. SARIF's standard version-control revision is compared with the map's resolved commit when both are present. Dircue-specific keys in provider metadata are not treated as source identity. Provider coverage replaces the corresponding `packages`, `analyzer_coverage`, and `routing` question entries in the resulting document. Each attached run also receives a typed `coverage_ledger` entry with its tool, report kind, scope, binding, run state, and reported files. This ledger records only what the supplied report disclosed. An empty `covered_files` array means unknown coverage rather than a clean run. Attachments must be regular files. At most 16 attachments are accepted; each is bounded to 32 MiB and 100,000 records by default.
+
+A caller can bind a Syft or CycloneDX attachment to a Git tree with a repeatable `--attach-identity SHA256=GIT_TREE`: the first value is the SHA-256 of the exact attachment bytes and the second is the full Git tree object ID asserted by the caller. Dircue verifies the attachment hash and compares the asserted tree with the selected tree; the resulting `verified` binding means this comparison succeeded, not that dircue independently established the origin of the report. A mismatch stays mismatched. An unused, malformed, duplicate, or ambiguous assertion fails. Caller assertions must come from a trusted independent provenance process; report serial numbers, component names, paths and raw metadata do not establish binding.
+
+For reconciliation, `--attach-coverage 'SHA256={"scope":"runtime","status":"complete","members":["member-id"]}'` records a caller assertion about that exact report. It requires a matching `--attach-identity`. Scope can be `runtime` or `all`, and members are the map's resolution-member identifiers; use JSON quoting for spaces or punctuation. This does not demonstrate transitive completeness and is labeled `caller_asserted` in the tool node. Without this explicit assertion package scope remains unknown and report coverage partial. See the reconciliation documentation for how these claims are used.
+
+CycloneDX input accepts at most 64 JSON nesting levels, 32 MiB by default and the configured attachment record budget. It never follows report paths or remote references and does not invoke a generator. BOM identifiers and arbitrary metadata are not emitted. Components without usable locations remain unassigned with reasons. Unsupported CycloneDX versions and invalid envelopes fail with bounded errors.
 
 ## Analyzer coverage and blind spots
 

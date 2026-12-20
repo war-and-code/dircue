@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/war-and-code/dircue/internal/deployables"
 	"github.com/war-and-code/dircue/internal/detectors"
 	"github.com/war-and-code/dircue/internal/intentmap"
 	"github.com/war-and-code/dircue/internal/mapbuild"
 	"github.com/war-and-code/dircue/internal/maphooks"
+	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/internal/scanner"
 	"github.com/war-and-code/dircue/internal/treehash"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -30,6 +32,7 @@ type Options struct {
 	SummarizeTrees                      bool
 	IntentObservations                  int
 	ResolutionUnits                     bool
+	NamespacePatterns                   string
 }
 
 // DefaultOptions returns settings equivalent to the CLI's balanced preset.
@@ -43,6 +46,15 @@ func DefaultOptions() Options {
 func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, error) {
 	if opts == (Options{}) {
 		opts = DefaultOptions()
+	}
+	var patterns []string
+	if opts.NamespacePatterns != "" {
+		patterns = strings.Split(opts.NamespacePatterns, ",")
+		opts.ResolutionUnits = true
+	}
+	rules, err := resolution.ParseNamespaces(patterns)
+	if err != nil {
+		return mapdoc.Document{}, err
 	}
 	if opts.Source == "" {
 		opts.Source = "auto"
@@ -122,6 +134,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		}
 		buildOpts.SourceDigest, buildOpts.SourceBinding = outcome.digest, outcome.binding
 	}
+	rules.Apply(report.ResolutionUnits, report.Declarations)
 	doc, err := mapbuild.Build(report, buildOpts)
 	if err != nil {
 		return mapdoc.Document{}, err

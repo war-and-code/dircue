@@ -2,6 +2,9 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -14,12 +17,15 @@ import (
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
-func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs []string, callerAsserted bool, settings resolvedMapSettings) (mapdoc.Document, error) {
-	if len(specs) == 0 {
+func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs, identities, coverages []string, callerAsserted bool, settings resolvedMapSettings) (mapdoc.Document, error) {
+	if len(specs) == 0 && len(identities) == 0 && len(coverages) == 0 {
 		return doc, nil
 	}
 	attachments, err := parseAttachments(specs)
 	if err != nil {
+		return mapdoc.Document{}, err
+	}
+	if err := applyAttachmentAssertions(cmd.Context(), attachments, identities, coverages); err != nil {
 		return mapdoc.Document{}, err
 	}
 	input := providerInput(doc)
@@ -53,10 +59,10 @@ func parseAttachments(specs []string) ([]providerjoin.Attachment, error) {
 		kind, filename, ok := strings.Cut(spec, "=")
 		kind, filename = strings.TrimSpace(kind), strings.TrimSpace(filename)
 		if !ok || kind == "" || filename == "" {
-			return nil, fmt.Errorf("--attach requires KIND=PATH; supported kinds: syft-json, sarif, noir-json, bifrost-code-query-json")
+			return nil, fmt.Errorf("--attach requires KIND=PATH; supported kinds: syft-json, cyclonedx-json, sarif, noir-json, bifrost-code-query-json")
 		}
-		if !slices.Contains([]string{"syft", "syft-json", "sarif", "noir", "noir-json", "bifrost", "bifrost-json", "bifrost-code-query-json"}, strings.ToLower(kind)) {
-			return nil, fmt.Errorf("unsupported --attach kind %q; expected syft-json, sarif, noir-json, or bifrost-code-query-json", kind)
+		if !slices.Contains([]string{"syft", "syft-json", "cyclonedx", "cyclonedx-json", "sarif", "noir", "noir-json", "bifrost", "bifrost-json", "bifrost-code-query-json"}, strings.ToLower(kind)) {
+			return nil, fmt.Errorf("unsupported --attach kind %q; expected syft-json, cyclonedx-json, sarif, noir-json, or bifrost-code-query-json", kind)
 		}
 		out = append(out, providerjoin.Attachment{Kind: kind, Path: filename})
 	}
@@ -261,4 +267,106 @@ func parseURIBases(values []string) (map[string]string, error) {
 		out[name] = uri
 	}
 	return out, nil
+}
+
+// applyAttachmentAssertions matches caller assertions to the exact report bytes.
+func applyAttachmentAssertions(ctx context.Context, attachments []providerjoin.Attachment, identities, coverages []string) error {
+	type assertion struct {
+		tree        string
+		scope       string
+		status      string
+		members     []string
+		hasCoverage bool
+		used        bool
+	}
+	entries := map[string]*assertion{}
+	for _, item := range identities {
+		hash, tree, ok := strings.Cut(item, "=")
+		hash = strings.ToLower(hash)
+		tree = strings.ToLower(tree)
+		if !ok || !validHexID(hash, 64) || !(validHexID(tree, 40) || validHexID(tree, 64)) {
+			return fmt.Errorf("--attach-identity requires SHA256=GIT_TREE with full hexadecimal IDs")
+		}
+		if entries[hash] != nil {
+			return fmt.Errorf("duplicate --attach-identity report hash")
+		}
+		entries[hash] = &assertion{tree: tree}
+	}
+	for _, item := range coverages {
+		if len(item) > 65536 {
+			return fmt.Errorf("coverage assertion exceeds 64 KiB")
+		}
+		hash, raw, ok := strings.Cut(item, "=")
+		hash = strings.ToLower(hash)
+		a := entries[hash]
+		if !ok || !validHexID(hash, 64) || a == nil {
+			return fmt.Errorf("--attach-coverage requires an associated --attach-identity")
+		}
+		if a.hasCoverage {
+			return fmt.Errorf("duplicate --attach-coverage report hash")
+		}
+		var value struct {
+			Scope   string   `json:"scope"`
+			Status  string   `json:"status"`
+			Members []string `json:"members"`
+		}
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&value); err != nil {
+			return fmt.Errorf("invalid --attach-coverage JSON")
+		}
+		var extra any
+		if err := dec.Decode(&extra); err != io.EOF {
+			return fmt.Errorf("invalid --attach-coverage JSON")
+		}
+		if (value.Scope != "runtime" && value.Scope != "all") || value.Status != "complete" || len(value.Members) == 0 || len(value.Members) > 1024 {
+			return fmt.Errorf("--attach-coverage requires scope runtime or all, status complete, and nonempty members")
+		}
+		seen := map[string]bool{}
+		for _, member := range value.Members {
+			if member == "" || len(member) > 1024 || seen[member] {
+				return fmt.Errorf("invalid or duplicate coverage member")
+			}
+			seen[member] = true
+		}
+		a.scope, a.status, a.members, a.hasCoverage = value.Scope, value.Status, value.Members, true
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	for i := range attachments {
+		kind := strings.ToLower(attachments[i].Kind)
+		if kind != "syft" && kind != "syft-json" && kind != "cyclonedx" && kind != "cyclonedx-json" {
+			continue
+		}
+		data, err := readRegularFileBounded(ctx, attachments[i].Path, 32<<20, "attachment")
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		hash := hex.EncodeToString(sum[:])
+		a := entries[hash]
+		if a == nil {
+			continue
+		}
+		if a.used {
+			return fmt.Errorf("report hash identifies multiple attachments")
+		}
+		a.used = true
+		attachments[i].ReportSHA256, attachments[i].SourceTree = hash, a.tree
+		attachments[i].PackageScope, attachments[i].CoverageStatus, attachments[i].CoveredMemberIDs = a.scope, a.status, a.members
+	}
+	for _, a := range entries {
+		if !a.used {
+			return fmt.Errorf("--attach-identity does not match a Syft or CycloneDX attachment")
+		}
+	}
+	return nil
+}
+func validHexID(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }

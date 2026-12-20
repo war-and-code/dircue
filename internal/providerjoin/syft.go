@@ -26,6 +26,9 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 	if err := decodeOne(data, &doc); err != nil {
 		return Result{}, err
 	}
+	if doc.Artifacts == nil && in.reportTree != "" {
+		return Result{}, fmt.Errorf("a bound Syft inventory requires an artifacts array")
+	}
 	// Ingest the first N records in document order; keep what fits within the limit.
 	limitReached := len(doc.Artifacts)+len(doc.ArtifactRelationships) > limit
 	if limitReached {
@@ -48,7 +51,7 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 		provider = "syft"
 	}
 	version := fallbackVersion(doc.Descriptor.Version)
-	b, reason := binding(in.Snapshot, reportIdentity{})
+	b, reason := binding(in.Snapshot, reportIdentity{Tree: in.reportTree})
 	tool := toolNode(provider, version, key, b, reason, nil)
 	out := Result{Nodes: []mapdoc.Node{tool}}
 	byArtifact := map[string]string{}

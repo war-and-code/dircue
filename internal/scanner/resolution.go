@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/projects"
 	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -15,6 +16,7 @@ import (
 // Capture the exact bytes the declaration reader accepts. A second lookup
 // could bind a newly edited file to facts from the old one in directory mode.
 type resolutionInventory struct {
+	codes                map[string][]string
 	observations         []*resolution.InputObservation
 	incomplete, overflow bool
 }
@@ -26,6 +28,17 @@ func (a *resolutionInventory) observe(v result) {
 	for _, w := range v.warnings {
 		if w.Code == "tree_size_limit" {
 			a.incomplete = true
+		}
+	}
+	if a.codes == nil {
+		a.codes = make(map[string][]string)
+	}
+	if v.selectedJob != nil && resolution.Marker(v.path) {
+		if len(a.codes) < declarations.MaxDocuments {
+			a.codes[v.path] = nil
+		} else {
+			a.incomplete = true
+			a.overflow = true
 		}
 	}
 	if !resolution.IsInput(v.path) {
@@ -62,6 +75,7 @@ func (a *resolutionInventory) observe(v result) {
 		case size != c.Size || int64(len(data)) != size:
 			o.Status = "changed"
 		default:
+			a.codes[v.path] = projects.MavenConditions(data)
 			hash := sha256.Sum256(data)
 			o.SHA256 = hex.EncodeToString(hash[:])
 			o.Status = "complete"

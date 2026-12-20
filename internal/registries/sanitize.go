@@ -34,7 +34,11 @@ func MatchPath(filename string) (string, bool) {
 		return "nuget", true
 	case path.Base(filename) == ".npmrc":
 		return "npm", true
-	case path.Base(filename) == "settings.xml":
+	case path.Base(filename) == "pip.conf" || path.Base(filename) == "requirements.txt" || strings.HasPrefix(path.Base(filename), "requirements-") && strings.HasSuffix(path.Base(filename), ".txt"):
+		return "python", true
+	case path.Base(filename) == "settings.gradle" || path.Base(filename) == "settings.gradle.kts" || path.Base(filename) == "build.gradle" || path.Base(filename) == "build.gradle.kts":
+		return "gradle", true
+	case path.Base(filename) == "settings.xml" || path.Base(filename) == "pom.xml":
 		return "maven", true
 	case (path.Base(filename) == "config" || path.Base(filename) == "config.toml") && path.Base(path.Dir(filename)) == ".cargo":
 		return "cargo", true
@@ -47,9 +51,12 @@ func supportedConfigurations() []string {
 	return []string{
 		"cargo_dot_cargo_config_basename_exact",
 		"cargo_dot_cargo_config_toml_basename_exact",
+		"gradle_build_and_settings_scripts_basename_exact",
+		"maven_pom_xml_basename_exact",
 		"maven_settings_xml_basename_exact",
 		"nuget_config_basename_case_insensitive",
 		"npmrc_basename_exact",
+		"python_pip_conf_and_requirements_basename_exact",
 	}
 }
 func safePath(value string) bool {

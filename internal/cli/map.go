@@ -16,6 +16,7 @@ import (
 	"github.com/war-and-code/dircue/dircuemap"
 	"github.com/war-and-code/dircue/internal/maphooks"
 	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/reconciliation"
 	"github.com/war-and-code/dircue/internal/scanner"
 	"github.com/war-and-code/dircue/internal/treehash"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -25,9 +26,12 @@ func newMapCommand(opts *options) *cobra.Command {
 	var summary bool
 	var budgetFiles int
 	var attachments []string
+	var attachIdentities []string
+	var attachCoverage []string
 	var attachBinding string
 	var forestMode bool
 	var resolutionUnits bool
+	var namespaces []string
 	var settingsFlags mapSettingsFlags
 	var statsJSONPath string
 	var cpuProfilePath string
@@ -43,6 +47,9 @@ func newMapCommand(opts *options) *cobra.Command {
 				if cmd.Flags().Changed(name) {
 					return fmt.Errorf("--%s applies to language output, not map", name)
 				}
+			}
+			if slices.Contains(namespaces, "") {
+				return fmt.Errorf("--namespace requires a nonempty pattern")
 			}
 			if opts.json && summary {
 				return fmt.Errorf("--json and --summary select different map output formats")
@@ -100,7 +107,10 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			// Forest mode: discover nested roots and produce a forest document.
 			if forestMode {
-				if resolutionUnits {
+				if len(attachIdentities) > 0 || len(attachCoverage) > 0 {
+					return fmt.Errorf("attachment assertions require a single map")
+				}
+				if resolutionUnits || len(namespaces) > 0 {
 					return fmt.Errorf("--resolution-units cannot be used with --forest")
 				}
 				if opts.source != "auto" && opts.source != "directory" {
@@ -139,7 +149,7 @@ func newMapCommand(opts *options) *cobra.Command {
 				Workers: settings.Workers, MaxFiles: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes,
 				GitCacheBytes: settings.GitCacheBytes, DigestScope: digestScope, DigestFormat: settings.DigestFormat,
 				DigestBytes: settings.DigestBytes, SummarizeTrees: settings.SummarizeTrees,
-				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits,
+				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, NamespacePatterns: strings.Join(namespaces, ","),
 			})
 			if err != nil {
 				return missingPathCommandHint(cmd, args, err)
@@ -147,10 +157,11 @@ func newMapCommand(opts *options) *cobra.Command {
 			if attachBinding != "" && attachBinding != "caller-asserted" {
 				return fmt.Errorf("--attach-binding supports only caller-asserted")
 			}
-			doc, err = joinMapAttachments(cmd, doc, attachments, attachBinding == "caller-asserted", settings)
+			doc, err = joinMapAttachments(cmd, doc, attachments, attachIdentities, attachCoverage, attachBinding == "caller-asserted", settings)
 			if err != nil {
 				return err
 			}
+			doc.DependencyReconciliation = reconciliation.Build(doc)
 			doc, err = mapdoc.Normalize(doc)
 			if err != nil {
 				return err
@@ -195,10 +206,13 @@ func newMapCommand(opts *options) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&summary, "summary", false, "Print a compact human-readable map summary")
+	cmd.Flags().StringArrayVar(&namespaces, "namespace", nil, "Match a declared Maven namespace, e.g. maven:org.example.* (repeatable, implies --resolution-units)")
 	cmd.Flags().BoolVar(&resolutionUnits, "resolution-units", false, "Include dependency resolution units")
 	cmd.Flags().BoolVar(&forestMode, "forest", false, "Discover nested Git roots and produce a forest document instead of a single map")
 	cmd.Flags().IntVar(&budgetFiles, "budget-files", scanner.DefaultMaxTreeSize, "Maximum source entries to inventory; a hit returns partial coverage and exit 0")
-	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "Join a saved provider report as KIND=PATH (repeatable: syft-json, sarif, noir-json, bifrost-code-query-json)")
+	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "Join a saved provider report as KIND=PATH (repeatable: syft-json, cyclonedx-json, sarif, noir-json, bifrost-code-query-json)")
+	cmd.Flags().StringArrayVar(&attachIdentities, "attach-identity", nil, "Bind a report by SHA256=GIT_TREE (repeatable; caller supplied)")
+	cmd.Flags().StringArrayVar(&attachCoverage, "attach-coverage", nil, "Assert package scope and member coverage as SHA256=JSON (repeatable)")
 	cmd.Flags().StringVar(&attachBinding, "attach-binding", "", "Assert saved reports belong to this fully digested plain directory: caller-asserted (never verified)")
 	cmd.Flags().StringVar(&statsJSONPath, "stats-json", "", "Write a run-statistics document (deterministic cost counters and timing) to this path; never enters the map payload")
 	cmd.Flags().StringVar(&cpuProfilePath, "cpuprofile", "", "Write a Go CPU profile to this path (off by default; for diagnostic use)")
