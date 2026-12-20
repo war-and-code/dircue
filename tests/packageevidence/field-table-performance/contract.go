@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/war-and-code/dircue/pkg/packageevidence"
+	"github.com/war-and-code/dircue/internal/packageevidence"
 )
 
 type checkedContext struct {

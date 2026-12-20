@@ -15,7 +15,7 @@ class TestFuzzCampaignTarget(unittest.TestCase):
     def test_make_n_fuzz_campaign_succeeds(self):
         """make -n fuzz-campaign must exit 0 and emit at least one go test command."""
         result = subprocess.run(
-            ["make", "-n", "fuzz-campaign", "FUZZ_TIME=5", "FUZZ_PKG=./pkg/mapdiff"],
+            ["make", "-n", "fuzz-campaign", "FUZZ_TIME=5", "FUZZ_PKG=./internal/mapdiff"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
@@ -109,7 +109,7 @@ sys.exit(7)
             environment["FAKE_GO_COUNT"] = "yes" if count else "no"
             cache_path = fake_bin / "cache with spaces"
             environment["FAKE_GO_CACHE_PATH"] = str(cache_path)
-            command = [make, "fuzz-campaign", "FUZZ_TIME=1", "FUZZ_PKG=./pkg/mapdiff"]
+            command = [make, "fuzz-campaign", "FUZZ_TIME=1", "FUZZ_PKG=./internal/mapdiff"]
             if cache:
                 command.append("FUZZ_CACHE=" + str(cache_path))
             if count:
@@ -151,7 +151,7 @@ exit 0
             environment["PATH"] = str(fake_bin) + os.pathsep + environment.get("PATH", "")
             environment["FAKE_GO_MODE"] = mode
             result = subprocess.run(
-                [make, "fuzz-campaign", "FUZZ_TIME=1", "FUZZ_PKG=./pkg/mapdiff"],
+                [make, "fuzz-campaign", "FUZZ_TIME=1", "FUZZ_PKG=./internal/mapdiff"],
                 cwd=REPO_ROOT, env=environment, capture_output=True, text=True,
             )
         self.assertNotEqual(result.returncode, 0, result.stdout)

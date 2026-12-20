@@ -8,10 +8,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/pkg/coverageledger"
+	"github.com/war-and-code/dircue/internal/coverageledger"
+	"github.com/war-and-code/dircue/internal/providerjoin"
+	"github.com/war-and-code/dircue/internal/sariflocate"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/pkg/providerjoin"
-	"github.com/war-and-code/dircue/pkg/sariflocate"
 )
 
 func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs []string, callerAsserted bool, settings resolvedMapSettings) (mapdoc.Document, error) {

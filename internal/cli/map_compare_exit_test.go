@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdiff"
+	"github.com/war-and-code/dircue/internal/mapdiff"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 

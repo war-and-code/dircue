@@ -187,21 +187,21 @@ jobs:
         if: runner.os == 'Linux'
         env:
           GOMAXPROCS: '4'
-        run: make fuzz-campaign FUZZ_COUNT=1000 FUZZ_PKG=./pkg/deployables FUZZ_CACHE="$RUNNER_TEMP/topology-fuzz"
+        run: make fuzz-campaign FUZZ_COUNT=1000 FUZZ_PKG=./internal/deployables FUZZ_CACHE="$RUNNER_TEMP/topology-fuzz"
       - name: Check reusable import tokens against fresh allocation (Linux only)
         if: runner.os == 'Linux'
         env:
           CGO_ENABLED: '0'
           GOMAXPROCS: '4'
-        run: go test ./pkg/intentmap -run '^$' -fuzz '^FuzzReusableImportTokens$' -fuzztime=1000x -fuzzminimizetime=100x -test.fuzzcachedir="$RUNNER_TEMP/import-token-fuzz"
+        run: go test ./internal/intentmap -run '^$' -fuzz '^FuzzReusableImportTokens$' -fuzztime=1000x -fuzzminimizetime=100x -test.fuzzcachedir="$RUNNER_TEMP/import-token-fuzz"
       - name: Exercise benchmark assertions and whole-CLI equality (Linux only)
         if: runner.os == 'Linux'
         env:
           CGO_ENABLED: '0'
         run: |
-          go test ./pkg/deployables ./pkg/projects -run '^$' -bench 'Benchmark(Procfile|Gradle|Aspire)' -benchtime=1x -benchmem
-          go test ./pkg/intentmap -run '^$' -bench '^BenchmarkImportObservations$' -benchtime=1x -benchmem
-          go test ./pkg/componentmap -run '^$' -bench '^BenchmarkBuildGoReplacementActivation$' -benchtime=1x -benchmem
+          go test ./internal/deployables ./internal/projects -run '^$' -bench 'Benchmark(Procfile|Gradle|Aspire)' -benchtime=1x -benchmem
+          go test ./internal/intentmap -run '^$' -bench '^BenchmarkImportObservations$' -benchtime=1x -benchmem
+          go test ./internal/componentmap -run '^$' -bench '^BenchmarkBuildGoReplacementActivation$' -benchtime=1x -benchmem
           # Different packaging of the same source makes two distinct binaries.
           # This exercises the harness; its timings are not a performance claim.
           go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/dircue-bench-smoke" .

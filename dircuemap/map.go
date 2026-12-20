@@ -7,14 +7,14 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/war-and-code/dircue/internal/deployables"
+	"github.com/war-and-code/dircue/internal/detectors"
+	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/mapbuild"
 	"github.com/war-and-code/dircue/internal/maphooks"
-	"github.com/war-and-code/dircue/pkg/deployables"
-	"github.com/war-and-code/dircue/pkg/detectors"
-	"github.com/war-and-code/dircue/pkg/intentmap"
-	"github.com/war-and-code/dircue/pkg/mapbuild"
+	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/internal/treehash"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/pkg/scanner"
-	"github.com/war-and-code/dircue/pkg/treehash"
 )
 
 // Options controls source selection and resource bounds. Start with

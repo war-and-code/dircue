@@ -74,7 +74,7 @@ jobs:
       - name: Test Go process adapter against native worker
         env:
           DIRCUE_STRUCTURAL_WORKER: ${{ github.workspace }}/prototypes/structural/worker/target/${{ matrix.target }}/release/dircue-structural-worker${{ matrix.suffix }}
-        run: go test -race ./pkg/structure ./pkg/scanner ./schema ./internal/cli
+        run: go test -race ./internal/structure ./internal/scanner ./schema ./internal/cli
       - name: Check every structural language through the CLI
         env:
           CGO_ENABLED: '0'

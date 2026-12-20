@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/pkg/scanner"
-	"github.com/war-and-code/dircue/pkg/treehash"
+	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/internal/treehash"
 )
 
 var mapPresetNames = []string{"balanced", "low-memory", "thorough"}

@@ -1,6 +1,6 @@
 """The component-kind and ecosystem counts stated in public docs must match the code.
 
-pkg/componentmap/build.go lists the component kinds in componentKinds;
+internal/componentmap/build.go lists the component kinds in componentKinds;
 TestComponentKindCounts pins its length and the number of distinct ecosystem()
 values. This check keeps README.md, CHANGELOG.md and the 1.0.0
 release notes in step with them.
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD_GO = ROOT / "pkg" / "componentmap" / "build.go"
+BUILD_GO = ROOT / "internal" / "componentmap" / "build.go"
 DOCS = [ROOT / "README.md", ROOT / "CHANGELOG.md", ROOT / "docs" / "releases" / "1.0.0.md"]
 # Pinned on the Go side by TestComponentKindCounts.
 ECOSYSTEM_VALUES = 27
@@ -22,7 +22,7 @@ def component_kinds() -> list[str]:
     source = BUILD_GO.read_text()
     match = re.search(r"var componentKinds = \[\]string\{(.*?)\n\}", source, re.S)
     if match is None:
-        raise AssertionError("componentKinds not found in pkg/componentmap/build.go")
+        raise AssertionError("componentKinds not found in internal/componentmap/build.go")
     return re.findall(r'"([^"]+)"', match.group(1))
 
 

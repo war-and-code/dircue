@@ -26,7 +26,7 @@ fmt-check:
 	if [ -n "$$unformatted" ]; then echo "$$unformatted"; exit 1; fi
 
 bench:
-	go test ./pkg/scanner -run '^$$' -bench . -benchmem
+	go test ./internal/scanner -run '^$$' -bench . -benchmem
 
 # Self-tests for the benchmark correctness gate and PyPI readiness validator.
 test-bench:
@@ -89,7 +89,7 @@ release-archives:
 #
 #   make fuzz-campaign                           # 60s per target, all packages
 #   make fuzz-campaign FUZZ_TIME=5               # 5s per target (quick smoke)
-#   make fuzz-campaign FUZZ_PKG=./pkg/mapdiff    # restrict to one package
+#   make fuzz-campaign FUZZ_PKG=./internal/mapdiff    # restrict to one package
 #   make fuzz-campaign FUZZ_CACHE=/tmp/fuzz-out  # store corpus in a known dir
 #
 # FUZZ_CACHE stores generated coverage inputs; failure reproducers still go

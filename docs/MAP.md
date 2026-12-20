@@ -241,7 +241,7 @@ This accounting is intentionally conservative. `language_basis` distinguishes an
 
 ## Capability catalog
 
-The built-in catalog maps package coordinates and import names to capability categories using ecosystem-aware exact matching. Each ecosystem has its own lookup table keyed by canonical package name; entries cover the top ~10 packages per category across npm, PyPI, RubyGems, Maven/Gradle, NuGet, Go, Cargo, Composer, Dart/pub, and Python import names. The catalog is in `pkg/intentmap/catalog.go`.
+The built-in catalog maps package coordinates and import names to capability categories using ecosystem-aware exact matching. Each ecosystem has its own lookup table keyed by canonical package name; entries cover the top ~10 packages per category across npm, PyPI, RubyGems, Maven/Gradle, NuGet, Go, Cargo, Composer, Dart/pub, and Python import names. The catalog is in `internal/intentmap/catalog.go`.
 
 **Ecosystem matching rules:**
 
@@ -318,11 +318,11 @@ Import evidence is read from every source file of a component, including its tes
 
 ### Contributing a new catalog entry
 
-The catalog is in `pkg/intentmap/catalog.go`. Entries are per-ecosystem exact maps (`npmExact`, `pypiExact`, `rubyExact`, `cargoExact`, `phpExact`, `nugetExact`, `pythonImportExact`) or prefix entries for Go module paths and Maven/Gradle group coordinates.
+The catalog is in `internal/intentmap/catalog.go`. Entries are per-ecosystem exact maps (`npmExact`, `pypiExact`, `rubyExact`, `cargoExact`, `phpExact`, `nugetExact`, `pythonImportExact`) or prefix entries for Go module paths and Maven/Gradle group coordinates.
 
 To add entries:
 
-1. Pick or propose a category name. Prefer an existing category for the same technology, not a new one per library. 2. Add the package name to the appropriate ecosystem map, keeping entries sorted by category within each map. For Go module paths and Maven groups, add to the `prefixEntries` slice with a `prefixMatchKind`-compatible kind. 3. Add or extend the table test in `pkg/intentmap/catalog_test.go` (`TestCatalogEcosystemExactMatching`) with at least one positive and one negative case for the new entry. 4. Run `go test ./pkg/intentmap/...` and `go test -race ./pkg/intentmap/...`. 5. Run `python3 tests/map_corpus/verify.py --results <dir>` after `python3 tests/map_corpus/run.py` to confirm no fixture regressions.
+1. Pick or propose a category name. Prefer an existing category for the same technology, not a new one per library. 2. Add the package name to the appropriate ecosystem map, keeping entries sorted by category within each map. For Go module paths and Maven groups, add to the `prefixEntries` slice with a `prefixMatchKind`-compatible kind. 3. Add or extend the table test in `internal/intentmap/catalog_test.go` (`TestCatalogEcosystemExactMatching`) with at least one positive and one negative case for the new entry. 4. Run `go test ./internal/intentmap/...` and `go test -race ./internal/intentmap/...`. 5. Run `python3 tests/map_corpus/verify.py --results <dir>` after `python3 tests/map_corpus/run.py` to confirm no fixture regressions.
 
 Catalog entries must be verifiable against public documentation for the package or import name. Do not add entries for internal or private packages.
 

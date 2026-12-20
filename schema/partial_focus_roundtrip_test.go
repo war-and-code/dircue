@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/pkg/reportdiff"
+	"github.com/war-and-code/dircue/internal/reportdiff"
 	"github.com/war-and-code/dircue/schema"
 )
 

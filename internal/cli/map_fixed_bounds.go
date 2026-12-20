@@ -3,14 +3,14 @@ package cli
 import (
 	"strconv"
 
-	"github.com/war-and-code/dircue/pkg/deployables"
-	"github.com/war-and-code/dircue/pkg/environments"
-	"github.com/war-and-code/dircue/pkg/formats"
-	"github.com/war-and-code/dircue/pkg/intentmap"
-	"github.com/war-and-code/dircue/pkg/projects"
-	"github.com/war-and-code/dircue/pkg/registries"
-	"github.com/war-and-code/dircue/pkg/scanner"
-	"github.com/war-and-code/dircue/pkg/structure"
+	"github.com/war-and-code/dircue/internal/deployables"
+	"github.com/war-and-code/dircue/internal/environments"
+	"github.com/war-and-code/dircue/internal/formats"
+	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/internal/registries"
+	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/internal/structure"
 )
 
 // These entries expose safety and implementation bounds without making them

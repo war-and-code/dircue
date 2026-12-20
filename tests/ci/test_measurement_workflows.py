@@ -29,7 +29,7 @@ class MeasurementWorkflowTests(unittest.TestCase):
         self.assertIn("python3 tests/bench/run.py --baseline", text)
         self.assertIn("-benchtime=1x", text)
         self.assertIn("discover -s tests/mutation", text)
-        self.assertIn('make fuzz-campaign FUZZ_COUNT=1000 FUZZ_PKG=./pkg/deployables FUZZ_CACHE="$RUNNER_TEMP/topology-fuzz"', text)
+        self.assertIn('make fuzz-campaign FUZZ_COUNT=1000 FUZZ_PKG=./internal/deployables FUZZ_CACHE="$RUNNER_TEMP/topology-fuzz"', text)
         self.assertIn("-fuzz '^FuzzReusableImportTokens$' -fuzztime=1000x", text)
         self.assertIn("-bench '^BenchmarkImportObservations$'", text)
         self.assertIn("discover -s tests/release -p 'test_smoke_process.py'", text)

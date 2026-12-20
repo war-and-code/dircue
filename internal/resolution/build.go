@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/pkg/declarations"
+	"github.com/war-and-code/dircue/internal/declarations"
 )
 
 func IsInput(p string) bool { return path.Base(p) == "pom.xml" }

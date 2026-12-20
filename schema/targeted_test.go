@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/pkg/reportdiff"
+	"github.com/war-and-code/dircue/internal/reportdiff"
 	"github.com/war-and-code/dircue/schema"
 
 	git "github.com/war-and-code/dircue/third_party/go-git"

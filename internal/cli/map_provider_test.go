@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/war-and-code/dircue/internal/providerjoin"
+	"github.com/war-and-code/dircue/internal/sariflocate"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/pkg/providerjoin"
-	"github.com/war-and-code/dircue/pkg/sariflocate"
 )
 
 func TestMapAttachmentAndRouting(t *testing.T) {
@@ -155,7 +155,7 @@ func TestMapAcceptsLeadingSlashNoirRouteAndBifrostAttachment(t *testing.T) {
 func TestMapImportsPinnedNoirV121HTTPInterfaces(t *testing.T) {
 	root := t.TempDir()
 	writeMapSourceFixture(t, root)
-	fixture, err := filepath.Abs(filepath.Join("..", "..", "pkg", "providerjoin", "testdata", "noir-1.2.1-flask-relative.json"))
+	fixture, err := filepath.Abs(filepath.Join("..", "..", "internal", "providerjoin", "testdata", "noir-1.2.1-flask-relative.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

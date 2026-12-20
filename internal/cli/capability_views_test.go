@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/pkg/capabilities"
+	"github.com/war-and-code/dircue/internal/capabilities"
 	"github.com/war-and-code/dircue/schema"
 )
 

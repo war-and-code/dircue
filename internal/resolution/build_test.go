@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/war-and-code/dircue/pkg/declarations"
+	"github.com/war-and-code/dircue/internal/declarations"
 	"reflect"
 	"testing"
 )

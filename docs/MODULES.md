@@ -60,7 +60,7 @@ Prefer pure aggregation over existing results when no additional input is needed
 
 The current implementation still wires module-specific options and collectors directly. A future registry should replace that wiring only when its scope and ownership contract improves on these concrete integrations. Provider versions, source identities, and omissions are not yet represented uniformly across all legacy result types; changing those contracts requires explicit schema and compatibility work. See [#4](https://github.com/war-and-code/dircue/issues/4), the [capability matrix](CAPABILITIES.md), and the module-specific guides.
 
-Caller-supplied [observation rules](RULES.md) are compiled explicitly by the CLI. The scanner delivers metadata independently of language inclusion, admits bounded content candidates in lexical order, and owns source reads. `pkg/rules` owns matching, counting, and coverage; it performs no filesystem access and cannot change another module’s scope.
+Caller-supplied [observation rules](RULES.md) are compiled explicitly by the CLI. The scanner delivers metadata independently of language inclusion, admits bounded content candidates in lexical order, and owns source reads. `internal/rules` owns matching, counting, and coverage; it performs no filesystem access and cannot change another module’s scope.
 
 ## Saved reports
 

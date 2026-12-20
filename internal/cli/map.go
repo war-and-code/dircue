@@ -15,10 +15,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/dircuemap"
 	"github.com/war-and-code/dircue/internal/maphooks"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/internal/treehash"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/scanner"
-	"github.com/war-and-code/dircue/pkg/treehash"
 )
 
 func newMapCommand(opts *options) *cobra.Command {

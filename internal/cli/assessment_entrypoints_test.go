@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/declarations"
-	"github.com/war-and-code/dircue/pkg/deployables"
+	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/deployables"
+	"github.com/war-and-code/dircue/internal/scanner"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/pkg/scanner"
 )
 
 func TestAssessmentSameNameEntryPointsKeepDistinctKinds(t *testing.T) {
@@ -390,7 +390,7 @@ func TestAssessmentHelmLibraryChartExcluded(t *testing.T) {
 // the deploymentEntryBasis switch statement. Unlisted reasons fall through to
 // the edge evidence basis, which may be incorrect.
 func TestAssessmentObserversReasonsCoveredByBasisTable(t *testing.T) {
-	observersPath := filepath.Join("..", "..", "pkg", "mapbuild", "observers.go")
+	observersPath := filepath.Join("..", "..", "internal", "mapbuild", "observers.go")
 	content, err := os.ReadFile(observersPath)
 	if err != nil {
 		t.Fatalf("cannot read observers.go: %v", err)

@@ -3,8 +3,8 @@ package maphooks
 
 import (
 	"context"
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/scanner"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/scanner"
 )
 
 type Hooks struct {

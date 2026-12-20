@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/planning"
+	"github.com/war-and-code/dircue/internal/planning"
 )
 
 func TestErgonomicErrorsTeachWithoutExecutingGuesses(t *testing.T) {

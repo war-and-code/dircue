@@ -6,14 +6,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/pkg/assessment"
-	"github.com/war-and-code/dircue/pkg/declarations"
-	"github.com/war-and-code/dircue/pkg/deployables"
-	"github.com/war-and-code/dircue/pkg/intentmap"
-	"github.com/war-and-code/dircue/pkg/mapbuild"
+	"github.com/war-and-code/dircue/internal/assessment"
+	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/deployables"
+	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/mapbuild"
+	"github.com/war-and-code/dircue/internal/pathrole"
+	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/pkg/pathrole"
-	"github.com/war-and-code/dircue/pkg/profile"
 )
 
 // deployableEntryPointKinds classifies every known provider:kind pair produced

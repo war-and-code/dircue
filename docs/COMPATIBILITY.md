@@ -37,7 +37,7 @@ When stdout is closed by a downstream reader (`dircue --json . | head`), dircue 
 - **JSON object-key order.** As stated in the README, key order is not part of the contract. Ordering of arrays is documented per-module (the language and metrics arrays are stably ordered, file breakdowns follow Linguist's rules, and so on).
 - **Performance.** Measured elapsed time, allocation, and peak RSS are workload- and host-dependent. We record the workload and the result when claiming a speedup and investigate regressions before release. No universal latency or memory guarantee is implied.
 - **The structural worker protocol.** The wire format between the Go CLI and the native structural worker is not a public integration surface. Third-party workers are unsupported.
-- **Go packages.** dircue 1.x is a command-line tool; it has no supported Go API. `internal/` is not importable from outside the module. `pkg/` packages are importable but unsupported: any 1.x release may rename them, change their signatures or move them under `internal/`. A supported Go entry point is planned in [#178](https://github.com/war-and-code/dircue/issues/178) and [#179](https://github.com/war-and-code/dircue/issues/179).
+- **Go packages.** The supported Go API consists of `github.com/war-and-code/dircue/dircuemap` and the map document model at `github.com/war-and-code/dircue/pkg/mapdoc`. Other implementation packages live under `internal/` and are not supported external imports. See [GO_API.md](GO_API.md).
 - **Text output for non-`--json` invocations of new subcommands.** Legacy `dircue` (no subcommand) text output is frozen; text rendering of `analyze all`, `plan`, `compare`, and `capabilities` is stable in shape but not byte-identical.
 
 ## Additive changes and `schema_version`
