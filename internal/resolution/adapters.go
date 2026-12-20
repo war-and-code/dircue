@@ -23,6 +23,7 @@ type adapterInventory struct {
 	files               map[string]AdapterFile
 	paths               []string
 	projects            map[string]declarations.Project
+	python              map[string]pythonManifest
 	work, textRemaining int
 	limited             bool
 }

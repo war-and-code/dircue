@@ -2,47 +2,43 @@ package resolution
 
 import (
 	"path"
-	"sort"
+	"slices"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/war-and-code/dircue/internal/declarations"
 )
 
 func (a *adapterInventory) pythonPlans() []*adapterPlan {
 	plans := []*adapterPlan{}
-	claimed := map[string]bool{}
+	a.python = make(map[string]pythonManifest)
+	parents := map[string][]*adapterPlan{}
 	// A uv workspace groups only explicitly listed selected pyprojects. Other
 	// requirements environments remain separate units even in the same directory.
 	for _, root := range a.paths {
 		if path.Base(root) != "pyproject.toml" {
 			continue
 		}
-		f := a.files[root]
 		p := a.newPlan("python", root)
 		a.pythonInputs(p, root, map[string]bool{}, 0)
 		a.pythonAdjacent(p, root)
-		var raw struct {
-			Tool struct {
-				UV struct {
-					Workspace struct{ Members, Exclude []string } `toml:"workspace"`
-				} `toml:"uv"`
-			} `toml:"tool"`
+		info := a.python[root]
+		if !info.parsed || info.MembershipPartial {
+			p.unit.Coverage.LocalMembership = "partial"
+			a.partial(p, "workspace_uninspected_or_invalid")
 		}
-		if f.Status == "complete" && validPythonTOML(f.Data, &raw) {
-			patterns := append([]string{}, raw.Tool.UV.Workspace.Members...)
-			for _, ex := range raw.Tool.UV.Workspace.Exclude {
-				patterns = append(patterns, "!"+ex)
-			}
+		if info.Workspace && len(info.Patterns) > 0 {
+			patterns := info.Patterns
 			if _, _, unsupported := a.patterns(patterns, "."); unsupported {
 				a.partial(p, "unsupported_workspace_pattern")
+				p.unit.Coverage.LocalMembership = "partial"
 			}
-			if len(patterns) > 128 {
+			if len(patterns) > declarations.MaxPatterns {
 				a.partial(p, "workspace_pattern_limit")
-				patterns = patterns[:128]
+				p.unit.Coverage.LocalMembership = "partial"
+				patterns = patterns[:declarations.MaxPatterns]
 			}
 			for _, target := range a.paths {
-				if len(patterns) == 0 || !a.charge() {
+				if !a.charge() {
 					break
 				}
 				if target == root || path.Base(target) != "pyproject.toml" {
@@ -55,13 +51,14 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 				match, excluded, unsupported := a.patterns(patterns, rel)
 				if unsupported {
 					a.partial(p, "unsupported_workspace_pattern")
+					p.unit.Coverage.LocalMembership = "partial"
 				}
 				if excluded {
 					a.relation(p, root, target, "workspace-excluded")
 				}
 				if match && !excluded {
 					p.unit.Members = append(p.unit.Members, target)
-					claimed[target] = true
+					parents[target] = append(parents[target], p)
 					a.relation(p, root, target, "workspace-member")
 					a.pythonInputs(p, target, map[string]bool{}, 0)
 					a.pythonAdjacent(p, target)
@@ -72,10 +69,16 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 	}
 	// Suppress standalone pyproject units selected by one containing uv workspace;
 	// explicit nested workspace roots remain competing ownership claims.
-	filtered := []*adapterPlan{}
+	filtered := plans[:0]
 	for _, p := range plans {
 		root := p.unit.Members[0]
-		if claimed[root] && len(p.unit.Members) == 1 {
+		if p.unit.Coverage.LocalMembership == "partial" {
+			for _, parent := range parents[root] {
+				parent.unit.Coverage.LocalMembership = "partial"
+				a.partial(parent, "workspace_member_uninspected")
+			}
+		}
+		if len(parents[root]) > 0 && !a.python[root].Workspace {
 			continue
 		}
 		filtered = append(filtered, p)
@@ -111,30 +114,28 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 }
 func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 	dir := path.Dir(name)
-	bases := []string{"setup.cfg", "setup.py", "uv.toml", "uv.lock", "poetry.lock"}
+	bases := []string{"uv.toml", "uv.lock", "poetry.lock"}
 	if path.Base(name) == "Pipfile" {
 		bases = []string{"Pipfile.lock"}
+	} else {
+		a.pythonBuildInputs(p, name)
 	}
 	for _, base := range bases {
 		if !a.charge() {
 			return
 		}
 		target := path.Join(dir, base)
-		if _, ok := a.files[target]; !ok || target == name {
+		if _, ok := a.files[target]; !ok || !a.add(p, target, "environment-input") {
 			continue
 		}
-		a.add(p, target, "environment-input")
 		if strings.HasSuffix(base, ".lock") && name != p.unit.Members[0] {
 			a.partial(p, "nested_lock_ownership")
 		}
-		if base == "setup.py" {
-			a.partial(p, "python_setup_unevaluated")
-		}
-		if base == "uv.toml" || base == "setup.cfg" {
+		if base == "uv.toml" {
 			a.partial(p, "unsupported_python_environment_syntax")
 		}
 		if strings.HasSuffix(base, ".lock") && base != "Pipfile.lock" {
-			if _, err := declarations.ValidateTOML(a.files[target].Data); a.files[target].Status == "complete" && err != nil {
+			if _, err := declarations.ValidateTOML(a.files[target].Data); err != nil {
 				a.partial(p, "unsupported_lockfile_syntax")
 			}
 		}
@@ -163,116 +164,55 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 		a.partial(p, "unsupported_python_environment_syntax")
 		return
 	}
-	parseName := name
-	isText, _ := RequirementsPath(name)
-	if isText {
-		parseName = path.Join(path.Dir(name), "requirements.txt")
+	info, ok := a.python[name]
+	if !ok {
+		info = readPythonManifest(name, a.files[name].Data)
+		a.python[name] = info
 	}
-	doc := declarations.ParsePython(parseName, a.files[name].Data)
-	if base == "Pipfile" {
-		doc = declarations.ParsePipfile(name, a.files[name].Data)
-		// This reader preserves package names but does not resolve local
-		// paths, indexes, markers or the interpreter selection.
-		a.partial(p, "unsupported_python_environment_syntax")
-	}
-	if doc != nil {
-		filtered := doc.Diagnostics[:0]
-		for _, diag := range doc.Diagnostics {
-			if diag.Code != "python-requirements-constraint" {
-				filtered = append(filtered, diag)
-			}
-		}
-		doc.Diagnostics = filtered
-	}
-	if !a.parsed(p, doc) {
+	if !info.parsed {
+		a.partial(p, "unsupported_manifest_syntax")
 		return
 	}
-	if isText {
-		for kind, target := range RequirementsLinks(name, a.files[name].Data) {
-			if !a.charge() {
-				return
-			}
-			targetIsText, _ := RequirementsPath(target)
-			if target == "" || !targetIsText {
-				a.external(p, name, kind, "outside_selected_inventory")
-				continue
-			}
-			a.relation(p, name, target, kind)
-			a.pythonInputs(p, target, active, depth+1)
-		}
+	if info.qualified {
+		a.partial(p, "qualified_declaration_syntax")
+	}
+	if base == "Pipfile" {
+		a.partial(p, "unsupported_python_environment_syntax")
 	}
 	if base == "setup.py" {
 		a.partial(p, "python_setup_unevaluated")
 	}
-	refs := append([]declarations.Reference{}, doc.Project.References...)
-	if observed, ok := a.projects[name]; ok {
-		refs = append(refs, observed.References...)
+	if info.ConditionalSource {
+		a.partial(p, "conditional_uv_source")
 	}
-	if base == "pyproject.toml" {
-		var raw struct {
-			Tool struct {
-				UV struct {
-					Sources map[string]any `toml:"sources"`
-				} `toml:"uv"`
-			} `toml:"tool"`
-		}
-		if validPythonTOML(a.files[name].Data, &raw) {
-			sourceNames := []string{}
-			for name := range raw.Tool.UV.Sources {
-				sourceNames = append(sourceNames, name)
-			}
-			sort.Strings(sourceNames)
-			for _, sourceName := range sourceNames {
-				if !a.charge() {
-					return
-				}
-				source := raw.Tool.UV.Sources[sourceName]
-				sources := []any{source}
-				if list, ok := source.([]any); ok {
-					sources = list
-				}
-				for _, source := range sources {
-					if !a.charge() {
-						return
-					}
-					entry, ok := source.(map[string]any)
-					if !ok {
-						continue
-					}
-					if _, conditional := entry["marker"]; conditional {
-						a.partial(p, "conditional_uv_source")
-					}
-					if workspace, ok := entry["workspace"].(bool); ok && workspace {
-						a.partial(p, "uv_workspace_source_unresolved")
-					}
-					local, ok := entry["path"].(string)
-					if !ok {
-						continue
-					}
-					target, ok := localTarget(name, local, "pyproject.toml")
-					if !ok {
-						a.external(p, name, "uv-source-path", "outside_selected_inventory")
-						continue
-					}
-					refs = append(refs, declarations.Reference{Kind: "uv-source-path", Target: target, State: "declared"})
-				}
-			}
-		}
+	if info.WorkspaceSource {
+		a.partial(p, "uv_workspace_source_unresolved")
 	}
-	seenRefs := map[string]bool{}
+	refs := info.refs
+	if observed, ok := a.projects[name]; ok && base == "pyproject.toml" {
+		refs = append(slices.Clip(refs), observed.References...)
+	}
+	type link struct{ kind, target string }
+	seenRefs := map[link]bool{}
 	for _, r := range refs {
 		if !a.charge() {
 			return
 		}
-		if isText && r.Kind == "python-requirements-include" {
+		key := link{r.Kind, r.Target}
+		if seenRefs[key] {
 			continue
 		}
-		if seenRefs[r.Kind+"\x00"+r.Target] {
-			continue
-		}
-		seenRefs[r.Kind+"\x00"+r.Target] = true
+		seenRefs[key] = true
 		switch r.Kind {
-		case "python-requirements-include", "python-path-dependency", "python-backend-path", "uv-source-path", "uv-local-dependency":
+		case "python-requirements-include", "python-constraint":
+			targetIsText, _ := RequirementsPath(r.Target)
+			if !targetIsText {
+				a.external(p, name, r.Kind, "outside_selected_inventory")
+				continue
+			}
+			a.relation(p, name, r.Target, r.Kind)
+			a.pythonInputs(p, r.Target, active, depth+1)
+		case "python-path-dependency", "python-backend-path", "uv-source-path", "uv-local-dependency":
 			if r.Target == "" {
 				a.external(p, name, r.Kind, "unresolved_python_local_input")
 				continue
@@ -283,11 +223,77 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 			}
 			a.relation(p, name, r.Target, r.Kind)
 			a.pythonInputs(p, r.Target, active, depth+1)
+			if path.Base(r.Target) == "pyproject.toml" {
+				a.pythonBuildInputs(p, r.Target)
+			}
 		}
 	}
 }
 
-func validPythonTOML(data []byte, out any) bool {
-	_, err := declarations.ValidateTOML(data)
-	return err == nil && toml.Unmarshal(data, out) == nil
+// Shared source and include files are parsed once, even when many roots
+// consume them. Retain selected facts only, not the full declaration model.
+type pythonManifest struct {
+	declarations.PythonInputSelection
+	parsed, qualified bool
+	refs              []declarations.Reference
+}
+
+func readPythonManifest(name string, data []byte) pythonManifest {
+	text, _ := RequirementsPath(name)
+	var doc *declarations.Document
+	switch {
+	case text:
+		doc = declarations.ParsePython(path.Join(path.Dir(name), "requirements.txt"), data)
+	case path.Base(name) == "Pipfile":
+		doc = declarations.ParsePipfile(name, data)
+	default:
+		doc = declarations.ParsePython(name, data)
+	}
+	if doc == nil || !doc.Parsed || doc.Project == nil {
+		return pythonManifest{}
+	}
+	m := pythonManifest{parsed: true, PythonInputSelection: declarations.PythonInputs(doc)}
+	for _, diag := range doc.Diagnostics {
+		if diag.Code != "python-requirements-constraint" {
+			m.qualified = true
+		}
+	}
+	for _, r := range doc.Project.References {
+		if !text || r.Kind != "python-requirements-include" {
+			m.refs = append(m.refs, r)
+		}
+	}
+	if text {
+		for kind, target := range RequirementsLinks(name, data) {
+			if len(m.refs) >= declarations.MaxObservationsPerManifest {
+				m.qualified = true
+				break
+			}
+			m.refs = append(m.refs, declarations.Reference{Kind: kind, Target: target})
+		}
+	}
+	for _, target := range m.SourcePaths {
+		m.refs = append(m.refs, declarations.Reference{Kind: "uv-source-path", Target: target})
+	}
+	return m
+}
+
+// Local source packages can use legacy build metadata alongside pyproject.toml.
+// Their own lockfiles do not govern the importing environment.
+func (a *adapterInventory) pythonBuildInputs(p *adapterPlan, name string) {
+	for _, base := range []string{"setup.py", "setup.cfg"} {
+		if !a.charge() {
+			return
+		}
+		target := path.Join(path.Dir(name), base)
+		if _, ok := a.files[target]; !ok || target == name {
+			continue
+		}
+		a.add(p, target, "environment-input")
+		if base == "setup.py" {
+			a.partial(p, "python_setup_unevaluated")
+		} else {
+			a.partial(p, "unsupported_python_environment_syntax")
+		}
+	}
 }
