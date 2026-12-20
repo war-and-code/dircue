@@ -367,20 +367,20 @@ func Build(report *declarations.Report) Fragment {
 
 func declaredRequirements(p declarations.Project) []DeclaredRequirement {
 	var out []DeclaredRequirement
-	add := func(kind, value, state, evidence, condition string) {
+	add := func(kind, value, state, evidence, condition string, maven *declarations.MavenDependencyQualifiers) {
 		if !packageRequirementKind(kind) || value == "" {
 			return
 		}
 		if evidence == "" {
 			evidence = p.ID
 		}
-		out = append(out, DeclaredRequirement{Kind: kind, Value: value, State: state, Evidence: evidence, Condition: condition})
+		out = append(out, DeclaredRequirement{Kind: kind, Value: value, State: state, Evidence: evidence, Condition: condition, Maven: maven})
 	}
 	for _, r := range p.Requirements {
-		add(r.Kind, r.Value, r.State, r.Evidence, r.Condition)
+		add(r.Kind, r.Value, r.State, r.Evidence, r.Condition, r.Maven)
 	}
 	for _, r := range p.References {
-		add(r.Kind, r.Value, r.State, r.Evidence, r.Condition)
+		add(r.Kind, r.Value, r.State, r.Evidence, r.Condition, nil)
 	}
 	slices.SortFunc(out, func(a, b DeclaredRequirement) int {
 		return strings.Compare(a.Kind+"\x00"+a.Value+"\x00"+a.Evidence, b.Kind+"\x00"+b.Value+"\x00"+b.Evidence)
@@ -390,7 +390,7 @@ func declaredRequirements(p declarations.Project) []DeclaredRequirement {
 
 func packageRequirementKind(kind string) bool {
 	switch kind {
-	case "npm-dependency", "go-require", "cargo-dependency", "cargo-workspace-dependency", "python-dependency", "python-build-requirement", "package-reference", "maven-dependency", "gradle-dependency":
+	case "npm-dependency", "go-require", "cargo-dependency", "cargo-workspace-dependency", "python-dependency", "python-build-requirement", "package-reference", "maven-dependency", "maven-managed-dependency", "maven-bom-import", "gradle-dependency":
 		return true
 	default:
 		return false

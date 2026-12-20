@@ -13,6 +13,7 @@ const (
 )
 
 type Requirement = projects.Requirement
+type MavenDependencyQualifiers = projects.MavenDependencyQualifiers
 type Reference = projects.Reference
 type Diagnostic = projects.Diagnostic
 

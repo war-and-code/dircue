@@ -41,7 +41,15 @@ func MapFacts(fragment Fragment) ([]mapdoc.Node, []mapdoc.Edge) {
 			if requirement.State == "conditional" || requirement.State == "unresolved" {
 				coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: []string{"declaration_" + requirement.State}}
 			}
-			n.Facts = append(n.Facts, mapdoc.Fact{Kind: "declared_requirement", Name: requirement.Kind, Value: requirement.Value, State: requirement.State, Condition: requirement.Condition, Properties: map[string]string{"ecosystem": c.Ecosystem}, Coverage: coverage, Evidence: []mapdoc.Evidence{evidence(mapdoc.BasisDeclaredConfig, requirement.Evidence)}})
+			properties := map[string]string{"ecosystem": c.Ecosystem}
+			if requirement.Maven != nil {
+				for key, value := range map[string]*string{"maven_scope": requirement.Maven.Scope, "maven_optional": requirement.Maven.Optional, "maven_type": requirement.Maven.Type} {
+					if value != nil {
+						properties[key] = *value
+					}
+				}
+			}
+			n.Facts = append(n.Facts, mapdoc.Fact{Kind: "declared_requirement", Name: requirement.Kind, Value: requirement.Value, State: requirement.State, Condition: requirement.Condition, Properties: properties, Coverage: coverage, Evidence: []mapdoc.Evidence{evidence(mapdoc.BasisDeclaredConfig, requirement.Evidence)}})
 		}
 		if c.Version != "" {
 			n.Properties["version"] = c.Version

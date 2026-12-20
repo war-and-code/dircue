@@ -276,7 +276,15 @@ func (b *jvmObservationBudget) accept(fields ...string) bool {
 	return true
 }
 func (b *jvmObservationBudget) requirement(r Requirement) {
-	if b.accept(r.Kind, r.Value, r.State, r.Evidence, r.Condition) {
+	fields := []string{r.Kind, r.Value, r.State, r.Evidence, r.Condition}
+	if r.Maven != nil {
+		for _, v := range []*string{r.Maven.Scope, r.Maven.Optional, r.Maven.Type} {
+			if v != nil {
+				fields = append(fields, *v)
+			}
+		}
+	}
+	if b.accept(fields...) {
 		if b.project == nil {
 			b.document.Requirements = append(b.document.Requirements, r)
 		} else {
@@ -369,6 +377,22 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 	}
 	d.Projects = append(d.Projects, p)
 }
+func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
+	value := func(name string) *string {
+		n := dep.child(name)
+		if n == nil {
+			return nil
+		}
+		v := strings.TrimSpace(n.text.String())
+		return &v
+	}
+	q := &MavenDependencyQualifiers{Scope: value("scope"), Optional: value("optional"), Type: value("type")}
+	if q.Scope == nil && q.Optional == nil && q.Type == nil {
+		return nil
+	}
+	return q
+}
+
 func jvmMavenSection(name string, n *jvmNode, condition string, props map[string]string, p *Project, d *Document, budget *jvmObservationBudget) {
 	if budget.exceeded {
 		return
@@ -416,12 +440,29 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 		}
 		requirement := jvmRequirement("maven-dependency", value, name, condition, props)
 		requirement.Scope = dep.value("scope")
+		requirement.Maven = jvmMavenQualifiers(dep)
 		budget.requirement(requirement)
 		if strings.EqualFold(requirement.Scope, "system") {
 			if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, props); ref.Kind != "" {
 				budget.reference(ref)
 			}
 		}
+	}
+	for _, dep := range n.child("dependencyManagement").child("dependencies").list("dependency") {
+		if budget.exceeded {
+			return
+		}
+		value := dep.value("groupId") + ":" + dep.value("artifactId")
+		if version := dep.value("version"); version != "" {
+			value += ":" + version
+		}
+		kind := "maven-managed-dependency"
+		if dep.value("type") == "pom" && dep.value("scope") == "import" {
+			kind = "maven-bom-import"
+		}
+		requirement := jvmRequirement(kind, value, name, condition, props)
+		requirement.Maven = jvmMavenQualifiers(dep)
+		budget.requirement(requirement)
 	}
 	for _, plugin := range n.child("build").child("plugins").list("plugin") {
 		if budget.exceeded {

@@ -3,6 +3,8 @@
 // build tools.
 package componentmap
 
+import "github.com/war-and-code/dircue/pkg/projects"
+
 // Component is a buildable, installable, or aggregating unit identified by
 // its root-relative manifest path.
 type Component struct {
@@ -19,11 +21,12 @@ type Component struct {
 }
 
 type DeclaredRequirement struct {
-	Kind      string `json:"kind"`
-	Value     string `json:"value"`
-	State     string `json:"state"`
-	Evidence  string `json:"evidence"`
-	Condition string `json:"condition,omitempty"`
+	Maven     *projects.MavenDependencyQualifiers `json:"maven,omitempty"`
+	Kind      string                              `json:"kind"`
+	Value     string                              `json:"value"`
+	State     string                              `json:"state"`
+	Evidence  string                              `json:"evidence"`
+	Condition string                              `json:"condition,omitempty"`
 }
 
 // Relationship is a local relationship between two retained components.

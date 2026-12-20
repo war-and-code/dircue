@@ -39,6 +39,7 @@ const DefaultMaxTreeSize = 100_000
 const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
+	ResolutionUnits bool
 	// Assessment aggregates factual repository measurements without external tools.
 	Assessment bool
 	// Lockfiles performs named static checks on selected manifest/lockfile pairs.
@@ -200,7 +201,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	if opts.NPMWorkspaceLocks {
 		opts.Lockfiles = true
 	}
-	if opts.Focus != nil || opts.Environments || opts.Lockfiles {
+	if opts.Focus != nil || opts.Environments || opts.Lockfiles || opts.ResolutionUnits {
 		opts.Declarations = true
 	}
 	if opts.FormatsOnly && (!opts.Formats || opts.Discovery || opts.Rules != nil || opts.Registries || opts.Projects || opts.Declarations || opts.Metrics != nil || opts.Structure != nil || len(opts.Detectors) > 0) {
@@ -321,6 +322,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	defer root.Close()
 	environmentCollector := newEnvironmentAccumulator(opts)
 	lockfileCollector := newLockfileAccumulator(opts)
+	var unitFiles resolutionInventory
 	availabilityCollector := newAvailabilityAccumulator(opts, snapshot)
 	focusCollector, err := newFocusAccumulator(opts, snapshot)
 	if err != nil {
@@ -433,6 +435,10 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 					return nil, err
 				}
 				report.SchemaVersion = profile.AssessmentSchemaVersion
+			}
+			if opts.ResolutionUnits {
+				unitFiles.incomplete = true
+				report.ResolutionUnits = unitFiles.finish(nil)
 			}
 			return report, nil
 		}
@@ -706,6 +712,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	var targetTrace *explain.LanguageTrace
 	targetNonRegular := false
 	for value := range results {
+		if opts.ResolutionUnits {
+			unitFiles.observe(value)
+		}
 		// Env tree summaries are a distinct result kind; handle them first.
 		if value.envTree != nil {
 			if assessmentCollector != nil {
@@ -950,6 +959,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			addFileReadErrorWarning(report, fileReadErrorWarnings, path, "selected declaration manifest could not be read")
 		}
 		report.SchemaVersion = profile.DeclarationsSchemaVersion
+	}
+	if opts.ResolutionUnits {
+		report.ResolutionUnits = unitFiles.finish(report.Declarations)
 	}
 	if formatCollector != nil {
 		report.Formats, err = formatCollector.Finish(ctx)

@@ -68,6 +68,8 @@ dircue map locate map.json results.sarif > located.sarif     # which component o
 dircue map --forest /disk                                    # nested repositories, dependency trees and the rest
 ```
 
+Go programs can build maps in process with the [Go map API](docs/GO_API.md).
+
 Attached reports add facts and run coverage to the map. The [map guide](docs/MAP.md) documents the node and edge model, limits, source binding, attachments, comparison, routing and SARIF annotation.
 
 Results against hand-written labels for seven repositories, which also informed map development, are in [GOLDEN.md](docs/GOLDEN.md); Linguist and scc parity across 38 repositories is in the [atlas](tests/atlas/README.md).

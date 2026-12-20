@@ -93,8 +93,8 @@ func TestMavenSystemPathUsesOnlyConfinedLiteralOrBasedirPaths(t *testing.T) {
 		t.Fatalf("unsafe paths resolved: %+v", refs)
 	}
 	encoded, err := json.Marshal(doc)
-	if err != nil || strings.Contains(string(encoded), `"scope"`) {
-		t.Fatalf("internal Maven scope escaped its report: %s err=%v", encoded, err)
+	if err != nil || !strings.Contains(string(encoded), `"scope":"system"`) {
+		t.Fatalf("Maven scope missing from report: %s err=%v", encoded, err)
 	}
 }
 
@@ -117,7 +117,7 @@ func TestMavenDependencyScopeIsPrivateAndOnlyApplicationDependenciesAreTagged(t 
 		if req.Kind == "maven-dependency" && strings.Contains(req.Value, ":same") {
 			same = append(same, req)
 		}
-		if strings.Contains(req.Value, "managed") || strings.Contains(req.Value, "plugin-only") {
+		if (strings.Contains(req.Value, "managed") && req.Kind != "maven-managed-dependency") || strings.Contains(req.Value, "plugin-only") {
 			t.Fatalf("non-direct Maven declaration was parsed as an app dependency: %+v", req)
 		}
 		if strings.Contains(req.Value, "profile-only") {
@@ -134,7 +134,7 @@ func TestMavenDependencyScopeIsPrivateAndOnlyApplicationDependenciesAreTagged(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), `"Scope"`) || strings.Contains(string(encoded), `"scope"`) {
+	if strings.Contains(string(encoded), `"Scope"`) || !strings.Contains(string(encoded), `"scope":"test"`) {
 		t.Fatalf("private scope metadata changed public JSON: %s", encoded)
 	}
 }
@@ -499,5 +499,36 @@ func TestMavenUnsupportedEncodingDiagnostic(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("ISO-8859-1 text corrupted: %+v", d.Projects[0].Requirements)
+	}
+}
+
+func TestMavenManagedAndLiteralQualifiers(t *testing.T) {
+	doc := ParseJVM("pom.xml", []byte(`<project xmlns="http://maven.apache.org/POM/4.0.0"><dependencyManagement><dependencies><dependency><groupId>org.example</groupId><artifactId>platform</artifactId><version>2</version><type>pom</type><scope>import</scope></dependency><dependency><groupId>org.example</groupId><artifactId>managed</artifactId><version>${managed.version}</version><optional>false</optional></dependency></dependencies></dependencyManagement><dependencies><dependency><groupId>org.example</groupId><artifactId>helper</artifactId><version>3</version><scope>test</scope><optional>true</optional></dependency><dependency><groupId>org.example</groupId><artifactId>unresolved</artifactId><scope>${scope}</scope><optional>false</optional><type/></dependency></dependencies><profiles><profile><id>extra</id><dependencyManagement><dependencies><dependency><groupId>a</groupId><artifactId>b</artifactId><version>1</version></dependency></dependencies></dependencyManagement></profile></profiles></project>`))
+	if len(doc.Projects) != 1 {
+		t.Fatalf("project: %+v", doc)
+	}
+	found := map[string]Requirement{}
+	for _, r := range doc.Projects[0].Requirements {
+		found[r.Value] = r
+	}
+	direct := found["org.example:helper:3"]
+	if direct.Kind != "maven-dependency" || direct.Maven == nil || *direct.Maven.Scope != "test" || *direct.Maven.Optional != "true" {
+		t.Fatalf("direct: %+v", direct)
+	}
+	bom := found["org.example:platform:2"]
+	if bom.Kind != "maven-bom-import" || bom.Maven == nil || *bom.Maven.Type != "pom" || *bom.Maven.Scope != "import" {
+		t.Fatalf("bom: %+v", bom)
+	}
+	managed := found["org.example:managed:${managed.version}"]
+	if managed.Kind != "maven-managed-dependency" || managed.State != "unresolved" || managed.Maven == nil || *managed.Maven.Optional != "false" || managed.Maven.Scope != nil {
+		t.Fatalf("managed: %+v", managed)
+	}
+	unknown := found["org.example:unresolved"]
+	if unknown.Maven == nil || *unknown.Maven.Scope != "${scope}" || *unknown.Maven.Type != "" || *unknown.Maven.Optional != "false" {
+		t.Fatalf("qualifiers: %+v", unknown)
+	}
+	profile := found["a:b:1"]
+	if profile.Kind != "maven-managed-dependency" || profile.Condition != "Maven profile extra" || profile.State != "conditional" {
+		t.Fatalf("profile: %+v", profile)
 	}
 }

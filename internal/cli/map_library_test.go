@@ -1,0 +1,100 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
+)
+
+func TestMapLibraryCLIParity(t *testing.T) {
+	cases := []struct {
+		name    string
+		files   map[string]string
+		args    []string
+		options func(*dircuemap.Options)
+	}{
+		{name: "go", files: map[string]string{"go.mod": "module example.org/demo\n\ngo 1.22\n", "main.go": "package main\nfunc main() {}\n", "Dockerfile": "FROM scratch\n"}},
+		{name: "node_bounded", files: map[string]string{"package.json": "{\"name\":\"demo\",\"version\":\"1.0.0\"}", "app.js": "console.log('hello')\n"}, args: []string{"--budget-files", "1", "--set", "source.digest=off"}, options: func(o *dircuemap.Options) { o.MaxFiles = 1; o.DigestScope = "off" }},
+		{name: "raw_sha256_settings", files: map[string]string{"package.json": "{\"name\":\"demo\"}", "app.js": "hello\n"}, args: []string{"--workers", "1", "--set", "source.digest=raw", "--set", "source.digest_format=sha256", "--set", "source.digest_bytes=0", "--set", "content.summarize_trees=off"}, options: func(o *dircuemap.Options) {
+			o.Workers = 1
+			o.DigestScope = "raw"
+			o.DigestFormat = "sha256"
+			o.DigestBytes = 0
+			o.SummarizeTrees = false
+		}},
+		{name: "resolution_units", files: map[string]string{"go.mod": "module example.org/demo\n\ngo 1.22\n"}, args: []string{"--resolution-units"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, contents := range tc.files {
+				p := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(contents), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := dircuemap.DefaultOptions()
+			opts.Source = "directory"
+			if tc.options != nil {
+				tc.options(&opts)
+			}
+			doc, err := dircuemap.Build(context.Background(), root, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := mapdoc.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			args := append([]string{"map", "--json", "--source", "directory"}, tc.args...)
+			args = append(args, root)
+			if err := Execute(context.Background(), args, &out, &stderr); err != nil {
+				t.Fatalf("CLI: %v; stderr: %s", err, stderr.String())
+			}
+			if !bytes.Equal(out.Bytes(), want) {
+				t.Fatalf("library and CLI differ:\nlibrary: %s\nCLI: %s", want, out.Bytes())
+			}
+		})
+	}
+}
+
+func TestMapLibraryCLIGitParity(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.org/git\n\ngo 1.22\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "go.mod"}, {"-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixture"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	options := dircuemap.DefaultOptions()
+	options.Source = "git"
+	doc, err := dircuemap.Build(context.Background(), root, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := mapdoc.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if err := Execute(context.Background(), []string{"map", "--json", "--source", "git", root}, &out, &stderr); err != nil {
+		t.Fatalf("CLI: %v: %s", err, stderr.String())
+	}
+	if !bytes.Equal(out.Bytes(), want) {
+		t.Fatal("Git map differs between library and CLI")
+	}
+}

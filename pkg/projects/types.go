@@ -4,12 +4,21 @@ package projects
 // Requirement preserves a declared value and the condition attached to it.
 // State is declared, conditional, or unresolved; it never asserts tool availability.
 type Requirement struct {
-	Kind      string `json:"kind"`
-	Value     string `json:"value"`
-	State     string `json:"state"`
-	Evidence  string `json:"evidence"`
-	Condition string `json:"condition,omitempty"`
-	Scope     string `json:"-"` // map-private manifest detail; never changes project/declaration JSON
+	Kind      string                     `json:"kind"`
+	Value     string                     `json:"value"`
+	State     string                     `json:"state"`
+	Evidence  string                     `json:"evidence"`
+	Condition string                     `json:"condition,omitempty"`
+	Maven     *MavenDependencyQualifiers `json:"maven,omitempty"`
+	Scope     string                     `json:"-"` // map-private manifest detail; never changes project/declaration JSON
+}
+
+// MavenDependencyQualifiers preserves the literal source text of dependency
+// qualifiers. Nil means omitted; an empty string means explicitly empty.
+type MavenDependencyQualifiers struct {
+	Scope    *string `json:"scope,omitempty"`
+	Optional *string `json:"optional,omitempty"`
+	Type     *string `json:"type,omitempty"`
 }
 
 // Reference is an edge declared by a manifest. Target is root-relative when

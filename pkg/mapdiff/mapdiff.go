@@ -16,6 +16,7 @@ import (
 const SchemaVersion = "1.0.0"
 
 type Report struct {
+	ResolutionUnits       *UnitComparison  `json:"resolution_units,omitempty"`
 	SchemaVersion         string           `json:"schema_version"`
 	Kind                  string           `json:"kind"`
 	Status                string           `json:"status"`
@@ -195,6 +196,7 @@ func Compare(baseInput, headInput mapdoc.Document) (Report, error) {
 			}
 		}
 	}
+	report.compareResolution(base, head)
 	labelChanges(report.Changes, baseNodes, headNodes, baseEdges, headEdges)
 	labelChanges(report.ProviderChanges, baseNodes, headNodes, baseEdges, headEdges)
 	slices.SortFunc(report.Changes, func(a, b Change) int {
@@ -211,7 +213,7 @@ func Compare(baseInput, headInput mapdoc.Document) (Report, error) {
 	switch {
 	case report.Counts.Material > 0:
 		report.Status = "changed"
-	case report.Counts.IndeterminateRemoval > 0:
+	case report.Counts.IndeterminateRemoval > 0 || report.ResolutionUnits != nil && report.ResolutionUnits.Uncertain:
 		report.Status = "indeterminate"
 	default:
 		report.Status = "unchanged"

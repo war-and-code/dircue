@@ -2628,6 +2628,8 @@
             "maven-version",
             "maven-packaging",
             "maven-dependency",
+            "maven-managed-dependency",
+            "maven-bom-import",
             "maven-plugin",
             "java-release",
             "java-source",
@@ -2644,7 +2646,8 @@
           "enum": ["declared", "conditional", "unresolved"]
         },
         "evidence": {"type": "string", "minLength": 1},
-        "condition": {"type": "string", "minLength": 1}
+        "condition": {"type": "string", "minLength": 1},
+        "maven": {"type": "object", "additionalProperties": false, "properties": {"scope": {"type": "string"}, "optional": {"type": "string"}, "type": {"type": "string"}}}
       }
     },
     "reference": {

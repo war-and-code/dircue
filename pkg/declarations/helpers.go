@@ -60,7 +60,15 @@ func reserve(d *Document, fields ...string) bool {
 }
 
 func AddRequirement(d *Document, v Requirement) bool {
-	if !reserve(d, v.Kind, v.Value, v.State, v.Evidence, v.Condition) {
+	fields := []string{v.Kind, v.Value, v.State, v.Evidence, v.Condition}
+	if v.Maven != nil {
+		for _, value := range []*string{v.Maven.Scope, v.Maven.Optional, v.Maven.Type} {
+			if value != nil {
+				fields = append(fields, *value)
+			}
+		}
+	}
+	if !reserve(d, fields...) {
 		return false
 	}
 	d.Project.Requirements = append(d.Project.Requirements, v)

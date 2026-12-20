@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -14,11 +13,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/pkg/deployables"
-	"github.com/war-and-code/dircue/pkg/detectors"
-	"github.com/war-and-code/dircue/pkg/intentmap"
-	"github.com/war-and-code/dircue/pkg/mapbuild"
+	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/internal/maphooks"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/pkg/profile"
 	"github.com/war-and-code/dircue/pkg/scanner"
 	"github.com/war-and-code/dircue/pkg/treehash"
 )
@@ -29,6 +27,7 @@ func newMapCommand(opts *options) *cobra.Command {
 	var attachments []string
 	var attachBinding string
 	var forestMode bool
+	var resolutionUnits bool
 	var settingsFlags mapSettingsFlags
 	var statsJSONPath string
 	var cpuProfilePath string
@@ -101,6 +100,9 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			// Forest mode: discover nested roots and produce a forest document.
 			if forestMode {
+				if resolutionUnits {
+					return fmt.Errorf("--resolution-units cannot be used with --forest")
+				}
 				if opts.source != "auto" && opts.source != "directory" {
 					return fmt.Errorf("--forest requires --source auto or --source directory")
 				}
@@ -110,69 +112,37 @@ func newMapCommand(opts *options) *cobra.Command {
 			if cmd.Flags().Changed("rev") {
 				revision = opts.revision
 			}
-			// A directory source's digest is independent of the scan, so it runs
-			// concurrently whenever the source is known to be a directory.
-			digestCtx, cancelDigest := context.WithCancel(cmd.Context())
-			defer cancelDigest()
-			var early chan digestOutcome
-			if settings.DigestScope != "" && (opts.source == "directory" || opts.source == "auto" && !hasRootDotGit(root)) {
-				early = make(chan digestOutcome, 1)
-				go func() {
-					digest, binding, err := directorySourceDigest(digestCtx, root, settings)
-					early <- digestOutcome{digest, binding, err}
-				}()
+			var report *profile.Report
+			buildCtx := maphooks.With(cmd.Context(), &maphooks.Hooks{Counters: counters, AfterScan: func(scanned *profile.Report) error {
+				if rec != nil {
+					rec.endScan()
+				}
+				report = scanned
+				if scanned != nil {
+					for _, w := range scanned.Warnings {
+						if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s (%s)\n", terminalValue(w.Path), terminalValue(w.Message), w.Code); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}})
+			digestScope := "off"
+			switch settings.DigestScope {
+			case string(treehash.ScopeGit):
+				digestScope = "git"
+			case string(treehash.ScopeRaw):
+				digestScope = "raw"
 			}
-			deployObserver := deployables.NewCollector(deployables.Options{})
-			intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
-			hooks := append(detectors.Default(), deployObserver, intentObserver)
-			report, err := scanner.Scan(cmd.Context(), root, scanner.Options{
-				Source: opts.source, Revision: revision, Tree: opts.tree,
-				ErrorPolicy: scanner.ErrorPolicy(opts.onError), Workers: settings.Workers,
-				MaxTreeSize: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes,
-				GitObjectCacheBytes: settings.GitCacheBytes,
-				SummarizeTrees:      settings.SummarizeTrees,
-				Detectors:           hooks, Discovery: true, Declarations: true,
-				Formats: true, Availability: true, Environments: true, Registries: true,
-				RunCounters: counters,
+			doc, err := dircuemap.Build(buildCtx, root, dircuemap.Options{
+				Source: opts.source, Revision: revision, Tree: opts.tree, ErrorPolicy: opts.onError,
+				Workers: settings.Workers, MaxFiles: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes,
+				GitCacheBytes: settings.GitCacheBytes, DigestScope: digestScope, DigestFormat: settings.DigestFormat,
+				DigestBytes: settings.DigestBytes, SummarizeTrees: settings.SummarizeTrees,
+				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits,
 			})
-			if rec != nil {
-				rec.endScan()
-			}
 			if err != nil {
 				return missingPathCommandHint(cmd, args, err)
-			}
-			if report.Declarations != nil {
-				intentObserver.AddDeclarations(report.Declarations.Projects)
-			}
-			intentReport, err := intentObserver.Finish(cmd.Context())
-			if err != nil {
-				return err
-			}
-			for _, w := range report.Warnings {
-				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s (%s)\n", terminalValue(w.Path), terminalValue(w.Message), w.Code); err != nil {
-					return err
-				}
-			}
-			mapRevision := revision
-			if opts.tree != "" {
-				mapRevision = "tree:" + opts.tree
-			}
-			buildOptions := mapbuild.Options{Revision: mapRevision, Commit: report.Discovery.Source.Commit, Deployables: deployObserver.Finish(), Intent: intentReport}
-			if report.Discovery.Source.Mode == "directory" {
-				var outcome digestOutcome
-				if early != nil {
-					outcome = <-early
-				} else {
-					outcome.digest, outcome.binding, outcome.err = directorySourceDigest(cmd.Context(), root, settings)
-				}
-				if outcome.err != nil {
-					return outcome.err
-				}
-				buildOptions.SourceDigest, buildOptions.SourceBinding = outcome.digest, outcome.binding
-			}
-			doc, err := mapbuild.Build(report, buildOptions)
-			if err != nil {
-				return err
 			}
 			if attachBinding != "" && attachBinding != "caller-asserted" {
 				return fmt.Errorf("--attach-binding supports only caller-asserted")
@@ -225,6 +195,7 @@ func newMapCommand(opts *options) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&summary, "summary", false, "Print a compact human-readable map summary")
+	cmd.Flags().BoolVar(&resolutionUnits, "resolution-units", false, "Include dependency resolution units")
 	cmd.Flags().BoolVar(&forestMode, "forest", false, "Discover nested Git roots and produce a forest document instead of a single map")
 	cmd.Flags().IntVar(&budgetFiles, "budget-files", scanner.DefaultMaxTreeSize, "Maximum source entries to inventory; a hit returns partial coverage and exit 0")
 	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "Join a saved provider report as KIND=PATH (repeatable: syft-json, sarif, noir-json, bifrost-code-query-json)")
@@ -796,17 +767,6 @@ func directorySourceDigest(ctx context.Context, dir string, settings resolvedMap
 	}
 	digest := &mapdoc.Digest{Algorithm: result.Algorithm, Scope: result.Scope.ScopeFilter(), Normalization: result.Scope.Normalization(), Value: result.TreeID}
 	return digest, &mapdoc.Coverage{Status: mapdoc.CoverageComplete, Reasons: []string{}}, nil
-}
-
-type digestOutcome struct {
-	digest  *mapdoc.Digest
-	binding *mapdoc.Coverage
-	err     error
-}
-
-func hasRootDotGit(dir string) bool {
-	_, err := os.Lstat(filepath.Join(dir, ".git"))
-	return err == nil
 }
 
 // runnableDeployableKind returns true for deployable kinds that describe

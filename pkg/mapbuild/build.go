@@ -40,6 +40,7 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 		return mapdoc.Document{}, fmt.Errorf("map requires a discovery inventory")
 	}
 	d := mapdoc.New()
+	d.ResolutionUnits = r.ResolutionUnits
 	mode := r.Discovery.Source.Mode
 	d.Source.Mode = mode
 	if mode == "git" {

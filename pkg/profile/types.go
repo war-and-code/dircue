@@ -3,6 +3,7 @@ package profile
 
 import (
 	"context"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 
 	"github.com/war-and-code/dircue/pkg/assessment"
 	"github.com/war-and-code/dircue/pkg/availability"
@@ -105,22 +106,23 @@ type SummarizedTree struct {
 }
 
 type Report struct {
-	Assessment      *assessment.Report      `json:"assessment,omitempty"`
-	Lockfiles       *lockfiles.Report       `json:"lockfiles,omitempty"`
-	Environments    *environments.Report    `json:"environments,omitempty"`
-	Explanation     *explain.Report         `json:"explanation,omitempty"`
-	Availability    *availability.Report    `json:"availability,omitempty"`
-	Focus           *focus.Report           `json:"focus,omitempty"`
-	FocusedMetrics  *FocusedMetrics         `json:"focused_metrics,omitempty"`
-	Formats         *formats.Report         `json:"formats,omitempty"`
-	Declarations    *declarations.Report    `json:"declarations,omitempty"`
-	Registries      *registries.Report      `json:"registries,omitempty"`
-	Rules           *rules.Report           `json:"rules,omitempty"`
-	PackageEvidence *packageevidence.Report `json:"package_evidence,omitempty"`
-	Discovery       *discovery.Report       `json:"discovery,omitempty"`
-	Graph           *projects.GraphReport   `json:"graph,omitempty"`
-	Projects        *projects.Report        `json:"projects,omitempty"`
-	Structure       *StructureReport        `json:"structure,omitempty"`
+	ResolutionUnits *mapdoc.ResolutionReport `json:"-"`
+	Assessment      *assessment.Report       `json:"assessment,omitempty"`
+	Lockfiles       *lockfiles.Report        `json:"lockfiles,omitempty"`
+	Environments    *environments.Report     `json:"environments,omitempty"`
+	Explanation     *explain.Report          `json:"explanation,omitempty"`
+	Availability    *availability.Report     `json:"availability,omitempty"`
+	Focus           *focus.Report            `json:"focus,omitempty"`
+	FocusedMetrics  *FocusedMetrics          `json:"focused_metrics,omitempty"`
+	Formats         *formats.Report          `json:"formats,omitempty"`
+	Declarations    *declarations.Report     `json:"declarations,omitempty"`
+	Registries      *registries.Report       `json:"registries,omitempty"`
+	Rules           *rules.Report            `json:"rules,omitempty"`
+	PackageEvidence *packageevidence.Report  `json:"package_evidence,omitempty"`
+	Discovery       *discovery.Report        `json:"discovery,omitempty"`
+	Graph           *projects.GraphReport    `json:"graph,omitempty"`
+	Projects        *projects.Report         `json:"projects,omitempty"`
+	Structure       *StructureReport         `json:"structure,omitempty"`
 	// SummarizedTrees holds environment and build-output trees that were
 	// recognized and counted rather than walked in detail. Only populated
 	// when the scanner was run with SummarizeTrees=true on a directory source.
