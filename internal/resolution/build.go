@@ -131,11 +131,11 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 				reason = "parent_coordinates_unconfirmed"
 			}
 			if reason != "" {
-				external[id] = append(external[id], ExternalReference{id, kind, referenceValue(p, r), reason})
+				external[id] = append(external[id], ExternalReference{From: id, Kind: kind, Value: referenceValue(p, r), Reason: reason})
 				reasons[id] = append(reasons[id], reason)
 				continue
 			}
-			local[id] = append(local[id], Relationship{id, target, kind, r.Evidence})
+			local[id] = append(local[id], Relationship{From: id, To: target, Kind: kind, Evidence: r.Evidence})
 			if kind == "module" {
 				children[id] = append(children[id], target)
 				indegree[target]++
@@ -143,19 +143,19 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 		}
 		for _, r := range p.Requirements {
 			if r.Kind == "maven-parent" && !parentSeen {
-				external[id] = append(external[id], ExternalReference{id, "parent", r.Value, "repository_parent"})
+				external[id] = append(external[id], ExternalReference{From: id, Kind: "parent", Value: r.Value, Reason: "repository_parent"})
 			}
 			if r.Kind == "maven-dependency" || r.Kind == "maven-managed-dependency" || r.Kind == "maven-plugin" {
-				external[id] = append(external[id], ExternalReference{id, r.Kind, r.Value, "external_artifact"})
+				external[id] = append(external[id], ExternalReference{From: id, Kind: r.Kind, Value: r.Value, Reason: "external_artifact"})
 			}
 			if r.Kind != "maven-bom-import" {
 				continue
 			}
 			targets := coordinateIndex[r.Value]
 			if literal(r.Value) && r.Condition == "" && r.State != "unresolved" && len(targets) == 1 && obs[targets[0]].Status == "complete" {
-				local[id] = append(local[id], Relationship{id, targets[0], "bom-import", r.Evidence})
+				local[id] = append(local[id], Relationship{From: id, To: targets[0], Kind: "bom-import", Evidence: r.Evidence})
 			} else {
-				external[id] = append(external[id], ExternalReference{id, "bom-import", r.Value, "external_or_unresolved_bom"})
+				external[id] = append(external[id], ExternalReference{From: id, Kind: "bom-import", Value: r.Value, Reason: "external_or_unresolved_bom"})
 				if len(targets) > 1 {
 					reasons[id] = append(reasons[id], "ambiguous_bom_coordinates")
 				}
@@ -225,13 +225,13 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			if limited {
 				reason = "resolution_limit"
 			}
-			f.Unassigned = append(f.Unassigned, Unassigned{id, reason})
+			f.Unassigned = append(f.Unassigned, Unassigned{Path: id, Reason: reason})
 		} else if len(ownership[id]) > 1 {
-			f.Unassigned = append(f.Unassigned, Unassigned{id, "competing_roots"})
+			f.Unassigned = append(f.Unassigned, Unassigned{Path: id, Reason: "competing_roots"})
 		}
 	}
 	for _, root := range roots {
-		u := Unit{ID: "maven:" + root, Ecosystem: "maven", Root: path.Dir(root), Members: []string{}, Inputs: []Input{}, ExternalReferences: []ExternalReference{}, Relationships: []Relationship{}, ReasonCodes: []string{}, Coverage: Coverage{"complete", "complete", "unknown"}}
+		u := Unit{ID: "maven:" + root, Ecosystem: "maven", Root: path.Dir(root), Members: []string{}, Inputs: []Input{}, ExternalReferences: []ExternalReference{}, Relationships: []Relationship{}, ReasonCodes: []string{}, Coverage: Coverage{LocalMembership: "complete", LocalInputs: "complete", ExternalInputs: "unknown"}}
 		roles := map[string]map[string]bool{}
 		seen := map[string]bool{}
 		active := map[string]bool{}
@@ -352,7 +352,7 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			if status := obs[p].Status; status != "" && status != "complete" {
 				reason = "manifest_" + status
 			}
-			f.Unassigned = append(f.Unassigned, Unassigned{p, reason})
+			f.Unassigned = append(f.Unassigned, Unassigned{Path: p, Reason: reason})
 		}
 	}
 	if limited {
