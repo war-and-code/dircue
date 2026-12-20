@@ -122,8 +122,6 @@ func TestNuGetReasonLockfileParseCodes(t *testing.T) {
 }
 
 func TestNuGetReasonNuGetProjectOrCentralTransitiveUnexamined(t *testing.T) {
-	// "nuget-project-or-central-transitive-unexamined" is returned as
-	// checkReason from compareNuGet and appended as a boundary reason.
 	lock := `{"version":1,"dependencies":{"net8.0":{"A":{"type":"Direct"},"B":{"type":"Project"}}}}`
 	in := nugetReasonInput("src/App", "src/App/App.csproj", "src/App/packages.lock.json", lock)
 	c := nugetReasonContext(t, in, "src/App/App.csproj")
@@ -140,8 +138,6 @@ func TestNuGetReasonNuGetProjectOrCentralTransitiveUnexamined(t *testing.T) {
 }
 
 func TestNuGetReasonMultipleTargetFrameworks(t *testing.T) {
-	// "multiple-target-frameworks" is returned as checkReason when the lock
-	// has more than one target framework.
 	lock := `{"version":1,"dependencies":{"net6.0":{"A":{"type":"Direct"}},"net8.0":{"A":{"type":"Direct"}}}}`
 	in := nugetReasonInput("src/App", "src/App/App.csproj", "src/App/packages.lock.json", lock)
 	c := nugetReasonContext(t, in, "src/App/App.csproj")
@@ -155,6 +151,48 @@ func TestNuGetReasonMultipleTargetFrameworks(t *testing.T) {
 		}
 	}
 	t.Fatalf("boundary reason %q not found; boundaries=%+v", want, c.Boundaries)
+}
+
+func TestNuGetReportsConcurrentLockfileQualifications(t *testing.T) {
+	const manifest = "App/App.csproj"
+	const lock = `{"version":2,"dependencies":{
+		"net8.0":{"A":{"type":"Direct"},"B":{"type":"Project"}},
+		"net9.0":{"A":{"type":"Direct"},"C":{"type":"CentralTransitive"}}
+	}}`
+	in := nugetReasonInput("App", manifest, "App/packages.lock.json", lock)
+	r, err := Analyze(context.Background(), in, Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateReport(r); err != nil {
+		t.Fatal(err)
+	}
+	c := contextByManifest(r, manifest)
+	want := []string{"multiple-target-frameworks", "nuget-project-or-central-transitive-unexamined"}
+	if e := c.NuGetEvidence; e == nil || e.CheckState != "indeterminate" || !slices.Equal(e.CheckReasons, want) {
+		t.Fatalf("expected both qualifications, got %+v", e)
+	}
+	for _, reason := range want {
+		if !hasBoundaryReason(c, reason) {
+			t.Errorf("missing %s in %+v", reason, c.Boundaries)
+		}
+	}
+}
+
+func TestNuGetPackageLimitKeepsLockfileQualifications(t *testing.T) {
+	rec := nugetRecord("App", "App/App.csproj")
+	e := &nugetEval{ids: map[string]nugetIDState{"b": nugetIDPresent, "a": nugetIDPresent}}
+	lock := parsedLock{nugetTarget: 2, nugetHasExtendedKinds: true}
+	want := []string{"package-name-limit", "nuget-project-or-central-transitive-unexamined", "multiple-target-frameworks"}
+	for _, limit := range []int{0, 1} {
+		check, reasons, _ := compareNuGet(rec, e, lock, limit)
+		if check.Status != "indeterminate" || check.Compared != limit || !slices.Equal(reasons, want) {
+			t.Fatalf("limit %d: check %+v reasons %v", limit, check, reasons)
+		}
+		if !slices.Equal(check.Missing, []string{"a"}[:limit]) {
+			t.Fatalf("limit %d: missing %v", limit, check.Missing)
+		}
+	}
 }
 
 func TestNuGetReasonNuGetLockfileOwnerUnresolved(t *testing.T) {

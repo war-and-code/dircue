@@ -195,22 +195,22 @@ func (c *nugetClaims) check(rec declarations.ProjectRecord, a association) assoc
 
 // compareNuGet checks that every PackageReference identity the static
 // evaluation keeps occurs as a Direct entry in the lockfile.
-func compareNuGet(rec declarations.ProjectRecord, e *nugetEval, lock parsedLock, maxNames int) (Check, int, string, []NuGetCause) {
+func compareNuGet(rec declarations.ProjectRecord, e *nugetEval, lock parsedLock, maxNames int) (Check, []string, []NuGetCause) {
 	c := Check{Name: "nuget-observed-direct-package-presence", Status: "match", Explanation: "Checks that the PackageReference identities kept by a static evaluation of the project and its selected MSBuild imports occur as Direct entries in the lockfile target groups; it does not compare requested/resolved versions, run MSBuild, or establish restore consistency."}
-	if maxNames <= 0 {
-		c.Status, c.Explanation = "indeterminate", "The package-name comparison budget was exhausted."
-		return c, 0, "package-name-limit", nil
-	}
 	if e == nil {
 		c.Status = "indeterminate"
-		return c, 0, "nuget-project-config-unresolved", nil
+		return c, []string{"nuget-project-config-unresolved"}, nil
 	}
-	causes := e.packageCauses()
-	refs := e.presentIDs()
-	if len(refs) == 0 && len(causes) == 0 {
-		c.Status = "not_applicable"
-		c.Explanation = "The static evaluation kept no PackageReference identities for this project."
-		return c, 0, "", nil
+	var causes []NuGetCause
+	var refs []string
+	if maxNames > 0 {
+		causes = e.packageCauses()
+		refs = e.presentIDs()
+		if len(refs) == 0 && len(causes) == 0 {
+			c.Status = "not_applicable"
+			c.Explanation = "The static evaluation kept no PackageReference identities for this project."
+			return c, nil, nil
+		}
 	}
 	if len(causes) > 0 {
 		c.Explanation += " Some PackageReference items are conditional, computed, or come from MSBuild input outside the static model; check_reasons names them."
@@ -218,13 +218,14 @@ func compareNuGet(rec declarations.ProjectRecord, e *nugetEval, lock parsedLock,
 	if !rec.Parsed || !rec.Complete || len(causes) > 0 || lock.nugetTarget != 1 {
 		c.Status = "indeterminate"
 	}
-	count := 0
+	var reasons []string
+	if maxNames <= 0 || len(refs) > maxNames {
+		c.Status = "indeterminate"
+		c.Explanation += " The package-name comparison budget was exhausted."
+		reasons = append(reasons, "package-name-limit")
+		refs = refs[:max(0, maxNames)]
+	}
 	for _, name := range refs {
-		count++
-		if count > maxNames {
-			c.Status = "indeterminate"
-			return c, maxNames, "package-name-limit", causes
-		}
 		c.Compared++
 		if !lock.nugetDirect[name] {
 			c.Missing = append(c.Missing, name)
@@ -233,32 +234,24 @@ func compareNuGet(rec declarations.ProjectRecord, e *nugetEval, lock parsedLock,
 	if len(c.Missing) > 0 && c.Status != "indeterminate" {
 		c.Status = "different"
 	}
-	slices.Sort(c.Missing)
-	if len(lock.nugetExtendedKinds) > 0 {
+	if lock.nugetHasExtendedKinds {
 		c.Explanation += " Project/CentralTransitive entries are present but not compared."
-		return c, count, "nuget-project-or-central-transitive-unexamined", causes
+		reasons = append(reasons, "nuget-project-or-central-transitive-unexamined")
 	}
 	if lock.nugetTarget > 1 {
-		return c, count, "multiple-target-frameworks", causes
+		reasons = append(reasons, "multiple-target-frameworks")
 	}
 	if !rec.Parsed || !rec.Complete {
-		return c, count, "project-declarations-incomplete", causes
+		reasons = append(reasons, "project-declarations-incomplete")
 	}
-	return c, count, "", causes
+	return c, reasons, causes
 }
 
-// nugetCheckReasons lists why a completed check is indeterminate, or the
-// qualifications attached to a definite result.
-func nugetCheckReasons(rec declarations.ProjectRecord, check Check, reason string, causes []NuGetCause) []string {
-	out := []string{}
-	if reason != "" {
-		out = append(out, reason)
-	}
+// Keep the original order of lockfile boundaries for OutcomeReason.
+func nugetCheckReasons(lockReasons []string, causes []NuGetCause) []string {
+	out := slices.Clone(lockReasons)
 	for _, cause := range causes {
 		out = append(out, cause.Reason)
-	}
-	if check.Status == "indeterminate" && (!rec.Parsed || !rec.Complete) {
-		out = append(out, "project-declarations-incomplete")
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
