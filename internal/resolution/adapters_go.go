@@ -62,7 +62,7 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 	return plans
 }
 func (a *adapterInventory) goInputs(p *adapterPlan, name string, docs map[string]*declarations.Document) bool {
-	if !a.add(p, name, "manifest") || !a.parsed(p, name, docs[name]) {
+	if !a.add(p, name, "manifest") || !a.parsed(p, docs[name]) {
 		return false
 	}
 	if p.visited[name] {
@@ -86,7 +86,7 @@ func (a *adapterInventory) goInputs(p *adapterPlan, name string, docs map[string
 		}
 		a.relation(p, name, r.Target, "local-replacement")
 		if a.add(p, r.Target, "manifest") {
-			a.parsed(p, r.Target, docs[r.Target])
+			a.parsed(p, docs[r.Target])
 		}
 	}
 	return true

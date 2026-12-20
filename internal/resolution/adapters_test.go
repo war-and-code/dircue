@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/war-and-code/dircue/internal/declarations"
 )
 
 type adapterFixture struct {
@@ -354,6 +356,41 @@ func TestPythonSharedUVSource(t *testing.T) {
 		}
 		if !found {
 			t.Fatal("shared uv source omitted", u.ID)
+		}
+	}
+}
+
+func Adapters(files []AdapterFile, report *declarations.Report) ([]Unit, []Unassigned) {
+	u, ua, _ := buildAdapters(files, report, DefaultWork)
+	return u, ua
+}
+
+func TestAdapterConflictingBytesWithIdenticalDigestField(t *testing.T) {
+	first := adapterFiles(map[string]string{"package.json": "{}"})[0]
+	second := first
+	second.Data = []byte(`{"unexpected":true}`)
+	for _, files := range [][]AdapterFile{{first, second, first}, {second, first, first}, {second}} {
+		units, _ := Adapters(files, nil)
+		if len(units) != 1 || units[0].Fingerprint.Digest != "" || units[0].Inputs[0].SHA256 != "" {
+			t.Fatalf("trusted mismatched bytes: %+v", units)
+		}
+	}
+}
+
+func TestAdapterLimitsQualifySharedInventory(t *testing.T) {
+	for _, files := range []map[string]string{
+		{"a/package.json": "{}", "b/package.json": "{}"},
+		{"settings.gradle": "include ':a', ':b'\n", "a/build.gradle": "", "b/build.gradle": ""},
+	} {
+		r := &Fragment{InventoryComplete: true}
+		Extend(r, adapterFiles(files), nil, 1)
+		if r.InventoryComplete {
+			t.Fatal("work limit did not qualify inventory")
+		}
+		for _, u := range r.Units {
+			if u.Fingerprint.Digest != "" || u.Coverage.LocalInputs != "partial" || u.Coverage.LocalMembership != "partial" {
+				t.Fatalf("overclaimed bounded result %+v", u)
+			}
 		}
 	}
 }

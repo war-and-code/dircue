@@ -9,6 +9,9 @@ type gradleToken struct {
 }
 
 func gradleTokens(content []byte) ([]gradleToken, bool) {
+	if len(content) > 1<<20 {
+		return nil, false
+	}
 	out := []gradleToken{}
 	line := 1
 	for i := 0; i < len(content); {

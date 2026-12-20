@@ -171,7 +171,7 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 		}
 		doc.Diagnostics = filtered
 	}
-	if !a.parsed(p, name, doc) {
+	if !a.parsed(p, doc) {
 		return
 	}
 	if path.Ext(name) == ".txt" {

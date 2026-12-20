@@ -1,26 +1,29 @@
 package resolution
 
 import (
+	"cmp"
+	"crypto/sha256"
 	"encoding/hex"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
-const adapterMaxFiles = 4096
-const adapterMaxWork = 100000
+const adapterMaxFiles = declarations.MaxDocuments
 const adapterMaxInputs = 4096
 const adapterMaxBytes = 16 << 20
 
 type adapterInventory struct {
-	files    map[string]AdapterFile
-	paths    []string
-	projects map[string]declarations.Project
-	work     int
-	limited  bool
+	files               map[string]AdapterFile
+	paths               []string
+	projects            map[string]declarations.Project
+	work, textRemaining int
+	limited             bool
 }
 type adapterPlan struct {
 	unit    mapdoc.ResolutionUnit
@@ -31,10 +34,8 @@ type adapterPlan struct {
 // IsAdapterInput names the bounded, syntactic inventory supported by v1. Maven
 // and Gradle retain their own adapters. No path is reopened by these adapters.
 func IsAdapterInput(p string) bool {
-	for _, part := range strings.Split(p, "/") {
-		if part == "node_modules" {
-			return false
-		}
+	if strings.Contains(p, "node_modules") && declarations.InstalledNPM(p) {
+		return false
 	}
 	b := path.Base(p)
 	switch b {
@@ -45,22 +46,55 @@ func IsAdapterInput(p string) bool {
 	if ext == ".csproj" || ext == ".fsproj" || ext == ".vbproj" || ext == ".props" || ext == ".targets" || ext == ".gemspec" {
 		return true
 	}
-	return ext == ".txt" || strings.HasPrefix(b, "packages.") && strings.HasSuffix(b, ".lock.json")
+	text, _ := RequirementsPath(p)
+	return text || strings.HasPrefix(b, "packages.") && strings.HasSuffix(b, ".lock.json")
 }
 
-func Adapters(files []AdapterFile, report *declarations.Report) (units []mapdoc.ResolutionUnit, unassigned []mapdoc.ResolutionUnassigned) {
-	units = []mapdoc.ResolutionUnit{}
-	unassigned = []mapdoc.ResolutionUnassigned{}
-	a := &adapterInventory{files: map[string]AdapterFile{}, projects: map[string]declarations.Project{}}
+// Extend adds the separately bounded Gradle and workspace inventories. A
+// truncated inventory cannot establish that a new or deleted unit is absent.
+func Extend(r *Fragment, files []AdapterFile, report *declarations.Report, maxWork int) {
+	for i := range r.Units {
+		r.Units[i].AdapterVersion = resolutionrules.Legacy
+	}
+	if len(files) == 0 {
+		return
+	}
+	if maxWork <= 0 {
+		maxWork = DefaultWork
+	}
+	maxWork = min(maxWork, MaxWork)
+	g, gu, gl := buildGradle(files, maxWork)
+	other, ou, ol := buildAdapters(files, report, maxWork)
+	r.Units = append(append(r.Units, g...), other...)
+	r.Unassigned = append(append(r.Unassigned, gu...), ou...)
+	slices.SortFunc(r.Units, func(x, y Unit) int { return strings.Compare(x.ID, y.ID) })
+	slices.SortFunc(r.Unassigned, func(x, y Unassigned) int { return strings.Compare(x.Path, y.Path) })
+	r.InventoryComplete = r.InventoryComplete && !gl && !ol
+	if !r.InventoryComplete {
+		for i := range r.Units {
+			u := &r.Units[i]
+			u.Coverage.LocalMembership = "partial"
+			u.Coverage.LocalInputs = "partial"
+			u.ReasonCodes = unique(append(u.ReasonCodes, "inventory_incomplete"))
+			u.Fingerprint.Status = "partial"
+			u.Fingerprint.Digest = ""
+		}
+	}
+}
+
+func buildAdapters(files []AdapterFile, report *declarations.Report, maxWork int) ([]Unit, []Unassigned, bool) {
+	units := []Unit{}
+	unassigned := []Unassigned{}
+	a := &adapterInventory{files: map[string]AdapterFile{}, projects: map[string]declarations.Project{}, work: maxWork, textRemaining: declarations.MaxOutputBytes}
 	sorted := append([]AdapterFile{}, files...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
 	bytes := 0
 	for _, f := range sorted {
-		if len(f.Path) > 8192 {
+		if !ValidPath(f.Path) {
 			a.limited = true
 			continue
 		}
-		if !ValidPath(f.Path) || !IsAdapterInput(f.Path) {
+		if !IsAdapterInput(f.Path) {
 			continue
 		}
 		if len(a.files) >= adapterMaxFiles || bytes+len(f.Data) > adapterMaxBytes {
@@ -68,13 +102,25 @@ func Adapters(files []AdapterFile, report *declarations.Report) (units []mapdoc.
 			continue
 		}
 		bytes += len(f.Data)
-		if len(f.Data) > 1<<20 {
-			f.Data = nil
+		if f.Status == "" {
+			f.Status = "uninspected"
+		}
+		if int64(len(f.Data)) > declarations.MaxManifestBytes {
 			f.Status = "oversize"
+		} else if f.Status == "complete" {
+			sum := sha256.Sum256(f.Data)
+			if f.SHA256 != hex.EncodeToString(sum[:]) {
+				f.Status = "invalid_digest"
+			}
+		}
+		if f.Status != "complete" {
+			f.Data = nil
+			f.SHA256 = ""
 		}
 		if old, ok := a.files[f.Path]; ok {
 			if old.SHA256 != f.SHA256 || old.Status != f.Status {
 				f.Status = "changed"
+				f.SHA256 = ""
 				f.Data = nil
 			}
 		} else {
@@ -96,7 +142,7 @@ func Adapters(files []AdapterFile, report *declarations.Report) (units []mapdoc.
 	plans = append(plans, a.pubPlans()...)
 	claims := map[string]int{}
 	for _, p := range plans {
-		for _, m := range unique(p.unit.Members) {
+		for _, m := range unique(slices.Clone(p.unit.Members)) {
 			claims[m]++
 		}
 	}
@@ -137,7 +183,7 @@ func Adapters(files []AdapterFile, report *declarations.Report) (units []mapdoc.
 		units = append(units, p.unit)
 	}
 	for _, f := range files {
-		if !ValidPath(f.Path) || !IsAdapterInput(f.Path) || !adapterManifest(f.Path) {
+		if !ValidPath(f.Path) || !IsAdapterInput(f.Path) || !AdapterManifest(f.Path) {
 			continue
 		}
 		if claims[f.Path] > 1 {
@@ -158,23 +204,32 @@ func Adapters(files []AdapterFile, report *declarations.Report) (units []mapdoc.
 			out = append(out, v)
 		}
 	}
-	return units, out
+	return units, out, a.limited
 }
-func adapterManifest(p string) bool {
+func AdapterManifest(p string) bool {
 	b := path.Base(p)
 	switch b {
 	case "package.json", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "pubspec.yaml":
 		return true
 	}
 	ext := strings.ToLower(path.Ext(p))
-	return ext == ".csproj" || ext == ".fsproj" || ext == ".vbproj" || ext == ".gemspec" || ext == ".txt" && (strings.HasPrefix(b, "requirements") || strings.HasPrefix(b, "constraints") || path.Base(path.Dir(p)) == "requirements")
+	_, requirements := RequirementsPath(p)
+	return nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
 }
 func (a *adapterInventory) charge() bool {
-	a.work++
-	if a.work > adapterMaxWork {
+	if a.work <= 0 || a.limited {
 		a.limited = true
 		return false
 	}
+	a.work--
+	return true
+}
+func (a *adapterInventory) retain(size int) bool {
+	if !a.charge() || size > a.textRemaining {
+		a.limited = true
+		return false
+	}
+	a.textRemaining -= size
 	return true
 }
 func (a *adapterInventory) newPlan(ecosystem, root string) *adapterPlan {
@@ -186,7 +241,7 @@ func (a *adapterInventory) partial(p *adapterPlan, reason string) {
 	p.unit.ReasonCodes = append(p.unit.ReasonCodes, reason)
 }
 func (a *adapterInventory) add(p *adapterPlan, target, role string) bool {
-	if !a.charge() || len(p.inputs) >= adapterMaxInputs {
+	if !a.retain(len(target)+len(role)) || len(p.inputs) >= adapterMaxInputs && p.inputs[target] == nil {
 		a.partial(p, "adapter_limit")
 		return false
 	}
@@ -211,10 +266,20 @@ func (a *adapterInventory) optional(p *adapterPlan, target, role string) {
 	}
 }
 func (a *adapterInventory) external(p *adapterPlan, from, kind, reason string) {
+	if !a.retain(len(from) + len(kind) + len(reason)) {
+		return
+	}
 	p.unit.ExternalReferences = append(p.unit.ExternalReferences, mapdoc.ResolutionExternalReference{From: from, Kind: kind, Value: "[unresolved-selected-reference]", Reason: reason})
 	a.partial(p, reason)
 }
 func (a *adapterInventory) relation(p *adapterPlan, from, to, kind string) {
+	if !ValidPath(to) {
+		a.partial(p, "outside_selected_inventory")
+		return
+	}
+	if !a.retain(2*len(from) + len(to) + len(kind)) {
+		return
+	}
 	p.unit.Relationships = append(p.unit.Relationships, mapdoc.ResolutionRelationship{From: from, To: to, Kind: kind, Evidence: from})
 }
 func (a *adapterInventory) finish(p *adapterPlan) {
@@ -229,13 +294,9 @@ func (a *adapterInventory) finish(p *adapterPlan) {
 			in.Roles = append(in.Roles, role)
 		}
 		sort.Strings(in.Roles)
-		hash, err := hex.DecodeString(f.SHA256)
-		if status == "complete" && err == nil && len(hash) == 32 {
-			in.SHA256 = strings.ToLower(f.SHA256)
+		if status == "complete" {
+			in.SHA256 = f.SHA256
 		} else {
-			if status == "complete" {
-				in.Status = "invalid_digest"
-			}
 			a.partial(p, "input_"+in.Status)
 		}
 		p.unit.Inputs = append(p.unit.Inputs, in)
@@ -244,19 +305,21 @@ func (a *adapterInventory) finish(p *adapterPlan) {
 	sort.Slice(p.unit.Inputs, func(i, j int) bool { return p.unit.Inputs[i].Path < p.unit.Inputs[j].Path })
 	sort.Slice(p.unit.Relationships, func(i, j int) bool {
 		x, y := p.unit.Relationships[i], p.unit.Relationships[j]
-		return x.From+"\x00"+x.Kind+"\x00"+x.To < y.From+"\x00"+y.Kind+"\x00"+y.To
+		return cmp.Or(strings.Compare(x.From, y.From), strings.Compare(x.Kind, y.Kind), strings.Compare(x.To, y.To)) < 0
 	})
 	sort.Slice(p.unit.ExternalReferences, func(i, j int) bool {
 		x, y := p.unit.ExternalReferences[i], p.unit.ExternalReferences[j]
-		return x.From+"\x00"+x.Kind+"\x00"+x.Reason < y.From+"\x00"+y.Kind+"\x00"+y.Reason
+		return cmp.Or(strings.Compare(x.From, y.From), strings.Compare(x.Kind, y.Kind), strings.Compare(x.Reason, y.Reason)) < 0
 	})
+	p.unit.Relationships = slices.Compact(p.unit.Relationships)
+	p.unit.ExternalReferences = slices.Compact(p.unit.ExternalReferences)
 	p.unit.ReasonCodes = unique(p.unit.ReasonCodes)
 	if p.unit.Coverage.LocalMembership == "complete" && p.unit.Coverage.LocalInputs == "complete" {
 		p.unit.Fingerprint.Status = "complete"
 		p.unit.Fingerprint.Digest = mapdoc.ResolutionDigest(p.unit.Inputs)
 	}
 }
-func (a *adapterInventory) parsed(p *adapterPlan, name string, doc *declarations.Document) bool {
+func (a *adapterInventory) parsed(p *adapterPlan, doc *declarations.Document) bool {
 	if doc == nil || !doc.Parsed || doc.Project == nil {
 		a.partial(p, "unsupported_manifest_syntax")
 		return false

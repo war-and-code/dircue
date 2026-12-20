@@ -4,8 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
+
+func Gradle(files []AdapterFile) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUnassigned) {
+	u, a, _ := buildGradle(files, DefaultWork)
+	return u, a
+}
 
 func gradleFile(p, s string) AdapterFile {
 	h := sha256.Sum256([]byte(s))
@@ -116,6 +124,130 @@ func TestGradleUnbalancedInput(t *testing.T) {
 		units, _ := Gradle([]AdapterFile{gradleFile("build.gradle", text)})
 		if len(units) != 1 || units[0].Fingerprint.Status != "partial" || len(units[0].Conditions) == 0 {
 			t.Fatalf("unqualified logic %q: %+v", text, units)
+		}
+	}
+}
+
+func TestGradleMemberLegacyLocksAndConditionalBlocks(t *testing.T) {
+	files := []AdapterFile{
+		gradleFile("settings.gradle", "include ':api'\n"),
+		gradleFile("api/build.gradle", "if (flag) { dependencies { implementation('bad:conditional:1') } }\ndependencies { custom 'ok:direct:1' }\n"),
+		gradleFile("api/gradle/dependency-locks/custom.lockfile", "one\n"),
+		gradleFile("independent/build.gradle", ""),
+	}
+	units, _ := Gradle(files)
+	var root, other = units[1], units[0]
+	if root.Root != "." || len(root.GradleDependencies) != 1 || root.GradleDependencies[0].Value != "ok:direct:1" {
+		t.Fatalf("conditional declarations: %+v", root)
+	}
+	if root.Fingerprint.Status != "partial" {
+		t.Fatalf("conditional block unqualified: %+v", root)
+	}
+	// With no computed logic, a legacy member lock contributes to the fingerprint.
+	files[1] = gradleFile("api/build.gradle", "dependencies { custom 'ok:direct:1' }\n")
+	before, _ := Gradle(files)
+	files[2] = gradleFile("api/gradle/dependency-locks/custom.lockfile", "two\n")
+	after, _ := Gradle(files)
+	if before[1].Fingerprint.Status != "complete" || before[1].Fingerprint.Digest == after[1].Fingerprint.Digest || before[0].Fingerprint.Digest != after[0].Fingerprint.Digest || other.Root != "independent" {
+		t.Fatalf("member lock impact: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestGradleExpressionsAreUnresolved(t *testing.T) {
+	for _, text := range []string{
+		`dependencies { implementation("g:a:1" ?: fallback) }`,
+		`dependencies { implementation("g:a:1" + version) }`,
+		`dependencies { implementation("g:a:1", extra) }`,
+	} {
+		deps, reasons := gradleDependencies("build.gradle", []byte(text), nil)
+		if len(deps) != 1 || deps[0].State != "unresolved" || len(reasons) == 0 {
+			t.Fatalf("expression %q: %+v %v", text, deps, reasons)
+		}
+	}
+}
+
+func TestGradleDuplicateConflictingInputStaysChanged(t *testing.T) {
+	a := gradleFile("build.gradle", "one")
+	b := gradleFile("build.gradle", "two")
+	units, _ := Gradle([]AdapterFile{a, b, a})
+	if len(units) != 1 || units[0].Fingerprint.Status != "partial" || units[0].Inputs[0].Status != "changed" {
+		t.Fatalf("duplicate conflict: %+v", units)
+	}
+}
+
+func FuzzGradleDependencies(f *testing.F) {
+	for _, s := range []string{
+		`dependencies { implementation("org.example:lib:1") }`,
+		`dependencies { constraints { custom(platform("g:a:1")) } }`,
+		`if (flag) { dependencies { custom(libs.foo) } }`,
+		`// dependencies { fake("x:y:1") }`,
+		`dependencies { custom("x:y:1" + version) }`,
+		`dependencies { custom(libs.foo.bar) }`,
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if len(s) > 1<<20 {
+			t.Skip()
+		}
+		a, ar := gradleDependencies("build.gradle", []byte(s), map[string]bool{"foo.bar": true})
+		b, br := gradleDependencies("build.gradle", []byte(s), map[string]bool{"foo.bar": true})
+		if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(ar, br) {
+			t.Fatal("nondeterministic parser")
+		}
+		for _, d := range a {
+			if d.Evidence != "build.gradle" || !gradleConfigName.MatchString(d.Configuration) {
+				t.Fatalf("invalid evidence: %+v", d)
+			}
+			if d.State == "declared" && !gradleCoordinate.MatchString(d.Value) && d.Value != "libs.foo.bar" {
+				t.Fatalf("unexpected declared value: %+v", d)
+			}
+		}
+	})
+}
+
+func TestGradleAmbiguousMemberBuildsRemainUnassigned(t *testing.T) {
+	units, unassigned := Gradle([]AdapterFile{gradleFile("settings.gradle", "include ':api'\n"), gradleFile("api/build.gradle", ""), gradleFile("api/build.gradle.kts", "")})
+	if len(units) != 1 || units[0].Fingerprint.Status != "partial" || len(unassigned) != 2 {
+		t.Fatalf("ambiguous membership: %+v %+v", units, unassigned)
+	}
+}
+
+func TestGradleTokenLimit(t *testing.T) {
+	if _, ok := gradleTokens(make([]byte, (1<<20)+1)); ok {
+		t.Fatal("oversized token input accepted")
+	}
+}
+
+func TestGradleCatalogAliasCollisionIsUnresolved(t *testing.T) {
+	files := []AdapterFile{gradleFile("build.gradle", "dependencies { implementation(libs.foo.bar) }"), gradleFile("gradle/libs.versions.toml", "[libraries]\nfoo-bar = 'g:a:1'\nfoo_bar = 'g:b:1'\n")}
+	units, _ := Gradle(files)
+	if len(units) != 1 || len(units[0].GradleDependencies) != 1 || units[0].GradleDependencies[0].State != "unresolved" || units[0].Fingerprint.Status != "partial" {
+		t.Fatalf("alias collision: %+v", units)
+	}
+}
+
+func TestGradleWorkAndOutputLimits(t *testing.T) {
+	settings := gradleFile("settings.gradle", "include(':a', ':b')\n")
+	files := []AdapterFile{settings, gradleFile("a/build.gradle", ""), gradleFile("b/build.gradle", "")}
+	units, _, limited := buildGradle(files, 1)
+	if !limited {
+		t.Fatal("work budget not enforced")
+	}
+	for _, u := range units {
+		if u.Fingerprint.Status != "partial" {
+			t.Fatalf("complete unit after work limit: %+v", u)
+		}
+	}
+	longPath := strings.Repeat("a/", 3900) + "build.gradle"
+	script := "dependencies {\n" + strings.Repeat("implementation('g:a:1')\n", 4000) + "}\n"
+	units, _, limited = buildGradle([]AdapterFile{gradleFile(longPath, script)}, DefaultWork)
+	if !limited {
+		t.Fatalf("repeated evidence exceeded output budget: %d units", len(units))
+	}
+	for _, u := range units {
+		if u.Fingerprint.Status != "partial" {
+			t.Fatalf("complete unit after output limit: %+v", u)
 		}
 	}
 }

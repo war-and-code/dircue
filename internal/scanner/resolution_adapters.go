@@ -14,7 +14,6 @@ import (
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/resolution"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 const adapterBytes = 16 << 20
@@ -137,25 +136,7 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 		}
 		files = append(files, *f)
 	}
-	r := report.ResolutionUnits
-	g, gu := resolution.Gradle(files)
-	other, ou := resolution.Adapters(files, report.Declarations)
-	r.Units = append(append(r.Units, g...), other...)
-	r.Unassigned = append(append(r.Unassigned, gu...), ou...)
-	slices.SortFunc(r.Units, func(x, y mapdoc.ResolutionUnit) int { return strings.Compare(x.ID, y.ID) })
-	slices.SortFunc(r.Unassigned, func(x, y mapdoc.ResolutionUnassigned) int { return strings.Compare(x.Path, y.Path) })
-	for i := range r.Units {
-		u := &r.Units[i]
-		if u.Ecosystem == "maven" {
-			u.AdapterVersion = "maven-local-inputs-v1"
-		}
-		if !r.InventoryComplete {
-			u.Coverage.LocalMembership = "partial"
-			u.Coverage.LocalInputs = "partial"
-			u.Fingerprint.Status = "partial"
-			u.Fingerprint.Digest = ""
-		}
-	}
+	resolution.Extend(report.ResolutionUnits, files, report.Declarations, a.work)
 	a.adapters = nil
 	return ctx.Err()
 }

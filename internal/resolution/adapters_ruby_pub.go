@@ -53,7 +53,7 @@ func (a *adapterInventory) rubyInputs(p *adapterPlan, name string, active map[st
 	if doc == nil && path.Base(name) != "Gemfile" && path.Ext(name) != ".gemspec" {
 		doc = declarations.ParseRuby(path.Join(path.Dir(name), "Gemfile"), a.files[name].Data)
 	}
-	a.parsed(p, name, doc)
+	a.parsed(p, doc)
 	// The static parser observes gem declarations but cannot establish that Ruby
 	// did not dynamically load another dependency input. Keep evaluation unknown.
 	a.partial(p, "ruby_evaluation_unevaluated")
@@ -260,7 +260,7 @@ func (a *adapterInventory) pubInputs(p *adapterPlan, name string, manifests map[
 		a.partial(p, "pub_overrides_unmodeled")
 	}
 	doc := declarations.ParseDart(name, a.files[name].Data)
-	a.parsed(p, name, doc)
+	a.parsed(p, doc)
 	m := manifests[name]
 	for _, deps := range []map[string]any{m.Dependencies, m.DevDependencies, m.Overrides} {
 		if a.limited {
