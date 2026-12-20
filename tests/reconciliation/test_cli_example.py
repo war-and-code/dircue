@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline #214 example using a real CLI and synthetic Maven/SBOM inputs.
+"""Offline #214 examples using a real CLI, synthetic workspaces and supplied reports.
 
 Run: python3 -m unittest discover -s tests/reconciliation -v
 Set DIRCUE_CANDIDATE to test an existing binary, or build with Go. Requires Git.
@@ -27,15 +27,15 @@ BOM = """<dependencyManagement><dependencies><dependency><groupId>external</grou
 </dependency></dependencies></dependencyManagement>"""
 
 
-def run(*args, cwd=None):
-    result = subprocess.run([str(arg) for arg in args], cwd=cwd, text=True,
+def run(*args, cwd=None, env=None):
+    result = subprocess.run([str(arg) for arg in args], cwd=cwd, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode:
         raise AssertionError(f"{args!r} failed: {result.stderr}")
     return result.stdout.strip()
 
 
-class SharedInputsExample(unittest.TestCase):
+class CandidateExample(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix="dircue-reconciliation-")
@@ -50,6 +50,15 @@ class SharedInputsExample(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
+    def commit_fixture(self, root):
+        run("git", "init", "--quiet", cwd=root)
+        run("git", "add", ".", cwd=root)
+        run("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={self.base / 'no-hooks'}",
+            "commit", "--quiet", "-m", "synthetic fixture", cwd=root)
+
+
+class SharedInputsExample(CandidateExample):
     def setUp(self):
         self.root = self.base / self._testMethodName
         for name in ("parent", "a", "b"):
@@ -58,11 +67,7 @@ class SharedInputsExample(unittest.TestCase):
         for name in ("a", "b"):
             (self.root / name / "pom.xml").write_text(
                 CHILD.format(name=name, version="1", bom=BOM if name == "a" else ""))
-        run("git", "init", "--quiet", cwd=self.root)
-        run("git", "add", ".", cwd=self.root)
-        run("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={self.base / 'no-hooks'}",
-            "commit", "--quiet", "-m", "synthetic fixture", cwd=self.root)
+        self.commit_fixture(self.root)
         self.tree = run("git", "rev-parse", "HEAD^{tree}", cwd=self.root)
 
     def report(self, kind, *, located=True):
@@ -160,6 +165,91 @@ class SharedInputsExample(unittest.TestCase):
         self.assertEqual(git_rows[("a/pom.xml", "lib")]["identity"]["version"], "1")
         self.assertEqual(dir_rows[("a/pom.xml", "lib")]["identity"]["version"], "2")
         self.assertEqual(dir_rows[("a/pom.xml", "lib")]["state"], "indeterminate")
+
+
+class UnitRoutesExample(CandidateExample):
+    def test_explicit_descriptor_routes_units(self):
+        descriptor = REPO / "docs/examples/unit-route-descriptor-v1.json"
+        root = self.base / "source"
+        files = {
+            "web/package.json": '{"name":"web","workspaces":["packages/*"]}',
+            "web/packages/a/package.json": '{"name":"a","version":"1.0.0"}',
+            "web/packages/b/package.json": '{"name":"b","version":"1.0.0"}',
+            "dotnet/App.csproj": '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>',
+            "dotnet/Lib.csproj": "<Project/>",
+            "dotnet/Directory.Packages.props": "<Project/>",
+            "ambiguous/package.json": '{"workspaces":["child"]}',
+            "ambiguous/child/package.json": '{"name":"child"}',
+            "ambiguous/child/package-lock.json": '{"lockfileVersion":3,"packages":{}}',
+            "java/pom.xml": '<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>java</artifactId><version>1</version></project>',
+            # A descriptor inside the inspected tree must never be loaded implicitly.
+            "unit-route-descriptor-v1.json": descriptor.read_text(),
+        }
+        for name, content in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.commit_fixture(root)
+        raw = run(self.binary, "map", "--source", "git", "--resolution-units", "--json", root).encode()
+        saved = self.base / "map.json"
+        saved.write_bytes(raw)
+        doc = json.loads(raw)
+        units = {u["id"]: u for u in doc["resolution_units"]["units"]}
+        self.assertEqual(set(units), {
+            "npm:web/package.json", "npm:ambiguous/package.json", "nuget:dotnet/App.csproj",
+            "nuget:dotnet/Lib.csproj", "maven:java/pom.xml",
+        })
+        self.assertEqual(set(units["npm:web/package.json"]["members"]),
+                         {"web/package.json", "web/packages/a/package.json", "web/packages/b/package.json"})
+        for name in ("App", "Lib"):
+            files = units[f"nuget:dotnet/{name}.csproj"]["inputs"]
+            self.assertIn("dotnet/Directory.Packages.props", {f["path"] for f in files})
+
+        # The original tree and any installed analyzers are unavailable.
+        root.rename(self.base / "removed-source")
+        builtins = json.loads(run(self.binary, "map", "route", "--json", saved))
+        self.assertIsInstance(builtins, list)
+        self.assertNotIn("example-dependency-analyzer", json.dumps(builtins))
+
+        def route(*extra):
+            return json.loads(run(self.binary, "map", "route", "--descriptor", descriptor,
+                                  *extra, "--json", saved, env={**os.environ, "PATH": ""}))
+
+        result = route()
+        self.assertEqual(result, route())
+        self.assertEqual(result["report_sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result["descriptor_sha256"], hashlib.sha256(descriptor.read_bytes()).hexdigest())
+        proposals = {p["unit_id"]: p for p in result["proposals"]}
+        self.assertEqual(len(result["proposals"]), len(units))
+        self.assertEqual(set(proposals), set(units))
+        for unit_id, p in proposals.items():
+            self.assertEqual(p["report_sha256"], result["report_sha256"])
+            self.assertEqual(p["descriptor_sha256"], result["descriptor_sha256"])
+            self.assertEqual(p.get("input_digest"), units[unit_id]["fingerprint"].get("digest"))
+            self.assertEqual(p["argv"], ["example-analyzer", "--source={source}",
+                                         "--unit={unit_root}", "--output={report}"])
+            self.assertFalse(p["executable"])
+            self.assertEqual(p["observed_coverage"], "unknown")
+        self.assertEqual(proposals["maven:java/pom.xml"]["state"], "not_applicable")
+        ambiguous = proposals["npm:ambiguous/package.json"]
+        self.assertEqual(ambiguous["state"], "unknown")
+        self.assertNotIn("input_digest", ambiguous)
+        for unit_id in ("npm:web/package.json", "nuget:dotnet/App.csproj", "nuget:dotnet/Lib.csproj"):
+            self.assertEqual(proposals[unit_id]["state"], "proposed")
+        unit_id = "npm:web/package.json"
+        digest = proposals[unit_id]["input_digest"]
+        matching = {p["unit_id"]: p for p in route("--expect-unit-input", f"{unit_id}={digest}")["proposals"]}
+        self.assertEqual(matching[unit_id]["state"], "proposed")
+        stale = {p["unit_id"]: p for p in route("--expect-unit-input", f"{unit_id}={'0' * 64}")["proposals"]}
+        self.assertEqual(stale[unit_id]["state"], "blocked")
+        self.assertIn("expected_input_digest_mismatch", stale[unit_id]["reasons"])
+
+        # A saved map with an unsupported adapter version must remain unknown.
+        units[unit_id]["adapter_version"] = "999.0.0"
+        saved.write_text(json.dumps(doc), encoding="utf-8")
+        unsupported = {p["unit_id"]: p for p in route()["proposals"]}[unit_id]
+        self.assertEqual(unsupported["state"], "unknown")
+        self.assertIn("unsupported_resolution_version", unsupported["reasons"])
 
 
 if __name__ == "__main__":

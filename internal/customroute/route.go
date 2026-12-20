@@ -25,7 +25,7 @@ const (
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
-var placeholder = regexp.MustCompile(`\{[^{}]*\}`)
+var argument = regexp.MustCompile(`^([^{}\x00\r\n]|\{(source|unit_root|report)\})+$`)
 
 type File struct {
 	Version     string       `json:"version"`
@@ -120,23 +120,22 @@ func Parse(data []byte) (File, error) {
 			}
 			prereqs[p] = true
 		}
-		for _, arg := range v.Argv {
-			if arg == "" || len(arg) > 1024 || strings.ContainsAny(arg, "\x00\r\n") {
-				return file, fmt.Errorf("invalid argument")
+		for i, arg := range v.Argv {
+			if len(arg) > 1024 || !argument.MatchString(arg) {
+				return File{}, fmt.Errorf("invalid argument or placeholder")
 			}
-			rem := placeholder.ReplaceAllStringFunc(arg, func(v string) string {
-				if v == "{source}" || v == "{unit_root}" || v == "{report}" {
-					return ""
-				}
-				return v
-			})
-			if strings.ContainsAny(rem, "{}") {
-				return file, fmt.Errorf("unknown placeholder")
+			if i == 0 && (strings.TrimSpace(arg) == "" || strings.Contains(arg, "{")) {
+				return File{}, fmt.Errorf("command name must be literal")
+			}
+			flag, _, _ := strings.Cut(arg, "=")
+			if strings.HasPrefix(flag, "-") && strings.Contains(flag, "{") {
+				return File{}, fmt.Errorf("option names must be literal")
 			}
 		}
 	}
 	return file, nil
 }
+
 func validVersion(v string) bool {
 	core, _, _ := strings.Cut(v, "-")
 	core, _, _ = strings.Cut(core, "+")

@@ -3,6 +3,7 @@ package customroute
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -170,7 +171,20 @@ func TestVersionedSchemasMatchRuntime(t *testing.T) {
 	}
 	object := raw.(map[string]any)
 	proposals := object["proposals"].([]any)
-	proposals[0].(map[string]any)["executable"] = true
+	proposal := proposals[0].(map[string]any)
+	proposal["state"] = "proposed"
+	if err := outputSchema.Validate(raw); err == nil {
+		t.Fatal("schema accepted proposed state without a digest")
+	}
+	proposal["input_digest"] = strings.Repeat("a", 64)
+	if err := outputSchema.Validate(raw); err == nil {
+		t.Fatal("schema accepted unknown prerequisites for a proposed route")
+	}
+	proposal["prerequisites"] = []any{}
+	if err := outputSchema.Validate(raw); err != nil {
+		t.Fatal(err)
+	}
+	proposal["executable"] = true
 	if err := outputSchema.Validate(raw); err == nil {
 		t.Fatal("schema accepted executable proposal")
 	}
@@ -258,5 +272,60 @@ func TestUnsupportedInventoryVersionsRemainUnknown(t *testing.T) {
 		if p := result.Proposals[0]; p.State != "unknown" || !slices.Contains(p.Reasons, "unsupported_resolution_version") {
 			t.Errorf("%+v produced %+v", tc, p)
 		}
+	}
+}
+
+func TestDescriptorSchemaAndParserBoundaries(t *testing.T) {
+	schema, err := jsonschema.Compile("../../docs/examples/unit-route-descriptor-v1.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	example, err := os.ReadFile("../../docs/examples/unit-route-descriptor-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, data []byte, want bool) {
+		t.Helper()
+		var doc any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(doc); (err == nil) != want {
+			t.Errorf("schema: want valid=%t, err=%v", want, err)
+		}
+		if _, err := Parse(data); (err == nil) != want {
+			t.Errorf("parser: want valid=%t, err=%v", want, err)
+		}
+	}
+	check(t, example, true)
+	for _, tc := range []struct {
+		from, to string
+		valid    bool
+	}{
+		{"1.2.3", "1.2.3-rc.1+build.123", true},
+		{"1.2.3", "1.2.3-01", false},
+		{"1.2.3", "1.2.3-rc..1", false},
+		{"1.2.3", "1.2.3+foo.", false},
+		{"{report}", "{unknown}", false},
+		{"{report}", "{{source}}", false},
+		{"{report}", `a\u0000b`, false},
+		{"{report}", `a\nb`, false},
+		{"{report}", "{source}/{unit_root}", true},
+		{`"argv":["analyzer"`, `"argv":["{unit_root}/tool"`, false},
+		{"--input={unit_root}", "--{unit_root}=value", false},
+		{"{report}", strings.Repeat("x", 1024), true},
+		{"{report}", strings.Repeat("x", 1025), false},
+	} {
+		t.Run(tc.to[:min(len(tc.to), 32)], func(t *testing.T) {
+			data := strings.Replace(descriptor, tc.from, tc.to, 1)
+			if data == descriptor {
+				t.Fatal("test replacement did not match")
+			}
+			check(t, []byte(data), tc.valid)
+		})
+	}
+	// JSON Schema counts characters. The runtime also limits encoded bytes.
+	if _, err := Parse([]byte(strings.Replace(descriptor, "{report}", strings.Repeat("é", 513), 1))); err == nil {
+		t.Fatal("argument exceeded UTF-8 byte limit")
 	}
 }

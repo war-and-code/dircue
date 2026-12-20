@@ -1,25 +1,229 @@
 {
-  "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "$id":"https://dircue.invalid/examples/unit-routes-v1.schema.json",
-  "title":"Dircue inert unit routes 1.0.0",
-  "type":"object","additionalProperties":false,
-  "required":["version","kind","report_sha256","descriptor_sha256","proposals","reasons"],
-  "properties":{
-    "version":{"const":"1.0.0"},"kind":{"const":"unit_routes"},
-    "report_sha256":{"$ref":"#/$defs/hash"},"descriptor_sha256":{"$ref":"#/$defs/hash"},
-    "reasons":{"$ref":"#/$defs/reasons"},"proposals":{"type":"array","maxItems":4096,"items":{"$ref":"#/$defs/proposal"}}
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dircue.invalid/examples/unit-routes-v1.schema.json",
+  "title": "Dircue inert unit routes 1.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "kind",
+    "report_sha256",
+    "descriptor_sha256",
+    "proposals",
+    "reasons"
+  ],
+  "properties": {
+    "version": {
+      "const": "1.0.0"
+    },
+    "kind": {
+      "const": "unit_routes"
+    },
+    "report_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "descriptor_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "reasons": {
+      "$ref": "#/$defs/reasons"
+    },
+    "proposals": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "$ref": "#/$defs/proposal"
+      }
+    }
   },
-  "$defs":{
-    "hash":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-    "reasons":{"type":"array","items":{"type":"string"}},
-    "prerequisite":{"type":"object","additionalProperties":false,"required":["name","status","reason"],"properties":{"name":{"type":"string"},"status":{"enum":["complete","partial","unknown"]},"reason":{"type":"string"}}},
-    "proposal":{"type":"object","additionalProperties":false,
-      "required":["descriptor_id","descriptor_version","descriptor_sha256","report_sha256","unit_id","unit_root","tool","tool_version","state","reasons","prerequisites","expected_coverage","observed_coverage","output_kind","argv","executable"],
-      "properties":{
-        "descriptor_id":{"type":"string"},"descriptor_version":{"type":"string"},"descriptor_sha256":{"$ref":"#/$defs/hash"},"report_sha256":{"$ref":"#/$defs/hash"},
-        "unit_id":{"type":"string"},"unit_root":{"type":"string"},"input_digest":{"$ref":"#/$defs/hash"},"tool":{"type":"string"},"tool_version":{"type":"string"},
-        "state":{"enum":["proposed","blocked","unknown","not_applicable"]},"reasons":{"$ref":"#/$defs/reasons"},"prerequisites":{"type":"array","items":{"$ref":"#/$defs/prerequisite"}},
-        "expected_coverage":{"type":"string"},"observed_coverage":{"const":"unknown"},"output_kind":{"type":"string"},"argv":{"type":"array","items":{"type":"string"}},"executable":{"const":false}
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "prerequisite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "name": {
+          "enum": [
+            "local_membership",
+            "local_inputs",
+            "external_inputs",
+            "source_binding",
+            "tool_available"
+          ]
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "descriptor_id",
+        "descriptor_version",
+        "descriptor_sha256",
+        "report_sha256",
+        "unit_id",
+        "unit_root",
+        "tool",
+        "tool_version",
+        "state",
+        "reasons",
+        "prerequisites",
+        "expected_coverage",
+        "observed_coverage",
+        "output_kind",
+        "argv",
+        "executable"
+      ],
+      "properties": {
+        "descriptor_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "descriptor_version": {
+          "$ref": "#/$defs/version"
+        },
+        "descriptor_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "report_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "unit_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unit_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "input_digest": {
+          "$ref": "#/$defs/hash"
+        },
+        "tool": {
+          "$ref": "#/$defs/identifier"
+        },
+        "tool_version": {
+          "$ref": "#/$defs/version"
+        },
+        "state": {
+          "enum": [
+            "proposed",
+            "blocked",
+            "unknown",
+            "not_applicable"
+          ]
+        },
+        "reasons": {
+          "$ref": "#/$defs/reasons"
+        },
+        "prerequisites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/prerequisite"
+          },
+          "maxItems": 16
+        },
+        "expected_coverage": {
+          "$ref": "#/$defs/identifier"
+        },
+        "observed_coverage": {
+          "const": "unknown"
+        },
+        "output_kind": {
+          "$ref": "#/$defs/identifier"
+        },
+        "argv": {
+          "$ref": "#/$defs/argv"
+        },
+        "executable": {
+          "const": false
+        }
+      },
+      "if": {
+        "properties": {
+          "state": {
+            "const": "proposed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "input_digest"
+        ],
+        "properties": {
+          "prerequisites": {
+            "items": {
+              "properties": {
+                "status": {
+                  "const": "complete"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "argument": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^([^{}\u0000\\r\\n]|\\{(source|unit_root|report)\\})+$",
+      "not": {
+        "pattern": "^-[^=]*\\{"
+      }
+    },
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "prefixItems": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/argument"
+            },
+            {
+              "not": {
+                "pattern": "[{}]|^\\s*$"
+              }
+            }
+          ]
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/argument"
       }
     }
   }
