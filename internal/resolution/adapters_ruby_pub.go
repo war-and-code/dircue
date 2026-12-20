@@ -9,11 +9,16 @@ import (
 	"github.com/war-and-code/dircue/internal/declarations"
 )
 
-var rubyEvalGemfile = regexp.MustCompile(`^eval_gemfile\s*(?:\(\s*)?["']([^"']+)["']\s*\)?\s*$`)
+var pubPackageName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+var rubyEvalGemfile = regexp.MustCompile(`^eval_gemfile\s*(?:\(\s*("[^"\\#]+"|'[^'\\#]+')\s*\)|("[^"\\#]+"|'[^'\\#]+'))\s*$`)
+var rubySimpleLine = regexp.MustCompile(`^(?:source|gem|ruby)\s+(?:"[^"\\#]*"|'[^'\\#]*')(?:\s*,\s*(?:"[^"\\#]*"|'[^'\\#]*'))*\s*$`)
 
 func (a *adapterInventory) rubyPlans() []*adapterPlan {
 	plans := []*adapterPlan{}
 	for _, name := range a.paths {
+		if a.limited {
+			break
+		}
 		if path.Base(name) != "Gemfile" && path.Ext(name) != ".gemspec" {
 			continue
 		}
@@ -52,12 +57,33 @@ func (a *adapterInventory) rubyInputs(p *adapterPlan, name string, active map[st
 	// The static parser observes gem declarations but cannot establish that Ruby
 	// did not dynamically load another dependency input. Keep evaluation unknown.
 	a.partial(p, "ruby_evaluation_unevaluated")
-	for _, line := range strings.Split(string(a.files[name].Data), "\n") {
+	// Do not infer calls from lines inside Ruby strings, heredocs or comments.
+	// Only a small complete line grammar establishes that all lines are code.
+	lines := strings.Split(string(a.files[name].Data), "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || line == "gemspec" || rubyEvalGemfile.MatchString(line) || rubySimpleLine.MatchString(line) {
+			continue
+		}
+		return
+	}
+	for _, line := range lines {
+		if a.limited || !a.charge() {
+			return
+		}
 		line = strings.TrimSpace(line)
 		if m := rubyEvalGemfile.FindStringSubmatch(line); m != nil {
-			target, ok := localTarget(name, m[1], "")
+			quoted := m[1]
+			if quoted == "" {
+				quoted = m[2]
+			}
+			target, ok := localTarget(name, quoted[1:len(quoted)-1], "")
 			if !ok {
 				a.external(p, name, "eval-gemfile", "outside_selected_inventory")
+				continue
+			}
+			if !IsAdapterInput(target) {
+				a.external(p, name, "eval-gemfile", "unsupported_ruby_include_path")
 				continue
 			}
 			a.relation(p, name, target, "eval-gemfile")
@@ -65,16 +91,14 @@ func (a *adapterInventory) rubyInputs(p *adapterPlan, name string, active map[st
 		}
 		if line == "gemspec" {
 			for _, target := range a.paths {
-				if !a.charge() {
-					break
+				if a.limited || !a.charge() {
+					return
 				}
 				if path.Dir(target) == path.Dir(name) && path.Ext(target) == ".gemspec" {
 					a.relation(p, name, target, "gemspec")
 					a.rubyInputs(p, target, active, depth+1)
 				}
 			}
-		} else if strings.HasPrefix(line, "gemspec ") {
-			a.external(p, name, "gemspec", "unsupported_gemspec_selection")
 		}
 	}
 }
@@ -92,6 +116,9 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 	valid := map[string]bool{}
 	ids := []string{}
 	for _, name := range a.paths {
+		if a.limited {
+			break
+		}
 		if path.Base(name) != "pubspec.yaml" {
 			continue
 		}
@@ -99,11 +126,17 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 		var m pubManifest
 		f := a.files[name]
 		valid[name] = f.Status == "complete" && decodeAdapterYAML(f.Data, &m) == nil
+		if !valid[name] {
+			m = pubManifest{}
+		}
 		manifests[name] = m
 	}
 	plans := []*adapterPlan{}
 	claimed := map[string]bool{}
 	for _, root := range ids {
+		if a.limited {
+			break
+		}
 		m := manifests[root]
 		if len(m.Workspace) == 0 {
 			continue
@@ -112,12 +145,36 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 		a.pubInputs(p, root, manifests, valid, map[string]bool{}, 0)
 		if len(m.Workspace) > 128 {
 			a.partial(p, "workspace_pattern_limit")
+			p.unit.Coverage.LocalMembership = "partial"
 			m.Workspace = m.Workspace[:128]
 		}
+		// Validate all identities before assigning any members: duplicate package
+		// names or repeated entries do not establish a unique workspace.
+		identityCount := map[string]int{}
+		targetCount := map[string]int{}
+		identityCount[m.Name]++
 		for _, raw := range m.Workspace {
+			if a.limited || !a.charge() {
+				break
+			}
 			target, ok := localTarget(root, raw, "pubspec.yaml")
-			if !ok {
+			if ok && valid[target] {
+				targetCount[target]++
+				identityCount[manifests[target].Name]++
+			}
+		}
+		if !pubPackageName.MatchString(m.Name) || identityCount[m.Name] > 1 {
+			a.partial(p, "pub_workspace_identity_ambiguous")
+			p.unit.Coverage.LocalMembership = "partial"
+		}
+		for _, raw := range m.Workspace {
+			if a.limited || !a.charge() {
+				break
+			}
+			target, ok := localTarget(root, raw, "pubspec.yaml")
+			if !ok || target == root || (path.Dir(root) != "." && !strings.HasPrefix(target, path.Dir(root)+"/")) {
 				a.external(p, root, "workspace-member", "unsupported_pub_workspace_path")
+				p.unit.Coverage.LocalMembership = "partial"
 				continue
 			}
 			a.add(p, target, "workspace-member")
@@ -126,8 +183,15 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 				p.unit.Coverage.LocalMembership = "partial"
 				continue
 			}
+			if targetCount[target] > 1 || !pubPackageName.MatchString(manifests[target].Name) || identityCount[manifests[target].Name] > 1 || !pubPackageName.MatchString(m.Name) {
+				a.partial(p, "pub_workspace_identity_ambiguous")
+				p.unit.Coverage.LocalMembership = "partial"
+				continue
+			}
 			if manifests[target].Resolution != "workspace" {
 				a.partial(p, "pub_member_resolution_unconfirmed")
+				p.unit.Coverage.LocalMembership = "partial"
+				continue
 			}
 			p.unit.Members = append(p.unit.Members, target)
 			claimed[target] = true
@@ -137,6 +201,9 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 		plans = append(plans, p)
 	}
 	for _, name := range ids {
+		if a.limited {
+			break
+		}
 		if claimed[name] {
 			continue
 		}
@@ -173,7 +240,12 @@ func (a *adapterInventory) pubInputs(p *adapterPlan, name string, manifests map[
 	defer delete(active, name)
 	if !valid[name] {
 		a.partial(p, "unsupported_pub_yaml")
+		p.unit.Coverage.LocalMembership = "partial"
 		return
+	}
+	if !pubPackageName.MatchString(manifests[name].Name) {
+		a.partial(p, "invalid_pub_package_identity")
+		p.unit.Coverage.LocalMembership = "partial"
 	}
 	// A workspace root owns the shared lock; a standalone package owns its local
 	// lock. A member lock is conflicting evidence, never another restore result.
@@ -191,12 +263,18 @@ func (a *adapterInventory) pubInputs(p *adapterPlan, name string, manifests map[
 	a.parsed(p, name, doc)
 	m := manifests[name]
 	for _, deps := range []map[string]any{m.Dependencies, m.DevDependencies, m.Overrides} {
+		if a.limited {
+			return
+		}
 		keys := []string{}
 		for key := range deps {
 			keys = append(keys, key)
 		}
 		sortStrings(keys)
 		for _, key := range keys {
+			if a.limited || !a.charge() {
+				return
+			}
 			entry, ok := deps[key].(map[string]any)
 			if !ok {
 				continue
