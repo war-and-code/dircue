@@ -161,6 +161,7 @@ type result struct {
 	formatFile          *formats.Candidate
 	declarationFile     *declarations.Candidate
 	legacyInput         *resolution.InputObservation
+	legacyAdapter       []byte
 	declarationSelected bool
 	registryFile        *registries.Candidate
 	registrySource      *registries.Candidate

@@ -16,15 +16,15 @@ import (
 // Capture the exact bytes the declaration reader accepts. A second lookup
 // could bind a newly edited file to facts from the old one in directory mode.
 type resolutionInventory struct {
-	adapters              []*adapterObservation
-	bytes                 int64
-	overflow              bool
-	work, omitted         int
-	observations          manifestHeap
-	configRoots           map[string]bool
-	incomplete, heapReady bool
-	codes                 map[string][]string
-	markerLimit           bool
+	adapters                      adapterHeap
+	bytes                         int64
+	adapterHeapReady, legacyLimit bool
+	work, omitted                 int
+	observations                  manifestHeap
+	configRoots                   map[string]bool
+	incomplete, heapReady         bool
+	codes                         map[string][]string
+	markerLimit                   bool
 }
 
 // Keep the same lexical prefix as declaration selection. Delay heap setup
