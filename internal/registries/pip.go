@@ -82,7 +82,7 @@ func pipRequirements(c *Configuration, content []byte) []string {
 			}
 			includes = append(includes, target)
 		default:
-			if strings.HasPrefix(line, "--index-url") || strings.HasPrefix(line, "--extra-index-url") || strings.HasPrefix(line, "--requirement") || strings.HasPrefix(line, "--constraint") {
+			if strings.HasPrefix(line, "--index-url") || strings.HasPrefix(line, "--extra-index-url") || strings.HasPrefix(line, "--requirement") || strings.HasPrefix(line, "--constraint") || strings.HasPrefix(line, "-r") || strings.HasPrefix(line, "-c") || strings.HasPrefix(line, "-i") {
 				c.omit("unsupported_pip_syntax")
 			}
 		}
