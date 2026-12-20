@@ -13,8 +13,11 @@ import (
 
 func TestCustomUnitRouteCLI(t *testing.T) {
 	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "app=example"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	pom := `<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>demo</artifactId><version>1</version></project>`
-	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "app=example", "pom.xml"), []byte(pom), 0600); err != nil {
 		t.Fatal(err)
 	}
 	mapJSON, stderr, err := invoke("map", "--source", "directory", "--resolution-units", "--json", root)
@@ -43,6 +46,9 @@ func TestCustomUnitRouteCLI(t *testing.T) {
 		t.Fatalf("bad plans: %+v", result)
 	}
 	unit := result.Proposals[0].UnitID
+	if !strings.Contains(unit, "=") {
+		t.Fatalf("expected unit ID containing '=': %q", unit)
+	}
 	matchingDigest := result.Proposals[0].InputDigest
 	same, stderr, err := invoke("map", "route", "--descriptor", path, "--expect-unit-input", unit+"="+matchingDigest, "--json", saved)
 	if err != nil {
@@ -79,6 +85,16 @@ func TestCustomUnitRouteCLI(t *testing.T) {
 	}
 	if _, _, err := invoke("map", "route", "--descriptor", path, "--expect-unit-input", "unknown="+strings.Repeat("0", 64), "--json", saved); err == nil {
 		t.Fatal("unknown unit accepted")
+	}
+	if _, _, err := invoke("map", "route", "--descriptor", path, "--expect-unit-input", unit+"="+matchingDigest, "--expect-unit-input", unit+"="+matchingDigest, "--json", saved); err == nil {
+		t.Fatal("duplicate expectation accepted")
+	}
+	badUnicode := strings.ReplaceAll(mapJSON, "app=example", `app=exam\ud800ple`)
+	if err := os.WriteFile(saved, []byte(badUnicode), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := invoke("map", "route", "--descriptor", path, "--json", saved); err == nil || !strings.Contains(err.Error(), "invalid Unicode") {
+		t.Fatalf("unpaired surrogate in report not rejected as invalid Unicode: %v", err)
 	}
 }
 

@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -32,6 +32,25 @@ func TestParseStrictDescriptors(t *testing.T) {
 	raw, _ := json.Marshal(parsed)
 	if _, err := Parse(raw); err == nil {
 		t.Fatal("accepted duplicate IDs")
+	}
+}
+
+func TestParseJSONKeyAndUnicodeAmbiguity(t *testing.T) {
+	for name, input := range map[string]string{
+		"escaped duplicate key": strings.Replace(descriptor, `"id":"jvm"`, `"id":"jvm","\u0069d":"other"`, 1),
+		"omitted prerequisites": strings.Replace(descriptor, `"prerequisites":["local_inputs"],`, "", 1),
+		"null prerequisites":    strings.Replace(descriptor, `["local_inputs"]`, "null", 1),
+		"null argument":         strings.Replace(descriptor, `"{report}"`, "null", 1),
+		"case alias":            strings.Replace(descriptor, `"id":"jvm"`, `"ID":"jvm"`, 1),
+		"unpaired surrogate":    strings.Replace(descriptor, `"analyzer","--input`, `"analyzer\ud800","--input`, 1),
+	} {
+		if _, err := Parse([]byte(input)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	valid := strings.Replace(descriptor, `"analyzer","--input`, `"analyzer\ud83d\ude80","--input`, 1)
+	if _, err := Parse([]byte(valid)); err != nil {
+		t.Fatalf("valid surrogate pair rejected: %v", err)
 	}
 }
 func TestUnitRoutesEvidenceAndBindings(t *testing.T) {

@@ -2,19 +2,17 @@
 package customroute
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"regexp"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/mod/semver"
 
+	"github.com/war-and-code/dircue/internal/jsontext"
 	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -85,20 +83,8 @@ func Parse(data []byte) (File, error) {
 	if len(data) > MaxBytes {
 		return file, fmt.Errorf("descriptor exceeds byte limit")
 	}
-	if err := ValidateJSON(data); err != nil {
-		return file, fmt.Errorf("invalid descriptor JSON: %w", err)
-	}
-	if err := exactFields(data); err != nil {
-		return file, err
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&file); err != nil {
-		return file, fmt.Errorf("invalid descriptor JSON")
-	}
-	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return file, fmt.Errorf("descriptor must contain one JSON value")
+	if err := jsontext.DecodeRecord(data, &file); err != nil {
+		return File{}, fmt.Errorf("invalid descriptor JSON")
 	}
 	if file.Version != "1.0.0" || len(file.Descriptors) == 0 || len(file.Descriptors) > 64 {
 		return file, fmt.Errorf("unsupported descriptor version or count")
@@ -112,7 +98,7 @@ func Parse(data []byte) (File, error) {
 		if !validVersion(v.Version) || !validVersion(v.ToolVersion) || !identifier.MatchString(v.Tool) || !identifier.MatchString(v.OutputKind) {
 			return file, fmt.Errorf("invalid descriptor identity or version")
 		}
-		if len(v.Ecosystems) == 0 || len(v.Ecosystems) > 32 || len(v.Prerequisites) > 16 || len(v.Argv) == 0 || len(v.Argv) > 32 || !identifier.MatchString(v.ExpectedCoverage) {
+		if len(v.Ecosystems) == 0 || len(v.Ecosystems) > 32 || v.Prerequisites == nil || len(v.Prerequisites) > 16 || len(v.Argv) == 0 || len(v.Argv) > 32 || !identifier.MatchString(v.ExpectedCoverage) {
 			return file, fmt.Errorf("invalid descriptor bounds")
 		}
 		ecosystems := map[string]bool{}
@@ -157,100 +143,6 @@ func validVersion(v string) bool {
 	return len(v) <= 128 && semver.IsValid("v"+v) && strings.Count(core, ".") == 2
 }
 
-// ValidateJSON rejects duplicate object keys, invalid UTF-8, excess nesting and trailing values.
-func ValidateJSON(data []byte) error {
-	if !utf8.Valid(data) {
-		return fmt.Errorf("invalid UTF-8")
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	var parse func(int) error
-	parse = func(depth int) error {
-		if depth > 32 {
-			return fmt.Errorf("nesting limit")
-		}
-		t, err := d.Token()
-		if err != nil {
-			return fmt.Errorf("malformed JSON")
-		}
-		delim, ok := t.(json.Delim)
-		if !ok {
-			return nil
-		}
-		switch delim {
-		case '{':
-			seen := map[string]bool{}
-			for d.More() {
-				tok, err := d.Token()
-				if err != nil {
-					return fmt.Errorf("malformed object")
-				}
-				key, ok := tok.(string)
-				if !ok || seen[key] {
-					return fmt.Errorf("duplicate or invalid key")
-				}
-				seen[key] = true
-				if err := parse(depth + 1); err != nil {
-					return err
-				}
-			}
-			_, err = d.Token()
-			return err
-		case '[':
-			for d.More() {
-				if err := parse(depth + 1); err != nil {
-					return err
-				}
-			}
-			_, err = d.Token()
-			return err
-		default:
-			return fmt.Errorf("unexpected delimiter")
-		}
-	}
-	if err := parse(0); err != nil {
-		return err
-	}
-	_, err := d.Token()
-	if err != io.EOF {
-		return fmt.Errorf("extra JSON value")
-	}
-	return nil
-}
-func exactFields(data []byte) error {
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil || root == nil {
-		return fmt.Errorf("descriptor must be an object")
-	}
-	if err := checkFields(root, []string{"version", "descriptors"}); err != nil {
-		return err
-	}
-	var descriptors []map[string]json.RawMessage
-	if err := json.Unmarshal(root["descriptors"], &descriptors); err != nil {
-		return fmt.Errorf("descriptors must be an array")
-	}
-	for _, item := range descriptors {
-		if item == nil {
-			return fmt.Errorf("descriptor must be an object")
-		}
-		if err := checkFields(item, []string{"id", "version", "tool", "tool_version", "ecosystems", "prerequisites", "expected_coverage", "output_kind", "argv"}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-func checkFields(object map[string]json.RawMessage, allowed []string) error {
-	if len(object) != len(allowed) {
-		return fmt.Errorf("descriptor has missing or unknown fields")
-	}
-	for _, key := range allowed {
-		value, ok := object[key]
-		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return fmt.Errorf("descriptor has missing or null fields")
-		}
-	}
-	return nil
-}
-
 func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, expected map[string]string) (Result, error) {
 	result := Result{Version: "1.0.0", Kind: "unit_routes", ReportSHA256: digest(reportBytes), DescriptorSHA256: digest(descriptorBytes), Proposals: []Proposal{}, Reasons: []string{"source_freshness_not_checked"}}
 	if doc.ResolutionUnits == nil {
@@ -261,13 +153,14 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 		return Result{}, fmt.Errorf("unit routing proposals exceed %d limit", MaxProposals)
 	}
 	outputBytes := 1024
-	sourceBound := false
+	sourceStatus := "unknown"
 	for _, coverage := range doc.Coverage {
-		if coverage.Question == mapdoc.QuestionSourceBinding && coverage.Scope == "." && coverage.Status == mapdoc.CoverageComplete {
-			sourceBound = true
+		if coverage.Question == mapdoc.QuestionSourceBinding && coverage.Scope == "." {
+			sourceStatus = string(coverage.Status)
+			break
 		}
 	}
-	sourceBound = sourceBound && ((doc.Source.Mode == "git" && doc.Source.Tree != "") || (doc.Source.Mode == "directory" && doc.Source.Digest != nil && doc.Source.Digest.Value != ""))
+	sourceBound := sourceStatus == "complete" && ((doc.Source.Mode == "git" && doc.Source.Tree != "") || (doc.Source.Mode == "directory" && doc.Source.Digest != nil && doc.Source.Digest.Value != ""))
 	for _, unit := range doc.ResolutionUnits.Units {
 		if len(unit.ID)+len(unit.Root) > MaxOutputBytes-outputBytes {
 			return Result{}, fmt.Errorf("unit routing output exceeds %d-byte limit", MaxOutputBytes)
@@ -313,7 +206,7 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 			}
 			prerequisiteUnknown, prerequisitePartial := false, false
 			for _, name := range d.Prerequisites {
-				v := Prerequisite{Name: name, Status: "unknown", Reason: "not_observed"}
+				v := Prerequisite{Name: name, Status: "unknown"}
 				switch name {
 				case "local_membership":
 					v.Status = unit.Coverage.LocalMembership
@@ -322,12 +215,7 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 				case "external_inputs":
 					v.Status = unit.Coverage.ExternalInputs
 				case "source_binding":
-					for _, c := range doc.Coverage {
-						if c.Question == mapdoc.QuestionSourceBinding && c.Scope == "." {
-							v.Status = string(c.Status)
-							break
-						}
-					}
+					v.Status = sourceStatus
 				}
 				if v.Status != "complete" && v.Status != "partial" {
 					v.Status = "unknown"
@@ -335,12 +223,10 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 				if name == "source_binding" && v.Status == "complete" && !sourceBound {
 					v.Status = "unknown"
 				}
-				if v.Status == "complete" {
-					v.Reason = ""
-				} else if v.Status == "partial" {
+				if v.Status == "partial" {
 					v.Reason = "evidence_incomplete"
 					prerequisitePartial = true
-				} else {
+				} else if v.Status == "unknown" {
 					v.Reason = "not_established"
 					prerequisiteUnknown = true
 				}

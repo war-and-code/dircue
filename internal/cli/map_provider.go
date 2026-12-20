@@ -143,7 +143,7 @@ func newMapRouteCommand(opts *options) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&descriptorPath, "descriptor", "", "Read caller-supplied unit routing descriptors from JSON")
-	cmd.Flags().StringArrayVar(&expectedInputs, "expect-unit-input", nil, "Require saved unit input digest as UNIT_ID=SHA256 (repeatable)")
+	cmd.Flags().StringArrayVar(&expectedInputs, "expect-unit-input", nil, "Compare saved unit input digest with UNIT_ID=SHA256 (repeatable)")
 	setSavedReportHelp(cmd)
 	return cmd
 }

@@ -3,6 +3,7 @@ package mapdoc_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -372,4 +373,53 @@ func TestDocumentationPathClassifier(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestStrictMapRejectsAmbiguousWireFields(t *testing.T) {
+	d := resolutionDoc()
+	d.Nodes[0].Properties = map[string]string{"Label": "A", "label": "B", "π": "π"}
+	good, err := mapdoc.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mapdoc.UnmarshalStrict(good); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ old, replacement string }{
+		{`"kind": "map"`, `"kind":"other","kind":"map"`},
+		{`"kind": "map"`, `"Kind":"map"`},
+		{`"kind": "map"`, `"\u212Aind":"map"`},
+		{`"inventory_complete": true`, `"inventory_complete":false,"INVENTORY_COMPLETE":true`},
+		{`"inventory_complete": true`, `"inventory_complete":false,"inventory_\u0063omplete":true`},
+		{`"label": "B"`, `"label":"A","label":"B"`},
+		{`"label": "B"`, `"label":"\ud800"`},
+	} {
+		data := bytes.Replace(good, []byte(tc.old), []byte(tc.replacement), 1)
+		if bytes.Equal(data, good) {
+			t.Fatalf("missing fixture field %q", tc.old)
+		}
+		if _, err := mapdoc.UnmarshalStrict(data); err == nil {
+			t.Errorf("accepted ambiguous input %s", tc.replacement)
+		}
+	}
+}
+
+func BenchmarkStrictMapRead(b *testing.B) {
+	d := document()
+	for i := range 1000 {
+		n := mapdoc.NewNode(mapdoc.NodeContent, []string{fmt.Sprintf("src/file-%d.go", i)}, "source")
+		n.Name, n.Coverage, n.Evidence = n.Paths[0], mapdoc.Coverage{Status: mapdoc.CoverageComplete}, []mapdoc.Evidence{evidence(n.Paths[0])}
+		d.Nodes = append(d.Nodes, n)
+	}
+	data, err := mapdoc.Marshal(d)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		if _, err := mapdoc.UnmarshalStrict(data); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

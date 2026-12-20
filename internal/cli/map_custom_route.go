@@ -15,12 +15,9 @@ func runCustomUnitRoutes(cmd *cobra.Command, reportPath, descriptorPath string, 
 	if err != nil {
 		return err
 	}
-	if err := customroute.ValidateJSON(report); err != nil {
-		return fmt.Errorf("invalid map JSON: %w", err)
-	}
 	doc, err := mapdoc.UnmarshalStrict(report)
 	if err != nil {
-		return fmt.Errorf("invalid map document: %w", err)
+		return err
 	}
 	if doc.Kind != "map" {
 		return fmt.Errorf("input is not a map document")
@@ -33,9 +30,6 @@ func runCustomUnitRoutes(cmd *cobra.Command, reportPath, descriptorPath string, 
 	if err != nil {
 		return err
 	}
-	if doc.ResolutionUnits != nil && len(doc.ResolutionUnits.Units) > customroute.MaxProposals/len(desc.Descriptors) {
-		return fmt.Errorf("unit routing proposals exceed %d limit", customroute.MaxProposals)
-	}
 	if len(expectedSpecs) > customroute.MaxProposals {
 		return fmt.Errorf("--expect-unit-input exceeds %d limit", customroute.MaxProposals)
 	}
@@ -47,8 +41,12 @@ func runCustomUnitRoutes(cmd *cobra.Command, reportPath, descriptorPath string, 
 		}
 	}
 	for _, value := range expectedSpecs {
-		id, digest, ok := strings.Cut(value, "=")
-		if !ok || !known[id] || expected[id] != "" || len(digest) != 64 || digest != strings.ToLower(digest) {
+		i := strings.LastIndexByte(value, '=')
+		if i < 0 {
+			return fmt.Errorf("--expect-unit-input requires a unique known UNIT_ID and full lowercase SHA256")
+		}
+		id, digest := value[:i], value[i+1:]
+		if !known[id] || expected[id] != "" || len(digest) != 64 || digest != strings.ToLower(digest) {
 			return fmt.Errorf("--expect-unit-input requires a unique known UNIT_ID and full lowercase SHA256")
 		}
 		if _, err := hex.DecodeString(digest); err != nil {

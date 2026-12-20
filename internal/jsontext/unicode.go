@@ -6,9 +6,10 @@ import "unicode/utf8"
 // ValidUnicode rejects invalid UTF-8 and unpaired UTF-16 escapes instead of
 // allowing encoding/json to replace them with U+FFFD.
 func ValidUnicode(data []byte) bool {
-	if !utf8.Valid(data) {
-		return false
-	}
+	return utf8.Valid(data) && validEscapes(data)
+}
+
+func validEscapes(data []byte) bool {
 	quoted := false
 	for i := 0; i < len(data); i++ {
 		if data[i] == '"' {
