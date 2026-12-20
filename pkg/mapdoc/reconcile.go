@@ -1,53 +1,64 @@
-// Package reconciliation compares source declarations with explicitly attached
-// package observations. It never reads files, resolves dependencies or runs tools.
-package reconciliation
+package mapdoc
 
 import (
 	"encoding/json"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strings"
-
-	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
-const Version = "1"
-const RuleSet = "maven-direct-package-comparison-v1"
-const MaxComparisons = 20000
-const MaxOutputBytes = 8 << 20
-const maxWork = 400000
+const comparisonVersion = "1"
+const comparisonRuleSet = "maven-direct-package-comparison-v1"
+const maxComparisons = 20000
+const maxComparisonBytes = 8 << 20
+const maxComparisonWork = 400000
 
 type report struct {
-	node                  mapdoc.Node
+	node                  Node
 	kind, scope, coverage string
 	members               map[string]bool
 	membersAsserted       bool
 	incompleteIdentities  bool
 }
-type occurrence struct {
-	node     mapdoc.Node
-	identity mapdoc.DependencyIdentity
+type packageOccurrence struct {
+	node     Node
+	identity DependencyIdentity
 	valid    bool
 	owner    string
 }
 
-// Build is optional: maps without Maven resolution units or attached supported
-// package reports retain their previous document shape. No repository-wide
-// package lookup is permitted to establish presence for a member.
-func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
-	if d.ResolutionUnits == nil || len(d.ResolutionUnits.Units) == 0 {
+// WithDependencyReconciliation returns a normalized copy of a map with
+// member-level comparisons derived from its declarations and attached package
+// evidence. Without Maven units and a supported report, the section is absent.
+// It does not open any paths or load reports.
+func WithDependencyReconciliation(input Document) (Document, error) {
+	d, err := Normalize(input)
+	if err != nil {
+		return Document{}, err
+	}
+	if d.DependencyReconciliation == nil {
+		if err := validatePackageReports(d); err != nil {
+			return Document{}, err
+		}
+		d.DependencyReconciliation = reconcileDependencies(d)
+	}
+	return d, nil
+}
+
+// Construction and strict reading use the same versioned rules. A comparison
+// is a derived observation, never an independent source of package evidence.
+func reconcileDependencies(d Document) *DependencyReconciliation {
+	if d.ResolutionUnits == nil || !slices.ContainsFunc(d.ResolutionUnits.Units, func(u ResolutionUnit) bool { return u.Ecosystem == "maven" }) {
 		return nil
 	}
 	reports := map[string]report{}
-	components := map[string][]mapdoc.Node{}
-	componentByID := map[string]mapdoc.Node{}
+	components := map[string][]Node{}
+	componentByID := map[string]Node{}
 	for _, n := range d.Nodes {
-		if n.Kind == mapdoc.NodeToolRun {
+		if n.Kind == NodeToolRun {
 			kind := n.Properties["report_kind"]
-			if kind == "" && n.Properties["tool"] == "syft" {
-				kind = "syft-json"
-			}
 			if kind == "syft-json" || kind == "cyclonedx-json" {
 				r := report{node: n, kind: kind, scope: n.Properties["package_scope"], coverage: n.Properties["report_coverage"], members: map[string]bool{}}
 				if r.scope == "" {
@@ -66,7 +77,7 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 				reports[n.ID] = r
 			}
 		}
-		if n.Kind == mapdoc.NodeComponent {
+		if n.Kind == NodeComponent {
 			componentByID[n.ID] = n
 			for _, p := range n.Paths {
 				if path.Base(p) == "pom.xml" {
@@ -78,21 +89,21 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 	if len(reports) == 0 {
 		return nil
 	}
-	out := &mapdoc.DependencyReconciliation{Version: Version, RuleSet: RuleSet, Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete, Reasons: []string{}}, Comparisons: []mapdoc.DependencyComparison{}}
-	if len(d.Nodes) > maxWork || len(d.Edges) > maxWork {
+	out := &DependencyReconciliation{Version: comparisonVersion, RuleSet: comparisonRuleSet, Coverage: Coverage{Status: CoverageComplete, Reasons: []string{}}, Comparisons: []DependencyComparison{}}
+	if len(d.Nodes) > maxComparisonWork || len(d.Edges) > maxComparisonWork {
 		out.Truncated = true
-		out.Coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: []string{"comparison_limit"}}
+		out.Coverage = Coverage{Status: CoveragePartial, Reasons: []string{"comparison_limit"}}
 		return out
 	}
 	analyzed := map[string][]string{}
 	owners := map[string]map[string]bool{}
 	for _, e := range d.Edges {
-		if e.Type == mapdoc.EdgeAnalyzedBy {
+		if e.Type == EdgeAnalyzedBy {
 			if _, ok := reports[e.To]; ok {
 				analyzed[e.From] = append(analyzed[e.From], e.To)
 			}
 		}
-		if e.Type == mapdoc.EdgePackagedIn && (e.Discriminator == "provider_location" || strings.HasPrefix(e.Discriminator, "declared_requirement:")) {
+		if e.Type == EdgePackagedIn && (e.Discriminator == "provider_location" || strings.HasPrefix(e.Discriminator, "declared_requirement:")) {
 			if _, ok := componentByID[e.To]; ok {
 				if owners[e.From] == nil {
 					owners[e.From] = map[string]bool{}
@@ -103,9 +114,9 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 	}
 	// Index by report and Maven group/artifact, keeping version conflicts and
 	// unattributed occurrences visible instead of flattening them into one set.
-	index := map[string][]occurrence{}
+	index := map[string][]packageOccurrence{}
 	for _, n := range d.Nodes {
-		if n.Kind != mapdoc.NodePackage {
+		if n.Kind != NodePackage {
 			continue
 		}
 		id, valid := packageIdentity(n)
@@ -128,10 +139,10 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 			}
 		}
 		for _, rid := range analyzed[n.ID] {
-			index[rid+"\x00"+identityKey(id)] = append(index[rid+"\x00"+identityKey(id)], occurrence{n, id, valid, owner})
+			index[rid+"\x00"+identityKey(id)] = append(index[rid+"\x00"+identityKey(id)], packageOccurrence{n, id, valid, owner})
 		}
 	}
-	units := append([]mapdoc.ResolutionUnit{}, d.ResolutionUnits.Units...)
+	units := append([]ResolutionUnit{}, d.ResolutionUnits.Units...)
 	sort.Slice(units, func(i, j int) bool { return units[i].ID < units[j].ID })
 	rids := []string{}
 	for id := range reports {
@@ -141,7 +152,7 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 	work, bytes := 0, 0
 	stop := func() {
 		out.Truncated = true
-		out.Coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: []string{"comparison_limit"}}
+		out.Coverage = Coverage{Status: CoveragePartial, Reasons: []string{"comparison_limit"}}
 	}
 	for _, u := range units {
 		if u.Ecosystem != "maven" {
@@ -152,17 +163,17 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 		for _, member := range members {
 			cs := components[member]
 			if len(cs) != 1 {
-				out.Coverage.Status = mapdoc.CoveragePartial
+				out.Coverage.Status = CoveragePartial
 				out.Coverage.Reasons = append(out.Coverage.Reasons, "member_component_ambiguous_or_missing")
 				continue
 			}
 			c := cs[0]
-			if len(c.Facts) > MaxComparisons {
+			if len(c.Facts) > maxComparisons {
 				stop()
 				return out
 			}
 			type keyedFact struct {
-				fact mapdoc.Fact
+				fact Fact
 				key  string
 			}
 			sortedFacts := []keyedFact{}
@@ -171,66 +182,62 @@ func Build(d mapdoc.Document) *mapdoc.DependencyReconciliation {
 					stop()
 					return out
 				}
-				if fact.Kind == "declared_requirement" && relevant(fact.Name) {
+				if fact.Kind == "declared_requirement" && comparisonKind(fact.Name) {
 					sortedFacts = append(sortedFacts, keyedFact{fact, factKey(fact)})
 				}
 			}
 			sort.SliceStable(sortedFacts, func(i, j int) bool { return sortedFacts[i].key < sortedFacts[j].key })
-			facts := []mapdoc.Fact{}
 			for _, kf := range sortedFacts {
-				facts = append(facts, kf.fact)
-			}
-			for _, fact := range facts {
-				if fact.Kind != "declared_requirement" || !relevant(fact.Name) {
-					continue
-				}
+				fact := kf.fact
+				identity := declarationIdentity(fact)
+				key := identityKey(identity)
 				for _, rid := range rids {
 					work++
-					if work > maxWork || len(out.Comparisons) >= MaxComparisons {
+					if work > maxComparisonWork || len(out.Comparisons) >= maxComparisons {
 						stop()
 						return out
 					}
 					r := reports[rid]
-					row := compare(u, member, c, fact, r, index[rid+"\x00"+identityKey(declarationIdentity(fact))], &work)
-					if work > maxWork {
+					row := compareDependency(u, member, c, fact, identity, r, index[rid+"\x00"+key], &work)
+					if work > maxComparisonWork {
 						stop()
 						return out
 					}
 					if row.State == "missing_from_report" && !d.ResolutionUnits.InventoryComplete {
 						row.State = "indeterminate"
-						row.ReasonCodes = append(row.ReasonCodes, "local_inventory_incomplete")
+						row.ReasonCodes = []string{"local_inventory_incomplete"}
 					}
 					b, _ := json.Marshal(row)
-					if bytes+len(b) > MaxOutputBytes {
+					if bytes+len(b) > maxComparisonBytes {
 						stop()
 						return out
 					}
 					bytes += len(b)
 					out.Comparisons = append(out.Comparisons, row)
 					if row.State == "indeterminate" {
-						out.Coverage.Status = mapdoc.CoveragePartial
+						out.Coverage.Status = CoveragePartial
 						out.Coverage.Reasons = append(out.Coverage.Reasons, "indeterminate_comparisons")
 					}
 				}
 			}
 		}
 	}
-	out.Coverage.Reasons = unique(out.Coverage.Reasons)
+	out.Coverage.Reasons = uniqueReasons(out.Coverage.Reasons)
 	return out
 }
-func relevant(k string) bool {
+func comparisonKind(k string) bool {
 	switch k {
 	case "maven-dependency", "maven-managed-dependency", "maven-bom-import", "maven-plugin", "maven-managed-plugin", "maven-parent":
 		return true
 	}
 	return false
 }
-func factKey(f mapdoc.Fact) string { b, _ := json.Marshal(f); return string(b) }
-func identityKey(i mapdoc.DependencyIdentity) string {
+func factKey(f Fact) string { b, _ := json.Marshal(f); return string(b) }
+func identityKey(i DependencyIdentity) string {
 	return i.Ecosystem + ":" + i.Namespace + ":" + i.Name
 }
-func declarationIdentity(f mapdoc.Fact) mapdoc.DependencyIdentity {
-	id := mapdoc.DependencyIdentity{Ecosystem: "maven", Type: "jar", Scope: "compile", Optional: "false"}
+func declarationIdentity(f Fact) DependencyIdentity {
+	id := DependencyIdentity{Ecosystem: "maven", Type: "jar", Scope: "compile", Optional: "false"}
 	p := strings.Split(f.Value, ":")
 	if len(p) == 2 || len(p) == 3 {
 		id.Namespace, id.Name = p[0], p[1]
@@ -245,11 +252,11 @@ func declarationIdentity(f mapdoc.Fact) mapdoc.DependencyIdentity {
 	}
 	return id
 }
-func exact(s string) bool {
+func exactMavenField(s string) bool {
 	return s != "" && !strings.ContainsAny(s, "${}[](),*+ \t\r\n") && s != "LATEST" && s != "RELEASE"
 }
-func packageIdentity(n mapdoc.Node) (mapdoc.DependencyIdentity, bool) {
-	id := mapdoc.DependencyIdentity{Ecosystem: "maven", Type: "jar"}
+func packageIdentity(n Node) (DependencyIdentity, bool) {
+	id := DependencyIdentity{Ecosystem: "maven", Type: "jar"}
 	s := n.Properties["purl"]
 	if !strings.HasPrefix(s, "pkg:maven/") {
 		return id, false
@@ -271,7 +278,7 @@ func packageIdentity(n mapdoc.Node) (mapdoc.DependencyIdentity, bool) {
 	}
 	id.Namespace, _ = url.PathUnescape(coords[0])
 	id.Name, _ = url.PathUnescape(coords[1])
-	valid := exact(id.Version) && exact(id.Namespace) && exact(id.Name)
+	valid := exactMavenField(id.Version) && exactMavenField(id.Namespace) && exactMavenField(id.Name)
 	if len(parts) == 2 {
 		q, err := url.ParseQuery(parts[1])
 		if err != nil {
@@ -293,8 +300,8 @@ func packageIdentity(n mapdoc.Node) (mapdoc.DependencyIdentity, bool) {
 	}
 	return id, valid
 }
-func compare(u mapdoc.ResolutionUnit, member string, c mapdoc.Node, f mapdoc.Fact, r report, candidates []occurrence, work *int) mapdoc.DependencyComparison {
-	row := mapdoc.DependencyComparison{UnitID: u.ID, Member: member, ComponentID: c.ID, ReportID: r.node.ID, ReportKind: r.kind, SourceBinding: fallback(r.node.Properties["binding"]), ReportScope: r.scope, ReportCoverage: r.coverage, Declaration: mapdoc.DependencyDeclaration{Kind: f.Name, Value: f.Value, State: f.State, Condition: f.Condition, Evidence: append([]mapdoc.Evidence{}, f.Evidence...)}, Identity: declarationIdentity(f), State: "indeterminate", ReasonCodes: []string{}, PackageIDs: []string{}}
+func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity DependencyIdentity, r report, candidates []packageOccurrence, work *int) DependencyComparison {
+	row := DependencyComparison{UnitID: u.ID, Member: member, ComponentID: c.ID, ReportID: r.node.ID, ReportKind: r.kind, SourceBinding: bindingOrUnknown(r.node.Properties["binding"]), ReportScope: r.scope, ReportCoverage: r.coverage, Declaration: DependencyDeclaration{Kind: f.Name, Value: f.Value, State: f.State, Condition: f.Condition, Evidence: append([]Evidence{}, f.Evidence...)}, Identity: identity, State: "indeterminate", ReasonCodes: []string{}, PackageIDs: []string{}}
 	add := func(s string) { row.ReasonCodes = append(row.ReasonCodes, s) }
 	if f.Name != "maven-dependency" {
 		row.State = "not_direct"
@@ -305,14 +312,14 @@ func compare(u mapdoc.ResolutionUnit, member string, c mapdoc.Node, f mapdoc.Fac
 	if f.Condition != "" || f.State == "conditional" {
 		add("conditional_declaration")
 	}
-	if f.State == "unresolved" || !exact(id.Namespace) || !exact(id.Name) || !exact(id.Version) {
+	if f.State != "declared" || !exactMavenField(id.Namespace) || !exactMavenField(id.Name) || !exactMavenField(id.Version) {
 		add("unresolved_declaration_identity")
 	}
-	if f.Coverage.Status != mapdoc.CoverageComplete {
+	if f.Coverage.Status != CoverageComplete {
 		add("partial_declaration_coverage")
 	}
 	if row.SourceBinding != "verified" {
-		add("source_binding_" + fallback(row.SourceBinding))
+		add("source_binding_" + bindingOrUnknown(row.SourceBinding))
 	}
 	if u.Coverage.LocalMembership != "complete" {
 		add("partial_unit_membership")
@@ -326,7 +333,7 @@ func compare(u mapdoc.ResolutionUnit, member string, c mapdoc.Node, f mapdoc.Fac
 	if r.membersAsserted && !r.members[member] {
 		add("member_report_coverage_not_attested")
 	}
-	if id.Type == "" || !exact(id.Type) {
+	if id.Type == "" || !exactMavenField(id.Type) {
 		add("unresolved_dependency_type")
 	}
 	validScope := id.Scope == "compile" || id.Scope == "runtime" || id.Scope == "test" || id.Scope == "provided" || id.Scope == "system"
@@ -339,11 +346,11 @@ func compare(u mapdoc.ResolutionUnit, member string, c mapdoc.Node, f mapdoc.Fac
 		add("runtime_report_excludes_declared_scope")
 		return row
 	}
-	eligible := []occurrence{}
+	eligible := []packageOccurrence{}
 	unattributed, conflicting := false, false
 	for _, p := range candidates {
 		*work++
-		if *work > maxWork {
+		if *work > maxComparisonWork {
 			add("comparison_limit")
 			return row
 		}
@@ -366,7 +373,7 @@ func compare(u mapdoc.ResolutionUnit, member string, c mapdoc.Node, f mapdoc.Fac
 	if blocked {
 		return row
 	}
-	if len(eligible) == 1 && !conflicting {
+	if len(eligible) == 1 && !conflicting && !unattributed {
 		row.State = "supported_match"
 		add("member_ecosystem_namespace_name_version_type_match")
 		return row
@@ -404,27 +411,21 @@ func compare(u mapdoc.ResolutionUnit, member string, c mapdoc.Node, f mapdoc.Fac
 	}
 	return row
 }
-func dComplete(u mapdoc.ResolutionUnit) bool {
+func dComplete(u ResolutionUnit) bool {
 	return u.Coverage.LocalMembership == "complete" && u.Coverage.LocalInputs == "complete"
 }
-func fallback(s string) string {
+func bindingOrUnknown(s string) string {
 	if s == "" {
 		return "unknown"
 	}
 	return s
 }
-func unique(s []string) []string {
-	sort.Strings(s)
-	out := []string{}
-	for _, v := range s {
-		if len(out) == 0 || out[len(out)-1] != v {
-			out = append(out, v)
-		}
-	}
-	return out
+func uniqueReasons(s []string) []string {
+	slices.Sort(s)
+	return slices.Compact(s)
 }
 
-func occurrenceUnder(n, c mapdoc.Node) bool {
+func occurrenceUnder(n, c Node) bool {
 	root := c.Properties["root"]
 	if root == "" {
 		return false
@@ -447,7 +448,7 @@ func occurrenceUnder(n, c mapdoc.Node) bool {
 
 // Some providers retain a usable location alongside a withheld or conflicting
 // one. The remaining path alone cannot establish exclusive member ownership.
-func uncertainAttribution(n mapdoc.Node) bool {
+func uncertainAttribution(n Node) bool {
 	for _, reason := range n.Coverage.Reasons {
 		switch reason {
 		case "component_location_withheld_or_unconfined", "component_location_unavailable", "component_unassigned", "duplicate_component_reference", "conflicting_component_identity", "package_location_withheld_or_unconfined", "attachment_record_limit_reached":

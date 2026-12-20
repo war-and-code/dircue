@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/internal/coverageledger"
 	"github.com/war-and-code/dircue/internal/providerjoin"
-	"github.com/war-and-code/dircue/internal/reconciliation"
 	"github.com/war-and-code/dircue/internal/sariflocate"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -51,8 +50,7 @@ func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs, identiti
 			return mapdoc.Document{}, err
 		}
 	}
-	doc.DependencyReconciliation = reconciliation.Build(doc)
-	return mapdoc.Normalize(doc)
+	return mapdoc.WithDependencyReconciliation(doc)
 }
 
 func parseAttachments(specs []string) ([]providerjoin.Attachment, error) {

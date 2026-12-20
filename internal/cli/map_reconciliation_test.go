@@ -74,6 +74,38 @@ func TestMapUnitReconciliationAttachedReports(t *testing.T) {
 				b, _ := json.MarshalIndent(doc.DependencyReconciliation, "", "  ")
 				t.Fatalf("%s", b)
 			}
+			// A saved comparison must be reproducible from its own evidence, even
+			// if someone changes a field to another syntactically valid value.
+			for name, mutate := range map[string]func(*mapdoc.DependencyComparison){
+				"different version":         func(row *mapdoc.DependencyComparison) { row.Identity.Version = "9" },
+				"different declaration":     func(row *mapdoc.DependencyComparison) { row.Declaration.Value = "unrelated:package:1" },
+				"different report scope":    func(row *mapdoc.DependencyComparison) { row.ReportScope = "runtime" },
+				"different member evidence": func(row *mapdoc.DependencyComparison) { row.Declaration.Evidence[0].Path = "b/pom.xml" },
+			} {
+				t.Run(name, func(t *testing.T) {
+					changed, err := mapdoc.Normalize(doc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					mutate(&changed.DependencyReconciliation.Comparisons[0])
+					if err := mapdoc.Validate(changed); err == nil {
+						t.Error("contradictory saved comparison accepted")
+					}
+				})
+			}
+			changed, err := mapdoc.Normalize(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed.Edges = slices.DeleteFunc(changed.Edges, func(e mapdoc.Edge) bool { return e.Type == mapdoc.EdgePackagedIn })
+			if err := mapdoc.Validate(changed); err == nil {
+				t.Error("accepted a match without ownership evidence")
+			}
+			changed = doc
+			changed.Source.Tree = strings.Repeat("f", 40)
+			if err := mapdoc.Validate(changed); err == nil {
+				t.Error("accepted a verified match against a different tree")
+			}
 			out, stderr, err = invoke(append(append([]string{}, base...), root)...)
 			if err != nil {
 				t.Fatalf("%v %s", err, stderr)

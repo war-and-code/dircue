@@ -1,8 +1,10 @@
 package mapdoc
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 )
 
@@ -11,112 +13,57 @@ func validateDependencyReconciliation(d Document) error {
 	if r == nil {
 		return nil
 	}
-	fail := func(s string) error { return fmt.Errorf("%w: dependency_reconciliation: %s", ErrInvalid, s) }
-	if r.Version != "1" || r.RuleSet != "maven-direct-package-comparison-v1" {
-		return fail("unsupported version or rule set")
+	if r.Version != comparisonVersion || r.RuleSet != comparisonRuleSet || len(r.Comparisons) > maxComparisons {
+		return fmt.Errorf("%w: unsupported dependency reconciliation or comparison limit exceeded", ErrInvalid)
 	}
-	if err := validateCoverage(r.Coverage); err != nil {
+	if err := validatePackageReports(d); err != nil {
 		return err
 	}
-	if len(r.Comparisons) > 20000 {
-		return fail("comparison limit exceeded")
+	if !reflect.DeepEqual(r, reconcileDependencies(d)) {
+		return fmt.Errorf("%w: dependency reconciliation differs from retained evidence", ErrInvalid)
 	}
-	if r.Truncated && r.Coverage.Status != CoveragePartial {
-		return fail("truncation requires partial coverage")
-	}
-	if d.ResolutionUnits == nil {
-		return fail("requires resolution_units")
-	}
-	units := map[string]ResolutionUnit{}
-	for _, u := range d.ResolutionUnits.Units {
-		units[u.ID] = u
-	}
-	nodes := map[string]Node{}
+	return nil
+}
+
+// The saved document can verify internal consistency, never the provenance
+// of a caller's assertion about an external report.
+func validatePackageReports(d Document) error {
 	for _, n := range d.Nodes {
-		nodes[n.ID] = n
-	}
-	linked := map[string]bool{}
-	for _, e := range d.Edges {
-		if e.Type == EdgeAnalyzedBy {
-			linked[e.From+"\x00"+e.To] = true
+		p := n.Properties
+		if n.Kind != NodeToolRun || p["report_kind"] != "syft-json" && p["report_kind"] != "cyclonedx-json" {
+			continue
 		}
-	}
-	bytes := 0
-	for _, c := range r.Comparisons {
-		raw, _ := json.Marshal(c)
-		bytes += len(raw)
-		if bytes > 8<<20 {
-			return fail("comparison byte limit exceeded")
+		fail := func(field string) error { return fmt.Errorf("%w: inconsistent package report %s", ErrInvalid, field) }
+		if !slices.Contains([]string{"unknown", "caller_asserted", "mismatch", "verified"}, p["binding"]) {
+			return fail("binding")
 		}
-		u, ok := units[c.UnitID]
-		if !ok || !slices.Contains(u.Members, c.Member) {
-			return fail("comparison references unknown unit member")
+		var digest [sha256.Size]byte
+		tree := p["reported_tree"]
+		if tree != "" && (!fullObjectID.MatchString(tree) || !decodeResolutionHex(p["report_sha256"], &digest) || p["source_binding_basis"] != "caller_supplied_report_sha256_and_tree") {
+			return fail("identity")
 		}
-		n, ok := nodes[c.ComponentID]
-		if !ok || n.Kind != NodeComponent || !slices.Contains(n.Paths, c.Member) {
-			return fail("comparison references wrong member component")
+		if p["binding"] == "verified" && (d.Source.Mode != "git" || tree == "" || tree != d.Source.Tree) {
+			return fail("source tree")
 		}
-		tool, ok := nodes[c.ReportID]
-		if !ok || tool.Kind != NodeToolRun {
-			return fail("comparison references unknown report")
+		if p["binding"] == "mismatch" && (d.Source.Mode != "git" || tree == "" || tree == d.Source.Tree) {
+			return fail("source mismatch")
 		}
-		if c.ReportKind != "syft-json" && c.ReportKind != "cyclonedx-json" {
-			return fail("unsupported report kind")
+		if p["package_scope"] == "unknown" && p["report_coverage"] == "partial" && p["covered_member_ids"] == "" {
+			continue
 		}
-		kind := tool.Properties["report_kind"]
-		if kind == "" && tool.Properties["tool"] == "syft" {
-			kind = "syft-json"
+		if tree == "" || p["coverage_basis"] != "caller_asserted" || !slices.Contains([]string{"all", "runtime"}, p["package_scope"]) || !slices.Contains([]string{"complete", "partial"}, p["report_coverage"]) {
+			return fail("coverage")
 		}
-		if kind != c.ReportKind {
-			return fail("report kind differs from report evidence")
+		var members []string
+		if json.Unmarshal([]byte(p["covered_member_ids"]), &members) != nil || len(members) == 0 || len(members) > 1024 {
+			return fail("members")
 		}
-		if !slices.Contains([]string{"verified", "unknown", "mismatch", "caller_asserted"}, c.SourceBinding) {
-			return fail("invalid source binding")
-		}
-		binding := tool.Properties["binding"]
-		if binding == "" {
-			binding = "unknown"
-		}
-		if binding != c.SourceBinding {
-			return fail("source binding differs from report evidence")
-		}
-		if !slices.Contains([]string{"supported_match", "missing_from_report", "scope_excluded", "indeterminate", "not_direct"}, c.State) || len(c.ReasonCodes) == 0 {
-			return fail("comparison state and reasons required")
-		}
-		if c.Identity.Ecosystem != "maven" || u.Ecosystem != "maven" {
-			return fail("unsupported comparison ecosystem")
-		}
-		if c.Declaration.Kind == "" || c.Declaration.State == "" {
-			return fail("declaration kind and state required")
-		}
-		if err := validateEvidence(c.Declaration.Evidence, false, false); err != nil {
-			return fail("invalid declaration evidence")
-		}
-		for _, id := range c.PackageIDs {
-			p, ok := nodes[id]
-			if !ok || p.Kind != NodePackage || !linked[id+"\x00"+c.ReportID] {
-				return fail("package does not belong to report")
+		seen := make(map[string]bool, len(members))
+		for _, member := range members {
+			if !resolutionFilePath(member) || len(member) > 1024 || seen[member] {
+				return fail("member")
 			}
-		}
-		determinate := c.State == "supported_match" || c.State == "missing_from_report" || c.State == "scope_excluded"
-		if determinate && (c.SourceBinding != "verified" || c.Declaration.Kind != "maven-dependency" || c.Declaration.State != "declared" || c.Declaration.Condition != "" || u.Coverage.LocalMembership != "complete") {
-			return fail("determinate comparison lacks verified direct declaration")
-		}
-		if c.State == "supported_match" && len(c.PackageIDs) != 1 {
-			return fail("supported match requires exactly one package occurrence")
-		}
-		if c.State == "missing_from_report" {
-			var members []string
-			_ = json.Unmarshal([]byte(tool.Properties["covered_member_ids"]), &members)
-			if len(c.PackageIDs) != 0 || c.ReportCoverage != "complete" || (c.ReportScope != "all" && c.ReportScope != "runtime") || tool.Properties["report_coverage"] != "complete" || tool.Properties["package_scope"] != c.ReportScope || !slices.Contains(members, c.Member) || !d.ResolutionUnits.InventoryComplete || u.Coverage.LocalInputs != "complete" {
-				return fail("missing comparison requires complete attested member coverage")
-			}
-		}
-		if c.State == "scope_excluded" && (c.ReportScope != "runtime" || tool.Properties["package_scope"] != "runtime" || !slices.Contains([]string{"test", "provided", "system"}, c.Identity.Scope)) {
-			return fail("scope exclusion requires runtime report and excluded scope")
-		}
-		if c.State == "not_direct" && c.Declaration.Kind == "maven-dependency" {
-			return fail("direct dependency cannot be not_direct")
+			seen[member] = true
 		}
 	}
 	return nil
