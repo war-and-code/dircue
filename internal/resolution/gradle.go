@@ -71,7 +71,7 @@ func Gradle(files []AdapterFile) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUn
 		files = files[:4096]
 	}
 	for _, f := range files {
-		if !validPath(f.Path) || !IsGradleInput(f.Path) {
+		if !ValidPath(f.Path) || !IsGradleInput(f.Path) {
 			continue
 		}
 		if prev, ok := byPath[f.Path]; ok {
@@ -309,7 +309,7 @@ func Gradle(files []AdapterFile) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUn
 		u.Fingerprint = Fingerprint{Algorithm: "sha256", RuleSet: FingerprintRuleSet, Status: "partial"}
 		if u.Coverage.LocalMembership == "complete" && u.Coverage.LocalInputs == "complete" && len(u.Members) > 0 {
 			u.Fingerprint.Status = "complete"
-			u.Fingerprint.Digest = Digest(u.Inputs)
+			u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
 		}
 		units = append(units, u)
 	}

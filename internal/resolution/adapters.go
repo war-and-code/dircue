@@ -60,7 +60,7 @@ func Adapters(files []AdapterFile, report *declarations.Report) (units []mapdoc.
 			a.limited = true
 			continue
 		}
-		if !validPath(f.Path) || !IsAdapterInput(f.Path) {
+		if !ValidPath(f.Path) || !IsAdapterInput(f.Path) {
 			continue
 		}
 		if len(a.files) >= adapterMaxFiles || bytes+len(f.Data) > adapterMaxBytes {
@@ -137,7 +137,7 @@ func Adapters(files []AdapterFile, report *declarations.Report) (units []mapdoc.
 		units = append(units, p.unit)
 	}
 	for _, f := range files {
-		if !validPath(f.Path) || !IsAdapterInput(f.Path) || !adapterManifest(f.Path) {
+		if !ValidPath(f.Path) || !IsAdapterInput(f.Path) || !adapterManifest(f.Path) {
 			continue
 		}
 		if claims[f.Path] > 1 {
@@ -190,7 +190,7 @@ func (a *adapterInventory) add(p *adapterPlan, target, role string) bool {
 		a.partial(p, "adapter_limit")
 		return false
 	}
-	if !validPath(target) {
+	if !ValidPath(target) {
 		a.partial(p, "outside_selected_inventory")
 		return false
 	}
@@ -253,7 +253,7 @@ func (a *adapterInventory) finish(p *adapterPlan) {
 	p.unit.ReasonCodes = unique(p.unit.ReasonCodes)
 	if p.unit.Coverage.LocalMembership == "complete" && p.unit.Coverage.LocalInputs == "complete" {
 		p.unit.Fingerprint.Status = "complete"
-		p.unit.Fingerprint.Digest = Digest(p.unit.Inputs)
+		p.unit.Fingerprint.Digest = mapdoc.ResolutionDigest(p.unit.Inputs)
 	}
 }
 func (a *adapterInventory) parsed(p *adapterPlan, name string, doc *declarations.Document) bool {
@@ -274,5 +274,5 @@ func localTarget(from, raw, suffix string) (string, bool) {
 	if suffix != "" && path.Base(target) != suffix {
 		target = path.Join(target, suffix)
 	}
-	return target, validPath(target)
+	return target, ValidPath(target)
 }
