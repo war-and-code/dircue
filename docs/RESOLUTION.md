@@ -111,12 +111,12 @@ A pyproject can own adjacent `uv.toml`, `uv.lock`, `poetry.lock`, `setup.cfg` an
 
 The adapters use selected source-relative observations and skip `node_modules`. They never follow a symlink, fetch a reference or run a resolver. Recursive input traversal stops at depth 64. Workspace lists are bounded at 128 patterns and a unit retains up to 4,096 input paths. YAML requires a single mapping document without aliases or merge keys, up to 8,192 nodes and depth 64. npm and NuGet reuse the bounded lockfile readers. The other adapters inspect the documented local evidence without checking whether a lock describes the effective package graph.
 
-The following local measurements use the macOS ARM64 CLI on an Apple M1 Max. Each cell gives median elapsed time and median peak RSS over nine warm directory runs, with `GOMAXPROCS=2`, `--workers 2` and output discarded. The plain and opt-in maps both used `--json`. The second tree adds eight copies of the adapter fixtures and small Maven and Gradle projects to the first tree. These measurements illustrate the cost on one machine. Filesystem caches and repository layout affect other runs.
+The following local measurements use the macOS ARM64 CLI on an Apple M1 Max. Each cell gives median elapsed time and median peak RSS over 27 warm directory runs, with `GOMAXPROCS=2`, `--workers 2` and output discarded. The plain and opt-in maps both used `--json`. The second tree adds eight copies of the adapter fixtures and small Maven and Gradle projects to the first tree. Timing ranges overlap, so small differences on one machine should not be treated as a speedup or a regression. Filesystem caches and repository layout affect other runs.
 
 | Tree | Default language scan | Plain map | Map with `--resolution-units` |
 | --- | ---: | ---: | ---: |
-| 1,200 source and text files, no units | 105 ms / 25.8 MiB | 269 ms / 28.6 MiB | 274 ms / 28.6 MiB |
-| 1,528 files, 160 units across ten ecosystems | 154 ms / 26.1 MiB | 446 ms / 32.8 MiB | 470 ms / 34.6 MiB |
+| 1,200 source and text files, no units | 103 ms / 25.6 MiB | 261 ms / 28.8 MiB | 261 ms / 28.6 MiB |
+| 1,528 files, 160 units across ten ecosystems | 146 ms / 25.9 MiB | 435 ms / 33.0 MiB | 452 ms / 34.6 MiB |
 
 `BenchmarkAdapterSelection` isolates additional reader calls. It performs zero content reads for 2,000 unrelated source files or 2,000 unrelated text files. With a requirements file pointing to one other text file, it reads exactly those two files (32 bytes in the fixture). Run the selection and shared-input benchmarks locally with the following commands.
 
