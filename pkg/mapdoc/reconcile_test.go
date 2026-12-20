@@ -231,3 +231,25 @@ func TestVersionedExampleAndGeneratedSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestUnusablePackageIdentityDoesNotEstablishAbsence(t *testing.T) {
+	for _, purl := range []string{"unparseable", "pkg:maven/%ZZ/lib@1.0", "pkg:Maven/org.example/lib@1.0", "pkg:maven/org.example/lib@1.0?", "pkg:maven/org.example/lib@1.0?type=jar&&", "pkg:maven/org.example/lib@", "pkg:maven/org.example/lib@1.0%00", "pkg:maven/org.example/lib@1.0?type=jar&type=jar"} {
+		t.Run(purl, func(t *testing.T) {
+			d := comparisonFixture()
+			d.Nodes[3].Properties["purl"] = purl
+			for _, row := range reconcileDependencies(d).Comparisons {
+				if row.State != "indeterminate" {
+					t.Errorf("%q: %s %s", purl, row.Member, row.State)
+				}
+			}
+		})
+	}
+	d := comparisonFixture()
+	d.Nodes[3].Properties["purl"] = "pkg:maven/org.other/lib@1.0"
+	d.Nodes[3].Coverage.Reasons = []string{"conflicting_component_identity"}
+	for _, row := range reconcileDependencies(d).Comparisons {
+		if row.State != "indeterminate" {
+			t.Errorf("conflicting namespace was ignored: %+v", row)
+		}
+	}
+}

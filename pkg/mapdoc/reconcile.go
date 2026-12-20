@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const comparisonVersion = "1"
@@ -120,14 +122,16 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 			continue
 		}
 		id, valid := packageIdentity(n)
-		if id.Name == "" {
-			if n.Properties["purl"] == "" || strings.HasPrefix(n.Properties["purl"], "pkg:maven/") {
-				for _, rid := range analyzed[n.ID] {
-					r := reports[rid]
-					r.incompleteIdentities = true
-					reports[rid] = r
-				}
+		// A contradiction can affect a different coordinate than the one
+		// encoded in the URL. No negative observation is safe in that report.
+		if !valid && !otherEcosystem(n.Properties["purl"]) || slices.Contains(n.Coverage.Reasons, "conflicting_component_identity") {
+			for _, rid := range analyzed[n.ID] {
+				r := reports[rid]
+				r.incompleteIdentities = true
+				reports[rid] = r
 			}
+		}
+		if id.Name == "" {
 			continue
 		}
 		owner := ""
@@ -253,52 +257,47 @@ func declarationIdentity(f Fact) DependencyIdentity {
 	return id
 }
 func exactMavenField(s string) bool {
-	return s != "" && !strings.ContainsAny(s, "${}[](),*+ \t\r\n") && s != "LATEST" && s != "RELEASE"
+	return s != "" && utf8.ValidString(s) && !strings.ContainsAny(s, "${}[](),*+ :/@?#%\\") && strings.IndexFunc(s, unicode.IsControl) < 0 && s != "LATEST" && s != "RELEASE"
 }
+
+// A package URL with an explicit, different ecosystem is irrelevant to a
+// Maven comparison. Malformed or missing identities must remain uncertain.
+func otherEcosystem(purl string) bool {
+	body, ok := strings.CutPrefix(purl, "pkg:")
+	typ, name, sep := strings.Cut(body, "/")
+	return ok && sep && typ != "" && name != "" && typ != "maven" && strings.Trim(typ, "abcdefghijklmnopqrstuvwxyz0123456789.+-") == ""
+}
+
 func packageIdentity(n Node) (DependencyIdentity, bool) {
 	id := DependencyIdentity{Ecosystem: "maven", Type: "jar"}
-	s := n.Properties["purl"]
-	if !strings.HasPrefix(s, "pkg:maven/") {
+	s, ok := strings.CutPrefix(n.Properties["purl"], "pkg:maven/")
+	if !ok || strings.Contains(s, "#") {
 		return id, false
 	}
-	s = strings.TrimPrefix(s, "pkg:maven/")
-	if strings.Contains(s, "#") {
+	body, query, hasQuery := strings.Cut(s, "?")
+	coords, version, hasVersion := strings.Cut(body, "@")
+	group, artifact, sep := strings.Cut(coords, "/")
+	if !sep || strings.Contains(artifact, "/") {
 		return id, false
 	}
-	parts := strings.SplitN(s, "?", 2)
-	body := parts[0]
-	at := strings.LastIndex(body, "@")
-	if at < 0 {
+	var err error
+	if id.Namespace, err = url.PathUnescape(group); err != nil {
 		return id, false
 	}
-	id.Version, _ = url.PathUnescape(body[at+1:])
-	coords := strings.Split(body[:at], "/")
-	if len(coords) != 2 {
+	if id.Name, err = url.PathUnescape(artifact); err != nil {
 		return id, false
 	}
-	id.Namespace, _ = url.PathUnescape(coords[0])
-	id.Name, _ = url.PathUnescape(coords[1])
-	valid := exactMavenField(id.Version) && exactMavenField(id.Namespace) && exactMavenField(id.Name)
-	if len(parts) == 2 {
-		q, err := url.ParseQuery(parts[1])
-		if err != nil {
-			valid = false
-		}
-		for key, vs := range q {
-			if len(vs) != 1 {
-				valid = false
-			}
-			if key == "type" {
-				id.Type = vs[0]
-			} else {
-				valid = false
-			}
+	if id.Version, err = url.PathUnescape(version); err != nil || !hasVersion {
+		return id, false
+	}
+	if hasQuery {
+		id.Type, ok = strings.CutPrefix(query, "type=")
+		if !ok || len(id.Type) > 64 || strings.Trim(id.Type, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != "" {
+			return id, false
 		}
 	}
-	if v := n.Properties["version"]; v != "" && v != id.Version {
-		valid = false
-	}
-	return id, valid
+	v := n.Properties["version"]
+	return id, exactMavenField(id.Version) && exactMavenField(id.Namespace) && exactMavenField(id.Name) && exactMavenField(id.Type) && (v == "" || v == id.Version)
 }
 func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity DependencyIdentity, r report, candidates []packageOccurrence, work *int) DependencyComparison {
 	row := DependencyComparison{UnitID: u.ID, Member: member, ComponentID: c.ID, ReportID: r.node.ID, ReportKind: r.kind, SourceBinding: bindingOrUnknown(r.node.Properties["binding"]), ReportScope: r.scope, ReportCoverage: r.coverage, Declaration: DependencyDeclaration{Kind: f.Name, Value: f.Value, State: f.State, Condition: f.Condition, Evidence: append([]Evidence{}, f.Evidence...)}, Identity: identity, State: "indeterminate", ReasonCodes: []string{}, PackageIDs: []string{}}

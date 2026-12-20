@@ -40,7 +40,7 @@ func TestNativeFieldAliasesCannotReplaceEvidence(t *testing.T) {
 
 func TestEncodedCredentialLocationsAndPURLFragmentsAreRedacted(t *testing.T) {
 	for _, purl := range []string{"pkg:npm/name%23token=canary", "pkg:npm/name%2523token=canary", "pkg:npm/name%3ftoken=canary"} {
-		if safePURL(purl) != "" {
+		if SafePURL(purl) != "" {
 			t.Fatalf("fragment/query retained: %q", purl)
 		}
 	}

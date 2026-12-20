@@ -86,3 +86,35 @@ func TestCycloneDXCredentialBearingFields(t *testing.T) {
 		}
 	}
 }
+
+func TestSyftDoesNotClaimAbsenceWithoutScope(t *testing.T) {
+	c := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "maven")
+	c.Facts = []mapdoc.Fact{{Kind: "declared_requirement", Name: "maven-dependency", Value: "g:lib:1", State: "declared"}}
+	in := Input{Nodes: []mapdoc.Node{c}, Snapshot: Snapshot{Mode: "git", Tree: "t"}, reportTree: "t"}
+	r, err := ingestSyft([]byte(`{"artifacts":[{"name":"other","type":"java-archive","purl":"pkg:maven/g/other@1","locations":[{"path":"a/pom.xml"}]}]}`), in, 10, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range r.Nodes {
+		for _, f := range n.Facts {
+			if strings.HasPrefix(f.State, "no_match") {
+				t.Errorf("unscoped absence: %+v", f)
+			}
+		}
+	}
+	if !syftMavenTypeConflict("pkg:npm/lib@1", "java-archive") {
+		t.Fatal("Java archive with npm URL treated as unrelated")
+	}
+}
+
+func TestSyftWithholdsCredentialBearingMetadata(t *testing.T) {
+	const data = `{"descriptor":{"name":"https://user:canary@host","version":"path?auth=canary"},"artifacts":[{"id":"canary","name":"user:canary@host","version":"https://canary.invalid/","type":"java-archive","purl":"pkg:maven/g/lib@1?repository_url=https://canary.invalid/","locations":[{"path":"a/manifest?key=canary"}]}]}`
+	r, err := ingestSyft([]byte(data), Input{}, 10, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(r)
+	if strings.Contains(string(raw), "canary") {
+		t.Error("raw provider values leaked")
+	}
+}

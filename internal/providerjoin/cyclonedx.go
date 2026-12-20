@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/war-and-code/dircue/internal/packageevidence"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -215,6 +216,17 @@ func safeCyclonePath(s string) bool {
 	return safeCycloneField(s) != "" && !strings.Contains(s, "@") && !strings.ContainsAny(s, "?#")
 }
 func safeCyclonePURL(s string) string {
+	if !safePackageText(s) {
+		return ""
+	}
+	decoded, err := url.PathUnescape(s)
+	if err != nil || !safePackageText(decoded) {
+		return ""
+	}
+	return packageURL(s)
+}
+
+func packageURL(s string) string {
 	base, query, hasQuery := strings.Cut(s, "?")
 	if hasQuery {
 		// Only preserve an explicit Maven artifact type. Arbitrary query
@@ -224,7 +236,7 @@ func safeCyclonePURL(s string) string {
 			return ""
 		}
 	}
-	if !safePackageText(s) || !strings.HasPrefix(s, "pkg:") || strings.Contains(s, "#") {
+	if packageevidence.SafePURL(base) == "" {
 		return ""
 	}
 	rest := strings.TrimPrefix(base, "pkg:")
@@ -233,7 +245,7 @@ func safeCyclonePURL(s string) string {
 		return ""
 	}
 	decoded, err := url.PathUnescape(tail)
-	if err != nil || !safePackageText(decoded) || strings.ContainsAny(decoded, ":?#%") || strings.Count(strings.TrimPrefix(decoded, "@"), "@") > 1 {
+	if err != nil || strings.ContainsAny(decoded, ":?#%") || strings.Count(strings.TrimPrefix(decoded, "@"), "@") > 1 {
 		return ""
 	}
 	return s

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/war-and-code/dircue/internal/packageevidence"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -46,11 +47,11 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 		reached = true
 		doc.ArtifactRelationships = doc.ArtifactRelationships[:remaining]
 	}
-	provider := doc.Descriptor.Name
+	provider := packageevidence.SafeText(doc.Descriptor.Name)
 	if provider == "" {
 		provider = "syft"
 	}
-	version := fallbackVersion(doc.Descriptor.Version)
+	version := fallbackVersion(packageevidence.SafeText(doc.Descriptor.Version))
 	b, reason := binding(in.Snapshot, reportIdentity{Tree: in.reportTree})
 	tool := toolNode(provider, version, key, b, reason, nil)
 	out := Result{Nodes: []mapdoc.Node{tool}}
@@ -84,20 +85,23 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 		// Identical report bytes retain native Syft deduplication.
 		disc := fmt.Sprintf("syft:%s:%d", in.reportHash, index)
 		n := mapdoc.NewNode(mapdoc.NodePackage, paths, disc)
-		n.Name = a.Name
-		n.Properties = map[string]string{"package_type": a.Type}
-		if a.Version != "" {
-			n.Properties["version"] = a.Version
+		name, versionText, typ := packageevidence.SafeText(a.Name), packageevidence.SafeText(a.Version), packageevidence.SafeText(a.Type)
+		purl := packageURL(a.PURL)
+		n.Name = name
+		n.Properties = map[string]string{"package_type": typ}
+		if versionText != "" {
+			n.Properties["version"] = versionText
 		}
-		if a.PURL != "" {
-			n.Properties["purl"] = a.PURL
+		if purl != "" {
+			n.Properties["purl"] = purl
 		}
 		n.Coverage = mapdoc.Coverage{Status: mapdoc.CoverageComplete}
 		duplicateID := a.ID != "" && artifactIDs[a.ID] > 1
 		if duplicateID {
 			n.Coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: []string{"duplicate_component_reference"}}
 		}
-		identityConflict := syftMavenIdentityConflict(a.PURL, a.Name, a.Version) || syftMavenTypeConflict(a.PURL, a.Type)
+		withheld := name != a.Name || versionText != a.Version || typ != a.Type || purl != a.PURL
+		identityConflict := withheld || syftMavenIdentityConflict(purl, name, versionText) || syftMavenTypeConflict(purl, typ)
 		if identityConflict {
 			n.Coverage.Status = mapdoc.CoveragePartial
 			n.Coverage.Reasons = append(n.Coverage.Reasons, "conflicting_component_identity")
@@ -123,8 +127,8 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 		if !invalidPath && !reached && !identityConflict && !duplicateID && b != BindingMismatch {
 			owner = uniqueSyftOwner(ownerIndex, paths)
 		}
-		observations = append(observations, syftPackageObservation{nodeIndex: nodeIndex, key: syftPackageKey(a.Type, a.PURL, a.Name), owner: owner})
 		if owner != "" {
+			observations = append(observations, syftPackageObservation{nodeIndex: nodeIndex, key: syftPackageKey(typ, purl, name), owner: owner})
 			associated := mapdoc.NewEdge(mapdoc.EdgePackagedIn, n.ID, owner, "provider_location")
 			associated.Coverage = mapdoc.Coverage{Status: mapdoc.CoverageComplete}
 			associated.Evidence = n.Evidence
@@ -153,7 +157,7 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 	}
 	covered = compact(covered)
 	if !reached {
-		reconcileSyftRequirements(&out, in, b, covered, observations)
+		reconcileSyftRequirements(&out, in, b, observations)
 	}
 	ledgerReason := reason
 	if reached {
@@ -174,7 +178,7 @@ func cleanSyftPath(value, sourceType string) (string, bool) {
 		}
 		v = strings.TrimPrefix(v, "/")
 	}
-	return cleanReportPath(v)
+	return cleanReportPath(packageevidence.SafeText(v))
 }
 
 func coverageState(paths []string) string {
@@ -225,13 +229,14 @@ func syftMavenIdentityConflict(purl, name, version string) bool {
 }
 
 func syftMavenTypeConflict(purl, typ string) bool {
-	if !strings.HasPrefix(purl, "pkg:maven/") {
+	if purl == "" || typ == "" {
 		return false
 	}
+	maven := strings.HasPrefix(purl, "pkg:maven/")
 	switch strings.ToLower(typ) {
-	case "", "java-archive", "maven", "java", "gradle", "jenkins-plugin":
-		return false
+	case "java-archive", "maven", "java", "gradle", "jenkins-plugin":
+		return !maven
 	default:
-		return true
+		return maven
 	}
 }
