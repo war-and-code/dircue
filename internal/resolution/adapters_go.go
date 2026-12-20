@@ -30,6 +30,7 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 			p.unit.Coverage.LocalMembership = "partial"
 		}
 		if doc := docs[root]; doc != nil && doc.Project != nil {
+			moduleNames := map[string]bool{}
 			for _, r := range doc.Project.References {
 				if r.Kind != "go-workspace-member" {
 					continue
@@ -44,6 +45,14 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 				if !a.goInputs(p, target, docs) {
 					p.unit.Coverage.LocalMembership = "partial"
 					continue
+				}
+				if member := docs[target]; member != nil && member.Project != nil {
+					name := member.Project.Name
+					if moduleNames[name] {
+						a.partial(p, "duplicate_go_workspace_module")
+						p.unit.Coverage.LocalMembership = "partial"
+					}
+					moduleNames[name] = true
 				}
 				p.unit.Members = append(p.unit.Members, target)
 				claimed[target] = true

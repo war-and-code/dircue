@@ -19,6 +19,7 @@ type nodePackage struct {
 	workspaceRefs              []string
 	patterns                   []string
 	workspace, valid, partial  bool
+	workspacePartial           bool
 }
 
 func parseNodePackage(f AdapterFile) nodePackage {
@@ -45,10 +46,14 @@ func parseNodePackage(f AdapterFile) nodePackage {
 		if object, ok := ws.(map[string]any); ok {
 			if len(object) > 1 {
 				n.partial = true
+				n.workspacePartial = true
 			}
 			ws = object["packages"]
 		}
-		n.patterns, n.partial = stringPatterns(ws, n.partial)
+		var invalid bool
+		n.patterns, invalid = stringPatterns(ws)
+		n.workspacePartial = n.workspacePartial || invalid
+		n.partial = n.partial || invalid
 	}
 	if field, exists := raw["scripts"]; exists {
 		scripts, ok := field.(map[string]any)
@@ -137,18 +142,15 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			}
 			n.manager = "pnpm"
 			n.workspace = true
-			var ws struct {
-				Packages []string `yaml:"packages"`
+			var config map[string]any
+			err := decodeAdapterYAML(a.files[path.Join(dir, "pnpm-workspace.yaml")].Data, &config)
+			patterns, invalid := stringPatterns(config["packages"])
+			if err != nil {
+				patterns = nil
 			}
-			if err := decodeAdapterYAML(a.files[path.Join(dir, "pnpm-workspace.yaml")].Data, &ws); err != nil {
-				n.partial = true
-				n.patterns = nil
-			} else {
-				n.patterns = ws.Packages
-				if ws.Packages == nil {
-					n.partial = true
-				}
-			}
+			n.patterns = patterns
+			n.workspacePartial = n.workspacePartial || err != nil || invalid
+			n.partial = n.partial || n.workspacePartial || len(config) > 1
 		} else if pnpmLock && !n.explicitManager {
 			n.manager = "pnpm"
 		} else if yarn && !n.explicitManager {
@@ -173,9 +175,12 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 		}
 		p := a.newPlan(n.manager, root)
 		a.nodeInputs(p, root, packages)
-		if len(n.patterns) > 128 {
+		if n.workspacePartial {
+			p.unit.Coverage.LocalMembership = "partial"
+		}
+		if len(n.patterns) > declarations.MaxPatterns {
 			a.partial(p, "workspace_pattern_limit")
-			n.patterns = n.patterns[:128]
+			n.patterns = n.patterns[:declarations.MaxPatterns]
 			p.unit.Coverage.LocalMembership = "partial"
 		}
 		if _, _, unsupported := a.patterns(n.patterns, "."); unsupported {
@@ -183,7 +188,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			p.unit.Coverage.LocalMembership = "partial"
 		}
 		for _, candidate := range ids {
-			if !a.charge() {
+			if len(n.patterns) == 0 || !a.charge() {
 				break
 			}
 			if candidate == root {
@@ -208,6 +213,10 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			claimed[candidate] = true
 			a.relation(p, root, candidate, "workspace-member")
 			child := packages[candidate]
+			if !child.valid || child.workspacePartial {
+				p.unit.Coverage.LocalMembership = "partial"
+				a.partial(p, "workspace_member_uninspected")
+			}
 			a.nodeInputs(p, candidate, packages)
 			if child.workspace {
 				a.partial(p, "nested_workspace_root")
@@ -345,7 +354,8 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 		}
 	}
 }
-func stringPatterns(raw any, partial bool) ([]string, bool) {
+func stringPatterns(raw any) ([]string, bool) {
+	partial := false
 	patterns := []string{}
 	values, ok := raw.([]any)
 	if !ok {

@@ -68,3 +68,50 @@ func TestNodeScriptConditionIsStrictAndLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeMalformedWorkspaceMembershipAndConfigAreQualified(t *testing.T) {
+	for _, files := range []map[string]string{
+		{"package.json": `{"workspaces":{"packages":[42]}}`},
+		{"package.json": `{"workspaces":{"unknown":[]}}`},
+		{"package.json": `{}`, "pnpm-workspace.yaml": "packages: invalid\n"},
+	} {
+		id := "npm:package.json"
+		if _, ok := files["pnpm-workspace.yaml"]; ok {
+			id = "pnpm:package.json"
+		}
+		u := adapterUnit(t, files, id)
+		if u.Coverage.LocalMembership != "partial" || u.Fingerprint.Digest != "" {
+			t.Fatalf("malformed membership accepted: %+v", u)
+		}
+	}
+	u := adapterUnit(t, map[string]string{"package.json": `{}`, "pnpm-workspace.yaml": "packages: []\npatchedDependencies:\n  foo@1: patches/foo.patch\n"}, "pnpm:package.json")
+	if u.Fingerprint.Digest != "" {
+		t.Fatalf("unmodeled workspace config accepted: %+v", u)
+	}
+}
+
+func TestNodeUninspectedMemberCannotEstablishCompleteMembership(t *testing.T) {
+	files := adapterFiles(map[string]string{"package.json": `{"workspaces":["member"]}`, "member/package.json": `{}`})
+	for i := range files {
+		if files[i].Path == "member/package.json" {
+			files[i].Status = "unreadable"
+		}
+	}
+	units, _ := Adapters(files, nil)
+	for _, u := range units {
+		if u.ID == "npm:package.json" {
+			if u.Coverage.LocalMembership != "partial" {
+				t.Fatalf("uninspected member: %+v", u)
+			}
+			return
+		}
+	}
+	t.Fatal("missing workspace")
+}
+
+func TestPNPMNumericPackagePatternIsNotAPath(t *testing.T) {
+	u := adapterUnit(t, map[string]string{"pnpm-workspace.yaml": "packages: [123]\n", "123/package.json": `{"name":"member"}`}, "pnpm:pnpm-workspace.yaml")
+	if u.Coverage.LocalMembership != "partial" || len(u.Members) != 1 || u.Fingerprint.Digest != "" {
+		t.Fatalf("non-string package pattern was coerced into a member: %+v", u)
+	}
+}

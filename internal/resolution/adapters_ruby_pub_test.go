@@ -103,3 +103,20 @@ func TestPubMalformedRootAndMemberDoNotEstablishMembership(t *testing.T) {
 		}
 	}
 }
+
+func TestPubRejectsImplicitYAMLConversions(t *testing.T) {
+	for _, root := range []string{"name: true\n", "name: root\nworkspace: [123]\n", "name: root\nresolution: other\n", "name: root\ndependencies:\n  child: {path: false}\n"} {
+		u := adapterUnit(t, map[string]string{"pubspec.yaml": root, "123/pubspec.yaml": "name: child\nresolution: workspace\n"}, "pub:pubspec.yaml")
+		if u.Fingerprint.Digest != "" || len(u.Members) != 1 {
+			t.Errorf("implicit conversion for %q: %+v", root, u)
+		}
+	}
+}
+func TestPubMalformedLockCannotSupportDigest(t *testing.T) {
+	for _, lock := range []string{"not: [yaml", "packages: []", "packages: {}\npackages: {}", "unrelated: true"} {
+		u := adapterUnit(t, map[string]string{"pubspec.yaml": "name: app\n", "pubspec.lock": lock}, "pub:pubspec.yaml")
+		if u.Fingerprint.Digest != "" || !hasAdapterInput(u, "pubspec.lock") {
+			t.Errorf("malformed lock %q: %+v", lock, u)
+		}
+	}
+}

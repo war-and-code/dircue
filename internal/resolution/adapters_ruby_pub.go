@@ -3,7 +3,7 @@ package resolution
 import (
 	"path"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
@@ -101,16 +101,68 @@ func (a *adapterInventory) rubyInputs(p *adapterPlan, name string, active map[st
 }
 
 type pubManifest struct {
-	Name, Resolution string
-	Workspace        []string
-	Dependencies     map[string]any `yaml:"dependencies"`
-	DevDependencies  map[string]any `yaml:"dev_dependencies"`
-	Overrides        map[string]any `yaml:"dependency_overrides"`
+	name, resolution string
+	workspace, paths []string
+	valid, qualified bool
+}
+
+// Decode into a mapping before selecting strings. YAML's typed decoder
+// otherwise coerces numbers and booleans into apparent names and paths.
+func readPubManifest(f AdapterFile) pubManifest {
+	var raw map[string]any
+	if f.Status != "complete" || decodeAdapterYAML(f.Data, &raw) != nil {
+		return pubManifest{}
+	}
+	var m pubManifest
+	m.name, _ = raw["name"].(string)
+	if value, present := raw["resolution"]; present {
+		m.resolution, _ = value.(string)
+		if m.resolution != "workspace" {
+			return pubManifest{}
+		}
+	}
+	if value, present := raw["workspace"]; present {
+		members, invalid := stringPatterns(value)
+		if invalid {
+			return pubManifest{}
+		}
+		m.workspace = members
+	}
+	doc := declarations.ParseDart(f.Path, f.Data)
+	m.valid = doc != nil && doc.Parsed && doc.Project != nil
+	m.qualified = m.valid && len(doc.Diagnostics) > 0
+	for _, section := range []string{"dependencies", "dev_dependencies", "dependency_overrides"} {
+		data, present := raw[section]
+		if !present {
+			continue
+		}
+		deps, ok := data.(map[string]any)
+		if !ok {
+			m.qualified = true
+			continue
+		}
+		for _, entry := range deps {
+			dep, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			if value, present := dep["path"]; present {
+				local, ok := value.(string)
+				if !ok {
+					m.qualified = true
+					continue
+				}
+				m.paths = append(m.paths, local)
+			}
+		}
+	}
+	slices.Sort(m.paths)
+	m.paths = slices.Compact(m.paths)
+	return m
 }
 
 func (a *adapterInventory) pubPlans() []*adapterPlan {
 	manifests := map[string]pubManifest{}
-	valid := map[string]bool{}
 	ids := []string{}
 	for _, name := range a.paths {
 		if a.limited {
@@ -120,13 +172,7 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 			continue
 		}
 		ids = append(ids, name)
-		var m pubManifest
-		f := a.files[name]
-		valid[name] = f.Status == "complete" && decodeAdapterYAML(f.Data, &m) == nil
-		if !valid[name] {
-			m = pubManifest{}
-		}
-		manifests[name] = m
+		manifests[name] = readPubManifest(a.files[name])
 	}
 	plans := []*adapterPlan{}
 	claimed := map[string]bool{}
@@ -135,36 +181,36 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 			break
 		}
 		m := manifests[root]
-		if len(m.Workspace) == 0 {
+		if len(m.workspace) == 0 {
 			continue
 		}
 		p := a.newPlan("pub", root)
-		a.pubInputs(p, root, manifests, valid, map[string]bool{}, 0)
-		if len(m.Workspace) > 128 {
+		a.pubInputs(p, root, manifests, map[string]bool{}, 0)
+		if len(m.workspace) > declarations.MaxPatterns {
 			a.partial(p, "workspace_pattern_limit")
 			p.unit.Coverage.LocalMembership = "partial"
-			m.Workspace = m.Workspace[:128]
+			m.workspace = m.workspace[:declarations.MaxPatterns]
 		}
 		// Validate all identities before assigning any members: duplicate package
 		// names or repeated entries do not establish a unique workspace.
 		identityCount := map[string]int{}
 		targetCount := map[string]int{}
-		identityCount[m.Name]++
-		for _, raw := range m.Workspace {
+		identityCount[m.name]++
+		for _, raw := range m.workspace {
 			if a.limited || !a.charge() {
 				break
 			}
 			target, ok := localTarget(root, raw, "pubspec.yaml")
-			if ok && valid[target] {
+			if ok && manifests[target].valid {
 				targetCount[target]++
-				identityCount[manifests[target].Name]++
+				identityCount[manifests[target].name]++
 			}
 		}
-		if !pubPackageName.MatchString(m.Name) || identityCount[m.Name] > 1 {
+		if !pubPackageName.MatchString(m.name) || identityCount[m.name] > 1 {
 			a.partial(p, "pub_workspace_identity_ambiguous")
 			p.unit.Coverage.LocalMembership = "partial"
 		}
-		for _, raw := range m.Workspace {
+		for _, raw := range m.workspace {
 			if a.limited || !a.charge() {
 				break
 			}
@@ -175,17 +221,17 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 				continue
 			}
 			a.add(p, target, "workspace-member")
-			if !valid[target] {
+			if !manifests[target].valid {
 				a.partial(p, "workspace_member_uninspected")
 				p.unit.Coverage.LocalMembership = "partial"
 				continue
 			}
-			if targetCount[target] > 1 || !pubPackageName.MatchString(manifests[target].Name) || identityCount[manifests[target].Name] > 1 || !pubPackageName.MatchString(m.Name) {
+			if targetCount[target] > 1 || !pubPackageName.MatchString(manifests[target].name) || identityCount[manifests[target].name] > 1 || !pubPackageName.MatchString(m.name) {
 				a.partial(p, "pub_workspace_identity_ambiguous")
 				p.unit.Coverage.LocalMembership = "partial"
 				continue
 			}
-			if manifests[target].Resolution != "workspace" {
+			if manifests[target].resolution != "workspace" {
 				a.partial(p, "pub_member_resolution_unconfirmed")
 				p.unit.Coverage.LocalMembership = "partial"
 				continue
@@ -193,7 +239,7 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 			p.unit.Members = append(p.unit.Members, target)
 			claimed[target] = true
 			a.relation(p, root, target, "workspace-member")
-			a.pubInputs(p, target, manifests, valid, map[string]bool{}, 0)
+			a.pubInputs(p, target, manifests, map[string]bool{}, 0)
 		}
 		plans = append(plans, p)
 	}
@@ -204,12 +250,12 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 		if claimed[name] {
 			continue
 		}
-		if len(manifests[name].Workspace) > 0 {
+		if len(manifests[name].workspace) > 0 {
 			continue
 		}
 		p := a.newPlan("pub", name)
-		a.pubInputs(p, name, manifests, valid, map[string]bool{}, 0)
-		if manifests[name].Resolution == "workspace" {
+		a.pubInputs(p, name, manifests, map[string]bool{}, 0)
+		if manifests[name].resolution == "workspace" {
 			a.partial(p, "pub_workspace_owner_unknown")
 			p.unit.Coverage.LocalMembership = "partial"
 		}
@@ -217,7 +263,7 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 	}
 	return plans
 }
-func (a *adapterInventory) pubInputs(p *adapterPlan, name string, manifests map[string]pubManifest, valid map[string]bool, active map[string]bool, depth int) {
+func (a *adapterInventory) pubInputs(p *adapterPlan, name string, manifests map[string]pubManifest, active map[string]bool, depth int) {
 	if depth > 64 {
 		a.partial(p, "input_depth_limit")
 		return
@@ -235,19 +281,26 @@ func (a *adapterInventory) pubInputs(p *adapterPlan, name string, manifests map[
 	p.visited[name] = true
 	active[name] = true
 	defer delete(active, name)
-	if !valid[name] {
+	if !manifests[name].valid {
 		a.partial(p, "unsupported_pub_yaml")
 		p.unit.Coverage.LocalMembership = "partial"
 		return
 	}
-	if !pubPackageName.MatchString(manifests[name].Name) {
+	if !pubPackageName.MatchString(manifests[name].name) {
 		a.partial(p, "invalid_pub_package_identity")
 		p.unit.Coverage.LocalMembership = "partial"
 	}
 	// A workspace root owns the shared lock; a standalone package owns its local
 	// lock. A member lock is conflicting evidence, never another restore result.
 	if name == p.unit.Members[0] {
-		a.optional(p, path.Join(path.Dir(name), "pubspec.lock"), "lockfile")
+		lock := path.Join(path.Dir(name), "pubspec.lock")
+		if f, ok := a.files[lock]; ok && a.add(p, lock, "lockfile") {
+			var raw map[string]any
+			err := decodeAdapterYAML(f.Data, &raw)
+			if _, ok := raw["packages"].(map[string]any); err != nil || !ok {
+				a.partial(p, "unsupported_lockfile_syntax")
+			}
+		}
 	} else if _, ok := a.files[path.Join(path.Dir(name), "pubspec.lock")]; ok {
 		a.optional(p, path.Join(path.Dir(name), "pubspec.lock"), "nested-lock")
 		a.partial(p, "nested_lock_ownership")
@@ -256,38 +309,20 @@ func (a *adapterInventory) pubInputs(p *adapterPlan, name string, manifests map[
 	if _, ok := a.files[path.Join(path.Dir(name), "pubspec_overrides.yaml")]; ok {
 		a.partial(p, "pub_overrides_unmodeled")
 	}
-	doc := declarations.ParseDart(name, a.files[name].Data)
-	a.parsed(p, doc)
 	m := manifests[name]
-	for _, deps := range []map[string]any{m.Dependencies, m.DevDependencies, m.Overrides} {
-		if a.limited {
+	if m.qualified {
+		a.partial(p, "qualified_declaration_syntax")
+	}
+	for _, raw := range m.paths {
+		if !a.charge() {
 			return
 		}
-		keys := []string{}
-		for key := range deps {
-			keys = append(keys, key)
+		target, ok := localTarget(name, raw, "pubspec.yaml")
+		if !ok {
+			a.external(p, name, "pub-path-dependency", "outside_selected_inventory")
+			continue
 		}
-		sortStrings(keys)
-		for _, key := range keys {
-			if a.limited || !a.charge() {
-				return
-			}
-			entry, ok := deps[key].(map[string]any)
-			if !ok {
-				continue
-			}
-			raw, ok := entry["path"].(string)
-			if !ok {
-				continue
-			}
-			target, ok := localTarget(name, raw, "pubspec.yaml")
-			if !ok {
-				a.external(p, name, "pub-path-dependency", "outside_selected_inventory")
-				continue
-			}
-			a.relation(p, name, target, "pub-path-dependency")
-			a.pubInputs(p, target, manifests, valid, active, depth+1)
-		}
+		a.relation(p, name, target, "pub-path-dependency")
+		a.pubInputs(p, target, manifests, active, depth+1)
 	}
 }
-func sortStrings(s []string) { sort.Strings(s) }
