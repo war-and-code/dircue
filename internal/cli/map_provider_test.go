@@ -1,9 +1,6 @@
 package cli
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -350,26 +347,22 @@ func TestCallerAssertedBindingContractEndToEnd(t *testing.T) {
 }
 
 func TestCycloneDXAttachmentAssertions(t *testing.T) {
-	root := t.TempDir()
-	report := filepath.Join(root, "bom.json")
-	data := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"name":"demo","purl":"pkg:npm/demo@1"}]}`)
-	if err := os.WriteFile(report, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(data)
-	hash := hex.EncodeToString(sum[:])
+	hash := strings.Repeat("b", 64)
 	tree := strings.Repeat("a", 40)
-	specs := []providerjoin.Attachment{{Kind: "cyclonedx-json", Path: report}}
+	identities := []string{hash + "=" + tree}
 	coverage := hash + `={"scope":"runtime","status":"complete","members":["member one:two"]}`
-	if err := applyAttachmentAssertions(context.Background(), specs, []string{hash + "=" + tree}, []string{coverage}); err != nil {
-		t.Fatal(err)
+	got, err := parseAttachmentAssertions(identities, []string{coverage})
+	if err != nil || got[hash].SourceTree != tree || got[hash].CoveredMemberIDs[0] != "member one:two" {
+		t.Fatalf("assertion %+v: %v", got, err)
 	}
-	if specs[0].SourceTree != tree || specs[0].CoveredMemberIDs[0] != "member one:two" {
-		t.Fatalf("bad assertion %+v", specs[0])
-	}
-	for _, bad := range [][]string{{"bad=" + tree}, {hash + "=" + tree, hash + "=" + tree}, {strings.Repeat("b", 64) + "=" + tree}} {
-		if err := applyAttachmentAssertions(context.Background(), []providerjoin.Attachment{{Kind: "cyclonedx-json", Path: report}}, bad, nil); err == nil {
+	for _, bad := range [][]string{{"bad=" + tree}, {hash + "=" + tree, hash + "=" + tree}} {
+		if _, err := parseAttachmentAssertions(bad, nil); err == nil {
 			t.Fatalf("accepted %v", bad)
+		}
+	}
+	for _, bad := range []string{`{"scope":"runtime","scope":"all","status":"complete","members":["x"]}`, `{"scope":"runtime","SCOPE":"all","status":"complete","members":["x"]}`, `{"scope":"runtime","status":"complete","members":["x","x"]}`, `{"scope":"runtime","status":"complete","members":["\ud800"]}`} {
+		if _, err := parseAttachmentAssertions(identities, []string{hash + "=" + bad}); err == nil {
+			t.Fatalf("accepted %s", bad)
 		}
 	}
 }

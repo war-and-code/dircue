@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/internal/coverageledger"
+	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/providerjoin"
 	"github.com/war-and-code/dircue/internal/sariflocate"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -25,12 +25,13 @@ func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs, identiti
 	if err != nil {
 		return mapdoc.Document{}, err
 	}
-	if err := applyAttachmentAssertions(cmd.Context(), attachments, identities, coverages); err != nil {
+	assertions, err := parseAttachmentAssertions(identities, coverages)
+	if err != nil {
 		return mapdoc.Document{}, err
 	}
 	input := providerInput(doc)
 	input.Snapshot.CallerAsserted = callerAsserted
-	result, err := providerjoin.Join(cmd.Context(), input, attachments, providerjoin.Options{MaxRecords: settings.AttachmentRecordLimit})
+	result, err := providerjoin.Join(cmd.Context(), input, attachments, providerjoin.Options{MaxRecords: settings.AttachmentRecordLimit, PackageAssertions: assertions})
 	if err != nil {
 		return mapdoc.Document{}, err
 	}
@@ -269,99 +270,60 @@ func parseURIBases(values []string) (map[string]string, error) {
 	return out, nil
 }
 
-// applyAttachmentAssertions matches caller assertions to the exact report bytes.
-func applyAttachmentAssertions(ctx context.Context, attachments []providerjoin.Attachment, identities, coverages []string) error {
-	type assertion struct {
-		tree        string
-		scope       string
-		status      string
-		members     []string
-		hasCoverage bool
-		used        bool
-	}
-	entries := map[string]*assertion{}
+func parseAttachmentAssertions(identities, coverages []string) (map[string]providerjoin.PackageAssertion, error) {
+	entries := make(map[string]providerjoin.PackageAssertion)
 	for _, item := range identities {
 		hash, tree, ok := strings.Cut(item, "=")
 		hash = strings.ToLower(hash)
 		tree = strings.ToLower(tree)
 		if !ok || !validHexID(hash, 64) || !(validHexID(tree, 40) || validHexID(tree, 64)) {
-			return fmt.Errorf("--attach-identity requires SHA256=GIT_TREE with full hexadecimal IDs")
+			return nil, fmt.Errorf("--attach-identity requires SHA256=GIT_TREE with full hexadecimal IDs")
 		}
-		if entries[hash] != nil {
-			return fmt.Errorf("duplicate --attach-identity report hash")
+		if entries[hash].SourceTree != "" {
+			return nil, fmt.Errorf("duplicate --attach-identity report hash")
 		}
-		entries[hash] = &assertion{tree: tree}
+		entries[hash] = providerjoin.PackageAssertion{SourceTree: tree}
 	}
 	for _, item := range coverages {
 		if len(item) > 65536 {
-			return fmt.Errorf("coverage assertion exceeds 64 KiB")
+			return nil, fmt.Errorf("coverage assertion exceeds 64 KiB")
 		}
 		hash, raw, ok := strings.Cut(item, "=")
 		hash = strings.ToLower(hash)
 		a := entries[hash]
-		if !ok || !validHexID(hash, 64) || a == nil {
-			return fmt.Errorf("--attach-coverage requires an associated --attach-identity")
+		if !ok || !validHexID(hash, 64) || a.SourceTree == "" {
+			return nil, fmt.Errorf("--attach-coverage requires an associated --attach-identity")
 		}
-		if a.hasCoverage {
-			return fmt.Errorf("duplicate --attach-coverage report hash")
+		if a.PackageScope != "" {
+			return nil, fmt.Errorf("duplicate --attach-coverage report hash")
 		}
 		var value struct {
 			Scope   string   `json:"scope"`
 			Status  string   `json:"status"`
 			Members []string `json:"members"`
 		}
-		dec := json.NewDecoder(strings.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&value); err != nil {
-			return fmt.Errorf("invalid --attach-coverage JSON")
+		fields, err := declarations.ValidateJSON([]byte(raw))
+		if err != nil || len(fields) != 3 || fields["scope"] == nil || fields["status"] == nil || fields["members"] == nil {
+			return nil, fmt.Errorf("invalid --attach-coverage JSON")
 		}
-		var extra any
-		if err := dec.Decode(&extra); err != io.EOF {
-			return fmt.Errorf("invalid --attach-coverage JSON")
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			return nil, fmt.Errorf("invalid --attach-coverage JSON")
 		}
 		if (value.Scope != "runtime" && value.Scope != "all") || value.Status != "complete" || len(value.Members) == 0 || len(value.Members) > 1024 {
-			return fmt.Errorf("--attach-coverage requires scope runtime or all, status complete, and nonempty members")
+			return nil, fmt.Errorf("--attach-coverage requires scope runtime or all, status complete, and nonempty members")
 		}
 		seen := map[string]bool{}
 		for _, member := range value.Members {
 			if member == "" || len(member) > 1024 || seen[member] {
-				return fmt.Errorf("invalid or duplicate coverage member")
+				return nil, fmt.Errorf("invalid or duplicate coverage member")
 			}
 			seen[member] = true
 		}
-		a.scope, a.status, a.members, a.hasCoverage = value.Scope, value.Status, value.Members, true
+		slices.Sort(value.Members)
+		a.PackageScope, a.CoverageStatus, a.CoveredMemberIDs = value.Scope, value.Status, value.Members
+		entries[hash] = a
 	}
-	if len(entries) == 0 {
-		return nil
-	}
-	for i := range attachments {
-		kind := strings.ToLower(attachments[i].Kind)
-		if kind != "syft" && kind != "syft-json" && kind != "cyclonedx" && kind != "cyclonedx-json" {
-			continue
-		}
-		data, err := readRegularFileBounded(ctx, attachments[i].Path, 32<<20, "attachment")
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(data)
-		hash := hex.EncodeToString(sum[:])
-		a := entries[hash]
-		if a == nil {
-			continue
-		}
-		if a.used {
-			return fmt.Errorf("report hash identifies multiple attachments")
-		}
-		a.used = true
-		attachments[i].ReportSHA256, attachments[i].SourceTree = hash, a.tree
-		attachments[i].PackageScope, attachments[i].CoverageStatus, attachments[i].CoveredMemberIDs = a.scope, a.status, a.members
-	}
-	for _, a := range entries {
-		if !a.used {
-			return fmt.Errorf("--attach-identity does not match a Syft or CycloneDX attachment")
-		}
-	}
-	return nil
+	return entries, nil
 }
 func validHexID(s string, n int) bool {
 	if len(s) != n {

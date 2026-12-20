@@ -112,12 +112,13 @@ func TestCycloneDXAttestedJoinChecksReportHash(t *testing.T) {
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
 	tree := strings.Repeat("a", 40)
-	attachment := Attachment{Kind: "cyclonedx-json", Path: path, ReportSHA256: hash, SourceTree: tree}
+	attachment := Attachment{Kind: "cyclonedx-json", Path: path}
+	opts := Options{PackageAssertions: map[string]PackageAssertion{hash: {SourceTree: tree}}}
 	for _, tc := range []struct {
 		tree string
 		want Binding
 	}{{tree, BindingVerified}, {strings.Repeat("b", 40), BindingMismatch}} {
-		result, err := Join(context.Background(), Input{Snapshot: Snapshot{Mode: "git", Tree: tc.tree}}, []Attachment{attachment}, Options{})
+		result, err := Join(context.Background(), Input{Snapshot: Snapshot{Mode: "git", Tree: tc.tree}}, []Attachment{attachment}, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,8 +126,11 @@ func TestCycloneDXAttestedJoinChecksReportHash(t *testing.T) {
 			t.Fatalf("binding %s want %s", result.Ledger[0].Binding, tc.want)
 		}
 	}
-	attachment.ReportSHA256 = strings.Repeat("0", 64)
-	if _, err := Join(context.Background(), Input{}, []Attachment{attachment}, Options{}); err == nil {
+	if _, err := Join(context.Background(), Input{}, []Attachment{attachment, attachment}, opts); err == nil {
+		t.Fatal("accepted ambiguous report hash")
+	}
+	opts.PackageAssertions = map[string]PackageAssertion{strings.Repeat("0", 64): {SourceTree: tree}}
+	if _, err := Join(context.Background(), Input{}, []Attachment{attachment}, opts); err == nil {
 		t.Fatal("accepted wrong report hash")
 	}
 }
@@ -145,5 +149,197 @@ func TestBoundPackageInventoriesAndTypedCoordinates(t *testing.T) {
 	}
 	if safeCyclonePURL(typed+"&auth=abc") != "" {
 		t.Fatal("undeclared qualifier survived")
+	}
+}
+
+func TestCycloneDXDoesNotAttributeIncompleteOccurrences(t *testing.T) {
+	root := mapdoc.NewNode(mapdoc.NodeComponent, []string{"service"}, "service")
+	for _, tc := range []struct {
+		name, body string
+		limit      int
+	}{
+		{"invalid location", `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"name":"x","evidence":{"occurrences":[{"location":"service/pom.xml"},{"location":"../private"}]}}]}`, 10},
+		{"truncated", `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"name":"x","evidence":{"occurrences":[{"location":"service/pom.xml"}]}},{"name":"y"}]}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := ingestCycloneDX([]byte(tc.body), Input{Nodes: []mapdoc.Node{root}}, tc.limit, "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range r.Edges {
+				if e.Discriminator == "provider_location" {
+					t.Fatalf("unsafe attribution: %+v", e)
+				}
+			}
+		})
+	}
+}
+
+func TestSyftDoesNotAttributeAmbiguousLocations(t *testing.T) {
+	a := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
+	b := mapdoc.NewNode(mapdoc.NodeComponent, []string{"b"}, "b")
+	for _, tc := range []struct{ name, locations string }{{"multiple owners", `{"path":"a/pom.xml"},{"path":"b/pom.xml"}`}, {"invalid", `{"path":"a/pom.xml"},{"path":"../private"}`}} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"artifacts":[{"name":"x","locations":[` + tc.locations + `]}]}`
+			r, err := ingestSyft([]byte(body), Input{Nodes: []mapdoc.Node{a, b}}, 10, "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range r.Edges {
+				if e.Discriminator == "provider_location" {
+					t.Fatalf("unsafe attribution: %+v", e)
+				}
+			}
+		})
+	}
+}
+
+func TestPackageOwnerRequiresUnambiguousActualLocation(t *testing.T) {
+	root := mapdoc.NewNode(mapdoc.NodeComponent, []string{"."}, "root")
+	for _, tc := range []struct {
+		name      string
+		nodes     []mapdoc.Node
+		locations []string
+		want      string
+	}{
+		{"root present", []mapdoc.Node{root}, []string{"pom.xml"}, root.ID},
+		{"root missing", nil, []string{"pom.xml"}, ""},
+		{"synthetic dot", []mapdoc.Node{root}, []string{"."}, ""},
+		{"duplicate roots", []mapdoc.Node{root, mapdoc.NewNode(mapdoc.NodeComponent, []string{"."}, "other"), root}, []string{"pom.xml"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := uniqueSyftOwner(componentOwners(tc.nodes), tc.locations); got != tc.want {
+				t.Fatalf("owner %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSyftConflictingMavenIdentityUnassigned(t *testing.T) {
+	root := mapdoc.NewNode(mapdoc.NodeComponent, []string{"service"}, "service")
+	for _, tc := range []struct {
+		name, version string
+		conflict      bool
+	}{{"demo", "2", true}, {"wrong", "1", true}, {"Demo", "1", true}, {"demo", "1", false}, {"org.example:demo", "1", false}} {
+		data, _ := json.Marshal(map[string]any{"artifacts": []any{map[string]any{"id": "x", "name": tc.name, "version": tc.version, "purl": "pkg:maven/org.example/demo@1", "locations": []any{map[string]string{"path": "service/pom.xml"}}}}})
+		r, err := ingestSyft(data, Input{Nodes: []mapdoc.Node{root}}, 10, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conflict := strings.Contains(strings.Join(r.Nodes[1].Coverage.Reasons, ","), "conflicting_component_identity")
+		attributed := false
+		for _, e := range r.Edges {
+			if e.Discriminator == "provider_location" {
+				attributed = true
+			}
+		}
+		if conflict != tc.conflict || attributed == tc.conflict {
+			t.Fatalf("name %q version %q: conflict %v attributed %v", tc.name, tc.version, conflict, attributed)
+		}
+	}
+	if syftMavenIdentityConflict("pkg:npm/demo@1", "wrong", "2") {
+		t.Fatal("changed non-Maven behavior")
+	}
+	if !cycloneIdentityConflict("pkg:maven/org.example/demo@1", "Demo", "1") {
+		t.Fatal("Maven name case ignored")
+	}
+}
+
+func TestSyftDuplicateArtifactIDsRetainedUnassigned(t *testing.T) {
+	a := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
+	b := mapdoc.NewNode(mapdoc.NodeComponent, []string{"b"}, "b")
+	for _, second := range []string{"a/pom.xml", "b/pom.xml"} {
+		data, _ := json.Marshal(map[string]any{"artifacts": []any{map[string]any{"id": "same", "name": "demo", "purl": "pkg:maven/g/demo@1", "locations": []any{map[string]string{"path": "a/pom.xml"}}}, map[string]any{"id": "same", "name": "demo", "purl": "pkg:maven/g/demo@1", "locations": []any{map[string]string{"path": second}}}}})
+		r, err := ingestSyft(data, Input{Nodes: []mapdoc.Node{a, b}}, 10, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Nodes) != 3 || r.Nodes[1].ID == r.Nodes[2].ID {
+			t.Fatal("duplicate artifacts collapsed")
+		}
+		for _, n := range r.Nodes[1:] {
+			if !strings.Contains(strings.Join(n.Coverage.Reasons, ","), "duplicate_component_reference") {
+				t.Fatal("duplicate not qualified")
+			}
+		}
+		for _, e := range r.Edges {
+			if e.Discriminator == "provider_location" || strings.HasPrefix(e.Discriminator, "declared_requirement:") {
+				t.Fatal("duplicate artifact attributed")
+			}
+		}
+	}
+	if !syftMavenTypeConflict("pkg:maven/g/demo@1", "npm") || syftMavenTypeConflict("pkg:maven/g/demo@1", "java-archive") {
+		t.Fatal("Maven type compatibility")
+	}
+}
+
+func TestSyftDistinctAttachmentsKeepSeparateArtifacts(t *testing.T) {
+	data := []byte(`{"artifacts":[{"id":"same","name":"demo","purl":"pkg:maven/g/demo@1","locations":[{"path":"a/pom.xml"}]}]}`)
+	a := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
+	p := filepath.Join(t.TempDir(), "syft.json")
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other.json")
+	if err := os.WriteFile(other, append(data, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Join(context.Background(), Input{Nodes: []mapdoc.Node{a}}, []Attachment{{Kind: "syft-json", Path: p}, {Kind: "syft-json", Path: other}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, node := range r.Nodes {
+		if node.Kind == mapdoc.NodePackage {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("got %d packages across 2 reports", n)
+	}
+}
+
+func TestCycloneDXMavenGroupConflict(t *testing.T) {
+	root := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
+	for _, tc := range []struct {
+		group    string
+		conflict bool
+	}{{"", false}, {"g", false}, {"G", true}, {"other", true}} {
+		data, _ := json.Marshal(map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []any{map[string]any{"name": "demo", "group": tc.group, "purl": "pkg:maven/g/demo@1", "evidence": map[string]any{"occurrences": []any{map[string]string{"location": "a/pom.xml"}}}}}})
+		r, err := ingestCycloneDX(data, Input{Nodes: []mapdoc.Node{root}}, 10, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conflict := strings.Contains(strings.Join(r.Nodes[1].Coverage.Reasons, ","), "conflicting_component_identity")
+		if conflict != tc.conflict {
+			t.Fatalf("group %q conflict %v", tc.group, conflict)
+		}
+		for _, e := range r.Edges {
+			if tc.conflict && e.Discriminator == "provider_location" {
+				t.Fatal("conflicting group attributed")
+			}
+		}
+	}
+}
+
+func TestCycloneDXWithheldIdentityUnassigned(t *testing.T) {
+	root := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
+	for _, field := range []string{"name", "version"} {
+		component := map[string]any{"name": "demo", "version": "1", "purl": "pkg:maven/g/demo@1", "evidence": map[string]any{"occurrences": []any{map[string]string{"location": "a/pom.xml"}}}}
+		component[field] = "secret-value"
+		data, _ := json.Marshal(map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []any{component}})
+		r, err := ingestCycloneDX(data, Input{Nodes: []mapdoc.Node{root}}, 10, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range r.Edges {
+			if e.Discriminator == "provider_location" {
+				t.Fatal("withheld identity attributed")
+			}
+		}
+		encoded, _ := json.Marshal(r)
+		if strings.Contains(string(encoded), "secret-value") {
+			t.Fatal("withheld identity leaked")
+		}
 	}
 }

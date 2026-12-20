@@ -2,6 +2,7 @@ package providerjoin
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -23,28 +24,27 @@ type syftReport struct {
 
 func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 	var doc syftReport
-	if err := decodeOne(data, &doc); err != nil {
-		return Result{}, err
+	if !validPackageJSON(data, "syft") || decodeOne(data, &doc) != nil {
+		return Result{}, fmt.Errorf("invalid Syft JSON envelope")
 	}
 	if doc.Artifacts == nil && in.reportTree != "" {
 		return Result{}, fmt.Errorf("a bound Syft inventory requires an artifacts array")
 	}
-	// Ingest the first N records in document order; keep what fits within the limit.
-	limitReached := len(doc.Artifacts)+len(doc.ArtifactRelationships) > limit
-	if limitReached {
-		keepArtifacts := limit
-		if keepArtifacts > len(doc.Artifacts) {
-			keepArtifacts = len(doc.Artifacts)
+	// Preserve artifact order and cap every retained location and relationship.
+	reached := len(doc.Artifacts) > limit
+	doc.Artifacts = doc.Artifacts[:min(len(doc.Artifacts), limit)]
+	remaining := limit - len(doc.Artifacts)
+	for i := range doc.Artifacts {
+		a := &doc.Artifacts[i]
+		if len(a.Locations) > remaining {
+			reached = true
+			a.Locations = a.Locations[:remaining]
 		}
-		doc.Artifacts = doc.Artifacts[:keepArtifacts]
-		keepRelationships := limit - keepArtifacts
-		if keepRelationships < 0 {
-			keepRelationships = 0
-		}
-		if keepRelationships > len(doc.ArtifactRelationships) {
-			keepRelationships = len(doc.ArtifactRelationships)
-		}
-		doc.ArtifactRelationships = doc.ArtifactRelationships[:keepRelationships]
+		remaining -= len(a.Locations)
+	}
+	if len(doc.ArtifactRelationships) > remaining {
+		reached = true
+		doc.ArtifactRelationships = doc.ArtifactRelationships[:remaining]
 	}
 	provider := doc.Descriptor.Name
 	if provider == "" {
@@ -55,10 +55,18 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 	tool := toolNode(provider, version, key, b, reason, nil)
 	out := Result{Nodes: []mapdoc.Node{tool}}
 	byArtifact := map[string]string{}
+	artifactIDs := map[string]int{}
+	for _, artifact := range doc.Artifacts {
+		if artifact.ID != "" {
+			artifactIDs[artifact.ID]++
+		}
+	}
 	covered := []string{}
 	observations := []syftPackageObservation{}
+	ownerIndex := componentOwners(in.Nodes)
 	for index, a := range doc.Artifacts {
 		paths := []string{"."}
+		invalidPath := false
 		for _, loc := range a.Locations {
 			p := loc.Path
 			if p == "" {
@@ -67,22 +75,14 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 			if clean, ok := cleanSyftPath(p, doc.Source.Type); ok {
 				paths = append(paths, clean)
 				covered = append(covered, clean)
+			} else {
+				invalidPath = true
 			}
 		}
 		paths = compact(paths)
-		disc := a.PURL
-		if disc == "" {
-			disc = a.Type + ":" + a.Name + ":" + a.Version
-		}
-		// A provider report can contain separate occurrences with the same
-		// coordinates and no usable root-relative location. Retain the
-		// provider artifact identity so those occurrences cannot collapse
-		// into a duplicate map node.
-		artifactIdentity := a.ID
-		if artifactIdentity == "" {
-			artifactIdentity = fmt.Sprintf("ordinal:%d", index)
-		}
-		disc += "\x00artifact:" + artifactIdentity
+		// An ordinal is unique even for duplicate or missing producer IDs.
+		// Identical report bytes retain native Syft deduplication.
+		disc := fmt.Sprintf("syft:%s:%d", in.reportHash, index)
 		n := mapdoc.NewNode(mapdoc.NodePackage, paths, disc)
 		n.Name = a.Name
 		n.Properties = map[string]string{"package_type": a.Type}
@@ -93,14 +93,36 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 			n.Properties["purl"] = a.PURL
 		}
 		n.Coverage = mapdoc.Coverage{Status: mapdoc.CoverageComplete}
+		duplicateID := a.ID != "" && artifactIDs[a.ID] > 1
+		if duplicateID {
+			n.Coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: []string{"duplicate_component_reference"}}
+		}
+		identityConflict := syftMavenIdentityConflict(a.PURL, a.Name, a.Version) || syftMavenTypeConflict(a.PURL, a.Type)
+		if identityConflict {
+			n.Coverage.Status = mapdoc.CoveragePartial
+			n.Coverage.Reasons = append(n.Coverage.Reasons, "conflicting_component_identity")
+		}
+		if invalidPath {
+			n.Coverage.Status = mapdoc.CoveragePartial
+			n.Coverage.Reasons = append(n.Coverage.Reasons, "component_location_withheld_or_unconfined")
+		}
+		if reached {
+			n.Coverage.Status = mapdoc.CoveragePartial
+			n.Coverage.Reasons = append(n.Coverage.Reasons, "attachment_record_limit_reached")
+		}
 		n.Evidence = []mapdoc.Evidence{evidence(provider, version, paths[0], 0)}
 		out.Nodes = append(out.Nodes, n)
 		nodeIndex := len(out.Nodes) - 1
-		byArtifact[a.ID] = n.ID
+		if a.ID != "" && !duplicateID {
+			byArtifact[a.ID] = n.ID
+		}
 		e := mapdoc.NewEdge(mapdoc.EdgeAnalyzedBy, n.ID, tool.ID, "")
 		e.Coverage, e.Evidence = n.Coverage, n.Evidence
 		out.Edges = append(out.Edges, e)
-		owner := nearestOwner(in.Nodes, paths)
+		owner := ""
+		if !invalidPath && !reached && !identityConflict && !duplicateID && b != BindingMismatch {
+			owner = uniqueSyftOwner(ownerIndex, paths)
+		}
 		observations = append(observations, syftPackageObservation{nodeIndex: nodeIndex, key: syftPackageKey(a.Type, a.PURL, a.Name), owner: owner})
 		if owner != "" {
 			associated := mapdoc.NewEdge(mapdoc.EdgePackagedIn, n.ID, owner, "provider_location")
@@ -130,9 +152,11 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 		out.Edges = append(out.Edges, e)
 	}
 	covered = compact(covered)
-	reconcileSyftRequirements(&out, in, b, covered, observations)
+	if !reached {
+		reconcileSyftRequirements(&out, in, b, covered, observations)
+	}
 	ledgerReason := reason
-	if limitReached {
+	if reached {
 		ledgerReason = "attachment_record_limit_reached"
 	}
 	out.Ledger = []CoverageEntry{{Tool: provider, ReportKind: "syft-json", Scope: ".", Binding: b, Ran: true, CoveredFiles: covered, State: coverageState(covered), Reason: ledgerReason}}
@@ -153,31 +177,61 @@ func cleanSyftPath(value, sourceType string) (string, bool) {
 	return cleanReportPath(v)
 }
 
-func nearestOwner(nodes []mapdoc.Node, paths []string) string {
-	best, bestLength := "", -1
-	for _, p := range paths {
-		if p == "." {
-			continue
-		}
-		for _, n := range nodes {
-			if n.Kind != mapdoc.NodeComponent {
-				continue
-			}
-			for _, root := range n.Paths {
-				if root == "." || p == root || strings.HasPrefix(p, root+"/") {
-					if len(root) > bestLength {
-						best, bestLength = n.ID, len(root)
-					}
-				}
-			}
-		}
-	}
-	return best
-}
-
 func coverageState(paths []string) string {
 	if len(paths) == 0 {
 		return "unknown"
 	}
 	return "covered_files_reported"
+}
+
+// uniqueSyftOwner requires every reported location to resolve to the same
+// component; the synthetic dot path is not a location.
+func uniqueSyftOwner(index map[string]string, paths []string) string {
+	locations := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p != "." {
+			locations = append(locations, p)
+		}
+	}
+	if len(locations) == 0 {
+		return ""
+	}
+	return uniqueCycloneOwner(index, locations)
+}
+
+// Maven names and versions are case-sensitive. Other ecosystems keep their
+// existing Syft identity conventions.
+func syftMavenIdentityConflict(purl, name, version string) bool {
+	if !strings.HasPrefix(purl, "pkg:maven/") {
+		return false
+	}
+	body, _, _ := strings.Cut(strings.TrimPrefix(purl, "pkg:maven/"), "?")
+	body, _, _ = strings.Cut(body, "#")
+	coords, v, hasVersion := strings.Cut(body, "@")
+	group, artifact, ok := strings.Cut(coords, "/")
+	if !ok {
+		return false
+	}
+	group, errGroup := url.PathUnescape(group)
+	artifact, errArtifact := url.PathUnescape(artifact)
+	v, errVersion := url.PathUnescape(v)
+	if errGroup != nil || errArtifact != nil || errVersion != nil {
+		return false
+	}
+	if name != "" && name != artifact && name != group+":"+artifact {
+		return true
+	}
+	return version != "" && hasVersion && v != "" && v != version
+}
+
+func syftMavenTypeConflict(purl, typ string) bool {
+	if !strings.HasPrefix(purl, "pkg:maven/") {
+		return false
+	}
+	switch strings.ToLower(typ) {
+	case "", "java-archive", "maven", "java", "gradle", "jenkins-plugin":
+		return false
+	default:
+		return true
+	}
 }

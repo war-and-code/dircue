@@ -1,10 +1,8 @@
 package providerjoin
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"path"
 	"strings"
@@ -17,6 +15,7 @@ import (
 type cycloneComponent struct {
 	Type       string             `json:"type"`
 	Name       string             `json:"name"`
+	Group      string             `json:"group"`
 	Version    string             `json:"version"`
 	PURL       string             `json:"purl"`
 	Ref        string             `json:"bom-ref"`
@@ -30,44 +29,20 @@ type cycloneComponent struct {
 type cycloneReport struct {
 	BOMFormat   string             `json:"bomFormat"`
 	SpecVersion string             `json:"specVersion"`
-	Version     json.Number        `json:"version"`
+	Version     json.RawMessage    `json:"version"`
 	Components  []cycloneComponent `json:"components"`
 }
 
-// boundJSONDepth rejects deeply nested inputs before unmarshalling recursive structures.
-func boundJSONDepth(data []byte, max int) error {
-	d := json.NewDecoder(bytes.NewReader(stripBOM(data)))
-	depth := 0
-	for {
-		t, err := d.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("invalid JSON")
-		}
-		if delim, ok := t.(json.Delim); ok {
-			switch delim {
-			case '{', '[':
-				depth++
-				if depth > max {
-					return fmt.Errorf("CycloneDX nesting exceeds %d levels", max)
-				}
-			case '}', ']':
-				depth--
-			}
-		}
-	}
-	return nil
-}
-
 func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, error) {
-	if err := boundJSONDepth(data, 64); err != nil {
-		return Result{}, err
-	}
 	var doc cycloneReport
-	if err := decodeOne(data, &doc); err != nil {
+	if !validPackageJSON(data, "cyclonedx") || decodeOne(data, &doc) != nil {
 		return Result{}, fmt.Errorf("invalid CycloneDX JSON envelope")
+	}
+	if doc.Version != nil {
+		var version int64
+		if json.Unmarshal(doc.Version, &version) != nil || version < 1 {
+			return Result{}, fmt.Errorf("invalid CycloneDX BOM version")
+		}
 	}
 	if doc.Components == nil && in.reportTree != "" {
 		return Result{}, fmt.Errorf("a bound CycloneDX inventory requires a components array")
@@ -81,19 +56,7 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 	out := Result{Nodes: []mapdoc.Node{tool}}
 	// Pre-index path ownership once. A scan of every node for each
 	// occurrence multiplies two independently configurable input bounds.
-	owners := make(map[string]string)
-	for _, n := range in.Nodes {
-		if n.Kind != mapdoc.NodeComponent {
-			continue
-		}
-		for _, root := range n.Paths {
-			if other, ok := owners[root]; ok && other != n.ID {
-				owners[root] = ""
-			} else {
-				owners[root] = n.ID
-			}
-		}
-	}
+	owners := componentOwners(in.Nodes)
 	flat := []cycloneComponent{}
 	parents := []int{}
 	reached := false
@@ -122,8 +85,19 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 	}
 	covered := []string{}
 	usedRecords := len(flat)
+	remaining := limit - usedRecords
+	for _, c := range flat {
+		if len(c.Evidence.Occurrences) > remaining {
+			reached = true
+			break
+		}
+		remaining -= len(c.Evidence.Occurrences)
+	}
 	for i, c := range flat {
 		reasons := []string{"cyclonedx_component_scope_not_exhaustive"}
+		if reached {
+			reasons = append(reasons, "attachment_record_limit_reached")
+		}
 		if c.Ref != "" && refs[c.Ref] > 1 {
 			reasons = append(reasons, "duplicate_component_reference")
 		}
@@ -134,7 +108,8 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 		if c.PURL != "" && purl == "" {
 			reasons = append(reasons, "package_url_withheld_or_invalid")
 		}
-		if purl != "" && cycloneIdentityConflict(purl, name, version) {
+		identityConflict := (c.Name != "" && name == "") || (c.Version != "" && version == "") || (purl != "" && (cycloneIdentityConflict(purl, name, version) || cycloneMavenGroupConflict(purl, c.Group)))
+		if identityConflict {
 			reasons = append(reasons, "conflicting_component_identity")
 		}
 		paths := []string{}
@@ -187,7 +162,7 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 		// Do not attribute duplicate or contradictory identities. Location alone is
 		// candidate attribution, and remains partial regardless of snapshot binding.
 		owner := ""
-		if b != BindingMismatch && !(c.Ref != "" && refs[c.Ref] > 1) && !cycloneIdentityConflict(purl, name, version) {
+		if b != BindingMismatch && !reached && !invalidPath && (c.PURL == "" || purl != "") && !(c.Ref != "" && refs[c.Ref] > 1) && !identityConflict {
 			owner = uniqueCycloneOwner(owners, paths)
 		}
 		if owner != "" {
@@ -209,22 +184,32 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 }
 
 func safeCycloneField(s string) string {
+	decoded, err := url.PathUnescape(s)
+	if err != nil || strings.ContainsAny(decoded, "?#%") || strings.Contains(decoded, "@") && !strings.HasPrefix(decoded, "@") {
+		return ""
+	}
+	if !safePackageText(decoded) {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+func safePackageText(s string) bool {
 	s = strings.TrimSpace(s)
 	if len(s) > 256 || strings.Contains(s, "://") || strings.ContainsAny(s, "\\\r\n\t") {
-		return ""
+		return false
 	}
 	low := strings.ToLower(s)
 	for _, x := range []string{"password", "secret", "token", "apikey", "api_key", "authorization"} {
 		if strings.Contains(low, x) {
-			return ""
+			return false
 		}
 	}
 	for _, r := range s {
 		if unicode.IsControl(r) {
-			return ""
+			return false
 		}
 	}
-	return s
+	return s != ""
 }
 func safeCyclonePath(s string) bool {
 	return safeCycloneField(s) != "" && !strings.Contains(s, "@") && !strings.ContainsAny(s, "?#")
@@ -239,16 +224,16 @@ func safeCyclonePURL(s string) string {
 			return ""
 		}
 	}
-	if safeCycloneField(s) == "" || !strings.HasPrefix(s, "pkg:") || strings.Contains(s, "#") {
+	if !safePackageText(s) || !strings.HasPrefix(s, "pkg:") || strings.Contains(s, "#") {
 		return ""
 	}
-	rest := strings.TrimPrefix(s, "pkg:")
+	rest := strings.TrimPrefix(base, "pkg:")
 	typ, tail, ok := strings.Cut(rest, "/")
-	if !ok || typ == "" || tail == "" || strings.Contains(tail, ":") {
+	if !ok || typ == "" || strings.Trim(typ, "abcdefghijklmnopqrstuvwxyz0123456789.+-") != "" || tail == "" || strings.Contains(tail, ":") {
 		return ""
 	}
 	decoded, err := url.PathUnescape(tail)
-	if err != nil || safeCycloneField(decoded) == "" || strings.Contains(decoded, ":") {
+	if err != nil || !safePackageText(decoded) || strings.ContainsAny(decoded, ":?#%") || strings.Count(strings.TrimPrefix(decoded, "@"), "@") > 1 {
 		return ""
 	}
 	return s
@@ -275,7 +260,11 @@ func cycloneIdentityConflict(purl, name, version string) bool {
 	if i := strings.LastIndex(part, "/"); i >= 0 {
 		part = part[i+1:]
 	}
-	if name != "" && !strings.EqualFold(name, part) && !strings.EqualFold(name, decoded) {
+	same := strings.EqualFold
+	if strings.HasPrefix(purl, "pkg:maven/") {
+		same = func(a, b string) bool { return a == b }
+	}
+	if name != "" && !same(name, part) && !same(name, decoded) {
 		return true
 	}
 	if version != "" && len(nv) == 2 {
@@ -307,4 +296,35 @@ func uniqueCycloneOwner(index map[string]string, paths []string) string {
 		}
 	}
 	return owner
+}
+
+// componentOwners records shared roots as ambiguous regardless of input order.
+func componentOwners(nodes []mapdoc.Node) map[string]string {
+	owners := make(map[string]string)
+	for _, n := range nodes {
+		if n.Kind != mapdoc.NodeComponent {
+			continue
+		}
+		for _, root := range n.Paths {
+			if previous, ok := owners[root]; !ok {
+				owners[root] = n.ID
+			} else if previous != n.ID {
+				owners[root] = ""
+			}
+		}
+	}
+	return owners
+}
+
+func cycloneMavenGroupConflict(purl, group string) bool {
+	if group == "" || !strings.HasPrefix(purl, "pkg:maven/") {
+		return false
+	}
+	coords := strings.TrimPrefix(purl, "pkg:maven/")
+	namespace, _, ok := strings.Cut(coords, "/")
+	if !ok {
+		return false
+	}
+	decoded, err := url.PathUnescape(namespace)
+	return err == nil && decoded != group
 }

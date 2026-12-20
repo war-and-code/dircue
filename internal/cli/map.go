@@ -102,8 +102,8 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			// Forest mode: discover nested roots and produce a forest document.
 			if forestMode {
-				if len(attachIdentities) > 0 || len(attachCoverage) > 0 {
-					return fmt.Errorf("attachment assertions require a single map")
+				if len(attachments) > 0 || len(attachIdentities) > 0 || len(attachCoverage) > 0 || attachBinding != "" {
+					return fmt.Errorf("attachments and assertions require a single map")
 				}
 				if resolutionUnits || len(namespaces) > 0 {
 					return fmt.Errorf("--resolution-units cannot be used with --forest")
