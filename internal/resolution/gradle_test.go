@@ -300,3 +300,48 @@ func testGradleDependencies(filename string, data []byte, aliases map[string]boo
 	budget := adapterMaxBytes
 	return gradleDependencies(filename, data, aliases, &budget)
 }
+
+func TestGradleInvalidCatalogEntryDoesNotDeclareAlias(t *testing.T) {
+	for _, entry := range []string{"foo = 42", "foo = {}", "foo = { module = 1 }", "foo = 'not-a-coordinate'"} {
+		files := []AdapterFile{gradleFile("build.gradle", "dependencies { implementation(libs.foo) }"), gradleFile("gradle/libs.versions.toml", "[libraries]\n"+entry+"\n")}
+		units, _ := Gradle(files)
+		if len(units) != 1 || len(units[0].GradleDependencies) != 1 || units[0].GradleDependencies[0].State != "unresolved" || units[0].Fingerprint.Status != "partial" {
+			t.Errorf("invalid catalog entry %q claimed declared: %+v", entry, units)
+		}
+	}
+}
+
+func TestGradleConditionalSingleStatementIsNotDeclared(t *testing.T) {
+	for _, source := range []string{
+		"dependencies {\n if (flag)\n implementation('g:a:1')\n}",
+		"dependencies {\n if (flag) implementation('g:a:1')\n}",
+	} {
+		deps, reasons := testGradleDependencies("build.gradle", []byte(source), nil)
+		for _, dep := range deps {
+			if dep.Value == "g:a:1" && dep.State == "declared" {
+				t.Errorf("conditional declaration claimed unconditional: %+v", deps)
+			}
+		}
+		if len(reasons) == 0 {
+			t.Errorf("conditional dependency unqualified: %s", source)
+		}
+	}
+}
+
+func TestGradleCatalogVersionReferences(t *testing.T) {
+	for _, tc := range []struct {
+		catalog  string
+		declared bool
+	}{
+		{"[versions]\ncore='1.1'\n[libraries]\nfoo={module='g:a',version.ref='core'}", true},
+		{"[libraries]\nfoo={module='g:a',version.ref='missing'}", false},
+		{"[versions]\ncore=42\n[libraries]\nfoo={module='g:a',version.ref='core'}", false},
+		{"[libraries]\nfoo={group='g:other', name='a'}", false},
+		{"[libraries]\nfoo={module='g:a',version='  '}", false},
+	} {
+		units, _ := Gradle([]AdapterFile{gradleFile("build.gradle", "dependencies { implementation(libs.foo) }"), gradleFile("gradle/libs.versions.toml", tc.catalog)})
+		if len(units) != 1 || len(units[0].GradleDependencies) != 1 || (units[0].GradleDependencies[0].State == "declared") != tc.declared || (units[0].Fingerprint.Status == "complete") != tc.declared {
+			t.Errorf("catalog %q: %+v", tc.catalog, units)
+		}
+	}
+}

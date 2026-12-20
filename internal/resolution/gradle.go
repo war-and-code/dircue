@@ -1,6 +1,7 @@
 package resolution
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"path"
@@ -8,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
+	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/projects"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -57,6 +58,7 @@ func gradleRole(p string) string {
 	}
 }
 
+var gradleAliasSeparators = strings.NewReplacer("-", ".", "_", ".")
 var gradleConfigName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 var gradleCoordinate = regexp.MustCompile(`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.+\-]+)?$`)
 
@@ -333,21 +335,18 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 		aliases := map[string]bool{}
 		catalog := path.Join(c.root, "gradle/libs.versions.toml")
 		if f, ok := byPath[catalog]; ok && f.Status == "complete" {
-			var obj struct {
-				Libraries map[string]any `toml:"libraries"`
-			}
-			if toml.Unmarshal(f.Data, &obj) != nil {
+			obj, err := declarations.ValidateTOML(f.Data)
+			libraries, validLibraries := obj["libraries"].(map[string]any)
+			versions, validVersions := obj["versions"].(map[string]any)
+			if err != nil || obj["libraries"] != nil && !validLibraries || obj["versions"] != nil && !validVersions {
 				c.reasons = append(c.reasons, "invalid_gradle_catalog")
 			} else {
-				seenAliases := map[string]bool{}
-				for k := range obj.Libraries {
-					alias := strings.NewReplacer("-", ".", "_", ".").Replace(k)
-					if seenAliases[alias] {
-						aliases[alias] = false
+				for k, entry := range libraries {
+					alias := gradleAliasSeparators.Replace(k)
+					_, duplicate := aliases[alias]
+					aliases[alias] = !duplicate && validGradleCatalogLibrary(entry, versions)
+					if !aliases[alias] {
 						c.reasons = append(c.reasons, "invalid_gradle_catalog")
-					} else {
-						seenAliases[alias] = true
-						aliases[alias] = true
 					}
 				}
 			}
@@ -388,7 +387,7 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 		sort.Slice(u.Relationships, func(i, j int) bool { return u.Relationships[i].To < u.Relationships[j].To })
 		sort.Slice(u.GradleDependencies, func(i, j int) bool {
 			a, b := u.GradleDependencies[i], u.GradleDependencies[j]
-			return a.Evidence+"\x00"+a.Configuration+"\x00"+a.Value < b.Evidence+"\x00"+b.Configuration+"\x00"+b.Value
+			return cmp.Or(strings.Compare(a.Evidence, b.Evidence), strings.Compare(a.Configuration, b.Configuration), strings.Compare(a.Value, b.Value)) < 0
 		})
 		u.Fingerprint = Fingerprint{Algorithm: "sha256", RuleSet: FingerprintRuleSet, Status: "partial"}
 		if u.Coverage.LocalMembership == "complete" && u.Coverage.LocalInputs == "complete" && len(u.Members) > 0 {
@@ -461,6 +460,54 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 	return units, unassigned, truncated
 }
 
+// Only confirm library aliases whose declarations have a supported shape.
+// TOML decoding alone accepts values that Gradle cannot use as libraries.
+func validGradleCatalogLibrary(value any, versions map[string]any) bool {
+	if s, ok := value.(string); ok {
+		return strings.Count(s, ":") == 2 && gradleCoordinate.MatchString(s)
+	}
+	m, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	for k := range m {
+		if k != "module" && k != "group" && k != "name" && k != "version" {
+			return false
+		}
+	}
+	module, hasModule := m["module"]
+	group, hasGroup := m["group"]
+	name, hasName := m["name"]
+	if hasModule {
+		s, ok := module.(string)
+		if !ok || hasGroup || hasName || strings.Count(s, ":") != 1 || !gradleCoordinate.MatchString(s) {
+			return false
+		}
+	} else {
+		g, gok := group.(string)
+		n, nok := name.(string)
+		if !hasGroup || !hasName || !gok || !nok || strings.Contains(g, ":") || strings.Contains(n, ":") || !gradleCoordinate.MatchString(g+":"+n) {
+			return false
+		}
+	}
+	if version, exists := m["version"]; exists {
+		switch v := version.(type) {
+		case string:
+			return v != "" && strings.TrimSpace(v) == v
+		case map[string]any:
+			if len(v) != 1 {
+				return false
+			}
+			ref, ok := v["ref"].(string)
+			version, found := versions[ref].(string)
+			return ok && ref != "" && found && version != "" && strings.TrimSpace(version) == version
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // gradleDependencies recognizes only literal calls in a dependencies block.
 // Any expression outside that small subset is preserved as unresolved evidence.
 func gradleDependencies(filename string, data []byte, aliases map[string]bool, budget *int) ([]mapdoc.GradleDependency, []string) {
@@ -469,6 +516,7 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		return nil, []string{"gradle_build_syntax_unsupported"}
 	}
 	var stack []string
+	conditionalStatement := false
 	var out []mapdoc.GradleDependency
 	var reasons []string
 	emit := func(d mapdoc.GradleDependency) bool {
@@ -490,6 +538,7 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
 		if !t.literal && t.value == "{" {
+			conditionalStatement = false
 			name := ""
 			if i > 0 && !tokens[i-1].literal {
 				name = tokens[i-1].value
@@ -510,6 +559,11 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 			continue
 		}
 		if t.literal || !((len(stack) == 1 && stack[0] == "dependencies") || (len(stack) == 2 && stack[0] == "dependencies" && stack[1] == "constraints")) {
+			continue
+		}
+		if t.value == "if" || t.value == "else" || t.value == "when" || t.value == "for" || t.value == "while" {
+			conditionalStatement = true
+			reasons = append(reasons, "gradle_build_logic_unresolved")
 			continue
 		}
 		if !gradleConfigName.MatchString(t.value) || t.value == "constraints" {
@@ -581,6 +635,10 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		}
 		if j < len(tokens) && tokens[j].line == t.line && (tokens[j].literal || (tokens[j].value != "}" && tokens[j].value != ";")) {
 			value = ""
+		}
+		if conditionalStatement {
+			value = ""
+			conditionalStatement = false
 		}
 		if value != "" {
 			d.Value = value
