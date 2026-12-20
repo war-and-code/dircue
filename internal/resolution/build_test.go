@@ -188,3 +188,24 @@ func TestLargeSharingBound(t *testing.T) {
 		}
 	}
 }
+
+func TestInputSetChangesAndConflictingObservations(t *testing.T) {
+	h := observation("pom.xml", "same").SHA256
+	base := []Input{{Path: "pom.xml", SHA256: h}}
+	renamed := []Input{{Path: "other/pom.xml", SHA256: h}}
+	added := append(append([]Input{}, base...), renamed...)
+	if Digest(base) == Digest(renamed) || Digest(added) == Digest(base) || Digest(added) == Digest(renamed) {
+		t.Fatal("path addition/removal/rename collision")
+	}
+	if Digest([]Input{{Path: "pom.xml", SHA256: h}, {Path: "pom.xml", SHA256: observation("pom.xml", "different").SHA256}}) != "" {
+		t.Fatal("conflicting evidence accepted")
+	}
+	p := project("pom.xml", "a")
+	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{p}}
+	one := observation(p.ID, "same")
+	two := observation(p.ID, "different")
+	a, b := Build(report, []InputObservation{one, two}, true), Build(report, []InputObservation{two, one}, true)
+	if !reflect.DeepEqual(a, b) || a.Units[0].Fingerprint.Digest != "" {
+		t.Fatal("conflicting observations not deterministic partial")
+	}
+}

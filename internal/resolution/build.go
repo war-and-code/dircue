@@ -73,6 +73,9 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 	if report != nil {
 		for _, p := range report.Projects {
 			if p.Kind == "maven" && validPath(p.ID) {
+				if _, exists := ps[p.ID]; exists {
+					continue
+				}
 				ps[p.ID] = p
 				candidates[p.ID] = true
 				ids = append(ids, p.ID)
@@ -214,7 +217,11 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 	}
 	for _, id := range ids {
 		if len(ownership[id]) == 0 {
-			f.Unassigned = append(f.Unassigned, Unassigned{id, "aggregation_cycle"})
+			reason := "aggregation_cycle"
+			if limited {
+				reason = "resolution_limit"
+			}
+			f.Unassigned = append(f.Unassigned, Unassigned{id, reason})
 		} else if len(ownership[id]) > 1 {
 			f.Unassigned = append(f.Unassigned, Unassigned{id, "competing_roots"})
 		}
@@ -365,6 +372,9 @@ func unique(s []string) []string {
 func Digest(inputs []Input) string {
 	pairs := map[string]string{}
 	for _, in := range inputs {
+		if prior, ok := pairs[in.Path]; ok && prior != in.SHA256 {
+			return ""
+		}
 		pairs[in.Path] = in.SHA256
 	}
 	paths := []string{}
