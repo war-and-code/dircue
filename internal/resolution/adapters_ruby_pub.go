@@ -50,9 +50,6 @@ func (a *adapterInventory) rubyInputs(p *adapterPlan, name string, active map[st
 	active[name] = true
 	defer delete(active, name)
 	doc := declarations.ParseRuby(name, a.files[name].Data)
-	if doc == nil && path.Base(name) != "Gemfile" && path.Ext(name) != ".gemspec" {
-		doc = declarations.ParseRuby(path.Join(path.Dir(name), "Gemfile"), a.files[name].Data)
-	}
 	a.parsed(p, doc)
 	// The static parser observes gem declarations but cannot establish that Ruby
 	// did not dynamically load another dependency input. Keep evaluation unknown.
@@ -82,7 +79,7 @@ func (a *adapterInventory) rubyInputs(p *adapterPlan, name string, active map[st
 				a.external(p, name, "eval-gemfile", "outside_selected_inventory")
 				continue
 			}
-			if !IsAdapterInput(target) {
+			if path.Base(target) != "Gemfile" && path.Ext(target) != ".gemspec" {
 				a.external(p, name, "eval-gemfile", "unsupported_ruby_include_path")
 				continue
 			}

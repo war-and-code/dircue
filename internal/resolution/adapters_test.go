@@ -30,6 +30,7 @@ func adapterFiles(contents map[string]string) []AdapterFile {
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files
 }
+
 func loadAdapterFixture(t *testing.T, name string) adapterFixture {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "adapters", name+".json"))
@@ -42,6 +43,7 @@ func loadAdapterFixture(t *testing.T, name string) adapterFixture {
 	}
 	return f
 }
+
 func TestAdapterGoldenInventory(t *testing.T) {
 	for _, name := range []string{"npm", "pnpm", "yarn", "nuget", "go", "python", "ruby", "pub"} {
 		t.Run(name, func(t *testing.T) {
@@ -144,15 +146,14 @@ func TestAdapterOwnershipEdges(t *testing.T) {
 		name        string
 		files       map[string]string
 		wantMembers map[string][]string
-		reason      string
 	}{
-		{"npm workspace exclusions", map[string]string{"package.json": `{"name":"root","workspaces":["packages/*","!packages/excluded"]}`, "packages/a/package.json": `{"name":"a"}`, "packages/excluded/package.json": `{"name":"excluded"}`}, map[string][]string{"npm:package.json": {"package.json", "packages/a/package.json"}, "npm:packages/excluded/package.json": {"packages/excluded/package.json"}}, ""},
-		{"pnpm ignores npm workspace field", map[string]string{"package.json": `{"name":"root","packageManager":"pnpm@10","workspaces":["other/*"]}`, "pnpm-workspace.yaml": "packages:\n - packages/*\n", "packages/a/package.json": `{"name":"a"}`, "other/b/package.json": `{"name":"b"}`}, map[string][]string{"pnpm:package.json": {"package.json", "packages/a/package.json"}, "npm:other/b/package.json": {"other/b/package.json"}}, ""},
-		{"go standalone replacement shared", map[string]string{"a/go.mod": "module example.test/a\ngo 1.23\nreplace example.test/shared => ../shared\n", "b/go.mod": "module example.test/b\ngo 1.23\nreplace example.test/shared => ../shared\n", "shared/go.mod": "module example.test/shared\ngo 1.23\n"}, map[string][]string{"go:a/go.mod": {"a/go.mod"}, "go:b/go.mod": {"b/go.mod"}, "go:shared/go.mod": {"shared/go.mod"}}, ""},
-		{"pub workspace", map[string]string{"pubspec.yaml": "name: root\nworkspace:\n - a\n - b\n", "a/pubspec.yaml": "name: a\nresolution: workspace\n", "b/pubspec.yaml": "name: b\nresolution: workspace\n"}, map[string][]string{"pub:pubspec.yaml": {"a/pubspec.yaml", "b/pubspec.yaml", "pubspec.yaml"}}, ""},
-		{"nuget import", map[string]string{"a/A.csproj": "<Project><Import Project=\"../shared/versions.props\"/></Project>", "shared/versions.props": "<Project/>"}, map[string][]string{"nuget:a/A.csproj": {"a/A.csproj"}}, ""},
-		{"requirements include constraints", map[string]string{"requirements.txt": "-r shared/base.txt\n-c shared/limits.txt\n", "shared/base.txt": "requests[security]==2; python_version >= '3.9'\n", "shared/limits.txt": "requests<3\n"}, map[string][]string{"python:requirements.txt": {"requirements.txt"}}, ""},
-		{"python uv workspace", map[string]string{"pyproject.toml": "[project]\nname='root'\nversion='1'\n[tool.uv.workspace]\nmembers=['packages/*']\nexclude=['packages/excluded']\n", "packages/a/pyproject.toml": "[project]\nname='a'\nversion='1'\n", "packages/excluded/pyproject.toml": "[project]\nname='excluded'\nversion='1'\n"}, map[string][]string{"python:pyproject.toml": {"packages/a/pyproject.toml", "pyproject.toml"}, "python:packages/excluded/pyproject.toml": {"packages/excluded/pyproject.toml"}}, ""},
+		{"npm workspace exclusions", map[string]string{"package.json": `{"name":"root","workspaces":["packages/*","!packages/excluded"]}`, "packages/a/package.json": `{"name":"a"}`, "packages/excluded/package.json": `{"name":"excluded"}`}, map[string][]string{"npm:package.json": {"package.json", "packages/a/package.json"}, "npm:packages/excluded/package.json": {"packages/excluded/package.json"}}},
+		{"pnpm ignores npm workspace field", map[string]string{"package.json": `{"name":"root","packageManager":"pnpm@10","workspaces":["other/*"]}`, "pnpm-workspace.yaml": "packages:\n - packages/*\n", "packages/a/package.json": `{"name":"a"}`, "other/b/package.json": `{"name":"b"}`}, map[string][]string{"pnpm:package.json": {"package.json", "packages/a/package.json"}, "npm:other/b/package.json": {"other/b/package.json"}}},
+		{"go standalone replacement shared", map[string]string{"a/go.mod": "module example.test/a\ngo 1.23\nreplace example.test/shared => ../shared\n", "b/go.mod": "module example.test/b\ngo 1.23\nreplace example.test/shared => ../shared\n", "shared/go.mod": "module example.test/shared\ngo 1.23\n"}, map[string][]string{"go:a/go.mod": {"a/go.mod"}, "go:b/go.mod": {"b/go.mod"}, "go:shared/go.mod": {"shared/go.mod"}}},
+		{"pub workspace", map[string]string{"pubspec.yaml": "name: root\nworkspace:\n - a\n - b\n", "a/pubspec.yaml": "name: a\nresolution: workspace\n", "b/pubspec.yaml": "name: b\nresolution: workspace\n"}, map[string][]string{"pub:pubspec.yaml": {"a/pubspec.yaml", "b/pubspec.yaml", "pubspec.yaml"}}},
+		{"nuget import", map[string]string{"a/A.csproj": "<Project><Import Project=\"../shared/versions.props\"/></Project>", "shared/versions.props": "<Project/>"}, map[string][]string{"nuget:a/A.csproj": {"a/A.csproj"}}},
+		{"requirements include constraints", map[string]string{"requirements.txt": "-r shared/base.txt\n-c shared/limits.txt\n", "shared/base.txt": "requests[security]==2; python_version >= '3.9'\n", "shared/limits.txt": "requests<3\n"}, map[string][]string{"python:requirements.txt": {"requirements.txt"}}},
+		{"python uv workspace", map[string]string{"pyproject.toml": "[project]\nname='root'\nversion='1'\n[tool.uv.workspace]\nmembers=['packages/*']\nexclude=['packages/excluded']\n", "packages/a/pyproject.toml": "[project]\nname='a'\nversion='1'\n", "packages/excluded/pyproject.toml": "[project]\nname='excluded'\nversion='1'\n"}, map[string][]string{"python:pyproject.toml": {"packages/a/pyproject.toml", "pyproject.toml"}, "python:packages/excluded/pyproject.toml": {"packages/excluded/pyproject.toml"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,6 +173,7 @@ func TestAdapterOwnershipEdges(t *testing.T) {
 		})
 	}
 }
+
 func TestAdapterUnsupportedSyntaxAndAmbiguity(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -217,6 +219,7 @@ func TestAdapterUnsupportedSyntaxAndAmbiguity(t *testing.T) {
 		t.Fatal("installed candidate retained")
 	}
 }
+
 func TestAdapterNearestConfigurationAndDeletion(t *testing.T) {
 	files := map[string]string{"a/A.csproj": "<Project/>", "b/B.csproj": "<Project/>", "Directory.Packages.props": "<Project/>", "b/Directory.Packages.props": "<Project/>"}
 	units, _ := Adapters(adapterFiles(files), nil)
@@ -271,6 +274,7 @@ func TestAdapterDeletionAcrossFormats(t *testing.T) {
 		})
 	}
 }
+
 func TestAdapterBudgetAndMalformedInputs(t *testing.T) {
 	files := []AdapterFile{}
 	for i := 0; i < adapterMaxFiles+1; i++ {
@@ -291,7 +295,10 @@ func TestAdapterBudgetAndMalformedInputs(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		raw[fmt.Sprintf("a/b/c/d/e/f/g/h/i/j/p%d/package.json", i)] = `{}`
 	}
-	units, _ = Adapters(adapterFiles(raw), nil)
+	units, _, limited := buildAdapters(adapterFiles(raw), nil, 64)
+	if !limited {
+		t.Fatal("expected work limit")
+	}
 	for _, u := range units {
 		if u.Fingerprint.Digest != "" {
 			t.Fatal("work-capped inventory has digest")
@@ -304,6 +311,7 @@ func TestAdapterBudgetAndMalformedInputs(t *testing.T) {
 		}
 	}
 }
+
 func TestPNPMLockDoesNotInterpretNPMWorkspaceField(t *testing.T) {
 	units, _ := Adapters(adapterFiles(map[string]string{"package.json": `{"packageManager":"pnpm@10","workspaces":["packages/*"]}`, "pnpm-lock.yaml": "lockfileVersion: '9.0'\n", "packages/a/package.json": `{}`}), nil)
 	if len(units) != 2 {
@@ -322,6 +330,7 @@ func TestPythonAdjacentInputsAreAccounted(t *testing.T) {
 		t.Fatalf("adjacent manifests unassigned %+v %+v", units, unassigned)
 	}
 }
+
 func TestPythonConstraintVariantsAreTrackedOrQualified(t *testing.T) {
 	for _, directive := range []string{"-c constraints.txt", "-cconstraints.txt", "--constraint=constraints.txt", "--constraint constraints.txt"} {
 		t.Run(directive, func(t *testing.T) {
@@ -393,4 +402,34 @@ func TestAdapterLimitsQualifySharedInventory(t *testing.T) {
 			}
 		}
 	}
+}
+
+func adapterUnit(t *testing.T, files map[string]string, id string) Unit {
+	t.Helper()
+	units, _ := Adapters(adapterFiles(files), nil)
+	for _, u := range units {
+		if u.ID == id {
+			return u
+		}
+	}
+	t.Fatalf("unit %s not found: %+v", id, units)
+	return Unit{}
+}
+
+func hasAdapterInput(u Unit, name string) bool {
+	for _, in := range u.Inputs {
+		if in.Path == name {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAdapterRelation(u Unit, kind string) bool {
+	for _, r := range u.Relationships {
+		if r.Kind == kind {
+			return true
+		}
+	}
+	return false
 }

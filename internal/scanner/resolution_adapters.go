@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -212,19 +211,7 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 				a.codes[f.Path] = []string{"python_setup_script"}
 			case "gradle-wrapper.properties":
 				a.codes[f.Path] = []string{"gradle_wrapper_properties"}
-			case "package.json":
-				var manifest struct {
-					Scripts map[string]json.RawMessage `json:"scripts"`
-				}
-				if json.Unmarshal(f.Data, &manifest) == nil {
-					for _, k := range []string{"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"} {
-						var s string
-						if json.Unmarshal(manifest.Scripts[k], &s) == nil && strings.TrimSpace(s) != "" {
-							a.codes[f.Path] = []string{"npm_lifecycle_script"}
-							break
-						}
-					}
-				}
+
 			}
 		}
 		files = append(files, *f)

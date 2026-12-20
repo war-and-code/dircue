@@ -78,10 +78,10 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	byPath := map[string]AdapterFile{}
 	var settings, builds []string
-	truncated := len(files) > 4096
+	truncated := len(files) > adapterMaxFiles
 	totalBytes := 0
 	if truncated {
-		files = files[:4096]
+		files = files[:adapterMaxFiles]
 	}
 	for _, f := range files {
 		if len(f.Data) > adapterMaxBytes-totalBytes {
@@ -130,12 +130,19 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 		relationships []Relationship
 	}
 	var candidates []*candidate
+	buildsByRoot := map[string]int{}
+	for _, b := range builds {
+		buildsByRoot[path.Dir(b)]++
+	}
 	work := 0
 	for _, s := range settings {
 		c := &candidate{key: s, root: path.Dir(s), members: []string{s}}
 		candidates = append(candidates, c)
+		if buildsByRoot[c.root] > 1 {
+			c.reasons = append(c.reasons, "gradle_member_uninspected")
+		}
 		for _, b := range []string{path.Join(c.root, "build.gradle"), path.Join(c.root, "build.gradle.kts")} {
-			if _, ok := byPath[b]; ok {
+			if _, ok := byPath[b]; ok && buildsByRoot[c.root] == 1 {
 				c.members = append(c.members, b)
 			}
 		}
@@ -213,6 +220,10 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 	}
 	var unassigned []mapdoc.ResolutionUnassigned
 	for _, b := range builds {
+		if buildsByRoot[path.Dir(b)] > 1 {
+			unassigned = append(unassigned, Unassigned{Path: b, Reason: "gradle_membership_unresolved"})
+			continue
+		}
 		if len(claims[b]) == 0 {
 			uncertain := false
 			for _, owner := range candidates {
@@ -265,8 +276,9 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].key < candidates[j].key })
 	units := []mapdoc.ResolutionUnit{}
-	outputBudget := adapterMaxBytes
-	for _, c := range candidates {
+	outputBudget := adapterMaxBytes - (1 << 20)
+	omittedAt := len(candidates)
+	for candidateIndex, c := range candidates {
 		u := Unit{AdapterVersion: "gradle-local-inputs-v1", ID: "gradle:" + c.key, Ecosystem: "gradle", Root: c.root, Members: []string{}, Inputs: []Input{}, ExternalReferences: []ExternalReference{}, Relationships: []Relationship{}, ReasonCodes: []string{}, Coverage: Coverage{LocalMembership: "complete", LocalInputs: "complete", ExternalInputs: "unknown"}}
 		if gradleSettings(c.key) {
 			logic, syntax := false, false
@@ -342,7 +354,7 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 		}
 		for _, m := range u.Members {
 			if gradleBuild(m) && byPath[m].Status == "complete" {
-				deps, reasons := gradleDependenciesBudget(m, byPath[m].Data, aliases, &outputBudget)
+				deps, reasons := gradleDependencies(m, byPath[m].Data, aliases, &outputBudget)
 				if outputBudget < 0 {
 					truncated = true
 				}
@@ -398,12 +410,37 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 		}
 		if cost > outputBudget {
 			truncated = true
+			omittedAt = candidateIndex
 			break
 		}
 		outputBudget -= cost
 		units = append(units, u)
 	}
-	sort.Slice(unassigned, func(i, j int) bool { return unassigned[i].Path < unassigned[j].Path })
+	for _, c := range candidates[omittedAt:] {
+		for _, m := range c.members {
+			unassigned = append(unassigned, Unassigned{Path: m, Reason: "resolution_limit"})
+		}
+	}
+	sort.Slice(unassigned, func(i, j int) bool {
+		if unassigned[i].Path != unassigned[j].Path {
+			return unassigned[i].Path < unassigned[j].Path
+		}
+		return unassigned[i].Reason < unassigned[j].Reason
+	})
+	// One manifest has one assignment or one qualification, even when several
+	// omitted candidates made competing claims on it.
+	uniqueUnassigned := unassigned[:0]
+	for _, item := range unassigned {
+		if len(uniqueUnassigned) == 0 || uniqueUnassigned[len(uniqueUnassigned)-1].Path != item.Path {
+			uniqueUnassigned = append(uniqueUnassigned, item)
+		}
+	}
+	unassigned = uniqueUnassigned
+	// Reserve space for bounded evidence about units omitted by the output cap.
+	if outputBudget < 0 {
+		outputBudget = 0
+	}
+	outputBudget += 1 << 20
 	for i, item := range unassigned {
 		cost := len(item.Path) + len(item.Reason) + 32
 		if cost > outputBudget {
@@ -426,12 +463,7 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 
 // gradleDependencies recognizes only literal calls in a dependencies block.
 // Any expression outside that small subset is preserved as unresolved evidence.
-func gradleDependencies(filename string, data []byte, aliases map[string]bool) ([]mapdoc.GradleDependency, []string) {
-	budget := adapterMaxBytes
-	return gradleDependenciesBudget(filename, data, aliases, &budget)
-}
-
-func gradleDependenciesBudget(filename string, data []byte, aliases map[string]bool, budget *int) ([]mapdoc.GradleDependency, []string) {
+func gradleDependencies(filename string, data []byte, aliases map[string]bool, budget *int) ([]mapdoc.GradleDependency, []string) {
 	tokens, ok := gradleTokens(data)
 	if !ok {
 		return nil, []string{"gradle_build_syntax_unsupported"}

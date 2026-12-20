@@ -29,7 +29,7 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 				} `toml:"uv"`
 			} `toml:"tool"`
 		}
-		if f.Status == "complete" && toml.Unmarshal(f.Data, &raw) == nil {
+		if f.Status == "complete" && validPythonTOML(f.Data, &raw) {
 			patterns := append([]string{}, raw.Tool.UV.Workspace.Members...)
 			for _, ex := range raw.Tool.UV.Workspace.Exclude {
 				patterns = append(patterns, "!"+ex)
@@ -42,7 +42,7 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 				patterns = patterns[:128]
 			}
 			for _, target := range a.paths {
-				if !a.charge() {
+				if len(patterns) == 0 || !a.charge() {
 					break
 				}
 				if target == root || path.Base(target) != "pyproject.toml" {
@@ -83,7 +83,7 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 	plans = filtered
 	for _, name := range a.paths {
 		base := path.Base(name)
-		requirements := strings.HasSuffix(base, ".txt") && (strings.HasPrefix(base, "requirements") || strings.HasPrefix(base, "constraints") || path.Base(path.Dir(name)) == "requirements")
+		_, requirements := RequirementsPath(name)
 		if requirements {
 			p := a.newPlan("python", name)
 			a.pythonInputs(p, name, map[string]bool{}, 0)
@@ -94,7 +94,7 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 			continue
 		}
 		dir := path.Dir(name)
-		if _, ok := a.files[path.Join(dir, "pyproject.toml")]; ok {
+		if _, ok := a.files[path.Join(dir, "pyproject.toml")]; ok && base != "Pipfile" {
 			continue
 		}
 		if base == "setup.cfg" {
@@ -111,7 +111,14 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 }
 func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 	dir := path.Dir(name)
-	for _, base := range []string{"setup.cfg", "setup.py", "uv.toml", "uv.lock", "poetry.lock", "Pipfile.lock"} {
+	bases := []string{"setup.cfg", "setup.py", "uv.toml", "uv.lock", "poetry.lock"}
+	if path.Base(name) == "Pipfile" {
+		bases = []string{"Pipfile.lock"}
+	}
+	for _, base := range bases {
+		if !a.charge() {
+			return
+		}
 		target := path.Join(dir, base)
 		if _, ok := a.files[target]; !ok || target == name {
 			continue
@@ -127,8 +134,7 @@ func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 			a.partial(p, "unsupported_python_environment_syntax")
 		}
 		if strings.HasSuffix(base, ".lock") && base != "Pipfile.lock" {
-			var raw map[string]any
-			if a.files[target].Status == "complete" && toml.Unmarshal(a.files[target].Data, &raw) != nil {
+			if _, err := declarations.ValidateTOML(a.files[target].Data); a.files[target].Status == "complete" && err != nil {
 				a.partial(p, "unsupported_lockfile_syntax")
 			}
 		}
@@ -153,15 +159,22 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 	active[name] = true
 	defer delete(active, name)
 	base := path.Base(name)
-	if base == "setup.cfg" || base == "Pipfile" {
+	if base == "setup.cfg" {
 		a.partial(p, "unsupported_python_environment_syntax")
 		return
 	}
 	parseName := name
-	if path.Ext(name) == ".txt" {
+	isText, _ := RequirementsPath(name)
+	if isText {
 		parseName = path.Join(path.Dir(name), "requirements.txt")
 	}
 	doc := declarations.ParsePython(parseName, a.files[name].Data)
+	if base == "Pipfile" {
+		doc = declarations.ParsePipfile(name, a.files[name].Data)
+		// This reader preserves package names but does not resolve local
+		// paths, indexes, markers or the interpreter selection.
+		a.partial(p, "unsupported_python_environment_syntax")
+	}
 	if doc != nil {
 		filtered := doc.Diagnostics[:0]
 		for _, diag := range doc.Diagnostics {
@@ -174,27 +187,18 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 	if !a.parsed(p, doc) {
 		return
 	}
-	if path.Ext(name) == ".txt" {
-		for _, line := range strings.Split(string(a.files[name].Data), "\n") {
-			line = strings.TrimSpace(line)
-			raw := ""
-			if strings.HasPrefix(line, "--constraint=") {
-				raw = strings.TrimSpace(strings.TrimPrefix(line, "--constraint="))
-			} else if strings.HasPrefix(line, "--constraint ") {
-				raw = strings.TrimSpace(strings.TrimPrefix(line, "--constraint "))
-			} else if strings.HasPrefix(line, "-c") && len(line) > 2 {
-				raw = strings.TrimSpace(strings.TrimPrefix(line, "-c"))
+	if isText {
+		for kind, target := range RequirementsLinks(name, a.files[name].Data) {
+			if !a.charge() {
+				return
 			}
-			if raw != "" {
-				raw = strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
-				target, ok := localTarget(name, raw, "")
-				if !ok {
-					a.external(p, name, "python-constraint", "outside_selected_inventory")
-					continue
-				}
-				a.relation(p, name, target, "python-constraint")
-				a.pythonInputs(p, target, active, depth+1)
+			targetIsText, _ := RequirementsPath(target)
+			if target == "" || !targetIsText {
+				a.external(p, name, kind, "outside_selected_inventory")
+				continue
 			}
+			a.relation(p, name, target, kind)
+			a.pythonInputs(p, target, active, depth+1)
 		}
 	}
 	if base == "setup.py" {
@@ -212,22 +216,34 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 				} `toml:"uv"`
 			} `toml:"tool"`
 		}
-		if toml.Unmarshal(a.files[name].Data, &raw) == nil {
+		if validPythonTOML(a.files[name].Data, &raw) {
 			sourceNames := []string{}
 			for name := range raw.Tool.UV.Sources {
 				sourceNames = append(sourceNames, name)
 			}
 			sort.Strings(sourceNames)
 			for _, sourceName := range sourceNames {
+				if !a.charge() {
+					return
+				}
 				source := raw.Tool.UV.Sources[sourceName]
 				sources := []any{source}
 				if list, ok := source.([]any); ok {
 					sources = list
 				}
 				for _, source := range sources {
+					if !a.charge() {
+						return
+					}
 					entry, ok := source.(map[string]any)
 					if !ok {
 						continue
+					}
+					if _, conditional := entry["marker"]; conditional {
+						a.partial(p, "conditional_uv_source")
+					}
+					if workspace, ok := entry["workspace"].(bool); ok && workspace {
+						a.partial(p, "uv_workspace_source_unresolved")
 					}
 					local, ok := entry["path"].(string)
 					if !ok {
@@ -245,6 +261,12 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 	}
 	seenRefs := map[string]bool{}
 	for _, r := range refs {
+		if !a.charge() {
+			return
+		}
+		if isText && r.Kind == "python-requirements-include" {
+			continue
+		}
 		if seenRefs[r.Kind+"\x00"+r.Target] {
 			continue
 		}
@@ -263,4 +285,9 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 			a.pythonInputs(p, r.Target, active, depth+1)
 		}
 	}
+}
+
+func validPythonTOML(data []byte, out any) bool {
+	_, err := declarations.ValidateTOML(data)
+	return err == nil && toml.Unmarshal(data, out) == nil
 }

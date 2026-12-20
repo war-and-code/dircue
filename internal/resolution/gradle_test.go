@@ -159,7 +159,7 @@ func TestGradleExpressionsAreUnresolved(t *testing.T) {
 		`dependencies { implementation("g:a:1" + version) }`,
 		`dependencies { implementation("g:a:1", extra) }`,
 	} {
-		deps, reasons := gradleDependencies("build.gradle", []byte(text), nil)
+		deps, reasons := testGradleDependencies("build.gradle", []byte(text), nil)
 		if len(deps) != 1 || deps[0].State != "unresolved" || len(reasons) == 0 {
 			t.Fatalf("expression %q: %+v %v", text, deps, reasons)
 		}
@@ -190,8 +190,8 @@ func FuzzGradleDependencies(f *testing.F) {
 		if len(s) > 1<<20 {
 			t.Skip()
 		}
-		a, ar := gradleDependencies("build.gradle", []byte(s), map[string]bool{"foo.bar": true})
-		b, br := gradleDependencies("build.gradle", []byte(s), map[string]bool{"foo.bar": true})
+		a, ar := testGradleDependencies("build.gradle", []byte(s), map[string]bool{"foo.bar": true})
+		b, br := testGradleDependencies("build.gradle", []byte(s), map[string]bool{"foo.bar": true})
 		if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(ar, br) {
 			t.Fatal("nondeterministic parser")
 		}
@@ -241,13 +241,62 @@ func TestGradleWorkAndOutputLimits(t *testing.T) {
 	}
 	longPath := strings.Repeat("a/", 3900) + "build.gradle"
 	script := "dependencies {\n" + strings.Repeat("implementation('g:a:1')\n", 4000) + "}\n"
-	units, _, limited = buildGradle([]AdapterFile{gradleFile(longPath, script)}, DefaultWork)
-	if !limited {
-		t.Fatalf("repeated evidence exceeded output budget: %d units", len(units))
+	units, omitted, limited := buildGradle([]AdapterFile{gradleFile(longPath, script)}, DefaultWork)
+	if !limited || len(omitted) != 1 || omitted[0].Path != longPath || omitted[0].Reason != "resolution_limit" {
+		t.Fatalf("repeated evidence exceeded output budget: %d units, omitted=%+v", len(units), omitted)
 	}
 	for _, u := range units {
 		if u.Fingerprint.Status != "partial" {
 			t.Fatalf("complete unit after output limit: %+v", u)
 		}
 	}
+}
+
+func TestGradleSettingsConditionsHaveEvidence(t *testing.T) {
+	units, _ := Gradle([]AdapterFile{gradleFile("settings.gradle", "include(computed)\nincludeBuild('elsewhere')\n")})
+	if len(units) != 1 || len(units[0].Conditions) != 1 {
+		t.Fatalf("settings conditions: %+v", units)
+	}
+	c := units[0].Conditions[0]
+	if c.Path != "settings.gradle" || c.Code != "gradle_build_logic_unresolved" || c.State != "unevaluated" {
+		t.Fatalf("settings condition: %+v", c)
+	}
+}
+
+func TestGradleAmbiguousRootScripts(t *testing.T) {
+	for _, settings := range []bool{false, true} {
+		files := []AdapterFile{gradleFile("build.gradle", ""), gradleFile("build.gradle.kts", "")}
+		if settings {
+			files = append(files, gradleFile("settings.gradle", ""))
+		}
+		units, unassigned := Gradle(files)
+		if len(unassigned) != 2 || (!settings && len(units) != 0) || (settings && (len(units) != 1 || units[0].Fingerprint.Status != "partial")) {
+			t.Fatalf("settings=%v units=%+v unassigned=%+v", settings, units, unassigned)
+		}
+	}
+}
+
+func TestGradleCustomCatalogWiringRemainsQualified(t *testing.T) {
+	files := []AdapterFile{
+		gradleFile("settings.gradle.kts", `dependencyResolutionManagement { versionCatalogs { create("shared") { from(files("../catalog.toml")) } } }`),
+		gradleFile("build.gradle.kts", `dependencies { implementation(shared.example) }`),
+	}
+	units, _ := Gradle(files)
+	if len(units) != 1 || units[0].Fingerprint.Status != "partial" || len(units[0].GradleDependencies) != 1 || units[0].GradleDependencies[0].State != "unresolved" {
+		t.Fatalf("custom catalog: %+v", units)
+	}
+	found := false
+	for _, c := range units[0].Conditions {
+		if c.Path == "settings.gradle.kts" && c.Code == "gradle_build_logic_unresolved" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing settings condition: %+v", units[0].Conditions)
+	}
+}
+
+func testGradleDependencies(filename string, data []byte, aliases map[string]bool) ([]mapdoc.GradleDependency, []string) {
+	budget := adapterMaxBytes
+	return gradleDependencies(filename, data, aliases, &budget)
 }

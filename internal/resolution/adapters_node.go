@@ -2,10 +2,9 @@ package resolution
 
 import (
 	"bytes"
-
 	"errors"
+	"io"
 	"path"
-	"sort"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
@@ -14,57 +13,108 @@ import (
 )
 
 type nodePackage struct {
-	name, manager             string
-	explicitManager           bool
-	patterns                  []string
-	workspace, valid, partial bool
+	name, manager              string
+	explicitManager, lifecycle bool
+	local                      []string
+	workspaceRefs              []string
+	patterns                   []string
+	workspace, valid, partial  bool
+}
+
+func parseNodePackage(f AdapterFile) nodePackage {
+	n := nodePackage{manager: "npm", valid: f.Status == "complete"}
+	if !n.valid || path.Base(f.Path) == "pnpm-workspace.yaml" {
+		return n
+	}
+	raw, err := declarations.ValidateJSON(f.Data)
+	if err != nil {
+		n.valid = false
+		return n
+	}
+	n.name, _ = raw["name"].(string)
+	if field, exists := raw["packageManager"]; exists {
+		manager, ok := field.(string)
+		name, version, pinned := strings.Cut(manager, "@")
+		n.manager, n.explicitManager = name, true
+		if !ok || !pinned || strings.TrimSpace(version) == "" {
+			n.partial = true
+		}
+	}
+	if ws, ok := raw["workspaces"]; ok {
+		n.workspace = true
+		if object, ok := ws.(map[string]any); ok {
+			if len(object) > 1 {
+				n.partial = true
+			}
+			ws = object["packages"]
+		}
+		n.patterns, n.partial = stringPatterns(ws, n.partial)
+	}
+	if field, exists := raw["scripts"]; exists {
+		scripts, ok := field.(map[string]any)
+		if !ok {
+			n.partial = true
+		}
+		for _, key := range []string{"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"} {
+			if script, exists := scripts[key]; exists {
+				value, ok := script.(string)
+				if !ok {
+					n.partial = true
+				} else if strings.TrimSpace(value) != "" {
+					n.lifecycle = true
+					n.partial = true
+				}
+			}
+		}
+	}
+	for _, key := range []string{"overrides", "resolutions"} {
+		if _, ok := raw[key]; ok {
+			n.partial = true
+		}
+	}
+	for _, section := range []string{"dependencies", "devDependencies", "optionalDependencies", "peerDependencies"} {
+		field, exists := raw[section]
+		if !exists {
+			continue
+		}
+		deps, ok := field.(map[string]any)
+		if !ok {
+			n.partial = true
+			continue
+		}
+		for id, value := range deps {
+			version, ok := value.(string)
+			switch {
+			case !ok || strings.TrimSpace(version) != version || version == "":
+				n.partial = true
+			case strings.HasPrefix(version, "file:"), strings.HasPrefix(version, "link:"), strings.HasPrefix(version, "portal:"):
+				n.local = append(n.local, version)
+			case strings.HasPrefix(version, "workspace:"):
+				n.workspaceRefs = append(n.workspaceRefs, id)
+			case strings.HasPrefix(version, "."), strings.HasPrefix(version, "/"), strings.HasPrefix(version, "~/"), strings.HasPrefix(version, "patch:"), strings.Contains(version, "\\"):
+				n.partial = true
+			}
+		}
+	}
+	n.local = unique(n.local)
+	n.workspaceRefs = unique(n.workspaceRefs)
+	return n
 }
 
 func (a *adapterInventory) nodePlans() []*adapterPlan {
 	packages := map[string]nodePackage{}
 	ids := []string{}
 	for _, name := range a.paths {
-		if path.Base(name) != "package.json" {
+		dir := path.Dir(name)
+		if path.Base(name) == "pnpm-workspace.yaml" {
+			if _, hasManifest := a.files[path.Join(dir, "package.json")]; hasManifest {
+				continue
+			}
+		} else if path.Base(name) != "package.json" {
 			continue
 		}
 		ids = append(ids, name)
-		f := a.files[name]
-		n := nodePackage{valid: f.Status == "complete", manager: "npm"}
-		if n.valid {
-			raw, err := declarations.ValidateJSON(f.Data)
-			if err != nil {
-				n.valid = false
-			} else {
-				n.name, _ = raw["name"].(string)
-				if manager, ok := raw["packageManager"].(string); ok {
-					n.manager = strings.SplitN(manager, "@", 2)[0]
-					n.explicitManager = true
-				}
-				if ws, ok := raw["workspaces"]; ok {
-					n.workspace = true
-					if object, ok := ws.(map[string]any); ok {
-						if len(object) > 1 {
-							n.partial = true
-						}
-						ws = object["packages"]
-					}
-					n.patterns, n.partial = stringPatterns(ws, n.partial)
-				}
-				if scripts, ok := raw["scripts"].(map[string]any); ok {
-					for _, key := range []string{"preinstall", "install", "postinstall", "prepare", "prepublish"} {
-						if _, ok := scripts[key]; ok {
-							n.partial = true
-						}
-					}
-				}
-				for _, key := range []string{"overrides", "resolutions"} {
-					if _, ok := raw[key]; ok {
-						n.partial = true
-					}
-				}
-			}
-		}
-		dir := path.Dir(name)
+		n := parseNodePackage(a.files[name])
 		_, pnpm := a.files[path.Join(dir, "pnpm-workspace.yaml")]
 		_, pnpmLock := a.files[path.Join(dir, "pnpm-lock.yaml")]
 		_, yarn := a.files[path.Join(dir, "yarn.lock")]
@@ -99,12 +149,9 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 					n.partial = true
 				}
 			}
-		} else if pnpmLock {
-			if n.explicitManager && n.manager != "pnpm" {
-				n.partial = true
-			}
+		} else if pnpmLock && !n.explicitManager {
 			n.manager = "pnpm"
-		} else if yarn && n.manager == "npm" {
+		} else if yarn && !n.explicitManager {
 			n.manager = "yarn"
 		}
 		if n.manager == "pnpm" && !pnpm {
@@ -125,13 +172,15 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			continue
 		}
 		p := a.newPlan(n.manager, root)
-		a.nodeInputs(p, root, n)
-		if _, _, unsupported := a.patterns(n.patterns, "."); unsupported {
-			a.partial(p, "unsupported_workspace_pattern")
-		}
+		a.nodeInputs(p, root, packages)
 		if len(n.patterns) > 128 {
 			a.partial(p, "workspace_pattern_limit")
 			n.patterns = n.patterns[:128]
+			p.unit.Coverage.LocalMembership = "partial"
+		}
+		if _, _, unsupported := a.patterns(n.patterns, "."); unsupported {
+			a.partial(p, "unsupported_workspace_pattern")
+			p.unit.Coverage.LocalMembership = "partial"
 		}
 		for _, candidate := range ids {
 			if !a.charge() {
@@ -146,6 +195,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			}
 			matched, excluded, unsupported := a.patterns(n.patterns, rel)
 			if unsupported {
+				p.unit.Coverage.LocalMembership = "partial"
 				a.partial(p, "unsupported_workspace_pattern")
 			}
 			if excluded {
@@ -158,7 +208,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			claimed[candidate] = true
 			a.relation(p, root, candidate, "workspace-member")
 			child := packages[candidate]
-			a.nodeInputs(p, candidate, child)
+			a.nodeInputs(p, candidate, packages)
 			if child.workspace {
 				a.partial(p, "nested_workspace_root")
 			}
@@ -173,6 +223,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 				}
 			}
 		}
+		a.checkNodeWorkspace(p, packages)
 		plans = append(plans, p)
 	}
 	for _, name := range ids {
@@ -181,21 +232,42 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			continue
 		}
 		p := a.newPlan(n.manager, name)
-		a.nodeInputs(p, name, n)
+		a.nodeInputs(p, name, packages)
+		a.checkNodeWorkspace(p, packages)
 		plans = append(plans, p)
 	}
 	// Workspace roots participate in containing-root claims so nested invocation
 	// ownership remains explicit rather than silently picking the nearest root.
 	return plans
 }
-func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, n nodePackage) {
-	a.nodeLocalInputs(p, name, p.unit.Ecosystem, map[string]bool{}, 0)
-	if !n.valid {
-		a.partial(p, "unsupported_manifest_syntax")
+func (a *adapterInventory) checkNodeWorkspace(p *adapterPlan, packages map[string]nodePackage) {
+	names := map[string]bool{}
+	for _, m := range p.unit.Members {
+		name := packages[m].name
+		if name == "" {
+			continue
+		}
+		if names[name] {
+			a.partial(p, "duplicate_workspace_name")
+			p.unit.Coverage.LocalMembership = "partial"
+		}
+		names[name] = true
 	}
-	if n.partial {
-		a.partial(p, "qualified_package_manager_semantics")
+	for _, m := range p.unit.Members {
+		for _, name := range packages[m].workspaceRefs {
+			if !a.charge() {
+				return
+			}
+			if !names[name] || p.unit.Ecosystem == "npm" {
+				a.partial(p, "workspace_dependency_unresolved")
+			}
+		}
 	}
+}
+
+func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[string]nodePackage) {
+	n := packages[name]
+	a.nodeLocalInputs(p, name, packages, map[string]bool{}, 0)
 	dir := path.Dir(name)
 	// Only the invocation root owns a manager lock. Member locks are qualified
 	// separately by nodePlans, never silently substituted for that root's lock.
@@ -239,7 +311,7 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, n nodePackage
 			a.partial(p, "manager_hook_unevaluated")
 		}
 	}
-	if config, ok := a.files[path.Join(dir, ".yarnrc.yml")]; ok {
+	if config, ok := a.files[path.Join(dir, ".yarnrc.yml")]; ok && n.manager == "yarn" {
 		var raw map[string]any
 		if decodeAdapterYAML(config.Data, &raw) != nil {
 			a.partial(p, "unsupported_manager_config")
@@ -267,7 +339,7 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, n nodePackage
 				a.partial(p, "unsupported_lockfile_syntax")
 			}
 		case "yarn.lock":
-			if !bytes.Contains(f.Data, []byte("# yarn lockfile v1")) && !bytes.Contains(f.Data, []byte("__metadata:")) {
+			if !yarnLockHeader(f.Data) {
 				a.partial(p, "unsupported_lockfile_syntax")
 			}
 		}
@@ -301,16 +373,31 @@ func relativeUnder(root, target string) (string, bool) {
 	}
 	return "", false
 }
+func yarnLockHeader(data []byte) bool {
+	for line := range bytes.Lines(data) {
+		line = bytes.TrimSpace(line)
+		if bytes.Equal(line, []byte("# yarn lockfile v1")) {
+			return true
+		}
+		if len(line) != 0 && line[0] != '#' {
+			return bytes.Equal(line, []byte("__metadata:"))
+		}
+	}
+	return false
+}
+
 func (a *adapterInventory) patterns(patterns []string, target string) (matched, excluded, unsupported bool) {
 	for _, p := range patterns {
-		negative := strings.HasPrefix(p, "!")
-		p = strings.TrimPrefix(p, "!")
-		p = strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/")
-		if p == "" || path.IsAbs(p) || strings.ContainsAny(p, "\\{}[]:") || strings.HasPrefix(p, "../") {
+		if !a.charge() {
+			return false, false, true
+		}
+		p, negative := strings.CutPrefix(p, "!")
+		ok, err := declarations.MatchPattern(p, target)
+		if err != nil || strings.ContainsAny(p, "[]:") {
 			unsupported = true
 			continue
 		}
-		if a.matchGlob(strings.Split(p, "/"), strings.Split(target, "/")) {
+		if ok {
 			if negative {
 				excluded = true
 			} else {
@@ -320,29 +407,14 @@ func (a *adapterInventory) patterns(patterns []string, target string) (matched, 
 	}
 	return
 }
-func (a *adapterInventory) matchGlob(pattern, target []string) bool {
-	if !a.charge() {
-		return false
-	}
-	if len(pattern) == 0 {
-		return len(target) == 0
-	}
-	if pattern[0] == "**" {
-		if a.matchGlob(pattern[1:], target) {
-			return true
-		}
-		return len(target) > 0 && a.matchGlob(pattern, target[1:])
-	}
-	if len(target) == 0 {
-		return false
-	}
-	ok, err := path.Match(pattern[0], target[0])
-	return err == nil && ok && a.matchGlob(pattern[1:], target[1:])
-}
 func decodeAdapterYAML(data []byte, out any) error {
 	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&root); err != nil {
 		return err
+	}
+	if len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode || decoder.Decode(new(yaml.Node)) != io.EOF {
+		return errors.New("expected one YAML mapping")
 	}
 	count := 0
 	var check func(*yaml.Node, int) bool
@@ -355,7 +427,7 @@ func decodeAdapterYAML(data []byte, out any) error {
 			keys := map[string]bool{}
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				key := n.Content[i].Value
-				if keys[key] {
+				if n.Content[i].Kind != yaml.ScalarNode || n.Content[i].Tag == "!!merge" || keys[key] {
 					return false
 				}
 				keys[key] = true
@@ -374,7 +446,7 @@ func decodeAdapterYAML(data []byte, out any) error {
 	return root.Decode(out)
 }
 
-func (a *adapterInventory) nodeLocalInputs(p *adapterPlan, name, manager string, active map[string]bool, depth int) {
+func (a *adapterInventory) nodeLocalInputs(p *adapterPlan, name string, packages map[string]nodePackage, active map[string]bool, depth int) {
 	if depth > 64 {
 		a.partial(p, "input_depth_limit")
 		return
@@ -383,57 +455,46 @@ func (a *adapterInventory) nodeLocalInputs(p *adapterPlan, name, manager string,
 		a.partial(p, "input_cycle")
 		return
 	}
-	if !a.add(p, name, "manifest") {
-		return
+	role := "manifest"
+	if path.Base(name) == "pnpm-workspace.yaml" {
+		role = "workspace-config"
 	}
-	if p.visited[name] {
+	if !a.add(p, name, role) || p.visited[name] {
 		return
 	}
 	p.visited[name] = true
-	active[name] = true
-	defer delete(active, name)
-	raw, err := declarations.ValidateJSON(a.files[name].Data)
-	if err != nil {
+	n := packages[name]
+	if !n.valid {
 		a.partial(p, "unsupported_manifest_syntax")
+		p.unit.Coverage.LocalMembership = "partial"
 		return
 	}
-	for _, section := range []string{"dependencies", "devDependencies", "optionalDependencies", "peerDependencies"} {
-		deps, ok := raw[section].(map[string]any)
-		if !ok {
+	if n.partial {
+		a.partial(p, "qualified_package_manager_semantics")
+	}
+	if n.lifecycle && a.retain(len(name)+len("npm_lifecycle_script")) {
+		p.unit.Conditions = append(p.unit.Conditions, condition(name, "npm_lifecycle_script"))
+	}
+	if len(n.local) == 0 {
+		return
+	}
+	active[name] = true
+	defer delete(active, name)
+	for _, version := range n.local {
+		if !a.charge() {
+			return
+		}
+		protocol, raw, _ := strings.Cut(version, ":")
+		if p.unit.Ecosystem == "npm" && protocol != "file" || p.unit.Ecosystem == "pnpm" && protocol == "portal" {
+			a.partial(p, "unsupported_manager_local_protocol")
 			continue
 		}
-		names := []string{}
-		for k := range deps {
-			names = append(names, k)
+		target, ok := localTarget(name, raw, "package.json")
+		if !ok || declarations.InstalledNPM(target) {
+			a.external(p, name, "local-package-dependency", "outside_selected_inventory")
+			continue
 		}
-		sort.Strings(names)
-		for _, dependency := range names {
-			version, ok := deps[dependency].(string)
-			if !ok {
-				a.partial(p, "unsupported_dependency_declaration")
-				continue
-			}
-			prefix := ""
-			for _, candidate := range []string{"file:", "link:", "portal:"} {
-				if strings.HasPrefix(version, candidate) {
-					prefix = candidate
-					break
-				}
-			}
-			if prefix == "" {
-				continue
-			}
-			if manager == "npm" && prefix != "file:" || manager == "pnpm" && prefix == "portal:" {
-				a.partial(p, "unsupported_manager_local_protocol")
-				continue
-			}
-			target, ok := localTarget(name, strings.TrimPrefix(version, prefix), "package.json")
-			if !ok {
-				a.external(p, name, "local-package-dependency", "outside_selected_inventory")
-				continue
-			}
-			a.relation(p, name, target, "local-package-dependency")
-			a.nodeLocalInputs(p, target, manager, active, depth+1)
-		}
+		a.relation(p, name, target, "local-package-dependency")
+		a.nodeLocalInputs(p, target, packages, active, depth+1)
 	}
 }

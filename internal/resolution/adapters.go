@@ -209,7 +209,7 @@ func buildAdapters(files []AdapterFile, report *declarations.Report, maxWork int
 func AdapterManifest(p string) bool {
 	b := path.Base(p)
 	switch b {
-	case "package.json", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "pubspec.yaml":
+	case "package.json", "pnpm-workspace.yaml", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "pubspec.yaml":
 		return true
 	}
 	ext := strings.ToLower(path.Ext(p))
