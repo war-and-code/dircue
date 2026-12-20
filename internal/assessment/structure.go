@@ -276,6 +276,7 @@ var diagnosticRelationshipScopeTable = map[string]string{
 	// Maven/Gradle (jvm.go diagnostics forwarded via collect.go).
 	// Note: jvm.go uses underscores in its codes, not dashes.
 	"declaration-budget-exceeded": "both",
+	"duplicate-maven-field":       "both",
 	"invalid-module":              "membership",
 	"invalid_manifest":            "both",
 	"manifest-too-large":          "both",
@@ -731,11 +732,8 @@ func declaredGroupKind(p declarations.Project) (string, bool) {
 }
 
 func buildStructureDependencies(fragment componentmap.Fragment, projects []declarations.Project, projectsCompleteness string, projectsReasons, allDependencyReasons []string) StructureDependencies {
-	vertices := map[string]declarations.Project{}
-	for _, p := range projects {
-		vertices[p.ID] = p
-	}
 	mavenCoordinates := newMavenCoordinateIndex(projects)
+	vertices := mavenCoordinates.byID
 	// F2: dependencies.projects carries the same completeness and reasons as
 	// the top-level projects metric.
 	projectsMetric := metricC(int64(len(vertices)), "counted parsed projects used as dependency graph vertices", projectsCompleteness, projectsReasons)
@@ -753,13 +751,9 @@ func buildStructureDependencies(fragment componentmap.Fragment, projects []decla
 		}
 	}
 	reactors := unconditionalMavenReactors(fragment)
-	mavenRelationships := map[string]bool{}
 	for _, rel := range fragment.Relationships {
 		if rel.Type != "depends_on_local" {
 			continue
-		}
-		if rel.DeclarationKind == "maven-sibling-dependency" {
-			mavenRelationships[rel.From+"\x00"+rel.To] = true
 		}
 		from, fok := vertices[rel.From]
 		_, tok := vertices[rel.To]
@@ -767,16 +761,6 @@ func buildStructureDependencies(fragment componentmap.Fragment, projects []decla
 			continue
 		}
 		eco := projectEcosystem(from)
-		if rel.DeclarationKind == "maven-sibling-dependency" && mavenCoordinates.caseMismatch(rel.From, rel.To) {
-			state := rel.State
-			if rel.Condition != "" || state == "conditional" {
-				state = "conditional"
-			} else if state == "" {
-				state = "declared"
-			}
-			qualified[qualifiedCountKey(eco, rel.DeclarationKind, state, "coordinate_case_mismatch")]++
-			continue
-		}
 		if rel.DeclarationKind == "maven-sibling-dependency" && !sameMavenReactor(reactors, rel.From, rel.To) {
 			state := rel.State
 			if rel.Condition != "" || state == "conditional" {
@@ -792,9 +776,7 @@ func buildStructureDependencies(fragment componentmap.Fragment, projects []decla
 			state, resolution, _, unproven := qualifyMavenRelationship(mavenCoordinates, rel)
 			if unproven {
 				qualified[qualifiedCountKey(eco, rel.DeclarationKind, state, resolution)]++
-				if !strings.Contains(resolution, "mismatch") {
-					addPair(rel.From, rel.To)
-				}
+				addPair(rel.From, rel.To)
 				continue
 			}
 		}
@@ -826,11 +808,9 @@ func buildStructureDependencies(fragment componentmap.Fragment, projects []decla
 			addPair(rel.From, rel.To)
 		}
 	}
-	// componentmap's legacy Maven matcher lowercases only the declared
-	// dependency GA while its target index preserves Maven's case-sensitive
-	// coordinates. Recover exact-case matches here without changing that shared
-	// map contract. Only an explicit unconditional reactor and matching known
-	// versions establish a definite local edge.
+	// The component graph owns exact coordinate matching. Retain a qualified
+	// observation for ambiguous matches and case-only candidates that the
+	// graph deliberately does not turn into relationships.
 	for _, project := range projects {
 		if project.Kind != "maven" {
 			continue
@@ -839,56 +819,10 @@ func buildStructureDependencies(fragment componentmap.Fragment, projects []decla
 			if req.Kind != "maven-dependency" {
 				continue
 			}
-			wanted := mavenDependencyGA(req.Value)
-			matches := mavenCoordinates.exact[wanted]
-			if len(matches) == 0 {
-				folded := mavenCoordinates.folded[strings.ToLower(wanted)]
-				if len(folded) == 0 {
-					continue
-				}
-				if len(folded) > 1 {
-					state := mavenRequirementState(req)
-					qualified[qualifiedCountKey("maven", "maven-sibling-dependency", state, "ambiguous_coordinate_match")]++
-					continue
-				}
-				to := folded[0]
-				if mavenRelationships[project.ID+"\x00"+to] {
-					continue
-				}
-				qualified[qualifiedCountKey("maven", "maven-sibling-dependency", mavenRequirementState(req), "coordinate_case_mismatch")]++
-				continue
+			reason := mavenCoordinates.unmatchedReason(project.ID, req.Value)
+			if reason != "" {
+				qualified[qualifiedCountKey("maven", "maven-sibling-dependency", mavenRequirementState(req), reason)]++
 			}
-			if len(matches) > 1 {
-				state := mavenRequirementState(req)
-				qualified[qualifiedCountKey("maven", "maven-sibling-dependency", state, "ambiguous_coordinate_match")]++
-				continue
-			}
-			to := matches[0]
-			if to == project.ID || mavenRelationships[project.ID+"\x00"+to] {
-				continue
-			}
-			if !sameMavenReactor(reactors, project.ID, to) {
-				qualified[qualifiedCountKey("maven", "maven-sibling-dependency", mavenRequirementState(req), "coordinate_match_without_declared_reactor")]++
-				addPair(project.ID, to)
-				continue
-			}
-			target := mavenCoordinates.byID[to]
-			depVersion := mavenDependencyVersion(req.Value)
-			targetVersion := mavenDeclaredVersion(target)
-			if depVersion != "" && targetVersion != "" && depVersion != targetVersion {
-				continue
-			}
-			if req.State != "declared" || req.Condition != "" || depVersion == "" || targetVersion == "" {
-				state, resolution := mavenRequirementState(req), "qualified_target"
-				if req.Condition != "" || req.State == "conditional" {
-					state, resolution = "conditional", "conditional"
-				}
-				qualified[qualifiedCountKey("maven", "maven-sibling-dependency", state, resolution)]++
-				addPair(project.ID, to)
-				continue
-			}
-			e := StructureEdge{From: project.ID, To: to, Ecosystem: "maven", Kind: "maven-sibling-dependency", Evidence: req.Evidence}
-			edges[structureEdgeKey(e)] = e
 		}
 	}
 	// An assembly reference whose simple name is one in-repository project's
@@ -1059,196 +993,107 @@ func (x assemblyNameIndex) matches(self, name string) []string {
 // A Maven reactor group exists only where an explicit module relationship is
 // unconditional. The group includes its aggregator and explicitly named
 // modules. Directory proximity and coordinates do not establish membership.
-func unconditionalMavenReactors(fragment componentmap.Fragment) map[string]map[string]bool {
-	groups := map[string]map[string]bool{}
+// Keep only direct membership. Computing the entire transitive closure can
+// otherwise consume quadratic space even when no dependency asks for it.
+func unconditionalMavenReactors(fragment componentmap.Fragment) map[string][]string {
+	parents := map[string][]string{}
 	for _, rel := range fragment.Relationships {
-		if rel.Type != "member_of" || rel.DeclarationKind != "module" || rel.Coverage != "complete" {
-			continue
+		if rel.Type == "member_of" && rel.DeclarationKind == "module" && rel.Coverage == "complete" {
+			parents[rel.From] = append(parents[rel.From], rel.To)
 		}
-		if groups[rel.To] == nil {
-			groups[rel.To] = map[string]bool{rel.To: true}
-		}
-		groups[rel.To][rel.From] = true
 	}
-	// Compute transitive closure: a reactor is the root aggregator plus all
-	// transitively declared unconditional modules, not only direct children.
-	changed := true
-	for changed {
-		changed = false
-		for _, rel := range fragment.Relationships {
-			if rel.Type != "member_of" || rel.DeclarationKind != "module" || rel.Coverage != "complete" {
-				continue
-			}
-			// If rel.From is already a member of some reactor group,
-			// and rel.To is also in that group, this is already handled.
-			// But if rel.From is itself the root of another reactor group,
-			// merge that group's members into rel.To's group.
-			if groups[rel.To] == nil {
-				continue
-			}
-			if subGroup, ok := groups[rel.From]; ok {
-				for member := range subGroup {
-					if !groups[rel.To][member] {
-						groups[rel.To][member] = true
-						changed = true
-					}
-				}
+	return parents
+}
+
+func sameMavenReactor(parents map[string][]string, a, b string) bool {
+	// Membership can have multiple paths. A shared descendant alone does not
+	// make two independent aggregators members of the same reactor.
+	seen := map[string]byte{}
+	var visit func(string, byte) bool
+	visit = func(id string, side byte) bool {
+		if seen[id] != 0 {
+			return seen[id] != side
+		}
+		seen[id] = side
+		for _, p := range parents[id] {
+			if visit(p, side) {
+				return true
 			}
 		}
+		return false
 	}
-	return groups
-}
-
-func sameMavenReactor(groups map[string]map[string]bool, a, b string) bool {
-	for _, members := range groups {
-		if members[a] && members[b] {
-			return true
-		}
-	}
-	return false
-}
-
-func mavenDependencyGA(value string) string {
-	first := strings.IndexByte(value, ':')
-	if first < 1 {
-		return ""
-	}
-	second := strings.IndexByte(value[first+1:], ':')
-	if second < 0 {
-		return value
-	}
-	return value[:first+1+second]
-}
-
-func mavenProjectCoordinate(project declarations.Project) string {
-	group, groupOK := declaredLiteralMavenRequirement(project, "maven-groupId")
-	if !groupOK && !hasMavenRequirement(project, "maven-groupId") {
-		if parent, ok := declaredLiteralMavenRequirement(project, "maven-parent"); ok {
-			parts := strings.Split(parent, ":")
-			if len(parts) == 3 && validMavenCoordinatePart(parts[0]) && validMavenCoordinatePart(parts[1]) {
-				group, groupOK = parts[0], true
-			}
-		}
-	}
-	artifact, artifactOK := declaredLiteralMavenRequirement(project, "maven-artifactId")
-	if !groupOK || !artifactOK {
-		return ""
-	}
-	return group + ":" + artifact
-}
-
-func declaredLiteralMavenRequirement(project declarations.Project, kind string) (string, bool) {
-	value := ""
-	found := false
-	for _, req := range project.Requirements {
-		if req.Kind != kind {
-			continue
-		}
-		if req.State != "declared" || req.Condition != "" || !validLiteralMavenValue(req.Value) {
-			return "", false
-		}
-		if found && value != req.Value {
-			return "", false
-		}
-		value, found = req.Value, true
-	}
-	return value, found
-}
-
-func hasMavenRequirement(project declarations.Project, kind string) bool {
-	return slices.ContainsFunc(project.Requirements, func(req declarations.Requirement) bool { return req.Kind == kind })
-}
-
-func validMavenCoordinatePart(value string) bool {
-	return validLiteralMavenValue(value) && !strings.Contains(value, ":")
-}
-
-func validLiteralMavenValue(value string) bool {
-	return value != "" && value == strings.TrimSpace(value) && !strings.ContainsAny(value, "$[](),*?")
+	visit(a, 1)
+	return visit(b, 2)
 }
 
 type mavenCoordinateIndex struct {
-	exact          map[string][]string
+	exact          map[string]int
 	folded         map[string][]string
+	uncertain      map[string]bool
 	byID           map[string]declarations.Project
 	coordinateByID map[string]string
-	requested      map[string]map[string]map[string]bool
 }
 
 func newMavenCoordinateIndex(projects []declarations.Project) mavenCoordinateIndex {
 	index := mavenCoordinateIndex{
-		exact:          map[string][]string{},
+		exact:          map[string]int{},
 		folded:         map[string][]string{},
+		uncertain:      map[string]bool{},
 		byID:           make(map[string]declarations.Project, len(projects)),
 		coordinateByID: make(map[string]string, len(projects)),
-		requested:      map[string]map[string]map[string]bool{},
 	}
 	for _, project := range projects {
 		index.byID[project.ID] = project
 		if project.Kind != "maven" {
 			continue
 		}
-		coordinate := mavenProjectCoordinate(project)
+		coordinate := componentmap.MavenProjectGA(project)
 		index.coordinateByID[project.ID] = coordinate
 		if coordinate == "" {
+			// An unresolved target can be a candidate only; never construct an
+			// edge from this best-effort coordinate.
+			candidate := project
+			candidate.Requirements = slices.Clone(project.Requirements)
+			for i := range candidate.Requirements {
+				r := &candidate.Requirements[i]
+				if r.Kind == "maven-groupId" || r.Kind == "maven-artifactId" || r.Kind == "maven-parent" {
+					r.State = "declared"
+					r.Condition = ""
+				}
+			}
+			if possible := componentmap.MavenProjectGA(candidate); possible != "" {
+				index.uncertain[possible] = true
+			}
 			continue
 		}
-		index.exact[coordinate] = append(index.exact[coordinate], project.ID)
+		index.exact[coordinate]++
 		folded := strings.ToLower(coordinate)
 		index.folded[folded] = append(index.folded[folded], project.ID)
-	}
-	for _, project := range projects {
-		if project.Kind != "maven" {
-			continue
-		}
-		for _, req := range project.Requirements {
-			if req.Kind != "maven-dependency" {
-				continue
-			}
-			coordinate := mavenDependencyGA(req.Value)
-			if coordinate == "" {
-				continue
-			}
-			folded := strings.ToLower(coordinate)
-			if index.requested[project.ID] == nil {
-				index.requested[project.ID] = map[string]map[string]bool{}
-			}
-			if index.requested[project.ID][folded] == nil {
-				index.requested[project.ID][folded] = map[string]bool{}
-			}
-			index.requested[project.ID][folded][coordinate] = true
-		}
 	}
 	return index
 }
 
-func (index mavenCoordinateIndex) caseMismatch(from, to string) bool {
-	target := index.coordinateByID[to]
-	if target == "" {
-		return false
+func (index mavenCoordinateIndex) unmatchedReason(from, value string) string {
+	wanted := componentmap.MavenDepGA(value)
+	if wanted == "" {
+		return ""
 	}
-	for requested := range index.requested[from][strings.ToLower(target)] {
-		if requested != target {
-			return true
+	switch index.exact[wanted] {
+	case 1:
+		return ""
+	case 0:
+		if index.uncertain[wanted] {
+			return "maven_target_coordinate_unresolved"
+		}
+		folded := index.folded[strings.ToLower(wanted)]
+		if len(folded) == 0 || len(folded) == 1 && folded[0] == from {
+			return ""
+		}
+		if len(folded) == 1 {
+			return "coordinate_case_mismatch"
 		}
 	}
-	return false
-}
-
-func mavenDependencyVersion(value string) string {
-	parts := strings.Split(value, ":")
-	if len(parts) != 3 || !validMavenCoordinatePart(parts[0]) || !validMavenCoordinatePart(parts[1]) || !validLiteralMavenValue(parts[2]) || strings.EqualFold(parts[2], "LATEST") || strings.EqualFold(parts[2], "RELEASE") {
-		return ""
-	}
-	return parts[2]
-}
-
-func mavenDeclaredVersion(project declarations.Project) string {
-	version, ok := declaredLiteralMavenRequirement(project, "maven-version")
-	if !ok || strings.Contains(version, ":") || strings.EqualFold(version, "LATEST") || strings.EqualFold(version, "RELEASE") {
-		return ""
-	}
-	return version
+	return "ambiguous_coordinate_match"
 }
 
 func mavenRequirementState(req declarations.Requirement) string {
@@ -1266,41 +1111,16 @@ func qualifyMavenRelationship(index mavenCoordinateIndex, rel componentmap.Relat
 		}
 		return state, resolution, "qualified_maven_dependency_reference", true
 	}
-	source, sourceOK := index.byID[rel.From]
-	target, targetOK := index.byID[rel.To]
-	if !sourceOK || !targetOK || index.coordinateByID[rel.To] == "" {
+	coordinate := index.coordinateByID[rel.To]
+	if coordinate == "" {
 		return state, resolution, "maven_target_coordinate_unresolved", true
 	}
-	targetCoordinate := index.coordinateByID[rel.To]
-	var matched *declarations.Requirement
-	for i := range source.Requirements {
-		req := &source.Requirements[i]
-		if req.Kind != "maven-dependency" || mavenDependencyGA(req.Value) != targetCoordinate {
-			continue
-		}
-		if rel.Evidence != "" && req.Evidence != rel.Evidence {
-			continue
-		}
-		matched = req
-		break
+	if index.uncertain[coordinate] {
+		return state, resolution, "ambiguous_coordinate_match", true
 	}
-	if matched == nil {
-		return state, resolution, "maven_dependency_coordinate_unresolved", true
-	}
-	state = mavenRequirementState(*matched)
-	if matched.State != "declared" || matched.Condition != "" {
-		if matched.Condition != "" || matched.State == "conditional" {
-			state, resolution = "conditional", "conditional"
-		}
-		return state, resolution, "qualified_maven_dependency_reference", true
-	}
-	dependencyVersion := mavenDependencyVersion(matched.Value)
-	targetVersion := mavenDeclaredVersion(target)
-	if dependencyVersion == "" || targetVersion == "" {
+	// componentmap already matched literal versions and excluded mismatches.
+	if rel.Coverage != "complete" {
 		return state, resolution, "maven_dependency_version_unresolved", true
-	}
-	if dependencyVersion != targetVersion {
-		return state, resolution, "maven_dependency_version_mismatch", true
 	}
 	return state, "", "", false
 }
@@ -1309,10 +1129,7 @@ func structuralDependencyQualifications(fragment componentmap.Fragment, projects
 	qualified := map[string][]string{}
 	reactors := unconditionalMavenReactors(fragment)
 	coordinates := newMavenCoordinateIndex(projects)
-	counted := make(map[string]declarations.Project, len(projects))
-	for _, project := range projects {
-		counted[project.ID] = project
-	}
+	counted := coordinates.byID
 	for _, rel := range fragment.Relationships {
 		if rel.Type == "depends_on_local" && rel.Coverage != "complete" {
 			if source, sourceOK := counted[rel.From]; sourceOK {
@@ -1331,9 +1148,7 @@ func structuralDependencyQualifications(fragment componentmap.Fragment, projects
 			}
 		}
 		if rel.Type == "depends_on_local" && rel.DeclarationKind == "maven-sibling-dependency" {
-			if coordinates.caseMismatch(rel.From, rel.To) {
-				qualified["maven"] = append(qualified["maven"], "coordinate_case_mismatch")
-			} else if !sameMavenReactor(reactors, rel.From, rel.To) {
+			if !sameMavenReactor(reactors, rel.From, rel.To) {
 				qualified["maven"] = append(qualified["maven"], "coordinate_match_without_declared_reactor")
 			} else if _, _, reason, unproven := qualifyMavenRelationship(coordinates, rel); unproven {
 				qualified["maven"] = append(qualified["maven"], reason)
@@ -1345,12 +1160,6 @@ func structuralDependencyQualifications(fragment componentmap.Fragment, projects
 			qualified["go"] = append(qualified["go"], "go_replacement_activation_unresolved")
 		}
 	}
-	relationships := map[string]bool{}
-	for _, rel := range fragment.Relationships {
-		if rel.Type == "depends_on_local" && rel.DeclarationKind == "maven-sibling-dependency" {
-			relationships[rel.From+"\x00"+rel.To] = true
-		}
-	}
 	for _, p := range projects {
 		if p.Kind != "maven" {
 			continue
@@ -1359,29 +1168,8 @@ func structuralDependencyQualifications(fragment componentmap.Fragment, projects
 			if req.Kind != "maven-dependency" {
 				continue
 			}
-			wanted := mavenDependencyGA(req.Value)
-			matches := coordinates.exact[wanted]
-			if len(matches) > 1 {
-				qualified["maven"] = append(qualified["maven"], "ambiguous_coordinate_match")
-				continue
-			}
-			if len(matches) == 0 {
-				folded := coordinates.folded[strings.ToLower(wanted)]
-				if len(folded) > 1 {
-					qualified["maven"] = append(qualified["maven"], "ambiguous_coordinate_match")
-				} else if len(folded) == 1 && !relationships[p.ID+"\x00"+folded[0]] {
-					qualified["maven"] = append(qualified["maven"], "coordinate_case_mismatch")
-				}
-				continue
-			}
-			if len(matches) == 1 && !relationships[p.ID+"\x00"+matches[0]] {
-				if !sameMavenReactor(reactors, p.ID, matches[0]) {
-					qualified["maven"] = append(qualified["maven"], "coordinate_match_without_declared_reactor")
-				} else if mavenDependencyVersion(req.Value) == "" || mavenDeclaredVersion(coordinates.byID[matches[0]]) == "" {
-					qualified["maven"] = append(qualified["maven"], "maven_dependency_version_unresolved")
-				} else if req.State != "declared" || req.Condition != "" {
-					qualified["maven"] = append(qualified["maven"], "qualified_maven_dependency_reference")
-				}
+			if reason := coordinates.unmatchedReason(p.ID, req.Value); reason != "" {
+				qualified["maven"] = append(qualified["maven"], reason)
 			}
 		}
 	}

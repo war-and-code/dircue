@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"container/heap"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,9 +14,20 @@ import (
 // Capture the exact bytes the declaration reader accepts. A second lookup
 // could bind a newly edited file to facts from the old one in directory mode.
 type resolutionInventory struct {
-	observations         []*resolution.InputObservation
-	incomplete, overflow bool
+	work, omitted         int
+	observations          manifestHeap
+	incomplete, heapReady bool
 }
+
+// Keep the same lexical prefix as declaration selection. Delay heap setup
+// until the first overflow so ordinary inventories only pay for append.
+type manifestHeap []*resolution.InputObservation
+
+func (h manifestHeap) Len() int           { return len(h) }
+func (h manifestHeap) Less(i, j int) bool { return h[i].Path > h[j].Path }
+func (h manifestHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *manifestHeap) Push(x any)        { *h = append(*h, x.(*resolution.InputObservation)) }
+func (h *manifestHeap) Pop() any          { v := (*h)[len(*h)-1]; *h = (*h)[:len(*h)-1]; return v }
 
 func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 	if v.unreadableTree && !declarations.InstalledNPM(v.path) || v.envTree != nil && !declarations.InstalledNPM(v.envTree.Path) {
@@ -29,22 +41,34 @@ func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 	if !resolution.IsInput(v.path) {
 		return
 	}
-	// Once the retention bound is crossed, discard the whole selection rather
-	// than letting worker scheduling decide which manifests survive.
-	if len(a.observations) >= declarations.MaxDocuments {
-		a.incomplete = true
-		a.overflow = true
+	if !resolution.ValidPath(v.path) {
+		a.omitted++
 		return
+	}
+	o := v.legacyInput
+	if o == nil {
+		o = &resolution.InputObservation{Path: v.path, Status: "nonregular"}
+	}
+	if len(a.observations) < declarations.MaxDocuments {
+		a.observations = append(a.observations, o)
+	} else {
+		if !a.heapReady {
+			heap.Init(&a.observations)
+			a.heapReady = true
+		}
+		a.omitted++
+		if v.path >= a.observations[0].Path {
+			return
+		}
+		a.observations[0] = o
+		heap.Fix(&a.observations, 0)
 	}
 	if v.legacyInput != nil {
-		a.observations = append(a.observations, v.legacyInput)
 		return
 	}
-	o := &resolution.InputObservation{Path: v.path, Status: "nonregular"}
-	a.observations = append(a.observations, o)
 	c := v.declarationFile
 	if c == nil || c.Read == nil {
-		if v.omission == "file_read_error" {
+		if v.omission == "file_read_error" || v.omission == "missing_git_object" {
 			o.Status = "unreadable"
 		}
 		return
@@ -77,12 +101,11 @@ func observedInput(path string, expected int64, data []byte, size int64) resolut
 }
 
 func (a *resolutionInventory) finish(r *declarations.Report) *mapdoc.ResolutionReport {
-	if a.overflow {
-		return resolution.Build(nil, nil, false)
-	}
 	observations := make([]resolution.InputObservation, 0, len(a.observations))
 	for _, o := range a.observations {
 		observations = append(observations, *o)
 	}
-	return resolution.Build(r, observations, !a.incomplete)
+	report := resolution.Build(r, observations, !a.incomplete && a.omitted == 0, a.work)
+	report.OmittedManifests = a.omitted
+	return report
 }

@@ -33,6 +33,10 @@ func TestMapAttachmentAndRouting(t *testing.T) {
 	if err := mapdoc.Validate(doc); err != nil {
 		t.Fatal(err)
 	}
+	encoded, err := mapdoc.Marshal(doc)
+	if err != nil || string(encoded) != out {
+		t.Fatalf("attachment output differs from normalized map encoding: %v", err)
+	}
 	var pkg, tool bool
 	for _, node := range doc.Nodes {
 		pkg = pkg || node.Kind == mapdoc.NodePackage && node.Name == "example"

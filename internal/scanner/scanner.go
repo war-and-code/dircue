@@ -41,6 +41,7 @@ const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
 	ResolutionUnits bool
+	ResolutionWork  int
 	// Assessment aggregates factual repository measurements without external tools.
 	Assessment bool
 	// Lockfiles performs named static checks on selected manifest/lockfile pairs.
@@ -324,7 +325,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	defer root.Close()
 	environmentCollector := newEnvironmentAccumulator(opts)
 	lockfileCollector := newLockfileAccumulator(opts)
-	var unitFiles resolutionInventory
+	unitFiles := resolutionInventory{work: opts.ResolutionWork}
 	availabilityCollector := newAvailabilityAccumulator(opts, snapshot)
 	focusCollector, err := newFocusAccumulator(opts, snapshot)
 	if err != nil {

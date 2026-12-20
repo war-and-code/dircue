@@ -11,6 +11,7 @@ type Requirement struct {
 	Condition       string                     `json:"condition,omitempty"`
 	Maven           *MavenDependencyQualifiers `json:"maven,omitempty"`
 	PotentialBOM    bool                       `json:"-"` // Managed dependency may be an import after interpolation.
+	ScopeUncertain  bool                       `json:"-"` // Maven scope may resolve to test.
 	TestOnly        bool                       `json:"-"` // Maven test scope, including locally interpolated properties.
 	PotentialSystem bool                       `json:"-"` // A direct or plugin dependency may use a local system artifact.
 }

@@ -14,7 +14,8 @@ import (
 
 func IsInput(p string) bool { return path.Base(p) == "pom.xml" && declarations.IsManifest(p) }
 
-func validPath(p string) bool {
+// ValidPath reports whether a manifest path is portable and can be retained.
+func ValidPath(p string) bool {
 	return utf8.ValidString(p) && len(p) <= declarations.MaxStringBytes && !strings.ContainsRune(p, 0) && p != "" && p != "." && !strings.Contains(p, "\\") && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../")
 }
 
@@ -70,7 +71,8 @@ func literal(s string) bool {
 }
 
 type projectLinks struct {
-	children             []string
+	owner                string
+	competing            bool
 	indegree             int
 	local                []Relationship
 	external             []ExternalReference
@@ -107,9 +109,11 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 		p, link := ps[id], links[id]
 		parentSeen := false
 		var parent string
+		var parentDeclared bool
 		for _, req := range p.Requirements {
 			if req.Kind == "maven-parent" {
 				parent = req.Value
+				parentDeclared = req.State == "declared" && req.Condition == ""
 				break
 			}
 		}
@@ -127,7 +131,7 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 				reason = "conditional_or_unresolved_reference"
 			} else if r.State == "missing" || links[target] == nil || obs[target].Status != "complete" {
 				reason = "local_target_uninspected"
-			} else if kind == "parent" && (!literal(parent) || parent != byProject[target]) {
+			} else if kind == "parent" && (!parentDeclared || !literal(parent) || parent != byProject[target]) {
 				reason = "parent_coordinates_unconfirmed"
 			}
 			if reason != "" {
@@ -147,7 +151,6 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 			}
 			link.local = append(link.local, Relationship{From: id, To: target, Kind: kind, Evidence: r.Evidence})
 			if kind == "module" {
-				link.children = append(link.children, target)
 				links[target].indegree++
 			}
 		}
@@ -199,21 +202,62 @@ func linkProjects(ids []string, ps map[string]declarations.Project, obs map[stri
 	return links
 }
 
+// assignOwners propagates roots in topological order. A shared subtree is
+// visited once, even if many roots reach it. Nodes left with incoming edges
+// are in or downstream of a cycle and cannot be assigned reliably.
+func assignOwners(ids []string, links map[string]*projectLinks, remaining *int) ([]string, map[string][]string) {
+	queue := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if links[id].indegree == 0 {
+			links[id].owner = id
+			queue = append(queue, id)
+		}
+	}
+	roots := queue
+	for i := 0; i < len(queue); i++ {
+		link := links[queue[i]]
+		*remaining -= 1 + len(link.local)
+		if *remaining < 0 {
+			return nil, nil
+		}
+		for _, edge := range link.local {
+			if edge.Kind != "module" {
+				continue
+			}
+			child := links[edge.To]
+			if child.owner == "" {
+				child.owner = link.owner
+			}
+			child.competing = child.competing || link.competing || child.owner != link.owner
+			child.indegree--
+			if child.indegree == 0 {
+				queue = append(queue, edge.To)
+			}
+		}
+	}
+	members := make(map[string][]string, len(roots))
+	for _, id := range ids {
+		link := links[id]
+		if link.indegree == 0 && !link.competing {
+			members[link.owner] = append(members[link.owner], id)
+		}
+	}
+	return roots, members
+}
+
 // Build groups only unconditional module aggregation. Inheritance and BOM
 // consumption add inputs, never merge otherwise independent invocation roots.
-func Build(report *declarations.Report, observations []InputObservation, inventoryComplete bool) *Fragment {
+func Build(report *declarations.Report, observations []InputObservation, inventoryComplete bool, maxWork int) *Fragment {
 	f := &Fragment{Version: Version, RuleSet: RuleSet, Units: []Unit{}, Unassigned: []Unassigned{}}
 	obs := map[string]InputObservation{}
-	candidates := map[string]bool{}
 	for _, o := range observations {
 		if !IsInput(o.Path) {
 			continue
 		}
-		if !validPath(o.Path) {
+		if !ValidPath(o.Path) {
 			inventoryComplete = false
 			continue
 		}
-		candidates[o.Path] = true
 		if old, ok := obs[o.Path]; ok && old != o {
 			o.Status = "changed"
 			o.SHA256 = ""
@@ -227,90 +271,40 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 	}
 	if report != nil {
 		for _, p := range report.Projects {
-			if p.Kind == "maven" && IsInput(p.ID) && validPath(p.ID) {
+			if p.Kind == "maven" && IsInput(p.ID) && ValidPath(p.ID) {
 				if _, exists := ps[p.ID]; exists {
 					continue
 				}
 				ps[p.ID] = p
-				candidates[p.ID] = true
 				ids = append(ids, p.ID)
 			}
 		}
 	}
 	sort.Strings(ids)
-	for candidate := range candidates {
+	for candidate := range obs {
 		if _, ok := ps[candidate]; !ok {
 			inventoryComplete = false
 		}
 	}
 	f.InventoryComplete = inventoryComplete
 	links := linkProjects(ids, ps, obs, report)
-	roots := []string{}
-	for _, id := range ids {
-		if links[id].indegree == 0 {
-			roots = append(roots, id)
+	remaining := maxWork
+	if remaining == 0 {
+		remaining = DefaultWork
+	}
+	roots, rootMembers := assignOwners(ids, links, &remaining)
+	limited := remaining < 0
+	if !limited {
+		for _, id := range ids {
+			if links[id].indegree > 0 {
+				f.Unassigned = append(f.Unassigned, Unassigned{Path: id, Reason: "aggregation_cycle"})
+			} else if links[id].competing {
+				f.Unassigned = append(f.Unassigned, Unassigned{Path: id, Reason: "competing_roots"})
+			}
 		}
 	}
-	// Bound both traversal work and retained membership/input evidence. Sharing
-	// never permits an adversarial forest to multiply output without limit.
+	// Charge shared parent and BOM evidence to each consumer.
 	textBudget := declarations.MaxOutputBytes
-	work := 0
-	const maxWork = 100000
-	limited := false
-	charge := func() bool {
-		work++
-		if limited || work > maxWork {
-			limited = true
-			return false
-		}
-		return true
-	}
-	cycleRoots := map[string]bool{}
-	owners := map[string]int{}
-	rootMembers := map[string][]string{}
-	for _, root := range roots {
-		seen := map[string]bool{}
-		visiting := map[string]bool{}
-		var visit func(string)
-		visit = func(id string) {
-			if !charge() {
-				return
-			}
-			if visiting[id] {
-				cycleRoots[root] = true
-				return
-			}
-			if seen[id] {
-				return
-			}
-			seen[id] = true
-			visiting[id] = true
-			owners[id]++
-			rootMembers[root] = append(rootMembers[root], id)
-			for _, c := range links[id].children {
-				visit(c)
-				if limited {
-					break
-				}
-			}
-			visiting[id] = false
-		}
-		visit(root)
-		if limited {
-			break
-		}
-	}
-	for _, id := range ids {
-		if owners[id] == 0 {
-			reason := "aggregation_cycle"
-			if limited {
-				reason = "resolution_limit"
-			}
-			f.Unassigned = append(f.Unassigned, Unassigned{Path: id, Reason: reason})
-		} else if owners[id] > 1 {
-			f.Unassigned = append(f.Unassigned, Unassigned{Path: id, Reason: "competing_roots"})
-		}
-	}
 	for _, root := range roots {
 		if limited {
 			break
@@ -326,7 +320,9 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 		active := map[string]bool{}
 		var add func(string, string)
 		add = func(id, role string) {
-			if !charge() {
+			remaining--
+			if remaining < 0 {
+				limited = true
 				return
 			}
 			if roles[id] == nil {
@@ -344,9 +340,9 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			active[id] = true
 			// Account for repeated consumption of the same highly connected parent.
 			link := links[id]
-			work += len(link.external) + len(link.reasons) + len(link.local)
+			remaining -= len(link.external) + len(link.reasons) + len(link.local)
 			textBudget -= link.textCost
-			if work > maxWork || textBudget < 0 {
+			if remaining < 0 || textBudget < 0 {
 				limited = true
 				return
 			}
@@ -365,14 +361,6 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			active[id] = false
 		}
 		for _, id := range rootMembers[root] {
-			if !charge() {
-				break
-			}
-			if owners[id] != 1 {
-				u.Coverage.LocalMembership = "partial"
-				u.ReasonCodes = append(u.ReasonCodes, "competing_roots")
-				continue
-			}
 			if links[id].membershipIncomplete {
 				u.Coverage.LocalMembership = "partial"
 			}
@@ -382,14 +370,19 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 				break
 			}
 			for _, r := range links[id].local {
-				if r.Kind == "module" {
-					u.Relationships = append(u.Relationships, r)
+				if r.Kind != "module" {
+					continue
+				}
+				u.Relationships = append(u.Relationships, r)
+				target := links[r.To]
+				if target.indegree > 0 {
+					u.Coverage.LocalMembership = "partial"
+					u.ReasonCodes = append(u.ReasonCodes, "aggregation_cycle")
+				} else if target.competing {
+					u.Coverage.LocalMembership = "partial"
+					u.ReasonCodes = append(u.ReasonCodes, "competing_roots")
 				}
 			}
-		}
-		if cycleRoots[root] {
-			u.Coverage.LocalMembership = "partial"
-			u.ReasonCodes = append(u.ReasonCodes, "aggregation_cycle")
 		}
 		if !inventoryComplete {
 			u.Coverage.LocalMembership = "partial"
@@ -420,20 +413,16 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			}
 			u.Inputs = append(u.Inputs, in)
 		}
-		sort.Strings(u.Members)
 		sort.Slice(u.Inputs, func(i, j int) bool { return u.Inputs[i].Path < u.Inputs[j].Path })
 		u.ReasonCodes = unique(u.ReasonCodes)
 		u.Fingerprint = Fingerprint{Algorithm: "sha256", RuleSet: FingerprintRuleSet, Status: "partial"}
-		if limited && len(u.Members) == 0 {
-			break
-		}
 		if !limited && u.Coverage.LocalMembership == "complete" && u.Coverage.LocalInputs == "complete" {
 			u.Fingerprint.Status = "complete"
 			u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
 		}
 		f.Units = append(f.Units, u)
 	}
-	for p := range candidates {
+	for p := range obs {
 		if _, ok := ps[p]; !ok {
 			reason := "manifest_uninspected"
 			if status := obs[p].Status; status != "" && status != "complete" {

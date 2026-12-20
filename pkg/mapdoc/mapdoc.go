@@ -11,6 +11,9 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/internal/jsonorder"
 )
 
 var ErrInvalid = errors.New("invalid map document")
@@ -64,6 +67,10 @@ func Normalize(input Document) (Document, error) {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return Document{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	return normalizeOwned(d)
+}
+
+func normalizeOwned(d Document) (Document, error) {
 	if d.Coverage == nil {
 		d.Coverage = []QuestionCoverage{}
 	}
@@ -103,6 +110,12 @@ func Normalize(input Document) (Document, error) {
 	}
 	for i := range d.Nodes {
 		n := &d.Nodes[i]
+		if len(n.Facts) == 0 {
+			n.Facts = nil
+		}
+		if len(n.Properties) == 0 {
+			n.Properties = nil
+		}
 		for j := range n.Paths {
 			n.Paths[j] = normalizePath(n.Paths[j])
 		}
@@ -114,13 +127,16 @@ func Normalize(input Document) (Document, error) {
 			n.Evidence = []Evidence{}
 		}
 		for j := range n.Facts {
+			if len(n.Facts[j].Properties) == 0 {
+				n.Facts[j].Properties = nil
+			}
 			normalizeCoverage(&n.Facts[j].Coverage)
 			normalizeEvidence(n.Facts[j].Evidence)
 			if n.Facts[j].Evidence == nil {
 				n.Facts[j].Evidence = []Evidence{}
 			}
 		}
-		slices.SortFunc(n.Facts, func(a, b Fact) int { return strings.Compare(factKey(a), factKey(b)) })
+		jsonorder.Sort(n.Facts)
 		want := NodeID(n.Kind, n.Paths, n.Discriminator)
 		if n.ID != "" && n.ID != want {
 			return Document{}, fmt.Errorf("%w: node %q has noncanonical id", ErrInvalid, n.ID)
@@ -129,6 +145,9 @@ func Normalize(input Document) (Document, error) {
 	}
 	for i := range d.Edges {
 		e := &d.Edges[i]
+		if len(e.Properties) == 0 {
+			e.Properties = nil
+		}
 		normalizeCoverage(&e.Coverage)
 		normalizeEvidence(e.Evidence)
 		if e.Evidence == nil {
@@ -173,7 +192,7 @@ func normalizeEvidence(v []Evidence) {
 	for i := range v {
 		v[i].Path = normalizePath(v[i].Path)
 	}
-	slices.SortFunc(v, func(a, b Evidence) int { return strings.Compare(evidenceKey(a), evidenceKey(b)) })
+	jsonorder.Sort(v)
 }
 func normalizePath(v string) string {
 	v = strings.ReplaceAll(v, "\\", "/")
@@ -182,9 +201,6 @@ func normalizePath(v string) string {
 	}
 	return strings.TrimPrefix(path.Clean(v), "./")
 }
-func factKey(v Fact) string         { b, _ := json.Marshal(v); return string(b) }
-func evidenceKey(v Evidence) string { b, _ := json.Marshal(v); return string(b) }
-
 func Marshal(d Document) ([]byte, error) {
 	normalized, err := Normalize(d)
 	if err != nil {
@@ -198,6 +214,9 @@ func Marshal(d Document) ([]byte, error) {
 }
 
 func UnmarshalStrict(data []byte) (Document, error) {
+	if !utf8.Valid(data) {
+		return Document{}, fmt.Errorf("%w: invalid UTF-8", ErrInvalid)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var d Document
@@ -207,7 +226,7 @@ func UnmarshalStrict(data []byte) (Document, error) {
 	if err := ensureEOF(dec); err != nil {
 		return Document{}, err
 	}
-	return Normalize(d)
+	return normalizeOwned(d)
 }
 func ensureEOF(dec *json.Decoder) error {
 	var extra any

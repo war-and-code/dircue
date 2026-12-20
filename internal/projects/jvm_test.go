@@ -26,7 +26,7 @@ func TestMavenMultiModuleAndProperties(t *testing.T) {
 	if len(p.References) != 5 {
 		t.Fatalf("references: %+v", p.References)
 	}
-	for i, want := range []struct{ target, state string }{{"services/api/pom.xml", "declared"}, {"shared/pom.xml", "declared"}, {"", "unresolved"}, {"", "unresolved"}, {"services/extra/pom.xml", "conditional"}} {
+	for i, want := range []struct{ target, state string }{{"", "unresolved"}, {"shared/pom.xml", "declared"}, {"", "unresolved"}, {"", "unresolved"}, {"", "unresolved"}} {
 		if p.References[i].Target != want.target || p.References[i].State != want.state {
 			t.Errorf("ref %d: %+v", i, p.References[i])
 		}
@@ -547,5 +547,67 @@ func TestMavenInterpolatedImportAndSystemMarkers(t *testing.T) {
 	}
 	if !byValue["a:system"].PotentialSystem || !byValue["a:maybe-system"].PotentialSystem {
 		t.Fatalf("system markers: %+v", byValue)
+	}
+}
+
+func TestMavenAmbiguousProfileProperties(t *testing.T) {
+	doc := ParseJVM("pom.xml", []byte(`<project><properties><scope>test</scope><kind>pom</kind><module>api</module><indirect>${scope}</indirect></properties><modules><module>${module}</module></modules><dependencies><dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><scope>${indirect}</scope></dependency></dependencies><dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>bom</artifactId><scope>import</scope><type>${kind}</type></dependency></dependencies></dependencyManagement><profiles><profile><id>other</id><properties><scope>runtime</scope><kind>jar</kind><module>other</module></properties></profile></profiles></project>`))
+	p := doc.Projects[0]
+	if len(p.References) != 1 || p.References[0].State != "unresolved" || p.References[0].Target != "" {
+		t.Fatalf("module: %+v", p.References)
+	}
+	var direct, managed Requirement
+	for _, r := range p.Requirements {
+		if r.Kind == "maven-dependency" {
+			direct = r
+		}
+		if r.Kind == "maven-managed-dependency" {
+			managed = r
+		}
+	}
+	if direct.TestOnly || !direct.ScopeUncertain || !direct.PotentialSystem {
+		t.Fatalf("scope: %+v", direct)
+	}
+	if !managed.PotentialBOM {
+		t.Fatalf("BOM: %+v", managed)
+	}
+}
+
+func TestMavenDuplicateSingletonsAndEmptyCoordinates(t *testing.T) {
+	for _, body := range []string{`<modules/><modules><module>lost</module></modules>`, `<dependencies/><dependencies><dependency/></dependencies>`, `<dependencyManagement><dependencies/><dependencies/></dependencyManagement>`, `<dependencies><dependency><scope>test</scope><scope>runtime</scope></dependency></dependencies>`, `<properties><x>1</x><x>2</x></properties>`} {
+		d := ParseJVM("pom.xml", []byte("<project>"+body+"</project>"))
+		if len(d.Diagnostics) == 0 || d.Diagnostics[0].Code != "duplicate-maven-field" {
+			t.Fatalf("duplicate %s: %+v", body, d.Diagnostics)
+		}
+	}
+	d := ParseJVM("pom.xml", []byte(`<project><groupId/><version/><artifactId>x</artifactId></project>`))
+	seen := map[string]bool{}
+	for _, r := range d.Projects[0].Requirements {
+		if (r.Kind == "maven-groupId" || r.Kind == "maven-version") && r.Value == "" && r.State == "unresolved" {
+			seen[r.Kind] = true
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("empty fields: %+v", d.Projects[0].Requirements)
+	}
+	d = ParseJVM("pom.xml", []byte(`<project><build><plugins><plugin><configuration><dependencies/><dependencies/></configuration></plugin></plugins></build></project>`))
+	if len(d.Diagnostics) != 0 {
+		t.Fatalf("plugin configuration: %+v", d.Diagnostics)
+	}
+}
+
+func TestMavenProfileCoordinateOverridesPreserveValuesAndUncertainty(t *testing.T) {
+	d := ParseJVM("pom.xml", []byte(`<project><properties><g>example</g><v>1</v><safe>fixed</safe></properties><groupId>${g}</groupId><artifactId>${safe}</artifactId><version>${v}</version><parent><groupId>${g}</groupId><artifactId>parent</artifactId><version>${v}</version></parent><dependencyManagement><dependencies><dependency><groupId>${g}</groupId><artifactId>bom</artifactId><version>${v}</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement><profiles><profile><properties><g>other</g><v>2</v></properties></profile></profiles></project>`))
+	expected := map[string]struct{ value, state string }{"maven-groupId": {"example", "unresolved"}, "maven-artifactId": {"fixed", "declared"}, "maven-version": {"1", "unresolved"}, "maven-parent": {"example:parent:1", "unresolved"}, "maven-bom-import": {"example:bom:1", "unresolved"}}
+	for _, r := range d.Projects[0].Requirements {
+		if want, ok := expected[r.Kind]; ok {
+			if r.Value != want.value || r.State != want.state {
+				t.Fatalf("%s: %+v", r.Kind, r)
+			}
+			delete(expected, r.Kind)
+		}
+	}
+	if len(expected) > 0 {
+		t.Fatalf("missing: %+v", expected)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/war-and-code/dircue/internal/jsonorder"
 	"github.com/war-and-code/dircue/internal/projects"
 )
 
@@ -409,9 +410,9 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 		}
 		p := d.Project
 		// Canonical ordering is independent of parser maps and scanner workers.
-		sortJSON(p.Requirements)
-		sortJSON(p.References)
-		sortJSON(p.Interfaces)
+		jsonorder.Sort(p.Requirements)
+		jsonorder.Sort(p.References)
+		jsonorder.Sort(p.Interfaces)
 		n := len(p.Requirements) + len(p.References) + len(p.Interfaces)
 		encoded, _ := json.Marshal(p)
 		if n > MaxTotalObservations-c.report.Coverage.RetainedObservations || len(encoded) > MaxOutputBytes-totalBytes {
@@ -445,7 +446,7 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 			}
 		}
 	}
-	sortJSON(c.report.Diagnostics)
+	jsonorder.Sort(c.report.Diagnostics)
 	c.boundOutput()
 	if c.retainRecords {
 		retained := make(map[string]Project, len(c.report.Projects))
@@ -490,7 +491,7 @@ func (c *Collector) boundOutput() {
 			}
 		}
 	}
-	sortJSON(c.report.Diagnostics)
+	jsonorder.Sort(c.report.Diagnostics)
 	encoded, _ = json.Marshal(&c.report)
 	size := len(encoded)
 	// Leave room for counter digit growth while subtracting complete records.
@@ -510,14 +511,6 @@ func (c *Collector) boundOutput() {
 		c.report.Coverage.OmittedDiagnostics++
 		c.report.Diagnostics = c.report.Diagnostics[:last]
 	}
-}
-
-func sortJSON[T any](values []T) {
-	slices.SortFunc(values, func(a, b T) int {
-		av, _ := json.Marshal(a)
-		bv, _ := json.Marshal(b)
-		return strings.Compare(string(av), string(bv))
-	})
 }
 
 func Parse(name string, content []byte) *Document {

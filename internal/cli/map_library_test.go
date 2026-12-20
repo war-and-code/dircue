@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/war-and-code/dircue/dircuemap"
@@ -33,6 +34,10 @@ func TestMapLibraryCLIParity(t *testing.T) {
 			"pom.xml":     "<project><modules><module>app</module></modules></project>",
 			"app/pom.xml": "<project><artifactId>app</artifactId></project>",
 		}, args: []string{"--resolution-units"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true }},
+		{name: "resolution_budget", files: map[string]string{
+			"pom.xml":     "<project><modules><module>app</module></modules></project>",
+			"app/pom.xml": "<project><artifactId>app</artifactId></project>",
+		}, args: []string{"--resolution-units", "--set", "resolution.work=1"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true; o.ResolutionWork = 1 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,6 +59,20 @@ func TestMapLibraryCLIParity(t *testing.T) {
 			doc, err := dircuemap.Build(context.Background(), root, opts)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "resolution_budget" {
+				limited := false
+				if doc.ResolutionUnits != nil {
+					for _, u := range doc.ResolutionUnits.Units {
+						limited = limited || slices.Contains(u.ReasonCodes, "resolution_limit")
+					}
+					for _, u := range doc.ResolutionUnits.Unassigned {
+						limited = limited || u.Reason == "resolution_limit"
+					}
+				}
+				if !limited {
+					t.Fatalf("budget did not mark incomplete results: %+v", doc.ResolutionUnits)
+				}
 			}
 			want, err := mapdoc.Marshal(doc)
 			if err != nil {

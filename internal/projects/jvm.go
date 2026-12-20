@@ -163,6 +163,9 @@ func jvmResolve(value string, props map[string]string) (string, bool) {
 	if len(value) > maxValueBytes {
 		return "", false
 	}
+	if !strings.Contains(value, "${") {
+		return value, !strings.ContainsAny(value, "\r\n\x00")
+	}
 	for iteration := 0; iteration < 16; iteration++ {
 		changed := false
 		var result strings.Builder
@@ -304,6 +307,9 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 		d.Diagnostics = append(d.Diagnostics, Diagnostic{Path: name, Code: "unsupported_manifest", Message: "Expected a Maven project element in the Maven namespace."})
 		return
 	}
+	if jvmMavenDuplicates(root) {
+		d.Diagnostics = append(d.Diagnostics, Diagnostic{Path: name, Code: "duplicate-maven-field", Message: "Duplicate Maven sections or fields make the model ambiguous."})
+	}
 	p := jvmProject(name, "maven")
 	// Preserve explicit aggregator presence even when the modules list is empty.
 	// This is internal structural metadata; module references remain the public
@@ -326,25 +332,60 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 			props["pom."+key] = value
 		}
 	}
-	jvmMavenSection(name, root, "", props, d, budget)
+	// A profile can override a root property even when the declaration using it
+	// is outside that profile. Keep coordinate text behavior, but do not use
+	// such values to assert scope, BOM identity, or a local path.
+	ambiguous := map[string]bool{}
+	profileValues := map[string]string{}
+	profiles := root.child("profiles").list("profile")
+	for _, profile := range profiles {
+		if properties := profile.child("properties"); properties != nil {
+			for _, c := range properties.children {
+				if c.name.Space == properties.name.Space {
+					key, value := c.name.Local, strings.TrimSpace(c.text.String())
+					if v, ok := props[key]; ok && v != value {
+						ambiguous[key] = true
+					}
+					if v, ok := profileValues[key]; ok && v != value {
+						ambiguous[key] = true
+					}
+					profileValues[key] = value
+				}
+			}
+		}
+	}
+	safeProperties := func(source map[string]string) map[string]string {
+		if len(ambiguous) == 0 {
+			return source
+		}
+		result := make(map[string]string, len(source))
+		for k, v := range source {
+			if !ambiguous[k] {
+				result[k] = v
+			}
+		}
+		return result
+	}
+	safeProps := safeProperties(props)
+	jvmMavenSection(name, root, "", props, safeProps, d, budget)
 	if parent := root.child("parent"); parent != nil && !budget.exceeded {
 		coords := parent.value("groupId") + ":" + parent.value("artifactId") + ":" + parent.value("version")
-		budget.requirement(jvmRequirement("maven-parent", coords, name, "", props))
+		budget.requirement(jvmMavenRequirement("maven-parent", coords, name, "", props, safeProps))
 		relative := parent.child("relativePath")
 		if relative == nil {
 			condition := ""
 			if root.name.Space == jvmMaven41Namespace || root.value("modelVersion") == "4.1.0" {
 				condition = "Maven default parent lookup; reactor and repository resolution not evaluated"
 			}
-			budget.reference(jvmReference(name, "parent", "../pom.xml", condition, props))
+			budget.reference(jvmReference(name, "parent", "../pom.xml", condition, safeProps))
 		} else if value := strings.TrimSpace(relative.text.String()); value != "" {
-			budget.reference(jvmReference(name, "parent", value, "", props))
+			budget.reference(jvmReference(name, "parent", value, "", safeProps))
 		} else {
 			budget.requirement(Requirement{Kind: "maven-parent-lookup", Value: "repository_only", State: "declared", Evidence: name})
 		}
 	}
 	propertyCopies := 0
-	for _, profile := range root.child("profiles").list("profile") {
+	for _, profile := range profiles {
 		if budget.exceeded {
 			break
 		}
@@ -365,10 +406,50 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 				}
 			}
 		}
-		jvmMavenSection(name, profile, condition, profileProps, d, budget)
+		jvmMavenSection(name, profile, condition, profileProps, safeProperties(profileProps), d, budget)
 	}
 	d.Projects = append(d.Projects, p)
 }
+
+var mavenSingletons = map[string]map[string]bool{
+	"project":              {"groupId": true, "artifactId": true, "version": true, "packaging": true, "parent": true, "properties": true, "modules": true, "subprojects": true, "profiles": true, "dependencies": true, "dependencyManagement": true, "build": true},
+	"profile":              {"id": true, "properties": true, "modules": true, "subprojects": true, "dependencies": true, "dependencyManagement": true, "build": true},
+	"dependencyManagement": {"dependencies": true},
+	"dependency":           {"groupId": true, "artifactId": true, "version": true, "scope": true, "type": true, "optional": true, "systemPath": true},
+	"parent":               {"groupId": true, "artifactId": true, "version": true, "relativePath": true},
+	"build":                {"plugins": true},
+	"plugin":               {"groupId": true, "artifactId": true, "version": true, "dependencies": true},
+}
+
+// Maven model fields and containers are singletons except for explicit lists.
+// Report ambiguity instead of silently treating the first occurrence as complete.
+func jvmMavenDuplicates(root *jvmNode) bool {
+	var visit func(*jvmNode) bool
+	visit = func(n *jvmNode) bool {
+		seen := map[string]bool{}
+		for _, c := range n.children {
+			if c.name.Space != n.name.Space || !jvmKnownMavenNamespace(c.name.Space) {
+				continue
+			}
+			if n.name.Local == "properties" || mavenSingletons[n.name.Local][c.name.Local] {
+				if seen[c.name.Local] {
+					return true
+				}
+				seen[c.name.Local] = true
+			}
+			switch n.name.Local {
+			case "project", "profile", "profiles", "dependencyManagement", "dependencies", "build", "plugins", "plugin", "parent":
+				// Plugin configuration is arbitrary XML, not a Maven model subtree.
+				if c.name.Local != "configuration" && visit(c) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(root)
+}
+
 func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 	value := func(name string) *string {
 		n := dep.child(name)
@@ -385,7 +466,17 @@ func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 	return q
 }
 
-func jvmMavenSection(name string, n *jvmNode, condition string, props map[string]string, d *Document, budget *jvmObservationBudget) {
+func jvmMavenRequirement(kind, value, evidence, condition string, props, safeProps map[string]string) Requirement {
+	r := jvmRequirement(kind, value, evidence, condition, safeProps)
+	if r.State == "unresolved" && len(safeProps) != len(props) {
+		if resolved, ok := jvmResolve(value, props); ok {
+			r.Value = resolved
+		}
+	}
+	return r
+}
+
+func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps map[string]string, d *Document, budget *jvmObservationBudget) {
 	if budget.exceeded {
 		return
 	}
@@ -393,8 +484,13 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 		if budget.exceeded {
 			return
 		}
-		if value := n.value(key); value != "" {
-			budget.requirement(jvmRequirement("maven-"+key, value, name, condition, props))
+		if field := n.child(key); field != nil {
+			value := strings.TrimSpace(field.text.String())
+			if value != "" {
+				budget.requirement(jvmMavenRequirement("maven-"+key, value, name, condition, props, safeProps))
+			} else if key == "groupId" || key == "version" {
+				budget.requirement(Requirement{Kind: "maven-" + key, Value: "", State: "unresolved", Evidence: name, Condition: condition})
+			}
 		}
 	}
 	modules := n.child("modules").list("module")
@@ -410,7 +506,7 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 			d.Diagnostics = append(d.Diagnostics, Diagnostic{Path: name, Code: "invalid-module", Message: "Maven module declaration is empty."})
 			continue
 		}
-		budget.reference(jvmReference(name, "module", value, condition, props))
+		budget.reference(jvmReference(name, "module", value, condition, safeProps))
 	}
 	if properties := n.child("properties"); properties != nil {
 		for _, key := range []string{"release", "source", "target"} {
@@ -428,11 +524,11 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 			value += ":" + version
 		}
 		q := jvmMavenQualifiers(dep)
-		scope, scopeOK := jvmResolve(dep.value("scope"), props)
+		scope, scopeOK := jvmResolve(dep.value("scope"), safeProps)
 		kind := "maven-dependency"
 		potentialBOM := false
 		if managed {
-			typ, typeOK := jvmResolve(dep.value("type"), props)
+			typ, typeOK := jvmResolve(dep.value("type"), safeProps)
 			kind = "maven-managed-dependency"
 			if scopeOK && typeOK && scope == "import" && typ == "pom" {
 				kind = "maven-bom-import"
@@ -440,14 +536,15 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 				potentialBOM = true
 			}
 		}
-		requirement := jvmRequirement(kind, value, name, condition, props)
+		requirement := jvmMavenRequirement(kind, value, name, condition, props, safeProps)
 		requirement.Maven = q
 		requirement.PotentialBOM = potentialBOM
 		requirement.TestOnly = !managed && scopeOK && strings.EqualFold(scope, "test")
+		requirement.ScopeUncertain = !managed && !scopeOK
 		requirement.PotentialSystem = !managed && (!scopeOK || strings.EqualFold(scope, "system"))
 		budget.requirement(requirement)
 		if requirement.PotentialSystem && scopeOK {
-			if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, props); ref.Kind != "" {
+			if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, safeProps); ref.Kind != "" {
 				budget.reference(ref)
 			}
 		}
@@ -476,13 +573,13 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 			if budget.exceeded {
 				return
 			}
-			scope, resolved := jvmResolve(dep.value("scope"), props)
+			scope, resolved := jvmResolve(dep.value("scope"), safeProps)
 			if !resolved || strings.EqualFold(scope, "system") {
 				potentialSystem = true
 				if !resolved {
 					continue
 				}
-				if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, props); ref.Kind != "" {
+				if ref := jvmArtifactReference(name, dep.value("systemPath"), condition, safeProps); ref.Kind != "" {
 					budget.reference(ref)
 				}
 			}
@@ -496,7 +593,7 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props map[string
 		if v := plugin.value("version"); v != "" {
 			value += ":" + v
 		}
-		requirement := jvmRequirement("maven-plugin", value, name, condition, props)
+		requirement := jvmMavenRequirement("maven-plugin", value, name, condition, props, safeProps)
 		requirement.PotentialSystem = potentialSystem
 		budget.requirement(requirement)
 		if artifact == "maven-compiler-plugin" {

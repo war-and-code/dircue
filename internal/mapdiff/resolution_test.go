@@ -1,11 +1,69 @@
 package mapdiff
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
+
+func TestUnitRegroupingAndPartialEvidence(t *testing.T) {
+	input := func(path string) mapdoc.ResolutionInput {
+		return mapdoc.ResolutionInput{Path: path, Roles: []string{"manifest"}, Status: "complete", SHA256: path}
+	}
+	unit := func(root string, members ...string) mapdoc.ResolutionUnit {
+		u := mapdoc.ResolutionUnit{ID: "maven:" + root, Members: members, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet}}
+		for _, p := range members {
+			u.Inputs = append(u.Inputs, input(p))
+		}
+		u.Fingerprint.Digest = strings.Join(members, ",")
+		return u
+	}
+	report := func(units ...mapdoc.ResolutionUnit) *mapdoc.ResolutionReport {
+		return &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", InventoryComplete: true, Units: units}
+	}
+	a := unit("a/pom.xml", "a/pom.xml", "shared/pom.xml")
+	b := unit("b/pom.xml", "b/pom.xml")
+	aWithout := unit("a/pom.xml", "a/pom.xml")
+	bWith := unit("b/pom.xml", "b/pom.xml", "shared/pom.xml")
+	for _, tc := range []struct {
+		name          string
+		before, after *mapdoc.ResolutionReport
+		want          []string
+	}{
+		{"transfer", report(a, b), report(aWithout, bWith), []string{"changed", "changed"}},
+		{"split", report(a), report(aWithout, unit("shared/pom.xml", "shared/pom.xml")), []string{"changed", "added"}},
+		{"merge", report(aWithout, unit("shared/pom.xml", "shared/pom.xml")), report(a), []string{"changed", "removed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := compareUnits(tc.before, tc.after)
+			statuses := []string{}
+			for _, change := range got.Units {
+				statuses = append(statuses, change.Status)
+			}
+			if got.Uncertain || !reflect.DeepEqual(statuses, tc.want) {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+	partial := aWithout
+	partial.Fingerprint.Status = "partial"
+	partial.Fingerprint.Digest = ""
+	partial.Coverage.LocalInputs = "partial"
+	got := compareUnits(report(a), report(partial))
+	if !got.Uncertain || got.Units[0].Status != "unmappable" {
+		t.Fatalf("got %+v", got)
+	}
+	for _, change := range got.Units[0].Inputs {
+		if change.Status != "unmappable" {
+			t.Fatalf("unqualified partial input: %+v", change)
+		}
+	}
+	if len(got.Units[0].Inputs) != 2 || got.Units[0].Inputs[1].Path != "shared/pom.xml" || !reflect.DeepEqual(got.Units[0].Inputs[1].BaseRoles, []string{"manifest"}) {
+		t.Fatalf("missing prior input evidence: %+v", got.Units[0].Inputs)
+	}
+}
 
 func TestUnitRemovalUsesBothInventories(t *testing.T) {
 	unit := func(id string) mapdoc.ResolutionUnit {
@@ -65,5 +123,17 @@ func TestMarkdownResolutionUncertaintyAndLabels(t *testing.T) {
 	text := out.String()
 	if !strings.Contains(text, "missing_inventory") || strings.Contains(text, "\n# injected") || strings.Contains(text, "bad`") {
 		t.Fatalf("unsafe or missing detail: %s", text)
+	}
+}
+
+func TestMarkdownResolutionInputEvidence(t *testing.T) {
+	var out strings.Builder
+	report := Report{ResolutionUnits: &UnitComparison{Uncertain: true, Units: []UnitChange{{ID: "maven:a/pom.xml", Status: "unmappable", Reason: "incomplete_inputs", Inputs: []InputChange{{Path: "old`\n\x1b/pom.xml", Status: "unmappable", BaseRoles: []string{"manifest"}, HeadRoles: []string{"parent"}}}}}}}
+	if err := WriteMarkdown(&out, report); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if strings.Contains(text, "old`") || strings.ContainsAny(text, "\x1b") || !strings.Contains(text, "old‵  /pom.xml") || !strings.Contains(text, "base roles `manifest`, head roles `parent`") || !strings.Contains(text, "External state is unknown") {
+		t.Fatalf("unsafe or missing input evidence: %q", text)
 	}
 }

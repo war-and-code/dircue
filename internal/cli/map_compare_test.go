@@ -76,6 +76,19 @@ func TestMapCompareTextDisclosesIndeterminateRemoval(t *testing.T) {
 	}
 }
 
+func TestMapCompareTextResolutionEvidenceIsSafe(t *testing.T) {
+	var out strings.Builder
+	id := "maven:bad\x1b[2J/pom.xml"
+	report := mapdiff.Report{ResolutionUnits: &mapdiff.UnitComparison{Units: []mapdiff.UnitChange{{ID: id, Status: "changed", Inputs: []mapdiff.InputChange{{Path: "old\nfile/pom.xml", Status: "removed", BaseRoles: []string{"manifest"}, HeadRoles: []string{"parent"}}}}}}, Changes: []mapdiff.Change{{Entity: "resolution_unit", ID: id, Status: "changed"}}}
+	if err := writeMapComparison(&out, report); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if strings.ContainsAny(text, "\x1b") || strings.Contains(text, "old\nfile") || strings.Count(text, "Dependency unit ") != 1 || strings.Contains(text, "changed resolution_unit") || !strings.Contains(text, `old\nfile/pom.xml`) || !strings.Contains(text, "base roles manifest, head roles parent") || !strings.Contains(text, "External state is unknown") {
+		t.Fatalf("unexpected output: %q", text)
+	}
+}
+
 func TestMapCompareRejectsScanFlagsAndNonMapInput(t *testing.T) {
 	document := writeComparisonMapFixture(t, "map.json", mapComparisonFixture("service", "aaa", true))
 	if _, _, err := invoke("map", "compare", "--source", "directory", document, document); err == nil || !strings.Contains(err.Error(), "does not apply") {

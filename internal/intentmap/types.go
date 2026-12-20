@@ -101,8 +101,12 @@ func (d *Detector) AddDeclarations(projects []declarations.Project) {
 			if req.Condition == "dev_dependencies" {
 				continue
 			}
+			state := declarationState(req.State)
+			if req.ScopeUncertain {
+				state = "partial"
+			}
 			for _, capability := range capabilitiesFor(req.Kind, req.Value) {
-				d.addLocked(Observation{Kind: KindCapability, Name: capability, ProjectID: project.ID, State: declarationState(req.State), Basis: "declared_dependency", Path: req.Evidence, Properties: compact(map[string]string{"requirement_kind": req.Kind, "requirement": req.Value, "condition": req.Condition})})
+				d.addLocked(Observation{Kind: KindCapability, Name: capability, ProjectID: project.ID, State: state, Basis: "declared_dependency", Path: req.Evidence, Properties: compact(map[string]string{"requirement_kind": req.Kind, "requirement": req.Value, "condition": req.Condition})})
 			}
 		}
 		// Some ecosystems store dependencies as References rather than Requirements

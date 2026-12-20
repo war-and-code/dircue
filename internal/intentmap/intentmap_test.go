@@ -1394,3 +1394,21 @@ func TestMavenManagedDeclarationsDoNotImplyCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestMavenUnknownScopeRetainsPartialCapability(t *testing.T) {
+	d := New(Options{})
+	d.AddDeclarations([]declarations.Project{{ID: "pom.xml", Requirements: []declarations.Requirement{{Kind: "maven-dependency", Value: "org.postgresql:postgresql:42", State: "declared", Evidence: "pom.xml", ScopeUncertain: true}}}})
+	r, err := d.Finish(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range r.Observations {
+		if o.Name == "datastore:postgresql" {
+			if o.State != "partial" {
+				t.Fatalf("observation: %+v", o)
+			}
+			return
+		}
+	}
+	t.Fatalf("capability missing: %+v", r.Observations)
+}

@@ -18,7 +18,10 @@ func resolutionDoc() mapdoc.Document {
 		Version: "1", RuleSet: "maven-local-inputs-v1", InventoryComplete: true, Unassigned: []mapdoc.ResolutionUnassigned{},
 		Units: []mapdoc.ResolutionUnit{{
 			ID: "maven:pom.xml", Ecosystem: "maven", Root: ".", Members: []string{"pom.xml", "a/pom.xml"},
-			Inputs: inputs, Relationships: []mapdoc.ResolutionRelationship{}, ExternalReferences: []mapdoc.ResolutionExternalReference{}, ReasonCodes: []string{},
+			Inputs: inputs, Relationships: []mapdoc.ResolutionRelationship{
+				{From: "pom.xml", To: "a/pom.xml", Evidence: "pom.xml", Kind: "module"},
+				{From: "pom.xml", To: "a/pom.xml", Evidence: "pom.xml", Kind: "parent"},
+			}, ExternalReferences: []mapdoc.ResolutionExternalReference{}, ReasonCodes: []string{},
 			Coverage:    mapdoc.ResolutionCoverage{LocalMembership: "complete", LocalInputs: "complete", ExternalInputs: "unknown"},
 			Fingerprint: mapdoc.ResolutionFingerprint{Algorithm: "sha256", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Status: "complete", Digest: mapdoc.ResolutionDigest(inputs)},
 		}},
@@ -58,6 +61,14 @@ func TestResolutionValidation(t *testing.T) {
 		"mismatched role": func(u *mapdoc.ResolutionUnit) {
 			u.Relationships = []mapdoc.ResolutionRelationship{{From: "pom.xml", To: "a/pom.xml", Evidence: "pom.xml", Kind: "bom-import"}}
 		},
+		"unsupported parent":        func(u *mapdoc.ResolutionUnit) { u.Relationships = u.Relationships[:1] },
+		"missing module":            func(u *mapdoc.ResolutionUnit) { u.Relationships = u.Relationships[1:] },
+		"unrecognized role":         func(u *mapdoc.ResolutionUnit) { u.Inputs[0].Roles = append(u.Inputs[0].Roles, "mystery") },
+		"unobserved external state": func(u *mapdoc.ResolutionUnit) { u.Coverage.ExternalInputs = "complete" },
+		"parent cycle": func(u *mapdoc.ResolutionUnit) {
+			u.Inputs[0].Roles = append(u.Inputs[0].Roles, "parent")
+			u.Relationships = append(u.Relationships, mapdoc.ResolutionRelationship{From: "a/pom.xml", To: "pom.xml", Evidence: "a/pom.xml", Kind: "parent"})
+		},
 		"invalid identity": func(u *mapdoc.ResolutionUnit) { u.ID = "maven:wrong/pom.xml" },
 		"bad member role":  func(u *mapdoc.ResolutionUnit) { u.Inputs[0].Roles = []string{"parent"} },
 		"bad evidence": func(u *mapdoc.ResolutionUnit) {
@@ -96,5 +107,42 @@ func TestResolutionDigestRejectsUnusableEvidence(t *testing.T) {
 	}
 	if mapdoc.ResolutionDigest([]mapdoc.ResolutionInput{{Path: "pom.xml", Status: "changed", SHA256: strings.Repeat("0", 64)}}) != "" {
 		t.Fatal("accepted a changed input")
+	}
+}
+
+func TestResolutionInventoryConsistency(t *testing.T) {
+	d := resolutionDoc()
+	r := d.ResolutionUnits
+	r.OmittedManifests = 1
+	if _, err := mapdoc.Normalize(d); err == nil {
+		t.Fatal("complete inventory included omitted manifests")
+	}
+	r.OmittedManifests = 0
+	u := resolutionDoc().ResolutionUnits.Units[0]
+	u.ID, u.Root = "maven:other/pom.xml", "other"
+	u.Members = []string{"other/pom.xml"}
+	u.Inputs[0].Path = "other/pom.xml"
+	u.Inputs[1].Roles = []string{"parent"}
+	u.Relationships = []mapdoc.ResolutionRelationship{{From: "other/pom.xml", To: "a/pom.xml", Kind: "parent", Evidence: "other/pom.xml"}}
+	u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+	r.Units = append(r.Units, u)
+	if _, err := mapdoc.Normalize(d); err != nil {
+		t.Fatal(err)
+	}
+	u.Inputs[1].SHA256 = strings.Repeat("f", 64)
+	r.Units[1].Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+	if _, err := mapdoc.Normalize(d); err == nil {
+		t.Fatal("conflicting hashes for one shared input")
+	}
+}
+
+func TestStrictReaderRejectsLossyUTF8(t *testing.T) {
+	data, err := mapdoc.Marshal(resolutionDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte("directory"), []byte("d\xffrectory"), 1)
+	if _, err := mapdoc.UnmarshalStrict(data); err == nil {
+		t.Fatal("invalid UTF-8 was silently replaced")
 	}
 }

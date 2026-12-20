@@ -4,7 +4,20 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 )
+
+func markdownLabel(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		if r == '`' {
+			return '‵'
+		}
+		return r
+	}, s)
+}
 
 // WriteMarkdown renders the comparison report as a concise Markdown summary
 // suitable for $GITHUB_STEP_SUMMARY or a pull-request comment body. It never
@@ -54,16 +67,12 @@ func WriteMarkdown(out io.Writer, report Report) error {
 		{label: "Capabilities"},
 		{label: "Packages"},
 		{label: "Edges"},
-		{label: "Dependency units"},
 		{label: "Other"},
 	}
 	// entityKindBucket maps entity+node-kind combinations to bucket index.
 	kindBucket := func(c Change) int {
 		if c.Entity == "edge" {
 			return 5
-		}
-		if c.Entity == "resolution_unit" {
-			return 6
 		}
 		switch c.Kind {
 		case "component":
@@ -77,18 +86,17 @@ func WriteMarkdown(out io.Writer, report Report) error {
 		case "package":
 			return 4
 		default:
-			return 7
+			return 6
 		}
 	}
 	for _, c := range report.Changes {
-		if !c.Material {
+		if !c.Material || c.Entity == "resolution_unit" {
 			continue
 		}
 		idx := kindBucket(c)
 		buckets[idx].changes = append(buckets[idx].changes, c)
 	}
 
-	safeLabel := strings.NewReplacer("\n", " ", "\r", " ", "`", "‵")
 	hasSection := false
 	for _, b := range buckets {
 		if len(b.changes) == 0 {
@@ -110,7 +118,7 @@ func WriteMarkdown(out io.Writer, report Report) error {
 			if b.label == "Other" && c.Kind != "" {
 				name = c.Kind + ": " + name
 			}
-			name = safeLabel.Replace(name)
+			name = markdownLabel(name)
 			certainty := ""
 			if c.Certainty == "indeterminate" || c.Certainty == "incomplete_coverage" {
 				certainty = " _(coverage incomplete)_"
@@ -131,32 +139,47 @@ func WriteMarkdown(out io.Writer, report Report) error {
 			return err
 		}
 	}
-	if !hasSection && report.Status == "unchanged" {
-		if _, err := fmt.Fprintln(out, "_No material differences found._"); err != nil {
+	if c := report.ResolutionUnits; c != nil {
+		if _, err := fmt.Fprint(out, "### Dependency inputs\n\nObserved local inputs only. External state is unknown.\n\n"); err != nil {
 			return err
 		}
-	}
-
-	if c := report.ResolutionUnits; c != nil && c.Uncertain {
 		if c.Reason != "" {
 			if _, err := fmt.Fprintf(out, "**Dependency comparison:** %s\n\n", c.Reason); err != nil {
 				return err
 			}
 		}
 		for _, x := range c.Unmappable {
-			if _, err := fmt.Fprintf(out, "- Unassigned input `%s`: `%s`\n", safeLabel.Replace(x.Path), safeLabel.Replace(x.Reason)); err != nil {
+			if _, err := fmt.Fprintf(out, "- Unassigned input `%s`: `%s`\n", markdownLabel(x.Path), markdownLabel(x.Reason)); err != nil {
 				return err
 			}
 		}
 		for _, unit := range c.Units {
-			if unit.Status == "unmappable" {
-				name := safeLabel.Replace(unit.ID)
-				if _, err := fmt.Fprintf(out, "- Dependency unit `%s`: unmappable (%s)\n", name, unit.Reason); err != nil {
+			if unit.Status != "unchanged" {
+				hasSection = true
+				if _, err := fmt.Fprintf(out, "- Dependency unit `%s`: %s", markdownLabel(unit.ID), unit.Status); err != nil {
 					return err
+				}
+				if unit.Reason != "" {
+					if _, err := fmt.Fprintf(out, " (%s)", markdownLabel(unit.Reason)); err != nil {
+						return err
+					}
+				}
+				if _, err := fmt.Fprintln(out); err != nil {
+					return err
+				}
+				for _, input := range unit.Inputs {
+					if _, err := fmt.Fprintf(out, "  - %s `%s` (base roles `%s`, head roles `%s`)\n", input.Status, markdownLabel(input.Path), markdownLabel(input.BaseLabel()), markdownLabel(input.HeadLabel())); err != nil {
+						return err
+					}
 				}
 			}
 		}
 		if _, err := fmt.Fprintln(out); err != nil {
+			return err
+		}
+	}
+	if !hasSection && report.Status == "unchanged" {
+		if _, err := fmt.Fprintln(out, "_No material differences found._"); err != nil {
 			return err
 		}
 	}

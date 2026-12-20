@@ -2,6 +2,7 @@ package mapdiff
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -37,32 +38,41 @@ func indexUnits(r *mapdoc.ResolutionReport) map[string]mapdoc.ResolutionUnit {
 	return m
 }
 
-func inputIndex(u mapdoc.ResolutionUnit) map[string]mapdoc.ResolutionInput {
-	m := make(map[string]mapdoc.ResolutionInput)
-	for _, i := range u.Inputs {
-		m[i.Path] = i
+func roleLabel(roles []string) string {
+	if len(roles) == 0 {
+		return "none"
 	}
-	return m
+	return strings.Join(roles, ", ")
 }
 
-func inputChanges(a, b mapdoc.ResolutionUnit) []InputChange {
-	left, right := inputIndex(a), inputIndex(b)
+func (c InputChange) BaseLabel() string { return roleLabel(c.BaseRoles) }
+func (c InputChange) HeadLabel() string { return roleLabel(c.HeadRoles) }
+
+// Both input lists are already sorted and unique after map normalization.
+func inputChanges(a, b mapdoc.ResolutionUnit, uncertain bool) []InputChange {
+	left, right := a.Inputs, b.Inputs
 	changes := []InputChange{}
-	for _, p := range unionKeys(left, right) {
-		x, old := left[p]
-		y, newer := right[p]
-		status := "changed"
+	for len(left) > 0 || len(right) > 0 {
+		var change InputChange
 		switch {
-		case !old:
-			status = "added"
-		case !newer:
-			status = "removed"
-		case x.Status != "complete" || y.Status != "complete":
-			status = "unmappable"
-		case x.SHA256 == y.SHA256 && slices.Equal(x.Roles, y.Roles):
-			continue
+		case len(right) == 0 || len(left) > 0 && left[0].Path < right[0].Path:
+			change = InputChange{Path: left[0].Path, Status: "removed", BaseRoles: left[0].Roles}
+			left = left[1:]
+		case len(left) == 0 || right[0].Path < left[0].Path:
+			change = InputChange{Path: right[0].Path, Status: "added", HeadRoles: right[0].Roles}
+			right = right[1:]
+		default:
+			x, y := left[0], right[0]
+			left, right = left[1:], right[1:]
+			if !uncertain && x.SHA256 == y.SHA256 && slices.Equal(x.Roles, y.Roles) {
+				continue
+			}
+			change = InputChange{Path: x.Path, Status: "changed", BaseRoles: x.Roles, HeadRoles: y.Roles}
 		}
-		changes = append(changes, InputChange{Path: p, Status: status, BaseRoles: x.Roles, HeadRoles: y.Roles})
+		if uncertain {
+			change.Status = "unmappable"
+		}
+		changes = append(changes, change)
 	}
 	return changes
 }
@@ -151,11 +161,9 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 				change.Status = "changed"
 			}
 		}
-		if c.Reason == "" {
-			change.Inputs = inputChanges(old, next)
-			if change.Status == "unchanged" && len(change.Inputs) > 0 {
-				change.Status = "changed"
-			}
+		change.Inputs = inputChanges(old, next, change.Status == "unmappable")
+		if change.Status == "unchanged" && len(change.Inputs) > 0 {
+			change.Status = "changed"
 		}
 		if change.Status == "unmappable" {
 			c.Uncertain = true

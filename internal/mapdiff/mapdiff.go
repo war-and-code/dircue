@@ -90,6 +90,11 @@ func Compare(baseInput, headInput mapdoc.Document) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("head map: %w", err)
 	}
+	return CompareNormalized(base, head), nil
+}
+
+// CompareNormalized compares documents already validated and normalized by mapdoc.
+func CompareNormalized(base, head mapdoc.Document) Report {
 	report := Report{
 		SchemaVersion:   SchemaVersion,
 		Kind:            "map_comparison",
@@ -218,7 +223,7 @@ func Compare(baseInput, headInput mapdoc.Document) (Report, error) {
 	default:
 		report.Status = "unchanged"
 	}
-	return report, nil
+	return report
 }
 
 func (r *Report) addProvider(change Change) {

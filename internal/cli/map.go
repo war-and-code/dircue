@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -125,7 +126,7 @@ func newMapCommand(opts *options) *cobra.Command {
 				Workers: settings.Workers, MaxFiles: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes,
 				GitCacheBytes: settings.GitCacheBytes, DigestScope: settings.DigestScope, DigestFormat: settings.DigestFormat,
 				DigestBytes: settings.DigestBytes, SummarizeTrees: settings.SummarizeTrees,
-				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits,
+				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, ResolutionWork: settings.ResolutionWork,
 			})
 			if err != nil {
 				return missingPathCommandHint(cmd, args, err)
@@ -159,10 +160,12 @@ func newMapCommand(opts *options) *cobra.Command {
 			if summary || !opts.json && terminalOutput(cmd.OutOrStdout()) {
 				return writeMapSummary(cmd.OutOrStdout(), doc)
 			}
-			data, err := mapdoc.Marshal(doc)
+			// Build and attachment joins already normalize the document.
+			data, err := json.MarshalIndent(doc, "", "  ")
 			if err != nil {
 				return err
 			}
+			data = append(data, '\n')
 			n, err := cmd.OutOrStdout().Write(data)
 			if err != nil {
 				return err
@@ -348,6 +351,9 @@ func writeMapSummary(out io.Writer, d mapdoc.Document) error {
 			}
 		}
 		line("Dependency units: %d (%d local fingerprints, %d unassigned manifests, inventory complete: %t)", len(r.Units), complete, len(r.Unassigned), r.InventoryComplete)
+		if r.OmittedManifests > 0 {
+			line("Omitted dependency manifests: %d", r.OmittedManifests)
+		}
 	}
 	line("Relationship declarations: %d runs, %d builds", declarationCounts[mapdoc.EdgeRuns], declarationCounts[mapdoc.EdgeBuilds])
 	// Segregate components by role: primary components headline the summary;

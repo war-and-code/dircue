@@ -30,6 +30,7 @@ func TestBuildOptions(t *testing.T) {
 		{Workers: -1}, {Workers: 1025}, {MaxFiles: -1}, {MaxFiles: 10_000_001}, {MaxFileBytes: -1},
 		{GitCacheBytes: 1}, {GitCacheBytes: 2<<30 + 1}, {IntentObservations: -1}, {IntentObservations: 1_000_001},
 		{DigestBytes: -1}, {DigestBytes: 1024}, {DigestFormat: "unknown"}, {DigestScope: "unknown"},
+		{ResolutionWork: -1}, {ResolutionWork: 1_000_001},
 		{Source: "unknown"}, {ErrorPolicy: "ignore"}, {Source: "directory", Revision: "HEAD"}, {Revision: "HEAD", Tree: "abc"},
 	} {
 		if _, err := dircuemap.Build(t.Context(), root, opts); err == nil {
@@ -104,5 +105,27 @@ func TestMavenInputQualifications(t *testing.T) {
 		if u.Fingerprint.Digest != "" || !slices.Contains(u.ReasonCodes, tc.reason) {
 			t.Errorf("expected %s: %+v", tc.reason, u)
 		}
+	}
+}
+
+func TestResolutionDoesNotFollowManifestSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "outside.xml")
+	if err := os.WriteFile(target, []byte("<project/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "pom.xml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	opts := dircuemap.DefaultOptions()
+	opts.Source = "directory"
+	opts.ResolutionUnits = true
+	doc, err := dircuemap.Build(t.Context(), root, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := doc.ResolutionUnits
+	if got.InventoryComplete || len(got.Units) != 0 || len(got.Unassigned) != 1 || got.Unassigned[0].Reason != "manifest_nonregular" {
+		t.Fatalf("symlink evidence: %+v", got)
 	}
 }

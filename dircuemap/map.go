@@ -13,6 +13,7 @@ import (
 	"github.com/war-and-code/dircue/internal/intentmap"
 	"github.com/war-and-code/dircue/internal/mapbuild"
 	"github.com/war-and-code/dircue/internal/maphooks"
+	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/internal/scanner"
 	"github.com/war-and-code/dircue/internal/treehash"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -23,7 +24,8 @@ import (
 // also selects those defaults. Source is auto, git, or directory; ErrorPolicy
 // is fail or continue. DigestScope is git, raw, or off. With an explicit
 // DigestScope, zero DigestBytes removes the byte limit. For partially filled
-// options, SummarizeTrees is used as supplied.
+// options, SummarizeTrees is used as supplied. ResolutionWork bounds dependency
+// input traversal when ResolutionUnits is enabled; zero uses the default.
 type Options struct {
 	Source, Revision, Tree, ErrorPolicy string
 	Workers, MaxFiles                   int
@@ -33,11 +35,16 @@ type Options struct {
 	SummarizeTrees                      bool
 	IntentObservations                  int
 	ResolutionUnits                     bool
+	ResolutionWork                      int
 }
 
 // DefaultOptions returns settings equivalent to the CLI's balanced preset.
 func DefaultOptions() Options {
-	return Options{Source: "auto", ErrorPolicy: "fail", MaxFiles: scanner.DefaultMaxTreeSize, GitCacheBytes: 96 << 20, DigestScope: "git", DigestFormat: "sha1", DigestBytes: 16 << 30, SummarizeTrees: true}
+	return Options{
+		Source: "auto", ErrorPolicy: "fail", MaxFiles: scanner.DefaultMaxTreeSize,
+		GitCacheBytes: 96 << 20, DigestScope: "git", DigestFormat: "sha1", DigestBytes: 16 << 30,
+		SummarizeTrees: true, ResolutionWork: resolution.DefaultWork,
+	}
 }
 
 // Build scans path and returns a normalized, validated map. It honors context
@@ -63,6 +70,9 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	if opts.GitCacheBytes == 0 {
 		opts.GitCacheBytes = defaults.GitCacheBytes
 	}
+	if opts.ResolutionWork == 0 {
+		opts.ResolutionWork = defaults.ResolutionWork
+	}
 	if opts.DigestScope == "" {
 		opts.DigestScope = defaults.DigestScope
 		if opts.DigestBytes == 0 {
@@ -86,6 +96,8 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		return mapdoc.Document{}, fmt.Errorf("DigestBytes must be zero or at least 1 MiB")
 	case opts.IntentObservations < 0 || opts.IntentObservations > intentmap.MaxObservations:
 		return mapdoc.Document{}, fmt.Errorf("IntentObservations must be between 0 and %d", intentmap.MaxObservations)
+	case opts.ResolutionWork < 1 || opts.ResolutionWork > resolution.MaxWork:
+		return mapdoc.Document{}, fmt.Errorf("ResolutionWork must be between 0 and %d", resolution.MaxWork)
 	}
 	if opts.DigestScope != "git" && opts.DigestScope != "raw" && opts.DigestScope != "off" {
 		return mapdoc.Document{}, fmt.Errorf("invalid digest scope %q", opts.DigestScope)
@@ -124,7 +136,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
 		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
 		SummarizeTrees: opts.SummarizeTrees, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
-		Availability: true, Environments: true, Registries: true, ResolutionUnits: opts.ResolutionUnits,
+		Availability: true, Environments: true, Registries: true, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork,
 	}
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -61,6 +60,7 @@ type ResolutionUnassigned struct {
 	Reason string `json:"reason"`
 }
 type ResolutionReport struct {
+	OmittedManifests  int                    `json:"omitted_manifests,omitempty"`
 	InventoryComplete bool                   `json:"inventory_complete"`
 	Version           string                 `json:"version"`
 	RuleSet           string                 `json:"rule_set"`
@@ -72,36 +72,36 @@ type ResolutionReport struct {
 // framed with its unsigned big-endian uint64 byte length, followed by the raw
 // 32-byte SHA-256 content digest. Roles do not alter the digest.
 func ResolutionDigest(inputs []ResolutionInput) string {
-	pairs := map[string]string{}
-	for _, in := range inputs {
-		if (in.Status != "" && in.Status != "complete") || len(in.SHA256) != 2*sha256.Size || !resolutionFilePath(in.Path) {
-			return ""
-		}
-		if prior, ok := pairs[in.Path]; ok && prior != in.SHA256 {
-			return ""
-		}
-		pairs[in.Path] = in.SHA256
+	if !slices.IsSortedFunc(inputs, compareInputPath) {
+		inputs = slices.Clone(inputs)
+		slices.SortFunc(inputs, compareInputPath)
 	}
-	paths := []string{}
-	for p := range pairs {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
 	h := sha256.New()
 	h.Write([]byte("dircue-resolution-inputs\x00" + ResolutionFingerprintRuleSet + "\x00"))
 	var n [8]byte
-	for _, p := range paths {
-		b, err := hex.DecodeString(pairs[p])
-		if err != nil {
+	var digest [sha256.Size]byte
+	for i, in := range inputs {
+		if (in.Status != "" && in.Status != "complete") || len(in.SHA256) != 2*sha256.Size || !resolutionFilePath(in.Path) {
 			return ""
 		}
-		binary.BigEndian.PutUint64(n[:], uint64(len(p)))
+		if i > 0 && in.Path == inputs[i-1].Path {
+			if in.SHA256 != inputs[i-1].SHA256 {
+				return ""
+			}
+			continue
+		}
+		if _, err := hex.Decode(digest[:], []byte(in.SHA256)); err != nil {
+			return ""
+		}
+		binary.BigEndian.PutUint64(n[:], uint64(len(in.Path)))
 		h.Write(n[:])
-		h.Write([]byte(p))
-		h.Write(b)
+		h.Write([]byte(in.Path))
+		h.Write(digest[:])
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+func compareInputPath(a, b ResolutionInput) int { return strings.Compare(a.Path, b.Path) }
 
 // normalizeResolution treats unordered evidence collections as sets while
 // leaving duplicate keyed records for validation to reject.
@@ -116,7 +116,7 @@ func normalizeResolution(r *ResolutionReport) {
 			slices.Sort(u.Inputs[j].Roles)
 			u.Inputs[j].Roles = slices.Compact(u.Inputs[j].Roles)
 		}
-		slices.SortFunc(u.Inputs, func(a, b ResolutionInput) int { return strings.Compare(a.Path, b.Path) })
+		slices.SortFunc(u.Inputs, compareInputPath)
 		slices.SortFunc(u.Relationships, func(a, b ResolutionRelationship) int {
 			return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.Kind, b.Kind), strings.Compare(a.To, b.To), strings.Compare(a.Evidence, b.Evidence))
 		})
@@ -147,18 +147,23 @@ func resolutionHex(s string) bool {
 }
 
 func validateResolution(r *ResolutionReport) error {
+	if r.OmittedManifests < 0 || r.OmittedManifests > 0 && r.InventoryComplete {
+		return fmt.Errorf("inconsistent omitted manifest count")
+	}
 	if r.Version == "" || r.RuleSet == "" || r.Units == nil || r.Unassigned == nil {
 		return fmt.Errorf("missing inventory metadata")
 	}
 	ids := map[string]bool{}
 	owners := map[string]bool{}
+	digests := map[string]string{}
+	mavenV1 := r.Version == "1" && r.RuleSet == "maven-local-inputs-v1"
 	for _, u := range r.Units {
 		if u.ID == "" || ids[u.ID] || u.Ecosystem == "" || validatePath(u.Root) != nil || u.Members == nil || u.Inputs == nil || u.ReasonCodes == nil || u.Relationships == nil || u.ExternalReferences == nil {
 			return fmt.Errorf("invalid or duplicate unit")
 		}
 		ids[u.ID] = true
-		if r.RuleSet == "maven-local-inputs-v1" && u.Ecosystem != "maven" {
-			return fmt.Errorf("invalid ecosystem for Maven inventory")
+		if mavenV1 && (u.Ecosystem != "maven" || u.Coverage.ExternalInputs != "unknown") {
+			return fmt.Errorf("invalid Maven inventory ecosystem or external coverage")
 		}
 		if u.Ecosystem == "maven" {
 			manifest := strings.TrimPrefix(u.ID, "maven:")
@@ -196,6 +201,10 @@ func validateResolution(r *ResolutionReport) error {
 				}
 			}
 			if x.Status == "complete" {
+				if prior, ok := digests[x.Path]; ok && prior != x.SHA256 {
+					return fmt.Errorf("conflicting content digests for %q", x.Path)
+				}
+				digests[x.Path] = x.SHA256
 				if !resolutionHex(x.SHA256) {
 					return fmt.Errorf("invalid content digest")
 				}
@@ -233,28 +242,9 @@ func validateResolution(r *ResolutionReport) error {
 			if u.Ecosystem == "maven" && !slices.Contains(u.Members, strings.TrimPrefix(u.ID, "maven:")) {
 				return fmt.Errorf("maven unit missing root member")
 			}
-			if r.RuleSet == "maven-local-inputs-v1" {
-				for _, edge := range u.Relationships {
-					if edge.Evidence != edge.From || rolesByPath[edge.From] == nil || rolesByPath[edge.To] == nil {
-						return fmt.Errorf("complete unit relationship missing input evidence")
-					}
-					role := edge.Kind
-					if role == "module" {
-						role = "manifest"
-					} else if role != "parent" && role != "bom-import" {
-						return fmt.Errorf("unknown Maven relationship")
-					}
-					if !slices.Contains(rolesByPath[edge.To], role) {
-						return fmt.Errorf("Maven relationship missing target role")
-					}
-				}
-				for _, ref := range u.ExternalReferences {
-					if rolesByPath[ref.From] == nil {
-						return fmt.Errorf("complete unit external reference missing input")
-					}
-				}
-				if len(u.ReasonCodes) > 0 {
-					return fmt.Errorf("complete unit has qualification reasons")
+			if mavenV1 {
+				if err := validateMavenEvidence(u, rolesByPath); err != nil {
+					return err
 				}
 			}
 			if fp.RuleSet == ResolutionFingerprintRuleSet && fp.Digest != ResolutionDigest(u.Inputs) {
@@ -275,4 +265,83 @@ func validateResolution(r *ResolutionReport) error {
 		owners[x.Path] = true
 	}
 	return nil
+}
+
+// Module aggregation and input consumption are separate graphs. A child can
+// inherit from its aggregator without creating a cycle in either graph.
+func validateMavenEvidence(u ResolutionUnit, roles map[string][]string) error {
+	if len(u.ReasonCodes) > 0 {
+		return fmt.Errorf("complete unit has qualification reasons")
+	}
+	for _, ref := range u.ExternalReferences {
+		if roles[ref.From] == nil {
+			return fmt.Errorf("complete unit external reference missing input")
+		}
+	}
+	root := strings.TrimPrefix(u.ID, "maven:")
+	members := make(map[string]bool, len(u.Members))
+	for _, p := range u.Members {
+		members[p] = true
+	}
+	modules, consumed := make(map[string][]string), make(map[string][]string)
+	type targetRole struct{ path, role string }
+	supported := map[targetRole]bool{}
+	for _, edge := range u.Relationships {
+		if edge.Evidence != edge.From || roles[edge.From] == nil || roles[edge.To] == nil {
+			return fmt.Errorf("complete unit relationship missing input evidence")
+		}
+		switch edge.Kind {
+		case "module":
+			if !members[edge.From] || !members[edge.To] || edge.To == root {
+				return fmt.Errorf("invalid module membership")
+			}
+			modules[edge.To] = append(modules[edge.To], edge.From)
+		case "parent", "bom-import":
+			if !slices.Contains(roles[edge.To], edge.Kind) {
+				return fmt.Errorf("Maven relationship missing target role")
+			}
+			supported[targetRole{edge.To, edge.Kind}] = true
+			consumed[edge.To] = append(consumed[edge.To], edge.From)
+		default:
+			return fmt.Errorf("unknown Maven relationship")
+		}
+	}
+	for p, rs := range roles {
+		if path.Base(p) != "pom.xml" || members[p] != slices.Contains(rs, "manifest") || members[p] && p != root && len(modules[p]) == 0 {
+			return fmt.Errorf("unsupported Maven membership")
+		}
+		for _, role := range rs {
+			if role != "manifest" && !supported[targetRole{p, role}] {
+				return fmt.Errorf("unsupported Maven input role")
+			}
+		}
+	}
+	if cyclic(modules) || cyclic(consumed) {
+		return fmt.Errorf("cyclic Maven evidence")
+	}
+	return nil
+}
+
+func cyclic(graph map[string][]string) bool {
+	state := map[string]uint8{}
+	var visit func(string) bool
+	visit = func(p string) bool {
+		if state[p] != 0 {
+			return state[p] == 1
+		}
+		state[p] = 1
+		for _, next := range graph[p] {
+			if visit(next) {
+				return true
+			}
+		}
+		state[p] = 2
+		return false
+	}
+	for p := range graph {
+		if visit(p) {
+			return true
+		}
+	}
+	return false
 }

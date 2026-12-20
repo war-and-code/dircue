@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -73,5 +74,33 @@ func BenchmarkResolutionInventory(b *testing.B) {
 			}
 			b.ReportMetric(float64(reads)/float64(b.N), "reads/op")
 		})
+	}
+}
+
+func TestResolutionCandidateLimitKeepsStablePrefix(t *testing.T) {
+	var forward, reverse resolutionInventory
+	const count = declarations.MaxDocuments + 2
+	for i := range count {
+		forward.observe(result{path: fmt.Sprintf("%05d/pom.xml", i)}, 0)
+		reverse.observe(result{path: fmt.Sprintf("%05d/pom.xml", count-1-i)}, 0)
+	}
+	r := &declarations.Report{Status: "complete"}
+	got := forward.finish(r)
+	if got.InventoryComplete || got.OmittedManifests != 2 || len(got.Unassigned) != declarations.MaxDocuments || !reflect.DeepEqual(got, reverse.finish(r)) {
+		t.Fatalf("unstable or incomplete accounting, retained %d, omitted %d", len(got.Unassigned), got.OmittedManifests)
+	}
+	for i, u := range got.Unassigned {
+		if u.Path != fmt.Sprintf("%05d/pom.xml", i) || u.Reason != "manifest_nonregular" {
+			t.Fatal(u)
+		}
+	}
+}
+
+func TestResolutionMissingGitObject(t *testing.T) {
+	var a resolutionInventory
+	a.observe(result{path: "pom.xml", omission: "missing_git_object"}, 0)
+	got := a.finish(&declarations.Report{Status: "complete"})
+	if got.InventoryComplete || len(got.Unassigned) != 1 || got.Unassigned[0].Reason != "manifest_unreadable" {
+		t.Fatal(got)
 	}
 }
