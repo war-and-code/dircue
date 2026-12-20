@@ -103,11 +103,20 @@ func parseMavenXML(c *Configuration, content []byte, pom bool) {
 				return
 			}
 			if len(node.Attr) > 0 {
+				seenAttrs := make(map[xml.Name]bool, len(node.Attr))
+				unsupportedAttr := false
 				for _, attr := range node.Attr {
-					if attr.Name.Space != "xmlns" && attr.Name.Local != "xmlns" && !(attr.Name.Space == xsiNamespace && attr.Name.Local == "schemaLocation") {
-						c.omit("unsupported_xml_attribute")
-						break
+					if seenAttrs[attr.Name] {
+						c.fail("invalid_xml", "invalid")
+						return
 					}
+					seenAttrs[attr.Name] = true
+					if attr.Name.Space != "xmlns" && attr.Name.Local != "xmlns" && !(attr.Name.Space == xsiNamespace && attr.Name.Local == "schemaLocation") {
+						unsupportedAttr = true
+					}
+				}
+				if unsupportedAttr {
+					c.omit("unsupported_xml_attribute")
 				}
 			}
 			name := node.Name.Local
@@ -140,7 +149,8 @@ func parseMavenXML(c *Configuration, content []byte, pom bool) {
 			}
 			if (len(stack) == 3 && stack[1].name == "mirrors" && stack[2].name == "mirror" && name != "id" && name != "mirrorOf" && name != "url") ||
 				(len(stack) == 5 && stack[1].name == "profiles" && stack[4].name == "repository" && name != "id" && name != "url") ||
-				(len(stack) == 5 && stack[1].name == "profiles" && stack[4].name == "pluginRepository" && name != "id" && name != "url") {
+				(len(stack) == 5 && stack[1].name == "profiles" && stack[4].name == "pluginRepository" && name != "id" && name != "url") ||
+				(pom && len(stack) == 3 && ((stack[1].name == "repositories" && stack[2].name == "repository") || (stack[1].name == "pluginRepositories" && stack[2].name == "pluginRepository")) && name != "id" && name != "url") {
 				c.omit("unsupported_maven_registry_field")
 			}
 			stack = append(stack, frame)

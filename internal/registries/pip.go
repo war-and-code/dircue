@@ -36,18 +36,22 @@ func pipEndpoint(c *Configuration, scope, raw string) {
 
 func pipRequirements(c *Configuration, content []byte) []string {
 	var includes []string
-	for _, raw := range bytes.Split(content, []byte("\n")) {
+	for raw := range bytes.SplitSeq(content, []byte("\n")) {
 		if len(raw) > MaxNPMLineBytes {
 			c.fail("pip_line_limit", "incomplete")
 			return nil
 		}
-		line := strings.TrimSpace(string(raw))
-		if line == "" || strings.HasPrefix(line, "#") {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || trimmed[0] != '-' {
 			continue
 		}
+		line := string(trimmed)
 		// A comment begins only after whitespace; '#' inside a URL is a fragment.
-		if i := strings.Index(line, " #"); i >= 0 {
-			line = strings.TrimSpace(line[:i])
+		for i := 1; i < len(line); i++ {
+			if line[i] == '#' && (line[i-1] == ' ' || line[i-1] == '\t') {
+				line = strings.TrimSpace(line[:i])
+				break
+			}
 		}
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -80,6 +84,11 @@ func pipRequirements(c *Configuration, content []byte) []string {
 				c.omit("unsupported_pip_include")
 				continue
 			}
+			if len(includes) >= maxPipIncludes {
+				c.omit("pip_include_limit")
+				c.DeclarationCountComplete = false
+				continue
+			}
 			includes = append(includes, target)
 		default:
 			if strings.HasPrefix(line, "--index-url") || strings.HasPrefix(line, "--extra-index-url") || strings.HasPrefix(line, "--requirement") || strings.HasPrefix(line, "--constraint") || strings.HasPrefix(line, "-r") || strings.HasPrefix(line, "-c") || strings.HasPrefix(line, "-i") {
@@ -92,7 +101,25 @@ func pipRequirements(c *Configuration, content []byte) []string {
 
 func parsePipConfig(c *Configuration, content []byte) {
 	section := ""
-	for _, raw := range bytes.Split(content, []byte("\n")) {
+	key := ""
+	indent := 0
+	var values []string
+	flush := func() {
+		if key == "index-url" || key == "extra-index-url" {
+			if section != "global" && section != "install" && section != "download" && section != "wheel" {
+				c.omit("unsupported_pip_section")
+			} else if len(values) == 0 || key == "index-url" && len(values) != 1 {
+				c.omit("unsupported_pip_value")
+			} else {
+				for _, value := range values {
+					pipEndpoint(c, section+" "+key, value)
+				}
+			}
+		}
+		key, values = "", nil
+	}
+	seen := make(map[string]bool)
+	for raw := range bytes.SplitSeq(content, []byte("\n")) {
 		if len(raw) > MaxNPMLineBytes {
 			c.fail("pip_line_limit", "incomplete")
 			return
@@ -101,23 +128,35 @@ func parsePipConfig(c *Configuration, content []byte) {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
+		leading := len(raw) - len(bytes.TrimLeft(raw, " \t"))
+		if key != "" && leading > indent {
+			values = append(values, line)
+			continue
+		}
+		flush()
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section = strings.TrimSpace(line[1 : len(line)-1])
 			continue
 		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
+		separator := strings.IndexAny(line, "=:")
+		if separator < 0 {
+			c.omit("unsupported_pip_syntax")
 			continue
 		}
-		key = strings.TrimSpace(key)
-		if key != "index-url" && key != "extra-index-url" {
+		key = strings.ToLower(strings.TrimSpace(line[:separator]))
+		if key == "" || section == "" || strings.ContainsAny(key, " \t[]") {
+			c.omit("unsupported_pip_syntax")
+			key = ""
 			continue
 		}
-		switch section {
-		case "global", "install", "download", "wheel":
-			pipEndpoint(c, section+" "+key, value)
-		default:
-			c.omit("unsupported_pip_section")
+		indent = leading
+		if seen[section+"\x00"+key] {
+			c.omit("unsupported_pip_duplicate_option")
+		}
+		seen[section+"\x00"+key] = true
+		if value := strings.TrimSpace(line[separator+1:]); value != "" {
+			values = append(values, value)
 		}
 	}
+	flush()
 }

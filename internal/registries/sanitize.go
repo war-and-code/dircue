@@ -29,18 +29,19 @@ func preparePatterns() {
 
 // MatchPath identifies supported basenames, not whether a configuration is used.
 func MatchPath(filename string) (string, bool) {
+	base := path.Base(filename)
 	switch {
-	case strings.EqualFold(path.Base(filename), "nuget.config"):
+	case strings.EqualFold(base, "nuget.config"):
 		return "nuget", true
-	case path.Base(filename) == ".npmrc":
+	case base == ".npmrc":
 		return "npm", true
-	case path.Base(filename) == "pip.conf" || path.Base(filename) == "requirements.txt" || strings.HasPrefix(path.Base(filename), "requirements-") && strings.HasSuffix(path.Base(filename), ".txt"):
+	case base == "pip.conf" || base == "requirements.txt" || strings.HasPrefix(base, "requirements-") && strings.HasSuffix(base, ".txt"):
 		return "python", true
-	case path.Base(filename) == "settings.gradle" || path.Base(filename) == "settings.gradle.kts" || path.Base(filename) == "build.gradle" || path.Base(filename) == "build.gradle.kts":
+	case base == "settings.gradle" || base == "settings.gradle.kts" || base == "build.gradle" || base == "build.gradle.kts":
 		return "gradle", true
-	case path.Base(filename) == "settings.xml" || path.Base(filename) == "pom.xml":
+	case base == "settings.xml" || base == "pom.xml":
 		return "maven", true
-	case (path.Base(filename) == "config" || path.Base(filename) == "config.toml") && path.Base(path.Dir(filename)) == ".cargo":
+	case (base == "config" || base == "config.toml") && path.Base(path.Dir(filename)) == ".cargo":
 		return "cargo", true
 	default:
 		return "", false

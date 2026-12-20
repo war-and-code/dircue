@@ -43,7 +43,10 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 	var registryFile, registrySource *registries.Candidate
 	if opts.Registries {
 		registryFile = registryCandidate(root, item)
-		registrySource = registrySourceCandidate(root, item)
+		registrySource = registryFile
+		if registrySource == nil {
+			registrySource = registrySourceCandidate(root, item)
+		}
 	}
 	var ruleFile *rules.File
 	originalRead := item.read
