@@ -135,7 +135,7 @@ func associateNuGetDefault(rec declarations.ProjectRecord, e *nugetEval, claims 
 	// a sibling project's default project-specific name.
 	for _, candidate := range index.byDir[root] {
 		base := path.Base(candidate)
-		if !isNuGetLockCandidateName(base) || strings.EqualFold(base, "packages.lock.json") {
+		if !IsNuGetLockCandidateName(base) || strings.EqualFold(base, "packages.lock.json") {
 			continue
 		}
 		if !slices.ContainsFunc(claims.projects[root], func(m string) bool {
@@ -283,7 +283,7 @@ func makeNuGetEvidence(rec declarations.ProjectRecord, e *nugetEval, index *nuge
 		switch v.kind {
 		case nugetLockDefault, nugetLockUnmodeled, nugetLockOpen:
 			for _, candidate := range index.byDir[rec.Project.Root] {
-				if isNuGetLockCandidateName(path.Base(candidate)) {
+				if IsNuGetLockCandidateName(path.Base(candidate)) {
 					if index.files[candidate].NonRegular {
 						ev.PresenceReasons = append(ev.PresenceReasons, "nuget-candidate-not-regular")
 						continue

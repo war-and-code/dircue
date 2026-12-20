@@ -153,7 +153,7 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 		if IsAlternativeNPMMarker(base) {
 			markersByDir[path.Dir(p)] = append(markersByDir[path.Dir(p)], p)
 		}
-		if base == "package-lock.json" || base == "npm-shrinkwrap.json" || isNuGetLockCandidateName(base) {
+		if base == "package-lock.json" || base == "npm-shrinkwrap.json" || IsNuGetLockCandidateName(base) {
 			r.Coverage.LockCandidates++
 			locksByDir[path.Dir(p)] = append(locksByDir[path.Dir(p)], p)
 			if r.Coverage.LockCandidates <= limits.Lockfiles {
@@ -295,7 +295,7 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 			// The inventory pass counted only conventional lock names; a
 			// custom path is counted once, when a project first owns it.
 			_, inventoried := files[a.lockPath]
-			counted := inventoried && isNuGetLockCandidateName(path.Base(a.lockPath))
+			counted := inventoried && IsNuGetLockCandidateName(path.Base(a.lockPath))
 			if !counted && !customLockCounted[a.lockPath] {
 				customLockCounted[a.lockPath] = true
 				r.Coverage.LockCandidates++
@@ -642,7 +642,7 @@ func (p parsedLock) npmMember(location string) (map[string]map[string]string, st
 // case-insensitive filesystems. Preserve case-variant candidates so they do
 // not turn into a false "missing" result; association decides whether the
 // spelling is strong enough to claim ownership.
-func isNuGetLockCandidateName(base string) bool {
+func IsNuGetLockCandidateName(base string) bool {
 	if strings.EqualFold(base, "packages.lock.json") {
 		return true
 	}

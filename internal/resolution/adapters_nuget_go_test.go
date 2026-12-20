@@ -122,3 +122,62 @@ func TestGoMissingMemberIsAnUnobservedInput(t *testing.T) {
 		t.Fatalf("missing use target: %+v", u)
 	}
 }
+
+func TestNuGetAmbiguousConventionalLocksArePartial(t *testing.T) {
+	lock := `{"version":1,"dependencies":{"net8.0":{}}}`
+	for _, files := range []map[string]string{
+		{"A.csproj": "<Project/>", "B.csproj": "<Project/>", "packages.lock.json": lock},
+		{"A B.csproj": "<Project/>", "A_B.csproj": "<Project/>", "packages.A_B.lock.json": lock},
+		{"A.csproj": "<Project/>", "Packages.lock.json": lock},
+	} {
+		for name := range files {
+			if !nugetProject(name) {
+				continue
+			}
+			u := adapterUnit(t, files, "nuget:"+name)
+			if u.Fingerprint.Status != "partial" {
+				t.Errorf("%s falsely complete with ambiguous lock: %+v", name, u)
+			}
+		}
+	}
+}
+
+func TestNuGetConfigurationCaseAmbiguity(t *testing.T) {
+	for _, filename := range []string{"directory.packages.props", "directory.build.props", "NUGET.CONFIG"} {
+		body := "<Project/>"
+		if filename == "NUGET.CONFIG" {
+			body = "<configuration/>"
+		}
+		u := adapterUnit(t, map[string]string{"app.csproj": "<Project/>", filename: body}, "nuget:app.csproj")
+		if u.Fingerprint.Status != "partial" || !hasAdapterInput(u, filename) {
+			t.Errorf("unqualified or omitted variant %s: %+v", filename, u)
+		}
+	}
+}
+
+func TestNuGetCaseVariantSpecificLockKeepsGenericFallback(t *testing.T) {
+	lock := `{"version":1,"dependencies":{"net8.0":{}}}`
+	files := map[string]string{"App.csproj": "<Project/>", "packages.app.lock.json": lock, "packages.lock.json": lock}
+	u := adapterUnit(t, files, "nuget:App.csproj")
+	if u.Fingerprint.Status != "partial" || !hasAdapterInput(u, "packages.app.lock.json") || !hasAdapterInput(u, "packages.lock.json") {
+		t.Fatalf("case-sensitive fallback lost: %+v", u)
+	}
+}
+
+func TestNuGetCaseDependentOwnersAndAncestorFallbacks(t *testing.T) {
+	lock := `{"version":1,"dependencies":{"net8.0":{}}}`
+	files := map[string]string{
+		"src/App.csproj": "<Project/>", "src/Other.csproj": "<Project/>",
+		"src/packages.app.lock.json": lock, "src/packages.lock.json": lock,
+	}
+	other := adapterUnit(t, files, "nuget:src/Other.csproj")
+	if other.Fingerprint.Status != "partial" {
+		t.Fatalf("generic lock may also belong to App on case-sensitive hosts: %+v", other)
+	}
+	for _, pair := range [][2]string{{"GLOBAL.json", "global.json"}, {"directory.packages.props", "Directory.Packages.props"}} {
+		u := adapterUnit(t, map[string]string{"src/App.csproj": "<Project/>", "src/" + pair[0]: "<Project/>", pair[1]: "<Project/>"}, "nuget:src/App.csproj")
+		if u.Fingerprint.Status != "partial" || !hasAdapterInput(u, "src/"+pair[0]) || !hasAdapterInput(u, pair[1]) {
+			t.Errorf("lost case-sensitive fallback for %s: %+v", pair[0], u)
+		}
+	}
+}

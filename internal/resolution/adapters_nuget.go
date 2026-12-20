@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/lockfiles"
@@ -12,20 +13,58 @@ import (
 )
 
 func (a *adapterInventory) nugetPlans() []*adapterPlan {
-	plans := []*adapterPlan{}
+	var projects []string
 	for _, name := range a.paths {
-		if !nugetProject(name) {
-			continue
+		if nugetProject(name) {
+			projects = append(projects, name)
 		}
+	}
+	if len(projects) == 0 {
+		return nil
+	}
+	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}}
+	for _, name := range a.paths {
+		key := strings.ToLower(name)
+		index.paths[key] = append(index.paths[key], name)
+	}
+	for _, name := range projects {
+		for _, lock := range index.locks(name) {
+			index.owners[strings.ToLower(lock)]++
+		}
+	}
+	plans := make([]*adapterPlan, 0, len(projects))
+	for _, name := range projects {
 		p := a.newPlan("nuget", name)
-		a.nugetProjectInputs(p, name, map[string]bool{}, 0)
+		a.nugetProjectInputs(p, name, map[string]bool{}, 0, &index)
 		plans = append(plans, p)
 	}
 	return plans
 }
 
+type nugetIndex struct {
+	paths  map[string][]string
+	owners map[string]int
+}
+
+// Keep the generic fallback when only a case variant of a specific lock
+// exists. Both ownership counting and input selection use the same candidates.
+func (i *nugetIndex) locks(project string) []string {
+	var locks []string
+	for _, base := range []string{lockfiles.NuGetProjectLockName(project), "packages.lock.json"} {
+		candidate := path.Join(path.Dir(project), base)
+		variants := i.paths[strings.ToLower(candidate)]
+		if len(variants) > 0 {
+			locks = append(locks, candidate)
+			if slices.Contains(variants, candidate) {
+				break
+			}
+		}
+	}
+	return locks
+}
+
 // Each referenced project has its own automatic MSBuild and restore inputs.
-func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, active map[string]bool, depth int) {
+func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, active map[string]bool, depth int, index *nugetIndex) {
 	if depth > 64 {
 		a.partial(p, "input_depth_limit")
 		return
@@ -39,7 +78,7 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 		return
 	}
 	p.visited[key] = true
-	a.nugetInputs(p, name, active, depth)
+	a.nugetInputs(p, name, active, depth, index)
 
 	// Restore invocations stay independent even when they consume one central
 	// package/configuration file. Automatic MSBuild imports select the nearest.
@@ -51,13 +90,24 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 				break
 			}
 			target := path.Join(dir, base)
-			if _, ok := a.files[target]; ok {
-				if strings.HasSuffix(base, ".props") || strings.HasSuffix(base, ".targets") {
-					a.nugetInputs(p, target, active, depth+1)
-				} else {
-					a.add(p, target, "toolchain-config")
+			variants := index.paths[strings.ToLower(target)]
+			if len(variants) > 0 {
+				for _, candidate := range variants {
+					if a.limited {
+						return
+					}
+					if candidate != target || len(variants) > 1 {
+						a.partial(p, "msbuild_config_case_unresolved")
+					}
+					if strings.HasSuffix(base, ".props") || strings.HasSuffix(base, ".targets") {
+						a.nugetInputs(p, candidate, active, depth+1, index)
+					} else {
+						a.add(p, candidate, "toolchain-config")
+					}
 				}
-				break
+				if slices.Contains(variants, target) {
+					break
+				}
 			}
 			if dir == "." {
 				break
@@ -71,27 +121,41 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 			a.partial(p, "adapter_limit")
 			break
 		}
-		for _, base := range []string{"NuGet.Config", "nuget.config"} {
-			a.optional(p, path.Join(dir, base), "restore-config")
+		for _, target := range index.paths[strings.ToLower(path.Join(dir, "NuGet.Config"))] {
+			a.add(p, target, "restore-config")
+			if (path.Base(target) != "NuGet.Config" && path.Base(target) != "nuget.config") || len(index.paths[strings.ToLower(target)]) > 1 {
+				a.partial(p, "nuget_config_case_unresolved")
+			}
 		}
 		if dir == "." {
 			break
 		}
 		dir = path.Dir(dir)
 	}
-	lock := path.Join(path.Dir(name), lockfiles.NuGetProjectLockName(name))
-	if _, ok := a.files[lock]; !ok {
-		lock = path.Join(path.Dir(name), "packages.lock.json")
-	}
-	if _, ok := a.files[lock]; ok && a.add(p, lock, "lockfile") {
-		state, _, reason := lockfiles.InspectSyntax(lock, a.files[lock].Data)
-		if state != "supported" {
-			a.partial(p, reason)
+	for _, lock := range index.locks(name) {
+		key := strings.ToLower(lock)
+		if index.owners[key] > 1 {
+			a.partial(p, "ambiguous_nuget_lockfile_owner")
+		}
+		for _, observed := range index.paths[key] {
+			if a.limited {
+				return
+			}
+			if observed != lock || len(index.paths[key]) > 1 {
+				a.partial(p, "nuget_lockfile_case_unresolved")
+			}
+			if !a.add(p, observed, "lockfile") {
+				continue
+			}
+			state, _, reason := lockfiles.InspectSyntax(observed, a.files[observed].Data)
+			if state != "supported" {
+				a.partial(p, reason)
+			}
 		}
 	}
 }
 
-func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[string]bool, depth int) {
+func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[string]bool, depth int, index *nugetIndex) {
 	if depth > 64 {
 		a.partial(p, "input_depth_limit")
 		return
@@ -205,7 +269,7 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 				a.external(p, name, "project-reference", "unsupported_msbuild_project_reference")
 			} else {
 				a.relation(p, name, target, "project-reference")
-				a.nugetProjectInputs(p, target, active, depth+1)
+				a.nugetProjectInputs(p, target, active, depth+1, index)
 			}
 		}
 		if start.Name.Local != "Import" {
@@ -225,7 +289,7 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 			continue
 		}
 		a.relation(p, name, target, "msbuild-import")
-		a.nugetInputs(p, target, active, depth+1)
+		a.nugetInputs(p, target, active, depth+1, index)
 	}
 	if !root {
 		a.partial(p, "unsupported_msbuild_xml")

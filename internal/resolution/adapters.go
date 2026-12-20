@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/lockfiles"
 	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -39,7 +40,7 @@ func IsAdapterInput(p string) bool {
 	}
 	b := path.Base(p)
 	switch b {
-	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "go.mod", "go.sum", "go.work", "go.work.sum", "Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets", "packages.lock.json", "global.json", "NuGet.Config", "nuget.config", "pyproject.toml", "uv.toml", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", "setup.cfg", "setup.py", "Gemfile", "Gemfile.lock", "pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml":
+	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "go.mod", "go.sum", "go.work", "go.work.sum", "Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets", "global.json", "pyproject.toml", "uv.toml", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", "setup.cfg", "setup.py", "Gemfile", "Gemfile.lock", "pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml":
 		return true
 	}
 	ext := strings.ToLower(path.Ext(b))
@@ -47,7 +48,7 @@ func IsAdapterInput(p string) bool {
 		return true
 	}
 	text, _ := RequirementsPath(p)
-	return text || strings.HasPrefix(b, "packages.") && strings.HasSuffix(b, ".lock.json")
+	return text || lockfiles.IsNuGetLockCandidateName(b) || strings.EqualFold(b, "NuGet.Config") || strings.EqualFold(b, "global.json")
 }
 
 // Extend adds the separately bounded Gradle and workspace inventories. A
