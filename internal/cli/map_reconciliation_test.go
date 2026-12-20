@@ -37,7 +37,7 @@ func TestMapUnitReconciliationAttachedReports(t *testing.T) {
 	}
 	git("init", "--quiet")
 	git("add", ".")
-	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "fixture")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="+t.TempDir(), "commit", "--quiet", "-m", "fixture")
 	tree := git("rev-parse", "HEAD^{tree}")
 	for _, kind := range []string{"syft-json", "cyclonedx-json"} {
 		t.Run(kind, func(t *testing.T) {
@@ -152,7 +152,7 @@ func TestMavenReconciliationRetainsDeclarationRoles(t *testing.T) {
 	states := make(map[string]string)
 	for _, row := range doc.DependencyReconciliation.Comparisons {
 		states[row.Declaration.Kind] = row.State
-		if row.Declaration.Kind == "maven-dependency" && !slices.Contains(row.ReasonCodes, "unsupported_dependency_classifier") {
+		if row.Declaration.Kind == "maven-dependency" && (row.Identity.Classifier != "tests" || !slices.Contains(row.ReasonCodes, "classifier_coverage_unproven")) {
 			t.Errorf("classifier lost: %+v", row)
 		}
 	}

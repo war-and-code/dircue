@@ -229,10 +229,7 @@ func safeCyclonePURL(s string) string {
 func packageURL(s string) string {
 	base, query, hasQuery := strings.Cut(s, "?")
 	if hasQuery {
-		// Only preserve an explicit Maven artifact type. Arbitrary query
-		// parameters can contain private endpoint or authentication data.
-		typ, ok := strings.CutPrefix(query, "type=")
-		if !ok || !strings.HasPrefix(base, "pkg:maven/") || typ == "" || len(typ) > 64 || strings.Trim(typ, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != "" {
+		if _, _, ok := packageevidence.MavenQualifiers(query); !ok || !strings.HasPrefix(base, "pkg:maven/") {
 			return ""
 		}
 	}

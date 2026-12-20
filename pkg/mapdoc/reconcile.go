@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/internal/packageevidence"
 )
 
 const comparisonVersion = "1"
@@ -291,8 +293,8 @@ func packageIdentity(n Node) (DependencyIdentity, bool) {
 		return id, false
 	}
 	if hasQuery {
-		id.Type, ok = strings.CutPrefix(query, "type=")
-		if !ok || len(id.Type) > 64 || strings.Trim(id.Type, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != "" {
+		id.Type, id.Classifier, ok = packageevidence.MavenQualifiers(query)
+		if !ok {
 			return id, false
 		}
 	}
@@ -318,7 +320,7 @@ func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity
 		add("partial_declaration_coverage")
 	}
 	if row.SourceBinding != "verified" {
-		add("source_binding_" + bindingOrUnknown(row.SourceBinding))
+		add("source_binding_" + row.SourceBinding)
 	}
 	if u.Coverage.LocalMembership != "complete" {
 		add("partial_unit_membership")
@@ -326,13 +328,13 @@ func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity
 	if id.Optional != "false" {
 		add("optional_or_unresolved_dependency")
 	}
-	if _, present := f.Properties["maven_classifier"]; present {
+	if _, present := f.Properties["maven_classifier"]; present && (!exactMavenField(id.Classifier) || len(id.Classifier) > 64) {
 		add("unsupported_dependency_classifier")
 	}
 	if r.membersAsserted && !r.members[member] {
 		add("member_report_coverage_not_attested")
 	}
-	if id.Type == "" || !exactMavenField(id.Type) {
+	if !exactMavenField(id.Type) || len(id.Type) > 64 {
 		add("unresolved_dependency_type")
 	}
 	validScope := id.Scope == "compile" || id.Scope == "runtime" || id.Scope == "test" || id.Scope == "provided" || id.Scope == "system"
@@ -345,7 +347,7 @@ func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity
 		add("runtime_report_excludes_declared_scope")
 		return row
 	}
-	eligible := []packageOccurrence{}
+
 	unattributed, conflicting := false, false
 	for _, p := range candidates {
 		*work++
@@ -360,24 +362,27 @@ func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity
 		if p.owner != c.ID {
 			continue
 		}
-		eligible = append(eligible, p)
-		if !p.valid || p.identity.Version != id.Version || p.identity.Type != id.Type {
+		row.PackageIDs = append(row.PackageIDs, p.node.ID)
+		if !p.valid || p.identity.Version != id.Version || p.identity.Type != id.Type || p.identity.Classifier != id.Classifier {
 			conflicting = true
 		}
 	}
-	for _, p := range eligible {
-		row.PackageIDs = append(row.PackageIDs, p.node.ID)
-	}
 	sort.Strings(row.PackageIDs)
+	if id.Classifier != "" && len(row.PackageIDs) == 0 {
+		add("classifier_coverage_unproven")
+	}
 	if blocked {
 		return row
 	}
-	if len(eligible) == 1 && !conflicting && !unattributed {
+	if len(row.PackageIDs) == 1 && !conflicting && !unattributed {
 		row.State = "supported_match"
 		add("member_ecosystem_namespace_name_version_type_match")
+		if id.Classifier != "" {
+			add("classifier_match")
+		}
 		return row
 	}
-	if len(eligible) > 1 {
+	if len(row.PackageIDs) > 1 {
 		add("duplicate_member_package_identity")
 		return row
 	}

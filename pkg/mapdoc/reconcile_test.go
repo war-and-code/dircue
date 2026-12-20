@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/war-and-code/dircue/internal/jsonschema"
 	"io"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/war-and-code/dircue/internal/jsonschema"
 )
 
 func comparisonFixture() Document {
@@ -250,6 +251,29 @@ func TestUnusablePackageIdentityDoesNotEstablishAbsence(t *testing.T) {
 	for _, row := range reconcileDependencies(d).Comparisons {
 		if row.State != "indeterminate" {
 			t.Errorf("conflicting namespace was ignored: %+v", row)
+		}
+	}
+}
+
+func TestMavenClassifierRequiresLiteralAgreement(t *testing.T) {
+	for _, tc := range []struct{ classifier, query, want string }{
+		{"tests", "classifier=tests", "supported_match"},
+		{"tests", "type=jar&classifier=tests", "supported_match"},
+		{"tests", "classifier=tests&type=jar", "supported_match"},
+		{"tests", "classifier=sources", "indeterminate"},
+		{"test${kind}", "classifier=tests", "indeterminate"},
+		{"tests", "classifier=tests&classifier=tests", "indeterminate"},
+		{"tests", "classifier=tests&repository_url=private", "indeterminate"},
+		{"", "classifier=", "indeterminate"},
+	} {
+		d := comparisonFixture()
+		for i := range 2 {
+			d.Nodes[i].Facts[0].Properties = map[string]string{"maven_classifier": tc.classifier}
+		}
+		d.Nodes[3].Properties["purl"] += "?" + tc.query
+		got := reconcileDependencies(d).Comparisons
+		if got[0].State != tc.want || got[1].State != "indeterminate" {
+			t.Errorf("classifier %q query %q: %s, %s", tc.classifier, tc.query, got[0].State, got[1].State)
 		}
 	}
 }

@@ -19,6 +19,7 @@ CHILD = """<project><modelVersion>4.0.0</modelVersion><parent><groupId>example</
 <artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent>
 <artifactId>{name}</artifactId><dependencies>
 <dependency><groupId>example</groupId><artifactId>lib</artifactId><version>{version}</version></dependency>
+<dependency><groupId>example</groupId><artifactId>helpers</artifactId><version>1</version><classifier>tests</classifier></dependency>
 <dependency><groupId>example</groupId><artifactId>testlib</artifactId><version>1</version><scope>test</scope></dependency>
 </dependencies>{bom}</project>"""
 BOM = """<dependencyManagement><dependencies><dependency><groupId>external</groupId>
@@ -69,12 +70,15 @@ class SharedInputsExample(unittest.TestCase):
             doc = {"descriptor": {"name": "syft", "version": "1"}, "source": {"type": "directory"},
                    "artifacts": [{"id": "lib", "name": "lib", "version": "1", "type": "java-archive",
                                   "purl": "pkg:maven/example/lib@1", "locations": [{"path": "a/pom.xml"}]},
-                                 {"id": "other", "name": "other", "version": "1", "type": "npm",
-                                  "purl": "pkg:npm/other@1", "locations": [{"path": "a/pom.xml"}]}]}
+                                 {"id": "helpers", "name": "helpers", "version": "1", "type": "java-archive",
+                                  "purl": "pkg:maven/example/helpers@1?classifier=tests&type=jar", "locations": [{"path": "a/pom.xml"}]}]}
         else:
             doc = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [
                 {"type": "library", "bom-ref": "lib", "name": "lib", "version": "1",
-                 "purl": "pkg:maven/example/lib@1", "evidence": {"occurrences": [{"location": "a/pom.xml"}]}}]}
+                 "purl": "pkg:maven/example/lib@1", "evidence": {"occurrences": [{"location": "a/pom.xml"}]}},
+                {"type": "library", "bom-ref": "helpers", "name": "helpers", "version": "1",
+                 "purl": "pkg:maven/example/helpers@1?type=jar&classifier=tests",
+                 "evidence": {"occurrences": [{"location": "a/pom.xml"}]}}]}
         if not located:
             if kind == "syft-json":
                 doc["artifacts"][0]["locations"] = []
@@ -115,6 +119,9 @@ class SharedInputsExample(unittest.TestCase):
                 rows = self.rows(doc)
                 self.assertEqual(rows[("a/pom.xml", "lib")]["state"], "supported_match")
                 self.assertEqual(rows[("b/pom.xml", "lib")]["state"], "missing_from_report")
+                self.assertEqual(rows[("a/pom.xml", "helpers")]["state"], "supported_match")
+                self.assertIn("classifier_match", rows[("a/pom.xml", "helpers")]["reason_codes"])
+                self.assertEqual(rows[("b/pom.xml", "helpers")]["state"], "indeterminate")
                 for member in ("a/pom.xml", "b/pom.xml"):
                     self.assertEqual(rows[(member, "testlib")]["state"], "scope_excluded")
                     self.assertEqual(rows[(member, "lib")]["declaration"]["evidence"][0]["path"], member)
@@ -123,7 +130,7 @@ class SharedInputsExample(unittest.TestCase):
                 for binding in ("unknown", "mismatch"):
                     self.assertTrue(all(r["state"] == "indeterminate" for r in
                                         self.rows(self.scan(kind, binding=binding)).values()))
-                # Syft has two artifacts; CycloneDX counts a component and location.
+                # One retained record cannot cover the two located packages.
                 limited = self.rows(self.scan(kind, limit=1))
                 self.assertTrue(all(limited[(m, "lib")]["state"] == "indeterminate"
                                     for m in ("a/pom.xml", "b/pom.xml")))

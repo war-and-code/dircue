@@ -558,7 +558,9 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 	}
 	parseDependency := func(dep *jvmNode, managed bool) {
 		value := dep.value("groupId") + ":" + dep.value("artifactId")
+		separators := 1
 		if version := dep.value("version"); version != "" {
+			separators++
 			value += ":" + version
 		}
 		q := jvmMavenQualifiers(dep)
@@ -575,6 +577,12 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 			}
 		}
 		requirement := jvmMavenRequirement(kind, value, name, condition, props, safeProps)
+		// A colon inside a coordinate field can turn an unversioned
+		// declaration into an apparent three-part identity after joining.
+		if strings.Count(requirement.Value, ":") != separators {
+			requirement.State = "unresolved"
+			requirement.MavenGroupUncertain = true
+		}
 		requirement.Maven = q
 		if q != nil {
 			for _, field := range []*string{q.Scope, q.Type, q.Optional, q.Classifier} {

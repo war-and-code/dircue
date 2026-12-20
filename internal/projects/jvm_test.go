@@ -720,3 +720,16 @@ func TestMavenUnresolvedPropertyConditions(t *testing.T) {
 		}
 	}
 }
+
+func TestMavenGroupCannotSupplyASecondCoordinate(t *testing.T) {
+	for _, group := range []string{"g:lib", "${bad}"} {
+		d := ParseJVM("pom.xml", []byte("<project><properties><bad>g:lib</bad></properties><dependencies><dependency><groupId>"+group+"</groupId><artifactId>1</artifactId></dependency></dependencies></project>"))
+		if len(d.Projects) != 1 || len(d.Projects[0].Requirements) != 1 {
+			t.Fatal(d)
+		}
+		r := d.Projects[0].Requirements[0]
+		if !r.MavenGroupUncertain || r.State != "unresolved" {
+			t.Fatalf("ambiguous identity accepted: %+v", r)
+		}
+	}
+}
