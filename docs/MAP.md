@@ -207,37 +207,36 @@ These bounds protect parser work and report size. They are separate from a memor
 
 ## Caller-supplied unit routing descriptors
 
-`map route` retains its built-in routes by default. To propose routes from saved resolution-unit evidence, select a JSON descriptor file explicitly:
+`map route` keeps its built-in routes unless you pass `--descriptor`. The aggregate `plan` command is unchanged. To try the [example descriptor](examples/unit-route-descriptor-v1.json) from a dircue checkout, point the first command at a project and save the map outside the inspected tree.
 
 ```sh
-dircue map --resolution-units --json /checkout > map.json
-dircue map route --descriptor analyzers.json --json map.json
+dircue map --resolution-units --json /checkout > /tmp/map.json
+dircue map route --descriptor docs/examples/unit-route-descriptor-v1.json --json /tmp/map.json
 ```
 
-For example, `analyzers.json` can contain:
+The example describes a fictional analyzer for npm and NuGet. A matching npm workspace produces one proposal for the workspace, even when it has several members. Two NuGet projects sharing a central props file still produce separate proposals. A Maven unit returns `not_applicable` with this descriptor. To exercise the mixed example offline, run `python3 -m unittest discover -s tests/reconciliation -v`.
 
-```json
-{
-  "version": "1.0.0",
-  "descriptors": [{
-    "id": "example-maven",
-    "version": "1.0.0",
-    "tool": "example-analyzer",
-    "tool_version": "2.3.0",
-    "ecosystems": ["maven"],
-    "prerequisites": ["local_membership", "local_inputs", "source_binding", "tool_available"],
-    "expected_coverage": "runtime",
-    "output_kind": "example-json",
-    "argv": ["example-analyzer", "--source={source}", "--unit={unit_root}", "--output={report}"]
-  }]
-}
-```
+Each `unit_routes` result pairs one descriptor with one unit. It carries the SHA-256 of the exact saved map bytes and the entire descriptor file, descriptor ID and version, unit ID and root, and the complete input fingerprint when available. `expected_coverage` comes from the caller. `observed_coverage` stays `unknown` and `executable` is always false.
 
-The JSON output is a `unit_routes` document with one result per descriptor and resolution unit. Each result carries the SHA-256 of the exact saved map and descriptor bytes, descriptor ID and version, unit ID and root, and its complete input fingerprint when available. `state` is `proposed`, `blocked`, `unknown`, or `not_applicable`; missing or incompatible evidence does not become a positive claim. `expected_coverage` comes from the descriptor; `observed_coverage` remains `unknown`. Missing resolution data produces no proposals and an explicit reason. Incomplete input fingerprints or incompatible resolution-report versions yield unknown results.
+| State | Meaning |
+| --- | --- |
+| `proposed` | The ecosystem matches, the source binding and input fingerprint are complete under supported rules, and all requested prerequisites are complete. |
+| `blocked` | A separately supplied digest conflicts with the saved input digest, or a required prerequisite is known to be partial and no higher-priority uncertainty applies. |
+| `unknown` | The binding, fingerprint, adapter version or prerequisite evidence is insufficient. |
+| `not_applicable` | The descriptor does not list the unit's ecosystem. |
 
-Arguments are literal templates: `{source}`, `{unit_root}` and `{report}` are the only placeholders, and no placeholder is expanded. `executable` is always false. Nothing checks PATH, opens source paths from the report, launches a tool, or invokes a shell. The caller must validate the source snapshot, descriptor, executable, arguments, prerequisites, and final invocation before any execution. The tool version is a caller-declared pin; installed versions are not checked. Unit input digests bind retained resolution inputs, not the whole checkout. Freshness is never established by loading a saved map. Optionally pass repeatable `--expect-unit-input UNIT_ID=SHA256` to block a proposal when the saved input fingerprint differs from a separately obtained expected digest; this comparison alone does not inspect the live source.
+A map without a resolution inventory yields no proposals and the reason `resolution_units_not_recorded`. Prerequisites are `local_membership`, `local_inputs`, `external_inputs`, `source_binding` and `tool_available`. For example, requesting `tool_available` leaves a matching proposal unknown because dircue never probes the host for tools.
 
-Descriptor files are explicit caller inputs, never auto-discovered from the scanned repository. The reader rejects duplicate JSON keys or IDs, unknown fields and placeholders, invalid pinned versions, and extra JSON values. It limits files to 1 MiB, 64 descriptors, 32 arguments per descriptor, 4,096 total unit proposals, and 8 MiB of serialized output. See the [descriptor schema](examples/unit-route-descriptor-v1.schema.json) and [output schema](examples/unit-routes-v1.schema.json). Prerequisites are `local_membership`, `local_inputs`, `external_inputs`, `source_binding`, and `tool_available`; the last remains unknown because no tool is probed. The aggregate `plan` command is unaffected.
+Pass `--expect-unit-input 'UNIT_ID=SHA256'` once per unit to compare the saved fingerprint with a separately obtained expectation. Use a full lowercase hexadecimal digest. Unit IDs can contain `=`, so the last separator delimits the digest. A match covers selected dependency inputs only. It cannot establish live source freshness or external artifact state.
+
+### Descriptor contract
+
+The [descriptor schema](examples/unit-route-descriptor-v1.schema.json) and [output schema](examples/unit-routes-v1.schema.json) describe version `1.0.0`. Pin the descriptor and tool with full semantic versions. A descriptor is an explicit caller input. Dircue never discovers descriptors from an inspected repository.
+
+- `argv` starts with a literal command. Option names must also be literal. Only `{source}`, `{unit_root}` and `{report}` are recognized as placeholders. Use them as arguments or option values, for example `--unit={unit_root}`.
+- Dircue returns the templates unchanged. It never invokes a shell, expands arguments, checks PATH, opens source paths named by a saved map or launches a tool. Before executing anything independently, validate the source snapshot, tool, version, prerequisites and every final argument, including paths beginning with a dash.
+- The reader rejects duplicate keys or descriptor IDs, unknown or incorrectly cased fields, malformed Unicode, unknown placeholders, invalid versions and trailing JSON. It accepts up to 1 MiB, 64 descriptors and 32 arguments per descriptor. Each argument is limited to 1,024 UTF-8 bytes. JSON Schema counts characters, so the parser also checks the encoded length.
+- The output is bounded at 4,096 descriptor and unit pairs and 8 MiB. Exceeding either bound returns an error without emitting a truncated plan.
 
 ## Attach saved provider reports
 
