@@ -1,20 +1,21 @@
 package resolution
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"path"
 	"sort"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func IsInput(p string) bool { return path.Base(p) == "pom.xml" }
+
 func validPath(p string) bool {
 	return p != "" && p != "." && !strings.Contains(p, "\\") && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../")
 }
+
 func value(p declarations.Project, kind string) string {
 	for _, r := range p.Requirements {
 		if r.Kind == kind && r.Condition == "" && r.State != "unresolved" {
@@ -23,6 +24,7 @@ func value(p declarations.Project, kind string) string {
 	}
 	return ""
 }
+
 func coordinates(p declarations.Project) string {
 	g, v := value(p, "maven-groupId"), value(p, "maven-version")
 	parent := strings.Split(value(p, "maven-parent"), ":")
@@ -36,6 +38,7 @@ func coordinates(p declarations.Project) string {
 	}
 	return g + ":" + value(p, "maven-artifactId") + ":" + v
 }
+
 func literal(s string) bool {
 	parts := strings.Split(s, ":")
 	if len(parts) != 3 {
@@ -57,6 +60,7 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 	candidates := map[string]bool{}
 	for _, o := range observations {
 		if !validPath(o.Path) {
+			inventoryComplete = false
 			continue
 		}
 		if IsInput(o.Path) {
@@ -251,6 +255,12 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			}
 			seen[id] = true
 			active[id] = true
+			// Account for repeated consumption of the same highly connected parent.
+			work += len(external[id]) + len(reasons[id]) + len(local[id])
+			if work > maxWork {
+				limited = true
+				return
+			}
 			u.ExternalReferences = append(u.ExternalReferences, external[id]...)
 			u.ReasonCodes = append(u.ReasonCodes, reasons[id]...)
 			for _, r := range local[id] {
@@ -338,7 +348,11 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 	}
 	for p := range candidates {
 		if _, ok := ps[p]; !ok {
-			f.Unassigned = append(f.Unassigned, Unassigned{p, "manifest_uninspected"})
+			reason := "manifest_uninspected"
+			if status := obs[p].Status; status != "" && status != "complete" {
+				reason = "manifest_" + status
+			}
+			f.Unassigned = append(f.Unassigned, Unassigned{p, reason})
 		}
 	}
 	if limited {
@@ -355,6 +369,7 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 	sort.Slice(f.Unassigned, func(i, j int) bool { return f.Unassigned[i].Path < f.Unassigned[j].Path })
 	return f
 }
+
 func unique(s []string) []string {
 	sort.Strings(s)
 	out := []string{}
@@ -366,37 +381,7 @@ func unique(s []string) []string {
 	return out
 }
 
-// Digest hashes the ASCII domain followed by sorted unique UTF-8 paths, each
-// framed with its unsigned big-endian uint64 byte length, followed by the raw
-// 32-byte SHA-256 content digest. Roles do not alter the digest.
-func Digest(inputs []Input) string {
-	pairs := map[string]string{}
-	for _, in := range inputs {
-		if prior, ok := pairs[in.Path]; ok && prior != in.SHA256 {
-			return ""
-		}
-		pairs[in.Path] = in.SHA256
-	}
-	paths := []string{}
-	for p := range pairs {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	h := sha256.New()
-	h.Write([]byte("dircue-resolution-inputs\x00" + FingerprintRuleSet + "\x00"))
-	var n [8]byte
-	for _, p := range paths {
-		b, err := hex.DecodeString(pairs[p])
-		if !validPath(p) || err != nil || len(b) != 32 {
-			return ""
-		}
-		binary.BigEndian.PutUint64(n[:], uint64(len([]byte(p))))
-		h.Write(n[:])
-		h.Write([]byte(p))
-		h.Write(b)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
+func Digest(inputs []Input) string { return mapdoc.ResolutionDigest(inputs) }
 
 func referenceValue(p declarations.Project, r declarations.Reference) string {
 	if r.Kind == "parent" {

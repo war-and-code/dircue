@@ -458,3 +458,7 @@ dircue map route --help
 dircue map locate --help
 dircue capabilities --cli --json
 ```
+
+## Dependency inputs
+
+Use [resolution units](RESOLUTION.md) to compare dependency inputs across saved maps.

@@ -1,8 +1,9 @@
 package mapdiff
 
 import (
-	"github.com/war-and-code/dircue/pkg/mapdoc"
 	"slices"
+
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 // UnitComparison concerns observed local inputs. It makes no assertion about
@@ -35,6 +36,7 @@ func indexUnits(r *mapdoc.ResolutionReport) map[string]mapdoc.ResolutionUnit {
 	}
 	return m
 }
+
 func inputIndex(u mapdoc.ResolutionUnit) map[string]mapdoc.ResolutionInput {
 	m := make(map[string]mapdoc.ResolutionInput)
 	for _, i := range u.Inputs {
@@ -42,6 +44,7 @@ func inputIndex(u mapdoc.ResolutionUnit) map[string]mapdoc.ResolutionInput {
 	}
 	return m
 }
+
 func inputChanges(a, b mapdoc.ResolutionUnit) []InputChange {
 	left, right := inputIndex(a), inputIndex(b)
 	changes := []InputChange{}

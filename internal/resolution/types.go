@@ -5,7 +5,7 @@ import "github.com/war-and-code/dircue/pkg/mapdoc"
 
 const Version = "1"
 const RuleSet = "maven-local-inputs-v1"
-const FingerprintRuleSet = "path-content-sha256-v1"
+const FingerprintRuleSet = mapdoc.ResolutionFingerprintRuleSet
 
 // InputObservation contains a bounded selected-source read, never retained bytes.
 // Only complete regular files can supply a SHA256 digest.

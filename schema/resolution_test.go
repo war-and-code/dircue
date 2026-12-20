@@ -1,0 +1,119 @@
+package schema_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/internal/mapdiff"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
+)
+
+func TestResolutionInventoryAndComparison(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, data string) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := "<project><groupId>org.example</groupId><artifactId>parent</artifactId><version>1</version><modules><module>a</module></modules><dependencyManagement><dependencies><dependency><groupId>org.example</groupId><artifactId>platform</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement></project>"
+	child := "<project><parent><groupId>org.example</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>a</artifactId><dependencies><dependency><groupId>org.example</groupId><artifactId>helper</artifactId><version>3</version><scope>test</scope><optional>true</optional></dependency></dependencies></project>"
+	write("pom.xml", parent)
+	write("a/pom.xml", child)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "reactor"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git: %s: %v", b, err)
+		}
+	}
+	_, compiled := compileExportPair(t, "map")
+	_, compareSchema := compileExportPair(t, "map-compare")
+	build := func(mode string, workers int) mapdoc.Document {
+		t.Helper()
+		opts := dircuemap.DefaultOptions()
+		opts.ResolutionUnits = true
+		opts.Workers = workers
+		opts.Source = mode
+		doc, err := dircuemap.Build(context.Background(), root, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := compiled.Validate(exportJSONValue(t, doc)); err != nil {
+			t.Fatal(err)
+		}
+		if doc.ResolutionUnits == nil || len(doc.ResolutionUnits.Units) != 1 {
+			t.Fatalf("unexpected grouping: %+v", doc.ResolutionUnits)
+		}
+		return doc
+	}
+	before := build("git", 1)
+	u := before.ResolutionUnits.Units[0]
+	if u.Fingerprint.Status != "complete" || len(u.Members) != 2 || len(u.Inputs) != 2 || u.Inputs[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(child))) {
+		t.Fatalf("bad reactor: %+v", u)
+	}
+	var optional, bom bool
+	for _, n := range before.Nodes {
+		for _, f := range n.Facts {
+			if f.Name == "maven-dependency" && f.Properties["maven_scope"] == "test" && f.Properties["maven_optional"] == "true" {
+				optional = true
+			}
+			if f.Name == "maven-bom-import" && f.Value == "org.example:platform:1" {
+				bom = true
+			}
+		}
+	}
+	if !optional || !bom {
+		t.Fatalf("missing qualifiers: optional=%v bom=%v", optional, bom)
+	}
+	write("README.md", "independent")
+	after := build("directory", 3)
+	if !reflect.DeepEqual(before.ResolutionUnits, after.ResolutionUnits) {
+		t.Fatalf("source or worker drift: %+v, %+v", before.ResolutionUnits, after.ResolutionUnits)
+	}
+	compare := func(next mapdoc.Document, want string) mapdiff.Report {
+		t.Helper()
+		r, err := mapdiff.Compare(before, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := compareSchema.Validate(exportJSONValue(t, r)); err != nil {
+			t.Fatal(err)
+		}
+		if r.ResolutionUnits == nil || len(r.ResolutionUnits.Units) != 1 || r.ResolutionUnits.Units[0].Status != want {
+			t.Fatalf("want %s: %+v", want, r.ResolutionUnits)
+		}
+		return r
+	}
+	compare(after, "unchanged")
+	write("a/pom.xml", child+"\n")
+	after = build("directory", 2)
+	r := compare(after, "changed")
+	if paths := r.ResolutionUnits.Units[0].Inputs; len(paths) != 1 || paths[0].Path != "a/pom.xml" {
+		t.Fatal(paths)
+	}
+	if !reflect.DeepEqual(before.ResolutionUnits, build("git", 2).ResolutionUnits) {
+		t.Fatal("dirty files affected selected commit")
+	}
+	after.ResolutionUnits.RuleSet = "other"
+	compare(after, "unmappable")
+	after.ResolutionUnits.Units[0].Inputs[0].SHA256 = fmt.Sprintf("%064d", 1)
+	if mapdoc.Validate(after) == nil {
+		t.Fatal("accepted inconsistent fingerprint")
+	}
+	after.ResolutionUnits = nil
+	if !compare(after, "unmappable").ResolutionUnits.Uncertain {
+		t.Fatal("legacy map established equality")
+	}
+}

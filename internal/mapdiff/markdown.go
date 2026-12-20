@@ -101,6 +101,9 @@ func WriteMarkdown(out io.Writer, report Report) error {
 			name := c.Label
 			if name == "" {
 				name = c.ID
+				if c.Entity == "resolution_unit" {
+					name = strings.NewReplacer("\n", " ", "\r", " ", "`", "‵").Replace(name)
+				}
 			}
 			if b.label == "Other" && c.Kind != "" {
 				name = c.Kind + ": " + name

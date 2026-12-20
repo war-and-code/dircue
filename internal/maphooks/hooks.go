@@ -3,6 +3,7 @@ package maphooks
 
 import (
 	"context"
+
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/scanner"
 )
@@ -16,4 +17,5 @@ type key struct{}
 func With(ctx context.Context, hooks *Hooks) context.Context {
 	return context.WithValue(ctx, key{}, hooks)
 }
+
 func From(ctx context.Context) *Hooks { h, _ := ctx.Value(key{}).(*Hooks); return h }

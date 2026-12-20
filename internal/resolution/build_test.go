@@ -4,22 +4,26 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/war-and-code/dircue/internal/declarations"
 	"reflect"
 	"testing"
+
+	"github.com/war-and-code/dircue/internal/declarations"
 )
 
 func observation(p, contents string) InputObservation {
 	s := sha256.Sum256([]byte(contents))
 	return InputObservation{p, hex.EncodeToString(s[:]), "complete"}
 }
+
 func project(id, artifact string) declarations.Project {
 	return declarations.Project{ID: id, Kind: "maven", Requirements: []declarations.Requirement{{Kind: "maven-groupId", Value: "example", State: "declared"}, {Kind: "maven-artifactId", Value: artifact, State: "declared"}, {Kind: "maven-version", Value: "1", State: "declared"}}}
 }
+
 func parent(p *declarations.Project, target string) {
 	p.Requirements = append(p.Requirements, declarations.Requirement{Kind: "maven-parent", Value: "example:parent:1", State: "declared"})
 	p.References = append(p.References, declarations.Reference{Kind: "parent", Target: target, State: "declared", Evidence: p.ID})
 }
+
 func TestSharedParentFingerprintIsolation(t *testing.T) {
 	a, b, p := project("a/pom.xml", "a"), project("b/pom.xml", "b"), project("parent/pom.xml", "parent")
 	parent(&a, p.ID)
@@ -57,6 +61,7 @@ func TestSharedParentFingerprintIsolation(t *testing.T) {
 		t.Fatal("input order changed result")
 	}
 }
+
 func TestAggregationAndAmbiguity(t *testing.T) {
 	a, b, c := project("a/pom.xml", "a"), project("b/pom.xml", "b"), project("child/pom.xml", "child")
 	module := declarations.Reference{Kind: "module", Target: c.ID, State: "declared"}
@@ -79,6 +84,7 @@ func TestAggregationAndAmbiguity(t *testing.T) {
 		t.Fatal("missing bytes complete")
 	}
 }
+
 func TestUncertaintyAndCoordinateChecks(t *testing.T) {
 	a, p := project("a/pom.xml", "a"), project("parent/pom.xml", "wrong")
 	parent(&a, p.ID)
@@ -102,6 +108,7 @@ func TestUncertaintyAndCoordinateChecks(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
 func TestCyclesAndConditionalModules(t *testing.T) {
 	a, b := project("a/pom.xml", "a"), project("b/pom.xml", "b")
 	a.References = []declarations.Reference{{Kind: "module", Target: b.ID, State: "declared"}}
@@ -119,6 +126,7 @@ func TestCyclesAndConditionalModules(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
 func TestDigestFramingAndRoles(t *testing.T) {
 	h := observation("pom.xml", "<project/>").SHA256
 	in := []Input{{Path: "pom.xml", SHA256: h, Roles: []string{"manifest"}}}
@@ -147,6 +155,7 @@ func TestReachableAggregationCycle(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
 func TestBOMAndDisabledParentLookup(t *testing.T) {
 	a, b := project("a/pom.xml", "a"), project("bom/pom.xml", "bom")
 	a.Requirements = append(a.Requirements, declarations.Requirement{Kind: "maven-parent", Value: "external:parent:1", State: "declared"}, declarations.Requirement{Kind: "maven-parent-lookup", Value: "repository_only", State: "declared"}, declarations.Requirement{Kind: "maven-bom-import", Value: "example:bom:1", State: "declared"})
@@ -156,6 +165,7 @@ func TestBOMAndDisabledParentLookup(t *testing.T) {
 		t.Fatal(u)
 	}
 }
+
 func TestLargeSharingBound(t *testing.T) {
 	if testing.Short() {
 		t.Skip("bounded sharing stress")

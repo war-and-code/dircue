@@ -12,9 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ANALYZER_SOURCES = (
-    ROOT / "pkg" / "lockfiles" / "analyze.go",
-    ROOT / "pkg" / "lockfiles" / "nuget_static.go",
-    ROOT / "pkg" / "lockfiles" / "nuget_association.go",
+    ROOT / "internal" / "lockfiles" / "analyze.go",
+    ROOT / "internal" / "lockfiles" / "nuget_static.go",
+    ROOT / "internal" / "lockfiles" / "nuget_association.go",
 )
 LOCKFILES_MD = ROOT / "docs" / "LOCKFILES.md"
 

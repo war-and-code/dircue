@@ -361,6 +361,15 @@ func writeMapSummary(out io.Writer, d mapdoc.Document) error {
 		}
 	}
 	line("Content populations: %d   Relationships: %d   Packages: %d", populations, visibleRelationships, packages)
+	if r := d.ResolutionUnits; r != nil {
+		complete := 0
+		for _, u := range r.Units {
+			if u.Fingerprint.Status == "complete" {
+				complete++
+			}
+		}
+		line("Dependency units: %d (%d local fingerprints, %d unassigned manifests, inventory complete: %t)", len(r.Units), complete, len(r.Unassigned), r.InventoryComplete)
+	}
 	line("Relationship declarations: %d runs, %d builds", declarationCounts[mapdoc.EdgeRuns], declarationCounts[mapdoc.EdgeBuilds])
 	// Segregate components by role: primary components headline the summary;
 	// test/fixture/example/vendored/docs/tooling are counted separately.

@@ -20,7 +20,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 GO_BINARY = "go"
-READ_PATHS = ("pkg/scanner/scanner.go", "pkg/scanner/git.go")
+READ_PATHS = ("internal/scanner/scanner.go", "internal/scanner/git.go")
 SOURCE_FIELDS = ("GoFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles",
                  "FFiles", "SFiles", "SwigFiles", "SwigCXXFiles", "SysoFiles", "EmbedFiles")
 
@@ -100,7 +100,7 @@ def verify_release_tree(root: Path, entries: list[dict], replacements: dict[str,
     Non-source blobs must remain present; selected embedded-file bytes are also
     checked by source_records after Go resolves the package graph.
     """
-    allowed = set(READ_PATHS) | {"pkg/scanner/read.go"}
+    allowed = set(READ_PATHS) | {"internal/scanner/read.go"}
     if instrumentation_main_sha256 is not None:
         allowed.add("main.go")
     for original, replacement in replacements.items():
@@ -110,7 +110,7 @@ def verify_release_tree(root: Path, entries: list[dict], replacements: dict[str,
             raise AssertionError("baseline overlay points outside the repository") from None
         if relative not in allowed:
             raise AssertionError(f"unexpected baseline overlay: {relative}")
-        if not replacement and relative != "pkg/scanner/read.go":
+        if not replacement and relative != "internal/scanner/read.go":
             raise AssertionError(f"baseline overlay removes a release source: {relative}")
     checked_source = 0
     for entry in entries:
@@ -307,7 +307,7 @@ def main() -> None:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(tracked_at(baseline_revision, name))
                 replacements[str(ROOT / name)] = str(destination)
-            replacements[str(ROOT / "pkg/scanner/read.go")] = ""
+            replacements[str(ROOT / "internal/scanner/read.go")] = ""
         overlay = raw / f"{lane}-overlay.json"
         write_json(overlay, {"Replace": replacements})
         before = source_records(overlay, env, baseline_revision, lane == "baseline",
@@ -326,7 +326,7 @@ def main() -> None:
     candidate_files = builds["candidate"]["inputs"]["files"]
     differences = [name for name in sorted(base_files.keys() | candidate_files.keys())
                    if base_files.get(name) != candidate_files.get(name)]
-    expected = {"repo:pkg/scanner/read.go", "repo:pkg/scanner/scanner.go", "repo:pkg/scanner/git.go"}
+    expected = {"repo:internal/scanner/read.go", "repo:internal/scanner/scanner.go", "repo:internal/scanner/git.go"}
     if set(differences) != expected:
         raise AssertionError(f"unexpected effective input differences: {differences}")
     common = ["analyze", "all", "--json", "--source", "directory", "--workers", str(args.workers),

@@ -45,6 +45,11 @@ func Validate(d Document) error {
 	if d.Source.Digest != nil && (d.Source.Digest.Algorithm == "" || d.Source.Digest.Scope == "" || d.Source.Digest.Value == "") {
 		return fail("source digest requires algorithm, scope, and value")
 	}
+	if d.ResolutionUnits != nil {
+		if err := validateResolution(d.ResolutionUnits); err != nil {
+			return fail("resolution units: %v", err)
+		}
+	}
 	questions := map[string]bool{}
 	sourceBindingQualified := false
 	for _, q := range d.Coverage {
