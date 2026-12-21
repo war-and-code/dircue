@@ -62,7 +62,7 @@ jobs:
             platform: linux-arm64
             core: linux/arm64
             target: aarch64-unknown-linux-gnu
-          - os: macos-14
+          - os: macos-15
             platform: darwin-arm64
             core: darwin/arm64
             target: aarch64-apple-darwin
