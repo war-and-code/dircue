@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"io"
 	"strings"
+
+	"github.com/war-and-code/dircue/internal/xmlencoding"
 )
 
 const (
@@ -31,8 +33,9 @@ func newMavenEntry() *mavenEntry {
 }
 
 type mavenFrame struct {
-	name  string
-	entry *mavenEntry
+	name    string
+	xmlName xml.Name
+	entry   *mavenEntry
 }
 
 // parseMavenSettings retains only bounded, allowlisted declaration fields.
@@ -42,6 +45,11 @@ func parseMavenSettings(c *Configuration, content []byte) { parseMavenXML(c, con
 func parseMavenPOM(c *Configuration, content []byte) { parseMavenXML(c, content, true) }
 
 func parseMavenXML(c *Configuration, content []byte, pom bool) {
+	content, err := xmlencoding.Decode(content)
+	if err != nil {
+		c.fail("invalid_xml", "invalid")
+		return
+	}
 	decoder := xml.NewDecoder(bytes.NewReader(content))
 	stack := make([]mavenFrame, 0, 8)
 	rootSeen, closed := false, false
@@ -94,7 +102,7 @@ func parseMavenXML(c *Configuration, content []byte, pom bool) {
 				}
 				rootSeen = true
 				rootNS = node.Name.Space
-			} else if node.Name.Space != rootNS {
+			} else if node.Name.Space != rootNS && (!pom || mavenPOMRelevant(appendFrameNames(stack, node.Name.Local))) {
 				c.fail("unsupported_xml_namespace", "unsupported")
 				return
 			}
@@ -115,12 +123,15 @@ func parseMavenXML(c *Configuration, content []byte, pom bool) {
 						unsupportedAttr = true
 					}
 				}
-				if unsupportedAttr {
+				if unsupportedAttr && (!pom || mavenPOMRelevant(appendFrameNames(stack, node.Name.Local))) {
 					c.omit("unsupported_xml_attribute")
 				}
 			}
 			name := node.Name.Local
-			frame := mavenFrame{name: name}
+			if pom && node.Name.Space != rootNS {
+				name = ""
+			}
+			frame := mavenFrame{name: name, xmlName: node.Name}
 			pathNames := appendFrameNames(stack, name)
 			switch strings.Join(pathNames, "/") {
 			case "settings/mirrors/mirror", "settings/profiles/profile", "settings/profiles/profile/repositories/repository", "settings/profiles/profile/pluginRepositories/pluginRepository", "project/profiles/profile", "project/profiles/profile/repositories/repository", "project/profiles/profile/pluginRepositories/pluginRepository", "project/repositories/repository", "project/pluginRepositories/pluginRepository":
@@ -141,7 +152,7 @@ func parseMavenXML(c *Configuration, content []byte, pom bool) {
 			if len(stack) == 2 && stack[1].name == "profiles" && name != "profile" {
 				c.omit("unsupported_maven_profile_entry")
 			}
-			if len(stack) == 3 && stack[1].name == "profiles" && stack[2].name == "profile" && name != "id" && name != "activation" && name != "properties" && name != "repositories" && name != "pluginRepositories" {
+			if !pom && len(stack) == 3 && stack[1].name == "profiles" && stack[2].name == "profile" && name != "id" && name != "activation" && name != "properties" && name != "repositories" && name != "pluginRepositories" {
 				c.omit("unsupported_maven_profile_entry")
 			}
 			if len(stack) == 3 && stack[1].name == "profiles" && stack[2].name == "profile" && (name == "activation" || name == "properties") {
@@ -155,7 +166,7 @@ func parseMavenXML(c *Configuration, content []byte, pom bool) {
 			}
 			stack = append(stack, frame)
 		case xml.EndElement:
-			if len(stack) == 0 || stack[len(stack)-1].name != node.Name.Local || node.Name.Space != rootNS {
+			if len(stack) == 0 || stack[len(stack)-1].xmlName != node.Name {
 				c.fail("invalid_xml", "invalid")
 				return
 			}
@@ -312,4 +323,24 @@ func emitMavenRepository(c *Configuration, entry *mavenEntry, section, profileID
 		c.omit("unresolved_maven_profile_scope")
 	}
 	c.add(qualify(c, d))
+}
+
+// POM plugin and dependency configuration is opaque to registry extraction.
+func mavenPOMRelevant(p []string) bool {
+	if len(p) <= 1 {
+		return true
+	}
+	switch p[1] {
+	case "repositories", "pluginRepositories":
+		return true
+	case "profiles":
+		if len(p) <= 3 {
+			return true
+		}
+		switch p[3] {
+		case "id", "activation", "repositories", "pluginRepositories":
+			return true
+		}
+	}
+	return false
 }

@@ -99,7 +99,7 @@ func (c *Collector) Add(file Candidate) error {
 		return ErrCandidate
 	}
 	files := c.pending[eco]
-	i, exists := slices.BinarySearchFunc(files, file.Path, func(a Candidate, p string) int { return strings.Compare(a.Path, p) })
+	i, exists := slices.BinarySearchFunc(files, file, compareConfigurationCandidate)
 	if exists {
 		return ErrCandidate
 	}
@@ -115,6 +115,40 @@ func (c *Collector) Add(file Candidate) error {
 	}
 	c.pending[eco] = slices.Insert(files, i, file)
 	return nil
+}
+
+// Maven settings and shallow POMs carry shared configuration for many modules.
+func compareConfigurationCandidate(a, b Candidate) int {
+	if path.Base(a.Path) == "settings.xml" || path.Base(a.Path) == "pom.xml" {
+		priority := func(p string) int {
+			if p == "settings.xml" {
+				return 0
+			}
+			if p == "pom.xml" {
+				return 1
+			}
+			if path.Base(p) == "settings.xml" {
+				return 2
+			}
+			return 3
+		}
+		if d := priority(a.Path) - priority(b.Path); d != 0 {
+			return d
+		}
+		if d := strings.Count(a.Path, "/") - strings.Count(b.Path, "/"); d != 0 {
+			return d
+		}
+	}
+	return strings.Compare(a.Path, b.Path)
+}
+
+// Pip include inventory supports common requirements extensions and extensionless files.
+func PipIncludePath(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case "", ".txt", ".in", ".pip", ".req":
+		return true
+	}
+	return false
 }
 
 // Retain a lexical prefix independently of worker arrival order. Delay heap
@@ -139,7 +173,7 @@ func (c *Collector) AddSource(file Candidate) error {
 	if c.finished {
 		return ErrState
 	}
-	if !safePath(file.Path) {
+	if !safePath(file.Path) || !PipIncludePath(file.Path) {
 		return nil
 	}
 	if file.Size < 0 || file.Read == nil {
@@ -263,6 +297,11 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 						continue
 					}
 					edges[file.Path] = append(edges[file.Path], target)
+					if !PipIncludePath(target) {
+						cfg.omit("unsupported_pip_include_target")
+						cfg.DeclarationCountComplete = false
+						continue
+					}
 					if targetEco, known := MatchPath(target); known && (targetEco != "python" || path.Base(target) == "pip.conf") {
 						cfg.omit("unsupported_pip_include_target")
 						cfg.DeclarationCountComplete = false
@@ -300,9 +339,6 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				if cfg.DeclarationCountComplete {
-					c.report.Coverage.ParsedFiles++
-				}
 			}
 		}
 		c.report.Coverage.ObservedDeclarations += cfg.ObservedDeclarations
@@ -337,6 +373,7 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 			if colors[target] == 1 {
 				if cfg := byPath[name]; cfg != nil {
 					cfg.omit("pip_include_cycle")
+					cfg.DeclarationCountComplete = false
 					c.report.Status = "partial"
 				}
 			} else if colors[target] == 0 {
@@ -350,9 +387,32 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 			visit(cfg.Path)
 		}
 	}
+	// An included file with incomplete declarations also leaves its includer
+	// incomplete, including every member of a cycle and its consumers.
+	for changed := true; changed; {
+		changed = false
+		for source, targets := range edges {
+			cfg := byPath[source]
+			if cfg == nil || !cfg.DeclarationCountComplete {
+				continue
+			}
+			for _, target := range targets {
+				if child := byPath[target]; child != nil && !child.DeclarationCountComplete {
+					cfg.omit("pip_include_incomplete")
+					cfg.DeclarationCountComplete = false
+					c.report.Status = "partial"
+					changed = true
+					break
+				}
+			}
+		}
+	}
 	slices.SortFunc(c.report.Configurations, func(a, b Configuration) int { return strings.Compare(a.Path, b.Path) })
 	for i := range c.report.Configurations {
 		cfg := &c.report.Configurations[i]
+		if cfg.DeclarationCountComplete {
+			c.report.Coverage.ParsedFiles++
+		}
 		if cfg.Ecosystem != "nuget" {
 			continue
 		}

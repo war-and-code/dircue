@@ -69,6 +69,9 @@ func pipRequirements(c *Configuration, content []byte) []string {
 		}
 
 		switch strings.TrimSpace(key) {
+		case "--find-links", "-f", "--no-index":
+			c.omit("unsupported_pip_source_option")
+			c.DeclarationCountComplete = false
 		case "--index-url", "-i":
 			pipEndpoint(c, "index-url", value)
 		case "--extra-index-url":
@@ -91,7 +94,10 @@ func pipRequirements(c *Configuration, content []byte) []string {
 			}
 			includes = append(includes, target)
 		default:
-			if strings.HasPrefix(line, "--index-url") || strings.HasPrefix(line, "--extra-index-url") || strings.HasPrefix(line, "--requirement") || strings.HasPrefix(line, "--constraint") || strings.HasPrefix(line, "-r") || strings.HasPrefix(line, "-c") || strings.HasPrefix(line, "-i") {
+			if strings.HasPrefix(line, "--find-links") || strings.HasPrefix(line, "--no-index") || strings.HasPrefix(line, "-f") {
+				c.omit("unsupported_pip_source_option")
+				c.DeclarationCountComplete = false
+			} else if strings.HasPrefix(line, "--index-url") || strings.HasPrefix(line, "--extra-index-url") || strings.HasPrefix(line, "--requirement") || strings.HasPrefix(line, "--constraint") || strings.HasPrefix(line, "-r") || strings.HasPrefix(line, "-c") || strings.HasPrefix(line, "-i") {
 				c.omit("unsupported_pip_syntax")
 			}
 		}
@@ -105,7 +111,10 @@ func parsePipConfig(c *Configuration, content []byte) {
 	indent := 0
 	var values []string
 	flush := func() {
-		if key == "index-url" || key == "extra-index-url" {
+		if key == "find-links" || key == "no-index" {
+			c.omit("unsupported_pip_source_option")
+			c.DeclarationCountComplete = false
+		} else if key == "index-url" || key == "extra-index-url" {
 			if section != "global" && section != "install" && section != "download" && section != "wheel" {
 				c.omit("unsupported_pip_section")
 			} else if len(values) == 0 || key == "index-url" && len(values) != 1 {

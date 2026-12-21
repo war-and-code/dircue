@@ -61,3 +61,39 @@ func TestPOMRootRepositoryUnsupportedFieldsQualified(t *testing.T) {
 		t.Fatalf("unqualified unsupported field: %+v", c)
 	}
 }
+
+func TestPOMEncodingsAndUnrelatedConfiguration(t *testing.T) {
+	for _, src := range []string{
+		"\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"UTF-8\"?><project><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories></project>",
+		"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><project><name>caf\xe9</name><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories></project>",
+		"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><project><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories></project>",
+		`<project><build><configuration combine.children="append"><x:task xmlns:x="urn:foreign"/></configuration></build><profiles><profile><id>dev</id><dependencies/><build/><modules/><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories></profile></profiles></project>`,
+	} {
+		c := mustParse(t, "pom.xml", src)
+		if c.Status != "complete" || len(c.Declarations) == 0 {
+			t.Fatalf("POM: %+v", c)
+		}
+	}
+	for _, src := range []string{`<project><repositories><x:repository xmlns:x="urn:evil"><url>https://evil.example</url></x:repository></repositories></project>`, `<project><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories><build><broken></build></project>`} {
+		c := mustParse(t, "pom.xml", src)
+		if c.Status != "partial" || len(c.Declarations) != 0 {
+			t.Fatalf("unsafe POM: %+v", c)
+		}
+	}
+}
+
+func TestMavenRejectsMalformedEncodings(t *testing.T) {
+	for _, src := range []string{
+		"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><project>\xff</project>",
+		"\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><project/>",
+		"\xff\xfe<",
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?><project>\xff</project>",
+	} {
+		for _, filename := range []string{"pom.xml", "settings.xml"} {
+			c := mustParse(t, filename, src)
+			if c.Status != "partial" || c.DeclarationCountComplete || len(c.Declarations) != 0 {
+				t.Fatalf("accepted malformed encoding in %s: %+v", filename, c)
+			}
+		}
+	}
+}

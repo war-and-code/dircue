@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/registries"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -73,5 +74,24 @@ func TestMarkerOverflowProducesUsablePartialMap(t *testing.T) {
 	_, err := mapdoc.Normalize(mapdoc.Document{Kind: "map", SchemaVersion: mapdoc.SchemaVersion, Status: mapdoc.CoveragePartial, Source: mapdoc.Source{Mode: "git", Revision: "HEAD", Tree: strings.Repeat("a", 40)}, ResolutionUnits: r})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRegistryQualificationIsPerUnitAndDoesNotChangeFingerprint(t *testing.T) {
+	a, b := project("a/pom.xml", "a"), project("b/pom.xml", "b")
+	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{a, b}}
+	r := Build(report, []InputObservation{observation(a.ID, "a"), observation(b.ID, "b")}, true, 0)
+	registry := &registries.Report{Coverage: registries.Coverage{EnumerationComplete: true}, Omissions: map[string]int64{"configuration_limit": 1}, Configurations: []registries.Configuration{{Path: a.ID, Status: "complete"}}}
+	Annotate(r, nil, false, report, registry)
+	for _, u := range r.Units {
+		marked := false
+		for _, c := range u.Conditions {
+			if c.Code == "registry_evidence_incomplete" {
+				marked = true
+			}
+		}
+		if marked != (u.Root == "b") || u.Fingerprint.Status != "complete" {
+			t.Fatalf("unit: %+v", u)
+		}
 	}
 }
