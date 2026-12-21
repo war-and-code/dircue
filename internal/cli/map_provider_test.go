@@ -345,3 +345,104 @@ func TestCallerAssertedBindingContractEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+func TestCycloneDXAttachmentAssertions(t *testing.T) {
+	hash := strings.Repeat("b", 64)
+	tree := strings.Repeat("a", 40)
+	identities := []string{hash + "=" + tree}
+	coverage := hash + `={"scope":"runtime","status":"complete","members":["member one:two"]}`
+	got, err := parseAttachmentAssertions(identities, []string{coverage})
+	if err != nil || got[hash].SourceTree != tree || got[hash].CoveredMemberIDs[0] != "member one:two" {
+		t.Fatalf("assertion %+v: %v", got, err)
+	}
+	for _, bad := range [][]string{{"bad=" + tree}, {hash + "=" + tree, hash + "=" + tree}} {
+		if _, err := parseAttachmentAssertions(bad, nil); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	for _, bad := range []string{`{"scope":"runtime","scope":"all","status":"complete","members":["x"]}`, `{"scope":"runtime","SCOPE":"all","status":"complete","members":["x"]}`, `{"scope":"runtime","status":"complete","members":["x","x"]}`, `{"scope":"runtime","status":"complete","members":["\ud800"]}`} {
+		if _, err := parseAttachmentAssertions(identities, []string{hash + "=" + bad}); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func TestCycloneDXMapAttachmentEndToEnd(t *testing.T) {
+	t.Setenv("PATH", "")
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.org/demo\n\ngo 1.22\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(t.TempDir(), "bom.json")
+	data := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"type":"library","name":"widget","version":"1","purl":"pkg:npm/widget@1"}]}`)
+	if err := os.WriteFile(report, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := invoke("map", "--source", "directory", "--json", "--attach", "cyclonedx-json="+report, root)
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	doc, err := mapdoc.UnmarshalStrict([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.CoverageLedger) != 1 || doc.CoverageLedger[0].ReportKind != "cyclonedx-json" || doc.CoverageLedger[0].Binding != "unknown" {
+		t.Fatalf("ledger: %+v", doc.CoverageLedger)
+	}
+	found := false
+	for _, n := range doc.Nodes {
+		if n.Kind == mapdoc.NodePackage && n.Properties["purl"] == "pkg:npm/widget@1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("package missing")
+	}
+}
+
+func TestAttachmentFlagsRejectedBeforeScan(t *testing.T) {
+	hash, tree := strings.Repeat("a", 64), strings.Repeat("b", 40)
+	cases := [][]string{
+		{"--attach-binding", "bad"}, {"--attach-binding", ""}, {"--attach", "bad"},
+		{"--attach-identity", hash + "=" + tree},
+		{"--attach", "syft-json=report", "--attach-identity", "bad"},
+		{"--attach", "sarif=report", "--attach-identity", hash + "=" + tree},
+		{"--attach", "syft-json=report", "--attach-coverage", "bad"},
+		{"--attach", "syft-json=report", "--attach-identity", hash + "=" + tree, "--attach-coverage", hash + `={"scope":"all","status":"complete","members":["../escape/pom.xml"]}`},
+	}
+	for _, args := range cases {
+		args = append([]string{"map"}, args...)
+		args = append(args, filepath.Join(t.TempDir(), "missing"))
+		if _, _, err := invoke(args...); err == nil || strings.Contains(err.Error(), "no such file") {
+			t.Fatalf("args %v: %v", args, err)
+		}
+	}
+	args := []string{"map"}
+	for range 17 {
+		args = append(args, "--attach", "syft-json=report")
+	}
+	args = append(args, filepath.Join(t.TempDir(), "missing"))
+	if _, _, err := invoke(args...); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("attachment limit: %v", err)
+	}
+}
+
+func TestCoverageMemberPaths(t *testing.T) {
+	for _, p := range []string{"../escape", "/absolute", "C:/absolute", "./pom.xml", "a/../pom.xml", "a\\\\b", ".", strings.Repeat("a", 1025)} {
+		if validCoverageMember(p) {
+			t.Errorf("accepted %q", p)
+		}
+	}
+	for _, p := range []string{"pom.xml", "member one:two/pom.xml", "a:b"} {
+		if !validCoverageMember(p) {
+			t.Errorf("rejected %q", p)
+		}
+	}
+}
+
+func TestNamespaceCommaRejectedBeforeScan(t *testing.T) {
+	_, _, err := invoke("map", "--namespace", "maven:org.example,maven:com.other", filepath.Join(t.TempDir(), "missing"))
+	if err == nil || !strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("error: %v", err)
+	}
+}

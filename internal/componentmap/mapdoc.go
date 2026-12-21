@@ -43,7 +43,7 @@ func MapFacts(fragment Fragment) ([]mapdoc.Node, []mapdoc.Edge) {
 			}
 			properties := map[string]string{"ecosystem": c.Ecosystem}
 			if requirement.Maven != nil {
-				for key, value := range map[string]*string{"maven_scope": requirement.Maven.Scope, "maven_optional": requirement.Maven.Optional, "maven_type": requirement.Maven.Type} {
+				for key, value := range map[string]*string{"maven_scope": requirement.Maven.Scope, "maven_optional": requirement.Maven.Optional, "maven_type": requirement.Maven.Type, "maven_classifier": requirement.Maven.Classifier} {
 					if value != nil {
 						properties[key] = *value
 					}

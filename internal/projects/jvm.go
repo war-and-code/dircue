@@ -221,7 +221,7 @@ func jvmRequirement(kind, value, evidence, condition string, props map[string]st
 		state = "unresolved"
 		resolved = value
 	}
-	return Requirement{Kind: kind, Value: resolved, State: state, Evidence: evidence, Condition: condition}
+	return Requirement{Kind: kind, Value: resolved, State: state, Evidence: evidence, Condition: condition, unresolvedProperty: state == "unresolved" && strings.Contains(value, "${")}
 }
 func jvmReference(name, kind, value, condition string, props map[string]string) Reference {
 	resolved, ok := jvmResolve(value, props)
@@ -436,6 +436,7 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 		}
 		jvmMavenSection(name, profile, condition, profileProps, safeProperties(profileProps), d, budget)
 	}
+	p.MavenConditions = mavenConditions(root, p)
 	d.Projects = append(d.Projects, p)
 }
 
@@ -443,7 +444,7 @@ var mavenSingletons = map[string]map[string]bool{
 	"project":              {"groupId": true, "artifactId": true, "version": true, "packaging": true, "parent": true, "properties": true, "modules": true, "subprojects": true, "profiles": true, "dependencies": true, "dependencyManagement": true, "build": true},
 	"profile":              {"id": true, "properties": true, "modules": true, "subprojects": true, "dependencies": true, "dependencyManagement": true, "build": true},
 	"dependencyManagement": {"dependencies": true},
-	"dependency":           {"groupId": true, "artifactId": true, "version": true, "scope": true, "type": true, "optional": true, "systemPath": true},
+	"dependency":           {"groupId": true, "artifactId": true, "version": true, "scope": true, "type": true, "optional": true, "classifier": true, "systemPath": true},
 	"parent":               {"groupId": true, "artifactId": true, "version": true, "relativePath": true},
 	"build":                {"plugins": true, "pluginManagement": true, "extensions": true},
 	"pluginManagement":     {"plugins": true},
@@ -488,8 +489,8 @@ func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 		v := strings.TrimSpace(n.text.String())
 		return &v
 	}
-	q := &MavenDependencyQualifiers{Scope: value("scope"), Optional: value("optional"), Type: value("type")}
-	if q.Scope == nil && q.Optional == nil && q.Type == nil {
+	q := &MavenDependencyQualifiers{Scope: value("scope"), Optional: value("optional"), Type: value("type"), Classifier: value("classifier")}
+	if q.Scope == nil && q.Optional == nil && q.Type == nil && q.Classifier == nil {
 		return nil
 	}
 	return q
@@ -497,6 +498,14 @@ func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 
 func jvmMavenRequirement(kind, value, evidence, condition string, props, safeProps map[string]string) Requirement {
 	r := jvmRequirement(kind, value, evidence, condition, safeProps)
+	if r.State == "unresolved" {
+		// The display value below can contain a root property overridden by
+		// a profile. Do not treat that fallback as a definite namespace.
+		if group, _, found := strings.Cut(value, ":"); found {
+			_, known := jvmResolve(group, safeProps)
+			r.MavenGroupUncertain = !known
+		}
+	}
 	if r.State == "unresolved" && len(safeProps) != len(props) {
 		if resolved, ok := jvmResolve(value, props); ok && resolved != "" {
 			r.Value = resolved
@@ -549,7 +558,9 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 	}
 	parseDependency := func(dep *jvmNode, managed bool) {
 		value := dep.value("groupId") + ":" + dep.value("artifactId")
+		separators := 1
 		if version := dep.value("version"); version != "" {
+			separators++
 			value += ":" + version
 		}
 		q := jvmMavenQualifiers(dep)
@@ -566,7 +577,23 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 			}
 		}
 		requirement := jvmMavenRequirement(kind, value, name, condition, props, safeProps)
+		// A colon inside a coordinate field can turn an unversioned
+		// declaration into an apparent three-part identity after joining.
+		if strings.Count(requirement.Value, ":") != separators {
+			requirement.State = "unresolved"
+			requirement.MavenGroupUncertain = true
+		}
 		requirement.Maven = q
+		if q != nil {
+			for _, field := range []*string{q.Scope, q.Type, q.Optional, q.Classifier} {
+				if field != nil && strings.Contains(*field, "${") {
+					if _, ok := jvmResolve(*field, safeProps); !ok {
+						requirement.unresolvedProperty = true
+						break
+					}
+				}
+			}
+		}
 		requirement.PotentialBOM = potentialBOM
 		requirement.TestOnly = !managed && scopeOK && strings.EqualFold(scope, "test")
 		requirement.ScopeUncertain = !scopeOK
@@ -594,6 +621,7 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 	build := n.child("build")
 	if build.child("extensions").child("extension") != nil {
 		budget.project.MavenExtensions = true
+		budget.project.MavenConditions = append(budget.project.MavenConditions, "maven_build_extensions")
 	}
 	plugins := build.child("plugins").list("plugin")
 	directCount := len(plugins)
@@ -607,6 +635,11 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 			value, resolved := jvmResolve(strings.TrimSpace(extension.text.String()), safeProps)
 			if !resolved || !strings.EqualFold(value, "false") {
 				budget.project.MavenExtensions = true
+				code := "maven_plugin_extensions_unresolved"
+				if resolved && strings.EqualFold(value, "true") {
+					code = "maven_plugin_extensions"
+				}
+				budget.project.MavenConditions = append(budget.project.MavenConditions, code)
 				break
 			}
 		}

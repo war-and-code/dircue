@@ -115,3 +115,21 @@ func TestRegistriesContinueOmitsDeferredSymlinkWithoutFollowingIt(t *testing.T) 
 		t.Fatalf("read-error paths: %v", got)
 	}
 }
+
+func TestRegistryPipIncludeDoesNotFollowSymlink(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.in"), []byte("--index-url https://outside.example\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := fixtures(t, map[string]string{"requirements.txt": "-r linked.in\n"})
+	if err := os.Symlink(filepath.Join(outside, "secret.in"), filepath.Join(dir, "linked.in")); err != nil {
+		t.Fatal(err)
+	}
+	report, err := Scan(context.Background(), dir, registryOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Registries.Status != "partial" || len(report.Registries.Configurations) != 1 || report.Registries.Configurations[0].Omissions["pip_include_unavailable"] != 1 {
+		t.Fatalf("symlink included: %+v", report.Registries)
+	}
+}

@@ -38,7 +38,7 @@ func TestSyftFactsRemainQualifiedAndFindingsAreNotPossible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Nodes) != 3 || len(r.Edges) != 4 {
+	if len(r.Nodes) != 3 || len(r.Edges) != 3 {
 		t.Fatalf("nodes/edges = %d/%d", len(r.Nodes), len(r.Edges))
 	}
 	if r.Ledger[0].Binding != providerjoin.BindingUnknown {
@@ -55,8 +55,8 @@ func TestSyftFactsRemainQualifiedAndFindingsAreNotPossible(t *testing.T) {
 	for _, edge := range r.Edges {
 		associated = associated || edge.Type == mapdoc.EdgePackagedIn && edge.To == component().ID
 	}
-	if !associated {
-		t.Fatal("package location was not associated with its nearest component")
+	if associated {
+		t.Fatal("package with an unconfined location was attributed")
 	}
 	encoded, marshalErr := mapdoc.Marshal(mapdoc.Document{SchemaVersion: mapdoc.SchemaVersion, Kind: "map", Status: mapdoc.CoveragePartial, Source: mapdoc.Source{Mode: "git", Revision: "HEAD", Tree: "abc"}, Coverage: r.Coverage, Nodes: append([]mapdoc.Node{component()}, r.Nodes...), Edges: r.Edges})
 	if marshalErr != nil {

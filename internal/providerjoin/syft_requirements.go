@@ -13,89 +13,59 @@ type syftPackageObservation struct {
 	nodeIndex int
 	key       string
 	owner     string
+	evidence  mapdoc.Evidence
 }
 
-func reconcileSyftRequirements(out *Result, in Input, bindingState Binding, covered []string, observations []syftPackageObservation) {
-	// A known mismatch cannot support cross-report attribution. Reports without
-	// identity may support qualified candidate matches, but never absence claims.
-	if bindingState == BindingMismatch {
+func reconcileSyftRequirements(out *Result, in Input, bindingState Binding, observations []syftPackageObservation) {
+	// Legacy coordinate hints have no report scope or member coverage.
+	// Only the versioned comparison can establish a scoped absence.
+	if bindingState == BindingMismatch || len(observations) == 0 {
 		return
 	}
-	components := map[string]mapdoc.Node{}
-	for _, node := range in.Nodes {
-		if node.Kind == mapdoc.NodeComponent {
-			components[node.ID] = node
+	type matchKey struct{ owner, key string }
+	byKey := make(map[matchKey][]syftPackageObservation, len(observations))
+	for _, o := range observations {
+		if o.key != "" {
+			k := matchKey{o.owner, o.key}
+			byKey[k] = append(byKey[k], o)
 		}
 	}
-	byKey := map[string][]syftPackageObservation{}
-	for _, observation := range observations {
-		if observation.key != "" {
-			byKey[observation.key] = append(byKey[observation.key], observation)
+	for _, component := range in.Nodes {
+		if component.Kind != mapdoc.NodeComponent {
+			continue
 		}
-	}
-	matched := map[int]bool{}
-	for componentID, component := range components {
-		eligible := componentCovered(component, covered)
 		for _, requirement := range component.Facts {
 			key, ok := declaredPackageKey(requirement)
 			if !ok {
 				continue
 			}
-			matches := observationsForOwner(byKey[key], componentID)
+			matches := byKey[matchKey{component.ID, key}]
 			switch len(matches) {
 			case 1:
-				match := matches[0]
-				n := &out.Nodes[match.nodeIndex]
-				state := "exact_identity"
+				n := &out.Nodes[matches[0].nodeIndex]
+				state := "candidate_identity"
 				reasons := []string{"version_and_resolution_not_compared"}
 				if bindingState != BindingVerified {
 					state = "candidate_identity_unverified_binding"
 					reasons = append(reasons, "provider_snapshot_binding_"+string(bindingState))
 				}
-				n.Facts = append(n.Facts, comparisonFact("declared_requirement_match", requirement.Name, key, state, appendEvidence(n.Evidence, requirement.Evidence), reasons))
-				e := mapdoc.NewEdge(mapdoc.EdgePackagedIn, n.ID, componentID, "declared_requirement:"+key)
+				n.Facts = append(n.Facts, comparisonFact("declared_requirement_match", requirement.Name, key, state, append([]mapdoc.Evidence{matches[0].evidence}, requirement.Evidence...), reasons))
+				e := mapdoc.NewEdge(mapdoc.EdgePackagedIn, n.ID, component.ID, "declared_requirement:"+key)
 				e.Coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: reasons}
-				e.Evidence = appendEvidence(n.Evidence, requirement.Evidence)
+				e.Evidence = append([]mapdoc.Evidence{matches[0].evidence}, requirement.Evidence...)
 				out.Edges = append(out.Edges, e)
-				matched[match.nodeIndex] = true
 			case 0:
-				if eligible && bindingState == BindingVerified {
-					out.Nodes[0].Facts = append(out.Nodes[0].Facts, comparisonFact("declared_requirement_comparison", requirement.Name, key, "no_match_in_supplied_report", appendEvidence(out.Nodes[0].Evidence, requirement.Evidence), []string{"provider_cataloger_coverage_may_be_partial", "supplied_report_not_proof_of_dependency_absence"}))
-				}
+				continue
 			default:
 				reasons := []string{"multiple_provider_artifacts_share_identity"}
 				if bindingState != BindingVerified {
 					reasons = append(reasons, "provider_snapshot_binding_"+string(bindingState))
 				}
 				out.Nodes[0].Facts = append(out.Nodes[0].Facts, comparisonFact("declared_requirement_comparison", requirement.Name, key, "ambiguous_reported_identity", appendEvidence(out.Nodes[0].Evidence, requirement.Evidence), reasons))
-				for _, match := range matches {
-					matched[match.nodeIndex] = true
-				}
 			}
 		}
 	}
-	if bindingState != BindingVerified {
-		sortSyftComparisonFacts(out)
-		return
-	}
-	for _, observation := range observations {
-		if matched[observation.nodeIndex] || observation.owner == "" || !componentCovered(components[observation.owner], covered) {
-			continue
-		}
-		n := &out.Nodes[observation.nodeIndex]
-		n.Facts = append(n.Facts, comparisonFact("declared_requirement_comparison", "", observation.key, "no_matching_retained_declaration", n.Evidence, []string{"transitive_or_incomplete_declarations_possible"}))
-	}
 	sortSyftComparisonFacts(out)
-}
-
-func observationsForOwner(observations []syftPackageObservation, componentID string) []syftPackageObservation {
-	out := make([]syftPackageObservation, 0, len(observations))
-	for _, observation := range observations {
-		if observation.owner == componentID {
-			out = append(out, observation)
-		}
-	}
-	return out
 }
 
 func sortSyftComparisonFacts(out *Result) {
@@ -113,22 +83,6 @@ func appendEvidence(a, b []mapdoc.Evidence) []mapdoc.Evidence {
 }
 func factSortKey(f mapdoc.Fact) string {
 	return f.Kind + "\x00" + f.Name + "\x00" + f.Value + "\x00" + f.State
-}
-
-func componentCovered(component mapdoc.Node, covered []string) bool {
-	root := component.Properties["root"]
-	if root == "" && len(component.Paths) > 0 {
-		root = component.Paths[0]
-	}
-	if root == "" {
-		return false
-	}
-	for _, filename := range covered {
-		if root == "." || filename == root || strings.HasPrefix(filename, root+"/") {
-			return true
-		}
-	}
-	return false
 }
 
 func declaredPackageKey(f mapdoc.Fact) (string, bool) {

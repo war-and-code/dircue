@@ -86,7 +86,7 @@ These are current limitations and follow-up work. They do not establish support 
 
 - Bare, unborn, or SHA-256 Git repositories, Git alternates, and `GIT_DIR` overrides; subdirectory discovery inside a repository root. Support and diagnostics vary by repository shape; do not assume all unsupported forms fail identically. When `--source auto` falls back from a SHA-256, unborn or unreadable Git directory to directory mode, it says so on stderr (`git_object_format_unsupported`, `git_no_commits_or_corrupt_gitdir`, `git_head_not_found`). Tracked in [#66](https://github.com/war-and-code/dircue/issues/66).
 - `analyze focus --affected-by <path>` for a path with no matching declaration returns `status: complete` and echoes the query rather than emitting a dedicated "no match" sentinel. Tracked in [#67](https://github.com/war-and-code/dircue/issues/67).
-- Registry adapter coverage: `analyze registries` reads selected NuGet.Config, .npmrc, Maven `settings.xml` and `.cargo/config`/`.cargo/config.toml` files. Other package sources, including `pip.conf`, Yarn configuration and Maven POM repository declarations, remain outside scope. Tracked in [#68](https://github.com/war-and-code/dircue/issues/68).
+- Registry adapters cover selected NuGet, npm, Maven, Gradle, pip and Cargo inputs. See [registry coverage](REGISTRIES.md) for exact file selection and limits. Additional sources such as Yarn configuration remain under [#68](https://github.com/war-and-code/dircue/issues/68).
 - Environment adapter breadth: `analyze environments` covers the dimensions listed in [ENVIRONMENTS.md](ENVIRONMENTS.md); other ecosystems' environment declarations are not modeled yet. Tracked in [#65](https://github.com/war-and-code/dircue/issues/65).
 - Structural worker isolation: the worker inherits the caller's process environment and working directory and is not sandboxed; the caller is responsible for the worker binary's origin. Tracked in [#69](https://github.com/war-and-code/dircue/issues/69).
 
@@ -129,3 +129,11 @@ Saved-report comparison includes structural aggregates, scoped coverage, distinc
 ## 1.6 dependency inputs and Go API
 
 The optional [resolution inventory](RESOLUTION.md) is independently versioned. Map and comparison schema 1.0.0 gain additive properties and comparisons may identify a `resolution_unit` entity. Maven requirement qualifiers, managed entries and BOM imports are additive evidence. Older strict readers may reject these additions. The [Go API](GO_API.md) now supports map construction and the document model. External importers of other previously unsupported packages must migrate to the public API or CLI.
+
+## 1.7 package evidence
+
+The registry observer advances from 1.1.0 to 1.2.0. Its supported configuration list adds Maven POMs, Gradle scripts and Python pip inputs, including on skipped or empty inventories. This intentionally changes four inherited registry JSON captures. Existing scope, diagnostic and exit meanings remain. The map gains optional resolution context, namespace evidence and direct-dependency comparisons. Older strict readers may reject these additions. Only caller-supplied report and source identities establish a verified package report binding.
+
+Syft package node IDs change across the 1.6 to 1.7 upgrade. Rebuild both sides with the same version before comparing package IDs. The new IDs distinguish attachment positions and repeated artifacts. Byte-identical Syft attachments share the first position for their package IDs. The discriminator uses the parsed artifact fields and an ordinal among identical records. Changing an unrelated artifact or report metadata leaves existing package IDs stable. Changing that artifact’s identity or locations, or moving its attachment to a different position, can change its ID. Unasserted 1.6 Syft maps remain readable and replay with unknown scope and coverage.
+
+The new `[]string` namespace field makes `dircuemap.Options` non-comparable. Use keyed literals and compare the fields you rely on. See the [Go API guide](GO_API.md).

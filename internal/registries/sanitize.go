@@ -29,14 +29,19 @@ func preparePatterns() {
 
 // MatchPath identifies supported basenames, not whether a configuration is used.
 func MatchPath(filename string) (string, bool) {
+	base := path.Base(filename)
 	switch {
-	case strings.EqualFold(path.Base(filename), "nuget.config"):
+	case strings.EqualFold(base, "nuget.config"):
 		return "nuget", true
-	case path.Base(filename) == ".npmrc":
+	case base == ".npmrc":
 		return "npm", true
-	case path.Base(filename) == "settings.xml":
+	case base == "pip.conf" || base == "requirements.txt" || strings.HasPrefix(base, "requirements-") && strings.HasSuffix(base, ".txt"):
+		return "python", true
+	case base == "settings.gradle" || base == "settings.gradle.kts" || base == "build.gradle" || base == "build.gradle.kts":
+		return "gradle", true
+	case base == "settings.xml" || base == "pom.xml":
 		return "maven", true
-	case (path.Base(filename) == "config" || path.Base(filename) == "config.toml") && path.Base(path.Dir(filename)) == ".cargo":
+	case (base == "config" || base == "config.toml") && path.Base(path.Dir(filename)) == ".cargo":
 		return "cargo", true
 	default:
 		return "", false
@@ -47,9 +52,12 @@ func supportedConfigurations() []string {
 	return []string{
 		"cargo_dot_cargo_config_basename_exact",
 		"cargo_dot_cargo_config_toml_basename_exact",
+		"gradle_build_and_settings_scripts_basename_exact",
+		"maven_pom_xml_basename_exact",
 		"maven_settings_xml_basename_exact",
 		"nuget_config_basename_case_insensitive",
 		"npmrc_basename_exact",
+		"python_pip_conf_and_requirements_basename_exact",
 	}
 }
 func safePath(value string) bool {

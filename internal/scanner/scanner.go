@@ -163,6 +163,7 @@ type result struct {
 	legacyInput         *resolution.InputObservation
 	declarationSelected bool
 	registryFile        *registries.Candidate
+	registrySource      *registries.Candidate
 	discoveryFile       *discovery.File
 	rulesFile           *rules.File
 	rulesRead           func(int64) ([]byte, int64, error)
@@ -1097,6 +1098,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		}
 		return strings.Compare(a.Message, b.Message)
 	})
+	if opts.ResolutionUnits {
+		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
+	}
 	return report, nil
 }
 

@@ -29,6 +29,8 @@ import (
 // DisableTreeSummary opts out of directory tree summarization.
 // ResolutionWork bounds traversal when ResolutionUnits is enabled.
 // Zero selects the default traversal budget.
+// NamespacePatterns is a list of up to 64 Maven group
+// expressions (for example maven:org.example.*). It implies ResolutionUnits.
 type Options struct {
 	Source, Revision, Tree, ErrorPolicy string
 	Workers, MaxFiles                   int
@@ -39,6 +41,7 @@ type Options struct {
 	IntentObservations                  int
 	ResolutionUnits                     bool
 	ResolutionWork                      int
+	NamespacePatterns                   []string
 }
 
 // DefaultOptions returns settings equivalent to the CLI's balanced preset.
@@ -61,6 +64,13 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		return mapdoc.Document{}, fmt.Errorf("map requires a directory")
 	}
 	defaults := DefaultOptions()
+	if len(opts.NamespacePatterns) > 0 {
+		opts.ResolutionUnits = true
+	}
+	rules, err := resolution.ParseNamespaces(opts.NamespacePatterns)
+	if err != nil {
+		return mapdoc.Document{}, err
+	}
 	if opts.Source == "" {
 		opts.Source = defaults.Source
 	}
@@ -196,6 +206,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	if err := ctx.Err(); err != nil {
 		return mapdoc.Document{}, err
 	}
+	rules.Apply(report.ResolutionUnits, report.Declarations)
 	return mapbuild.Build(report, buildOpts)
 }
 

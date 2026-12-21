@@ -30,7 +30,7 @@ func TestDecodeSupportedXMLCharsetsAndRejectsContradictoryBOM(t *testing.T) {
 			bom = []byte{0xfe, 0xff}
 		}
 		decoded, err := Decode(append(bom, body...))
-		if err != nil || !strings.Contains(string(decoded), "<x>ok</x>") {
+		if err != nil || !strings.Contains(string(decoded), `encoding="UTF-8"?><x>ok</x>`) {
 			t.Fatalf("UTF-16 decode failed: %q err=%v", decoded, err)
 		}
 	}

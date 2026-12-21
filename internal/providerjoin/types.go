@@ -16,6 +16,14 @@ type Attachment struct {
 	Path string
 }
 
+// PackageAssertion describes caller-supplied evidence about one exact report.
+type PackageAssertion struct {
+	SourceTree       string
+	PackageScope     string
+	CoverageStatus   string
+	CoveredMemberIDs []string
+}
+
 type Snapshot struct {
 	Mode           string
 	Tree           string
@@ -26,15 +34,18 @@ type Snapshot struct {
 }
 
 type Input struct {
-	Root     string
-	Snapshot Snapshot
-	Nodes    []mapdoc.Node
-	Edges    []mapdoc.Edge
+	Root       string
+	Snapshot   Snapshot
+	Nodes      []mapdoc.Node
+	Edges      []mapdoc.Edge
+	reportTree string
+	syftSlot   string
 }
 
 type Options struct {
-	MaxReportBytes int64
-	MaxRecords     int
+	PackageAssertions map[string]PackageAssertion // keyed by lowercase SHA-256
+	MaxReportBytes    int64
+	MaxRecords        int
 }
 
 type Diagnostic struct {

@@ -166,7 +166,7 @@ func Import(ctx context.Context, reader io.Reader, opts Options) (*Report, error
 		if locationCount > limits.Locations {
 			return nil, ErrLimit
 		}
-		item := Package{ID: p.ID, Name: safeText(p.Name), Version: safeText(p.Version), Type: p.Type, Language: safeText(p.Language), PURL: safePURL(p.PURL), FoundBy: p.FoundBy, Basis: basis(p.MetadataType, p.FoundBy), Locations: []Location{}, Metadata: metadata(p.MetadataType, p.Metadata)}
+		item := Package{ID: p.ID, Name: SafeText(p.Name), Version: SafeText(p.Version), Type: p.Type, Language: SafeText(p.Language), PURL: SafePURL(p.PURL), FoundBy: p.FoundBy, Basis: basis(p.MetadataType, p.FoundBy), Locations: []Location{}, Metadata: metadata(p.MetadataType, p.Metadata)}
 		if item.Name == "" && p.Name != "" {
 			report.warn("redacted-package-name")
 		}
@@ -347,7 +347,9 @@ func (r *Report) warn(code string) {
 	}
 	r.Diagnostics = append(r.Diagnostics, Diagnostic{Code: code, Count: 1})
 }
-func safeText(value string) string {
+
+// SafeText withholds unbounded, control, path and credential-bearing provider values.
+func SafeText(value string) string {
 	if len(value) > 4096 {
 		return ""
 	}
@@ -372,14 +374,16 @@ func safeText(value string) string {
 	}
 	return ""
 }
-func safePURL(value string) string {
+
+// SafePURL returns a package URL without query or fragment only when its content passes SafeText.
+func SafePURL(value string) string {
 	if !strings.HasPrefix(value, "pkg:") || strings.ContainsAny(value, "?#") {
 		return ""
 	}
 	body := strings.TrimPrefix(value, "pkg:")
 	// The scheme colon is not user information; inspect the body separately so
 	// ordinary scoped package names and @version separators remain usable.
-	if safeText(body) == "" || !strings.Contains(body, "/") {
+	if SafeText(body) == "" || !strings.Contains(body, "/") {
 		return ""
 	}
 	decoded := body

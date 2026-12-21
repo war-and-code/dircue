@@ -396,7 +396,7 @@ func declaredRequirements(p declarations.Project) []DeclaredRequirement {
 
 func packageRequirementKind(kind string) bool {
 	switch kind {
-	case "npm-dependency", "go-require", "cargo-dependency", "cargo-workspace-dependency", "python-dependency", "python-build-requirement", "package-reference", "maven-dependency", "maven-managed-dependency", "maven-bom-import", "gradle-dependency":
+	case "npm-dependency", "go-require", "cargo-dependency", "cargo-workspace-dependency", "python-dependency", "python-build-requirement", "package-reference", "maven-dependency", "maven-managed-dependency", "maven-bom-import", "maven-parent", "maven-plugin", "maven-managed-plugin", "gradle-dependency":
 		return true
 	default:
 		return false

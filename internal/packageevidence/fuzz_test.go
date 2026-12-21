@@ -105,11 +105,11 @@ func FuzzPURL(f *testing.F) {
 		if len(value) > 8192 {
 			t.Skip()
 		}
-		out := safePURL(value)
+		out := SafePURL(value)
 		if out == "" {
 			return
 		}
-		if out != value || safePURL(out) != out {
+		if out != value || SafePURL(out) != out {
 			t.Fatal("PURL sanitizer changes accepted evidence")
 		}
 		decoded := strings.TrimPrefix(out, "pkg:")
