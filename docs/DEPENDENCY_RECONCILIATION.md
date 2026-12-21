@@ -58,8 +58,14 @@ A report covering only `a/pom.xml` cannot establish presence or absence for
 `b/pom.xml`, even when both declare `org.example:lib:1.0` and belong to the same
 reactor. An occurrence attributed to A never satisfies B. A single package with separate,
 unambiguous paths in A and B can support both matches. A path with competing
-owners cannot. An unusable identity with reliable locations blocks absence
-only in affected members. Unknown or withheld locations can affect the whole
+owners cannot. A concrete path outside all known components stays in the
+map without affecting any member. For example, a second copy of the same JAR
+under `third_party/` outside every project leaves a match in `a/pom.xml` intact,
+whether the report lists two packages or two locations on one package. If a
+component covers the repository root, that directory can have an owner.
+
+An unusable identity with reliable locations blocks absence only in affected
+members. Unknown or withheld locations can affect the whole
 report. Packages with explicit non-Maven coordinates and CycloneDX operating
 systems, applications, containers, files, devices and firmware without package
 URLs do not by themselves prevent a Maven absence observation. Duplicate coordinates remain separate

@@ -320,6 +320,13 @@ func TestSharedOccurrenceNeedsAllOwnerEdges(t *testing.T) {
 	}
 	d.Nodes[3].Paths = append(d.Nodes[3].Paths, "outside/lib.jar")
 	for _, row := range reconcileDependencies(d).Comparisons {
+		if row.State != "supported_match" || len(row.PackageIDs) != 1 {
+			t.Fatal(row)
+		}
+	}
+	// Removing a real owner's edge still invalidates the attribution.
+	d.Edges = d.Edges[:2]
+	for _, row := range reconcileDependencies(d).Comparisons {
 		if row.State != "indeterminate" {
 			t.Fatal(row)
 		}
@@ -345,5 +352,45 @@ func TestSameVariantConflictsRemainIndeterminate(t *testing.T) {
 		if got.State != tc.want {
 			t.Errorf("%+v: %+v", tc, got)
 		}
+	}
+}
+
+func TestExternalOccurrencesAndUncertainLocations(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		reasons            []string
+		ambiguous, claimed bool
+	}{
+		{"unowned", []string{"component_unassigned"}, false, false},
+		{"ambiguous root", nil, true, false},
+		{"contradictory edge", nil, false, true},
+		{"contradictory edge and identity", []string{"conflicting_component_identity"}, false, true},
+		{"withheld path", []string{"component_location_withheld_or_unconfined"}, false, false},
+		{"truncated", []string{"attachment_record_limit_reached"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := comparisonFixture()
+			extra := NewNode(NodePackage, []string{".", "third_party/lib.jar"}, "archive")
+			extra.Properties = d.Nodes[3].Properties
+			extra.Coverage.Reasons = tc.reasons
+			d.Nodes = append(d.Nodes, extra)
+			d.Edges = append(d.Edges, NewEdge(EdgeAnalyzedBy, extra.ID, d.Nodes[2].ID, ""))
+			if tc.ambiguous {
+				for i := range 2 {
+					d.Nodes[i].Paths = append(d.Nodes[i].Paths, "third_party")
+				}
+			}
+			if tc.claimed {
+				d.Edges = append(d.Edges, NewEdge(EdgePackagedIn, extra.ID, d.Nodes[0].ID, "provider_location"))
+			}
+			rows := reconcileDependencies(d).Comparisons
+			if tc.name == "unowned" {
+				if rows[0].State != "supported_match" || !reflect.DeepEqual(rows[0].PackageIDs, []string{d.Nodes[3].ID}) || rows[1].State != "missing_from_report" {
+					t.Fatal(rows)
+				}
+			} else if rows[0].State != "indeterminate" || rows[1].State != "indeterminate" {
+				t.Fatal(rows)
+			}
+		})
 	}
 }

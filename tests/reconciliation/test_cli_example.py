@@ -65,7 +65,8 @@ class SharedInputsExample(unittest.TestCase):
             "commit", "--quiet", "-m", "synthetic fixture", cwd=self.root)
         self.tree = run("git", "rev-parse", "HEAD^{tree}", cwd=self.root)
 
-    def report(self, kind, *, located=True):
+    @staticmethod
+    def report(kind, *, located=True):
         if kind == "syft-json":
             doc = {"descriptor": {"name": "syft", "version": "1"}, "source": {"type": "directory"},
                    "artifacts": [{"id": "lib", "name": "lib", "version": "1", "type": "java-archive",
@@ -84,19 +85,21 @@ class SharedInputsExample(unittest.TestCase):
                 doc["artifacts"][0]["locations"] = []
             else:
                 doc["components"][0]["evidence"]["occurrences"] = []
-        raw = json.dumps(doc, separators=(",", ":")).encode()
-        path = self.base / (self._testMethodName + "-" + kind + ".json")
-        path.write_bytes(raw)
-        return path, hashlib.sha256(raw).hexdigest()
+        return doc
 
-    def scan(self, kind, *, source="git", binding="verified", limit=None, located=True):
-        report, digest = self.report(kind, located=located)
+    def scan(self, kind, *, source="git", binding="verified", limit=None, located=True, report_doc=None, scope="runtime"):
+        if report_doc is None:
+            report_doc = self.report(kind, located=located)
+        raw = json.dumps(report_doc, separators=(",", ":")).encode()
+        report = self.base / (self._testMethodName + "-" + kind + ".json")
+        report.write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
         args = [self.binary, "map", "--json", "--source", source, "--resolution-units",
                 "--attach", f"{kind}={report}"]
         if binding != "unknown":
             tree = self.tree if binding == "verified" else "0" * 40
             args += ["--attach-identity", f"{digest}={tree}", "--attach-coverage",
-                     digest + '=' + json.dumps({"scope": "runtime", "status": "complete",
+                     digest + '=' + json.dumps({"scope": scope, "status": "complete",
                                                 "members": ["a/pom.xml", "b/pom.xml"]})]
         if limit is not None:
             args += ["--set", f"attachment.record_limit={limit}"]
@@ -217,6 +220,44 @@ class SharedInputsExample(unittest.TestCase):
                         self.assertEqual(rows[(member, name, classifier)]["state"], "supported_match",
                                          rows[(member, name, classifier)])
                     self.assertEqual(rows[(member, "absent", "")]["state"], "missing_from_report")
+
+    def test_external_archives_and_container_purls(self):
+        for kind in ("cyclonedx-json", "syft-json"):
+            syft = kind == "syft-json"
+            for scenario in ("standalone", "nested", "unindexed", "mixed", "oci", "docker"):
+                with self.subTest(kind=kind, scenario=scenario):
+                    doc = self.report(kind)
+                    records = doc["artifacts" if syft else "components"]
+                    extra = records[0].copy()
+                    extra["id" if syft else "bom-ref"] = "extra"
+                    if scenario in ("oci", "docker"):
+                        digest = "sha256:" + "a" * 64
+                        version = digest.replace(":", "%3A") if scenario == "oci" else digest
+                        purl = f"pkg:{scenario}/image@{version}?repository_url=https://user:password@private.example/path-secret"
+                        records.append({"name": "image", "version": digest, "type": "container", "purl": purl})
+                    elif scenario == "mixed":
+                        if syft:
+                            records[0]["locations"].append({"path": "/third_party/lib.jar"})
+                        else:
+                            records[0]["evidence"]["occurrences"].append({"location": "third_party/lib.jar"})
+                    else:
+                        outer = "dist/legacy.war" if scenario != "standalone" else "third_party/lib.jar"
+                        path = outer + "/WEB-INF/lib/lib.jar" if scenario != "standalone" else outer
+                        if syft:
+                            extra["locations"] = [{"path": "/" + path, "accessPath": "/" + outer}]
+                        else:
+                            extra["evidence"] = {"occurrences": [{"location": path}]}
+                        if scenario == "unindexed":
+                            extra.update(name="unindexed", purl="")
+                        records.append(extra)
+                    result = self.scan(kind, report_doc=doc, scope="all")
+                    for secret in ("private.example", "path-secret", "password", "repository_url"):
+                        self.assertNotIn(secret, json.dumps(result))
+                    rows = self.rows(result)
+                    for name in ("lib", "helpers"):
+                        self.assertEqual(rows[("a/pom.xml", name)]["state"], "supported_match")
+                    for key in (("b/pom.xml", "lib"), ("a/pom.xml", "testlib")):
+                        self.assertEqual(rows[key]["state"], "missing_from_report", rows[key])
 
     def test_shared_inputs_and_dirty_directory(self):
         kind = "cyclonedx-json"

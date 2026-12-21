@@ -139,24 +139,23 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 			stop()
 			return out
 		}
-		located, complete := locatedOwners(n, roots)
-		// A positive claim needs agreement between all locations and the
-		// provider edges. Never infer membership from a declaration alone.
-		var confirmed map[string]bool
-		if complete && !conflict && !slices.Contains(n.Coverage.Reasons, "component_unassigned") && maps.Equal(located, owners[n.ID]) {
-			confirmed = located
+		located := locatedOwners(n, roots)
+		valid = valid && !conflict
+		// Importers can omit edges for unusable identities. Any claimed
+		// ownership must agree with the paths, even for those identities.
+		if claimed := owners[n.ID]; (valid || len(claimed) != 0) && !maps.Equal(located, claimed) {
+			located = nil
 		}
-		// Keep a malformed coordinate local when its paths are known.
-		if (!valid || conflict) && located != nil {
-			confirmed = located
-			valid = false
+		if located != nil && len(located) == 0 {
+			// The package is retained in the map, outside all member scopes.
+			continue
 		}
 		for _, rid := range analyzed[n.ID] {
 			r := reports[rid]
-			if (!valid || conflict) && !irrelevantComponent(r.kind, n) {
+			if !valid && !irrelevantComponent(r.kind, n) {
 				if located == nil {
 					r.incompleteIdentities = true
-				} else if len(located) > 0 {
+				} else {
 					work += len(located)
 					if work > maxComparisonWork {
 						stop()
@@ -169,9 +168,9 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 				}
 				reports[rid] = r
 			}
-			if id.Name != "" && (valid || located == nil || len(located) > 0) {
+			if id.Name != "" {
 				key := rid + "\x00" + identityKey(id)
-				index[key] = append(index[key], packageOccurrence{n, id, valid, confirmed})
+				index[key] = append(index[key], packageOccurrence{n, id, valid, located})
 			}
 		}
 	}
@@ -384,7 +383,7 @@ func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity
 			add("comparison_limit")
 			return row
 		}
-		if len(p.owners) == 0 {
+		if p.owners == nil {
 			unattributed = true
 			continue
 		}
@@ -469,36 +468,35 @@ func uniqueReasons(s []string) []string {
 
 // locatedOwners distinguishes unknown locations (nil) from concrete paths
 // outside all known components (an empty set). Only the former can hide an
-// occurrence anywhere. A partial mapping cannot establish a positive match.
-func locatedOwners(n Node, roots packageevidence.OwnerIndex) (map[string]bool, bool) {
+// occurrence anywhere.
+func locatedOwners(n Node, roots packageevidence.OwnerIndex) map[string]bool {
 	for _, reason := range n.Coverage.Reasons {
 		switch reason {
 		case "component_location_withheld_or_unconfined", "component_location_unavailable", "duplicate_component_reference", "package_location_withheld_or_unconfined", "attachment_record_limit_reached":
-			return nil, false
+			return nil
 		}
 	}
 	var found map[string]bool
-	complete := true
 	for _, p := range n.Paths {
 		if p == "." {
 			continue
 		}
 		if !resolutionFilePath(p) {
-			return nil, false
+			return nil
 		}
 		if found == nil {
 			found = map[string]bool{}
 		}
 		id, ok := roots.Lookup(p)
 		if !ok {
-			complete = false
-		} else if id == "" {
-			return nil, false
-		} else {
-			found[id] = true
+			continue
 		}
+		if id == "" {
+			return nil
+		}
+		found[id] = true
 	}
-	return found, complete && len(found) > 0
+	return found
 }
 
 func irrelevantComponent(kind string, n Node) bool {

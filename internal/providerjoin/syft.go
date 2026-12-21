@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/packageevidence"
@@ -80,13 +81,10 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 				p = loc.AccessPath
 			}
 			clean, ok := cleanSyftPath(p, doc.Source.Type)
-			// AccessPath can refer to an entry inside an archive or to a
-			// different location; neither proves ownership of the Path.
-			if loc.Path != "" && loc.AccessPath != "" {
+			if ok && loc.AccessPath != "" && loc.AccessPath != p {
 				access, accessOK := cleanSyftPath(loc.AccessPath, doc.Source.Type)
-				if !accessOK || access != clean {
-					ok = false
-				}
+				ok = accessOK && (access == clean || validNestedSyftPath(clean, access))
+				clean = access
 			}
 			if ok {
 				paths = append(paths, clean)
@@ -198,6 +196,11 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 
 func cleanSyftPath(value, sourceType string) (string, bool) {
 	v := strings.ReplaceAll(strings.TrimSpace(value), "\\", "/")
+	for segment := range strings.SplitSeq(v, "/") {
+		if segment == ".." {
+			return "", false
+		}
+	}
 	if strings.Contains(v, ":") || !unambiguousEncodedPath(v) {
 		return "", false
 	}
@@ -207,7 +210,20 @@ func cleanSyftPath(value, sourceType string) (string, bool) {
 		}
 		v = strings.TrimPrefix(v, "/")
 	}
-	return cleanReportPath(packageevidence.SafeText(v))
+	clean, ok := cleanReportPath(packageevidence.SafeText(v))
+	return clean, ok && clean != "."
+}
+
+// Nested entries are attributed to the physical archive only when the source
+// explicitly provides its outer path and the entry stays strictly inside it.
+func validNestedSyftPath(nested, outer string) bool {
+	switch strings.ToLower(path.Ext(outer)) {
+	case ".jar", ".war", ".ear":
+		entry, ok := strings.CutPrefix(nested, outer)
+		entry = strings.TrimPrefix(entry, "!")
+		return ok && len(entry) > 1 && entry[0] == '/'
+	}
+	return false
 }
 
 func coverageState(paths []string) string {

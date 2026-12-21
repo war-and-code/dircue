@@ -120,7 +120,7 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 				break
 			}
 			usedRecords++
-			if p, ok := cleanReportPath(occ.Location); ok && unambiguousEncodedPath(occ.Location) && safeCyclonePath(p) {
+			if p, ok := cleanReportPath(occ.Location); ok && p != "." && unambiguousEncodedPath(occ.Location) && safeCyclonePath(p) {
 				paths = append(paths, p)
 			} else {
 				invalidPath = true
@@ -225,24 +225,44 @@ func safeCyclonePath(s string) bool {
 	return safeCycloneField(s) != "" && !strings.Contains(s, "@") && !strings.ContainsAny(s, "?#")
 }
 
+// A version containing a colon fails SafePURL's credential check. Only
+// discard recognized epochs or digest versions, never part of the coordinate.
+func versionlessPURL(base string) string {
+	coord, version, found := strings.Cut(base, "@")
+	if !found || strings.HasPrefix(coord, "pkg:maven/") || len(version) > 4096 {
+		return ""
+	}
+	decoded, err := url.PathUnescape(version)
+	prefix, suffix, ok := strings.Cut(decoded, ":")
+	if err != nil || !ok || prefix == "" || suffix == "" {
+		return ""
+	}
+	switch strings.ToLower(prefix) {
+	case "md5", "sha1", "sha256", "sha384", "sha512":
+		if len(suffix) > 128 || strings.Trim(suffix, "0123456789abcdefABCDEF") != "" {
+			return ""
+		}
+	default:
+		if strings.Trim(prefix, "0123456789") != "" {
+			return ""
+		}
+	}
+	if packageevidence.SafePURL(coord) == "" || strings.Contains(strings.TrimPrefix(coord, "pkg:"), ":") || !unambiguousEncodedPath(coord) {
+		return ""
+	}
+	return coord
+}
+
 // Keep only bounded Maven identity qualifiers. Other qualifier values and
 // fragments may contain credentials and never enter the map.
 func packageURL(s string) string {
 	base, _, _ := strings.Cut(s, "#")
 	base, query, hasQuery := strings.Cut(base, "?")
 	if packageevidence.SafePURL(base) == "" {
-		// Non-Maven versions may contain an escaped epoch colon. Retain the
-		// ecosystem and coordinate without the version when that is safe.
-		if strings.HasPrefix(base, "pkg:maven/") {
+		base = versionlessPURL(base)
+		if base == "" {
 			return ""
 		}
-		coord, version, found := strings.Cut(base, "@")
-		decodedVersion, err := url.PathUnescape(version)
-		epoch, _, hasEpoch := strings.Cut(decodedVersion, ":")
-		if !found || err != nil || !hasEpoch || epoch == "" || strings.Trim(epoch, "0123456789") != "" || packageevidence.SafePURL(coord) == "" {
-			return ""
-		}
-		base = coord
 	}
 	rest := strings.TrimPrefix(base, "pkg:")
 	typ, tail, ok := strings.Cut(rest, "/")
@@ -319,6 +339,7 @@ func cycloneIdentityConflict(purl, name, version string) bool {
 
 // occurrenceOwners associates every concrete path independently. A missing or
 // ambiguous path makes the package globally uncertain, even if others match.
+// A path outside all components is harmless when another path has an owner.
 func occurrenceOwners(index packageevidence.OwnerIndex, paths []string) (map[string][]string, bool) {
 	result := map[string][]string{}
 	complete := true
@@ -326,7 +347,10 @@ func occurrenceOwners(index packageevidence.OwnerIndex, paths []string) (map[str
 		if p == "." {
 			continue
 		}
-		owner, _ := index.Lookup(p)
+		owner, found := index.Lookup(p)
+		if !found {
+			continue
+		}
 		if owner == "" {
 			complete = false
 			continue
