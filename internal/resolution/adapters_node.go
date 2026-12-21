@@ -324,8 +324,16 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 		var raw map[string]any
 		if decodeAdapterYAML(config.Data, &raw) != nil {
 			a.partial(p, "unsupported_manager_config")
-		} else if _, ok := raw["plugins"]; ok {
-			a.partial(p, "manager_plugins_unevaluated")
+		} else {
+			// Yarn configuration can select local executables, environment files,
+			// patches, and other inputs. Until its fields are modeled, retaining
+			// only the config file does not establish a complete input set.
+			if len(raw) > 0 {
+				a.partial(p, "unsupported_manager_config")
+			}
+			if _, ok := raw["plugins"]; ok {
+				a.partial(p, "manager_plugins_unevaluated")
+			}
 		}
 	}
 	for input, roles := range p.inputs {

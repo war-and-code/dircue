@@ -49,6 +49,9 @@ func IsAdapterInput(p string) bool {
 	if ext == ".csproj" || ext == ".fsproj" || ext == ".vbproj" || ext == ".props" || ext == ".targets" || ext == ".gemspec" {
 		return true
 	}
+	if ext == ".user" && nugetProject(b[:len(b)-len(ext)]) {
+		return true
+	}
 	text, _ := resolutionrules.RequirementsPath(p)
 	return text || lockfiles.IsNuGetLockCandidateName(b) || strings.EqualFold(b, "NuGet.Config") || strings.EqualFold(b, "global.json")
 }

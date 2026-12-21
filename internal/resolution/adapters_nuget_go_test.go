@@ -240,3 +240,24 @@ func TestNuGetSharedImportReplaysEvidenceAtWorkLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestNuGetProjectUserInputs(t *testing.T) {
+	files := map[string]string{
+		"App.csproj":            `<Project><ItemGroup><ProjectReference Include="lib/Lib.fsproj"/></ItemGroup></Project>`,
+		"lib/Lib.fsproj":        `<Project/>`,
+		"lib/Lib.fsproj.user":   `<Project><Import Project="versions.props"/></Project>`,
+		"lib/versions.props":    `<Project/>`,
+		"other/App.csproj.user": `<Project/>`,
+	}
+	for _, id := range []string{"nuget:App.csproj", "nuget:lib/Lib.fsproj"} {
+		u := adapterUnit(t, files, id)
+		if !hasAdapterInput(u, "lib/Lib.fsproj.user") || !hasAdapterInput(u, "lib/versions.props") || hasAdapterInput(u, "other/App.csproj.user") || u.Fingerprint.Status != "complete" {
+			t.Errorf("wrong project-specific inputs for %s: %+v", id, u.Inputs)
+		}
+	}
+	files["lib/Lib.fsproj.user"] = `<Project><PropertyGroup><RestoreConfigFile>custom.config</RestoreConfigFile></PropertyGroup></Project>`
+	u := adapterUnit(t, files, "nuget:App.csproj")
+	if u.Fingerprint.Status != "partial" || u.Fingerprint.Digest != "" {
+		t.Errorf("uninspected restore configuration claimed complete")
+	}
+}

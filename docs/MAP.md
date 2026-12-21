@@ -225,6 +225,8 @@ Each `unit_routes` result pairs one descriptor with one unit. It carries the SHA
 | `unknown` | The binding, fingerprint, adapter version or prerequisite evidence is insufficient. |
 | `not_applicable` | The descriptor does not list the unit's ecosystem. |
 
+A source binding requires a complete source assessment and a full hexadecimal Git tree ID or a supported directory digest. Directory digests use Git SHA-1 or SHA-256 with either Git-normalized, ignore-filtered entries or raw bytes for all entries. A symbolic revision such as `HEAD` cannot establish a binding.
+
 A map without a resolution inventory yields no proposals and the reason `resolution_units_not_recorded`. Prerequisites are `local_membership`, `local_inputs`, `external_inputs`, `source_binding` and `tool_available`. For example, requesting `tool_available` leaves a matching proposal unknown because dircue never probes the host for tools.
 
 Pass `--expect-unit-input 'UNIT_ID=SHA256'` once per unit to compare the saved fingerprint with a separately obtained expectation. Use a full lowercase hexadecimal digest. Unit IDs can contain `=`, so the last separator delimits the digest. A match covers selected dependency inputs only. It cannot establish live source freshness or external artifact state.

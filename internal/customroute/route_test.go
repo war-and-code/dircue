@@ -195,7 +195,7 @@ func TestRoutingStateIndependentOfPrerequisiteOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: "tree"}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{ID: "unit", Ecosystem: "maven", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "partial"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
+	doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: strings.Repeat("1", 40)}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{ID: "unit", Ecosystem: "maven", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "partial"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
 	for _, prerequisites := range [][]string{{"external_inputs", "tool_available"}, {"tool_available", "external_inputs"}} {
 		file.Descriptors[0].Prerequisites = prerequisites
 		result, err := Build(doc, nil, nil, file, nil)
@@ -236,7 +236,7 @@ func TestUnknownAdapterCannotProduceProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	file.Descriptors[0].Ecosystems = []string{"future"}
-	doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: "tree"}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{ID: "future:manifest", Ecosystem: "future", AdapterVersion: "future-local-inputs-v1", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
+	doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: strings.Repeat("1", 40)}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{ID: "future:manifest", Ecosystem: "future", AdapterVersion: "future-local-inputs-v1", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
 	result, err := Build(doc, nil, nil, file, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +264,7 @@ func TestUnsupportedInventoryVersionsRemainUnknown(t *testing.T) {
 		{"1", "multi-ecosystem-local-inputs-v1", "maven-local-inputs-v2"},
 		{"1", "maven-local-inputs-v1", "maven-local-inputs-v1"},
 	} {
-		doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: "tree"}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: tc.version, RuleSet: tc.rule, Units: []mapdoc.ResolutionUnit{{ID: "unit", Ecosystem: "maven", AdapterVersion: tc.adapter, Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
+		doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: strings.Repeat("1", 40)}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: tc.version, RuleSet: tc.rule, Units: []mapdoc.ResolutionUnit{{ID: "unit", Ecosystem: "maven", AdapterVersion: tc.adapter, Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)}}}}}
 		result, err := Build(doc, nil, nil, file, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -327,5 +327,46 @@ func TestDescriptorSchemaAndParserBoundaries(t *testing.T) {
 	// JSON Schema counts characters. The runtime also limits encoded bytes.
 	if _, err := Parse([]byte(strings.Replace(descriptor, "{report}", strings.Repeat("é", 513), 1))); err == nil {
 		t.Fatal("argument exceeded UTF-8 byte limit")
+	}
+}
+
+func TestSourceBindingRequiresSupportedIdentity(t *testing.T) {
+	file, err := Parse([]byte(descriptor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Descriptors[0].Prerequisites = []string{"source_binding"}
+	doc := mapdoc.Document{
+		Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}},
+		ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{
+			ID: "maven:pom.xml", Root: ".", Ecosystem: "maven", Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: strings.Repeat("a", 64)},
+		}}},
+	}
+	for _, tc := range []struct {
+		name string
+		src  mapdoc.Source
+		want string
+	}{
+		{"Git SHA-1", mapdoc.Source{Mode: "git", Tree: strings.Repeat("a", 40)}, "proposed"},
+		{"Git SHA-256", mapdoc.Source{Mode: "git", Tree: strings.Repeat("b", 64)}, "proposed"},
+		{"bad tree", mapdoc.Source{Mode: "git", Tree: "HEAD"}, "unknown"},
+		{"nonhex tree", mapdoc.Source{Mode: "git", Tree: strings.Repeat("x", 40)}, "unknown"},
+		{"raw", mapdoc.Source{Mode: "directory", Digest: &mapdoc.Digest{Algorithm: "git-sha256", Scope: "all_entries", Normalization: "raw", Value: strings.Repeat("a", 64)}}, "proposed"},
+		{"normalized", mapdoc.Source{Mode: "directory", Digest: &mapdoc.Digest{Algorithm: "git-sha1", Scope: "gitignore_filtered", Normalization: "git_normalized", Value: strings.Repeat("a", 40)}}, "proposed"},
+		{"unsupported algorithm", mapdoc.Source{Mode: "directory", Digest: &mapdoc.Digest{Algorithm: "future", Scope: "all_entries", Normalization: "raw", Value: strings.Repeat("a", 40)}}, "unknown"},
+		{"wrong width", mapdoc.Source{Mode: "directory", Digest: &mapdoc.Digest{Algorithm: "git-sha256", Scope: "all_entries", Normalization: "raw", Value: strings.Repeat("a", 40)}}, "unknown"},
+		{"unsupported scope", mapdoc.Source{Mode: "directory", Digest: &mapdoc.Digest{Algorithm: "git-sha1", Scope: "metadata", Normalization: "raw", Value: strings.Repeat("a", 40)}}, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc.Source = tc.src
+			r, err := Build(doc, nil, nil, file, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := r.Proposals[0]
+			if p.State != tc.want || (p.Prerequisites[0].Status == "complete") != (tc.want == "proposed") {
+				t.Errorf("got %s with prerequisite %s, want %s", p.State, p.Prerequisites[0].Status, tc.want)
+			}
+		})
 	}
 }

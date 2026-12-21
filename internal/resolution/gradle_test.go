@@ -3,7 +3,9 @@ package resolution
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,9 +136,13 @@ func TestGradleMemberLegacyLocksAndConditionalBlocks(t *testing.T) {
 		gradleFile("api/build.gradle", "if (flag) { dependencies { implementation('bad:conditional:1') } }\ndependencies { custom 'ok:direct:1' }\n"),
 		gradleFile("api/gradle/dependency-locks/custom.lockfile", "one\n"),
 		gradleFile("independent/build.gradle", ""),
+		gradleFile("api/gradle/dependency-locks/gradle.lockfile", "legacy"),
 	}
 	units, _ := Gradle(files)
 	var root, other = units[1], units[0]
+	if !hasAdapterInput(root, "api/gradle/dependency-locks/gradle.lockfile") {
+		t.Error("legacy lock named gradle.lockfile omitted")
+	}
 	if root.Root != "." || len(root.GradleDependencies) != 1 || root.GradleDependencies[0].Value != "ok:direct:1" {
 		t.Fatalf("conditional declarations: %+v", root)
 	}
@@ -313,6 +319,7 @@ func TestGradleInvalidCatalogEntryDoesNotDeclareAlias(t *testing.T) {
 
 func TestGradleConditionalSingleStatementIsNotDeclared(t *testing.T) {
 	for _, source := range []string{
+		"if (enabled())\n dependencies { implementation('g:a:1') }",
 		"dependencies {\n if (flag)\n implementation('g:a:1')\n}",
 		"dependencies {\n if (flag) implementation('g:a:1')\n}",
 	} {
@@ -324,6 +331,21 @@ func TestGradleConditionalSingleStatementIsNotDeclared(t *testing.T) {
 		}
 		if len(reasons) == 0 {
 			t.Errorf("conditional dependency unqualified: %s", source)
+		}
+	}
+}
+
+func TestGradleDependencyHandlerCallsAreQualified(t *testing.T) {
+	for _, source := range []string{
+		`dependencies.add("implementation", "g:a:1")`,
+		`dependencies.add('implementation', computedVersion)`,
+	} {
+		units, _ := Gradle([]AdapterFile{gradleFile("build.gradle", source)})
+		if len(units) != 1 || units[0].Fingerprint.Status != "partial" || !slices.Contains(units[0].ReasonCodes, "gradle_build_logic_unresolved") {
+			t.Fatalf("dependency handler call must be qualified: %q: %+v", source, units)
+		}
+		if len(units[0].Conditions) != 1 || units[0].Conditions[0].Path != "build.gradle" || units[0].Conditions[0].Code != "gradle_build_logic_unresolved" {
+			t.Fatalf("missing source-attributed condition: %+v", units[0].Conditions)
 		}
 	}
 }
@@ -369,5 +391,63 @@ func TestGradleRepeatedQualificationsStayScopedToEachScript(t *testing.T) {
 	}
 	if len(u.Conditions) != 2 || got["build.gradle"] != want[0] || got["app/build.gradle.kts"] != want[1] {
 		t.Fatalf("expected one condition per script, got %+v", u.Conditions)
+	}
+}
+
+func TestGradleUncertainSettings(t *testing.T) {
+	for _, body := range []string{
+		"if (flag) {\n include(':api')\n}",
+		"if (flag)\n include(':api')",
+		"plugins { id('example') }",
+	} {
+		units, _ := Gradle([]AdapterFile{gradleFile("settings.gradle", body), gradleFile("api/build.gradle", "")})
+		for _, u := range units {
+			if u.Fingerprint.Status == "complete" {
+				t.Errorf("complete unit for conditional or computed membership %q: %s", body, u.ID)
+			}
+		}
+	}
+	units, _ := Gradle([]AdapterFile{gradleFile("settings.gradle", ""), gradleFile("settings.gradle.kts", "")})
+	if len(units) != 2 || units[0].Fingerprint.Status != "partial" || units[1].Fingerprint.Status != "partial" {
+		t.Errorf("competing settings roots: %+v", units)
+	}
+}
+
+func TestGradlePropertiesRespectIndependentBuilds(t *testing.T) {
+	files := []AdapterFile{
+		gradleFile("settings.gradle", ""),
+		gradleFile("gradle/settings.gradle.kts", ""),
+		gradleFile("gradle/gradle.properties", "version=1"),
+		gradleFile("gradle/gradle.lockfile", ""),
+	}
+	units, _ := Gradle(files)
+	if len(units) != 2 {
+		t.Fatal(units)
+	}
+	for _, u := range units {
+		for _, name := range []string{"gradle/gradle.properties", "gradle/gradle.lockfile"} {
+			if hasAdapterInput(u, name) != (u.Root == "gradle") {
+				t.Errorf("%s incorrectly scoped in %s", name, u.ID)
+			}
+		}
+	}
+}
+
+func TestManyIndependentGradleBuilds(t *testing.T) {
+	files := make([]AdapterFile, 512)
+	for i := range files {
+		files[i] = gradleFile(fmt.Sprintf("lib%d/build.gradle", i), "")
+	}
+	units, unassigned, limited := buildGradle(files, DefaultWork)
+	if limited || len(units) != len(files) || len(unassigned) != 0 {
+		t.Fatalf("unrelated builds exhausted work: %d units, %d unassigned", len(units), len(unassigned))
+	}
+}
+
+func TestGradleMultilineCatalogCall(t *testing.T) {
+	source := "dependencies {\n implementation(\n libs.core\n )\n}"
+	deps, reasons := testGradleDependencies("build.gradle.kts", []byte(source), map[string]bool{"core": true})
+	if len(reasons) != 0 || len(deps) != 1 || deps[0].Configuration != "implementation" || deps[0].Value != "libs.core" || deps[0].State != "declared" {
+		t.Fatalf("multiline alias parsed as a second declaration: %+v %v", deps, reasons)
 	}
 }

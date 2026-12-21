@@ -81,6 +81,14 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 	}
 	p.visited[key] = true
 	a.nugetInputs(p, name, active, depth, index)
+	// Match the project-specific import observed by the static lockfile reader.
+	user := name + ".user"
+	for _, candidate := range index.paths[strings.ToLower(user)] {
+		if candidate != user {
+			a.partial(p, "msbuild_config_case_unresolved")
+		}
+		a.nugetInputs(p, candidate, active, depth+1, index)
+	}
 
 	// Restore invocations stay independent even when they consume one central
 	// package/configuration file. Automatic MSBuild imports select the nearest.
@@ -315,6 +323,9 @@ func readMSBuild(input []byte, remaining int) (file msbuildFile) {
 		}
 		if property == "nugetlockfilepath" {
 			record("reason", "custom_nuget_lock_path_unmodeled")
+		}
+		if property == "restoreconfigfile" {
+			record("reason", "custom_nuget_config_path_unmodeled")
 		}
 		if property == "projectreference" {
 			record("project-reference", attrs["include"])

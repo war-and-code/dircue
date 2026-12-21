@@ -115,3 +115,14 @@ func TestPNPMNumericPackagePatternIsNotAPath(t *testing.T) {
 		t.Fatalf("non-string package pattern was coerced into a member: %+v", u)
 	}
 }
+
+func TestYarnLocalExecutableConfigIsQualified(t *testing.T) {
+	files := map[string]string{
+		"package.json": `{"packageManager":"yarn@4.0.0"}`,
+		".yarnrc.yml":  "yarnPath: .yarn/releases/yarn.cjs\n",
+	}
+	u := adapterUnit(t, files, "yarn:package.json")
+	if !hasAdapterInput(u, ".yarnrc.yml") || u.Fingerprint.Digest != "" || !slices.Contains(u.ReasonCodes, "unsupported_manager_config") {
+		t.Fatalf("unmodeled local Yarn executable claimed complete: %+v", u)
+	}
+}

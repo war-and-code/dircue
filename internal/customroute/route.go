@@ -142,6 +142,30 @@ func validVersion(v string) bool {
 	return len(v) <= 128 && semver.IsValid("v"+v) && strings.Count(core, ".") == 2
 }
 
+// Older maps allow opaque source identifiers. A route requires a complete
+// tree identity in one of the formats the current map producer emits.
+func supportedSource(s mapdoc.Source) bool {
+	value := s.Tree
+	switch s.Mode {
+	case "git":
+		if len(value) != 40 && len(value) != 64 {
+			return false
+		}
+	case "directory":
+		d := s.Digest
+		if d == nil || !(d.Scope == "gitignore_filtered" && d.Normalization == "git_normalized" || d.Scope == "all_entries" && d.Normalization == "raw") {
+			return false
+		}
+		value = d.Value
+		if !(d.Algorithm == "git-sha1" && len(value) == 40 || d.Algorithm == "git-sha256" && len(value) == 64) {
+			return false
+		}
+	default:
+		return false
+	}
+	return strings.Trim(value, "0123456789abcdefABCDEF") == ""
+}
+
 func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, expected map[string]string) (Result, error) {
 	result := Result{Version: "1.0.0", Kind: "unit_routes", ReportSHA256: digest(reportBytes), DescriptorSHA256: digest(descriptorBytes), Proposals: []Proposal{}, Reasons: []string{"source_freshness_not_checked"}}
 	if doc.ResolutionUnits == nil {
@@ -159,7 +183,7 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 			break
 		}
 	}
-	sourceBound := sourceStatus == "complete" && ((doc.Source.Mode == "git" && doc.Source.Tree != "") || (doc.Source.Mode == "directory" && doc.Source.Digest != nil && doc.Source.Digest.Value != ""))
+	sourceBound := sourceStatus == "complete" && supportedSource(doc.Source)
 	for _, unit := range doc.ResolutionUnits.Units {
 		if len(unit.ID)+len(unit.Root) > MaxOutputBytes-outputBytes {
 			return Result{}, fmt.Errorf("unit routing output exceeds %d-byte limit", MaxOutputBytes)
