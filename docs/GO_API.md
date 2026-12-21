@@ -14,6 +14,6 @@ Source and error policies correspond to `--source` and `--on-error`; resource bo
 
 ## Dependency evidence
 
-Set `NamespacePatterns` to a comma-separated list such as `maven:org.example,maven:org.example.*` to enable resolution units and [namespace matching](RESOLUTION.md). An empty string selects no rules. A nonempty list with an empty or malformed entry returns an error.
+Set `options.NamespacePatterns = []string{"maven:org.example", "maven:org.example.*"}` to enable resolution units and [namespace matching](RESOLUTION.md). A nil or empty slice selects no rules. Supply one pattern per element. Empty entries and comma-separated expressions return an error. The caller’s slice stays unchanged. Because `Options` contains a slice, it cannot be compared with `==` or used as a Go map key.
 
 A saved map can carry the evidence needed to [compare Maven declarations with attached reports](DEPENDENCY_RECONCILIATION.md). `mapdoc.UnmarshalStrict` checks existing comparisons against retained declarations, package nodes, ownership edges and source assertions. To derive an omitted comparison section from those inputs, call `mapdoc.WithDependencyReconciliation(doc)`. It returns a normalized copy, leaves the input untouched and opens no files. A map without Maven units or supported attached evidence has no comparison section. Consistency checks cannot authenticate a caller's assertion about a report.

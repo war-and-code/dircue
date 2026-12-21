@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func TestResolutionContext(t *testing.T) {
 		}
 	}
 	_, schema := compileExportPair(t, "map")
-	build := func(patterns string) mapdoc.ResolutionUnit {
+	build := func(patterns []string) mapdoc.ResolutionUnit {
 		t.Helper()
 		opts := dircuemap.DefaultOptions()
 		opts.NamespacePatterns = patterns
@@ -54,8 +55,8 @@ func TestResolutionContext(t *testing.T) {
 		}
 		return u
 	}
-	u := build("maven:org.example.*,maven:unrelated")
-	if other := build("maven:unrelated,maven:org.example.*,maven:unrelated"); !reflect.DeepEqual(u, other) {
+	u := build([]string{"maven:org.example.*", "maven:unrelated"})
+	if other := build([]string{"maven:unrelated", "maven:org.example.*", "maven:unrelated"}); !reflect.DeepEqual(u, other) {
 		t.Fatal("rule order affected evidence")
 	}
 	if len(u.NamespaceEvidence.Matches) != 1 || u.NamespaceEvidence.Matches[0].Coordinate != "org.example.lib:a:[1,2)" {
@@ -93,7 +94,7 @@ func TestNamespaceUncertaintyAndDuplicates(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
 				t.Fatal(err)
 			}
-			d, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: "maven:org.example"})
+			d, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: []string{"maven:org.example"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +115,7 @@ func TestResolutionContextRejectsContradictions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: "maven:g"})
+	doc, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: []string{"maven:g"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,5 +141,20 @@ func TestResolutionContextRejectsContradictions(t *testing.T) {
 				t.Error("map schema accepted contradictory evidence")
 			}
 		})
+	}
+}
+
+func TestNamespacePatternsInputIsNotMutated(t *testing.T) {
+	patterns := []string{"maven:z", "maven:a", "maven:z"}
+	before := slices.Clone(patterns)
+	_, err := dircuemap.Build(context.Background(), t.TempDir(), dircuemap.Options{NamespacePatterns: patterns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(patterns, before) {
+		t.Fatalf("input changed: %v", patterns)
+	}
+	if _, err := dircuemap.Build(context.Background(), t.TempDir(), dircuemap.Options{NamespacePatterns: []string{"maven:a,maven:b"}}); err == nil {
+		t.Fatal("accepted comma-separated pattern")
 	}
 }

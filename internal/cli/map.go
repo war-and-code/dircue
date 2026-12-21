@@ -80,6 +80,32 @@ func newMapCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("attach-binding") && attachBinding != "caller-asserted" {
+				return fmt.Errorf("--attach-binding supports only caller-asserted")
+			}
+			if len(attachments) == 0 && (len(attachIdentities) > 0 || len(attachCoverage) > 0 || cmd.Flags().Changed("attach-binding")) {
+				return fmt.Errorf("attachment assertions require --attach")
+			}
+			parsedAttachments, err := parseAttachments(attachments)
+			if err != nil {
+				return err
+			}
+			assertions, err := parseAttachmentAssertions(attachIdentities, attachCoverage)
+			if err != nil {
+				return err
+			}
+			if len(assertions) > 0 {
+				reports := 0
+				for _, attachment := range parsedAttachments {
+					switch strings.ToLower(attachment.Kind) {
+					case "syft", "syft-json", "cyclonedx", "cyclonedx-json":
+						reports++
+					}
+				}
+				if len(assertions) > reports {
+					return fmt.Errorf("--attach-identity requires a separate Syft or CycloneDX attachment for each assertion")
+				}
+			}
 			// Start CPU profiling before the scan, if requested. The stop
 			// function is always safe to defer; it is a no-op when disabled.
 			stopCPU, err := startCPUProfile(cpuProfilePath)
@@ -140,15 +166,12 @@ func newMapCommand(opts *options) *cobra.Command {
 				GitCacheBytes: settings.GitCacheBytes, DigestScope: settings.DigestScope, DigestFormat: settings.DigestFormat,
 				DigestBytes: digestBytes, DisableTreeSummary: !settings.SummarizeTrees,
 				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, ResolutionWork: settings.ResolutionWork,
-				NamespacePatterns: strings.Join(namespaces, ","),
+				NamespacePatterns: namespaces,
 			})
 			if err != nil {
 				return missingPathCommandHint(cmd, args, err)
 			}
-			if attachBinding != "" && attachBinding != "caller-asserted" {
-				return fmt.Errorf("--attach-binding supports only caller-asserted")
-			}
-			doc, err = joinMapAttachments(cmd, doc, attachments, attachIdentities, attachCoverage, attachBinding == "caller-asserted", settings)
+			doc, err = joinMapAttachments(cmd, doc, parsedAttachments, assertions, attachBinding == "caller-asserted", settings)
 			if err != nil {
 				return err
 			}
