@@ -6,6 +6,8 @@
 - Separate Syft package IDs by attachment and artifact. IDs change from 1.6.0, but unrelated report edits no longer rename unchanged packages. Rebuild both sides of a map comparison with the same version.
 - Preserve Maven classifiers, distinguish exact variant matches, and verify saved comparisons against their retained evidence. Replay comparisons without reading reports through `mapdoc.WithDependencyReconciliation`.
 - Add caller-selected Maven namespace patterns via repeated `--namespace` flags or `NamespacePatterns []string` (making Go `Options` non-comparable), static resolution conditions and source origins to dependency units. No package manager or build runs.
+- Keep unrelated archives and OCI or Docker image digests from obscuring Maven comparisons. Associate nested Syft Java archive entries with their physical archives when both paths agree.
+- Include applicable Maven settings origins in resolution units. Distinguish incomplete source extraction from repository metadata and recognize simple division in Groovy return expressions.
 - Advance registry rules to 1.2.0 with selected POM, Gradle and pip declarations. Four inherited registry JSON cases differ only in the observer version and the three added supported configuration labels. Exit statuses and diagnostics stay the same.
 
 ## 1.6.0 (2026-12-20)

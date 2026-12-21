@@ -260,13 +260,26 @@ func validateResolution(r *ResolutionReport) error {
 				return fmt.Errorf("invalid external reference")
 			}
 		}
+		var settings map[string]bool
 		for _, c := range u.Conditions {
 			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) {
 				return fmt.Errorf("invalid resolution condition")
 			}
+			if u.Ecosystem == "maven" && c.Code == "maven_settings" && c.State == "observed" && path.Base(c.Path) == "settings.xml" {
+				if settings == nil {
+					settings = make(map[string]bool)
+				}
+				settings[c.Path] = true
+			}
+		}
+		if len(settings) > 0 && len(u.PackageSources) > 0 {
+			filterSettingsScopes(settings, u.Inputs)
 		}
 		for _, s := range u.PackageSources {
-			if rolesByPath[s.Path] == nil || s.Section == "" || !validPackageSource(s) {
+			if rolesByPath[s.Path] == nil && (!settings[s.Path] || !slices.Contains([]string{"mirrors", "repositories", "pluginRepositories"}, s.Section)) {
+				return fmt.Errorf("invalid settings source evidence")
+			}
+			if s.Section == "" || !validPackageSource(s) {
 				return fmt.Errorf("invalid package source evidence")
 			}
 		}
@@ -405,4 +418,30 @@ func cyclic(graph map[string][]string) bool {
 		}
 	}
 	return false
+}
+
+// Settings are observed markers, outside the fingerprint input set. A marker
+// must apply to at least one POM in this unit, including shared parents or BOMs.
+func filterSettingsScopes(settings map[string]bool, inputs []ResolutionInput) {
+	var manifests []string
+	for _, input := range inputs {
+		if path.Base(input.Path) == "pom.xml" {
+			manifests = append(manifests, input.Path)
+		}
+	}
+	slices.Sort(manifests)
+	for name := range settings {
+		dir := path.Dir(name)
+		if path.Base(dir) == ".mvn" {
+			dir = path.Dir(dir)
+		}
+		prefix := ""
+		if dir != "." {
+			prefix = dir + "/"
+		}
+		i, _ := slices.BinarySearch(manifests, prefix)
+		if i == len(manifests) || !strings.HasPrefix(manifests[i], prefix) {
+			delete(settings, name)
+		}
+	}
 }

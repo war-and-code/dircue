@@ -158,11 +158,20 @@ func parseMavenXML(c *Configuration, content []byte, pom bool) {
 			if len(stack) == 3 && stack[1].name == "profiles" && stack[2].name == "profile" && (name == "activation" || name == "properties") {
 				c.omit("unsupported_maven_profile_entry")
 			}
-			if (len(stack) == 3 && stack[1].name == "mirrors" && stack[2].name == "mirror" && name != "id" && name != "mirrorOf" && name != "url") ||
-				(len(stack) == 5 && stack[1].name == "profiles" && stack[4].name == "repository" && name != "id" && name != "url") ||
-				(len(stack) == 5 && stack[1].name == "profiles" && stack[4].name == "pluginRepository" && name != "id" && name != "url") ||
-				(pom && len(stack) == 3 && ((stack[1].name == "repositories" && stack[2].name == "repository") || (stack[1].name == "pluginRepositories" && stack[2].name == "pluginRepository")) && name != "id" && name != "url") {
-				c.omit("unsupported_maven_registry_field")
+			if len(stack) > 0 && stack[len(stack)-1].entry != nil {
+				switch stack[len(stack)-1].name {
+				case "mirror":
+					if name != "id" && name != "mirrorOf" && name != "url" && name != "name" {
+						c.omit("unsupported_maven_registry_field")
+					}
+				case "repository", "pluginRepository":
+					// Display and policy fields do not change the declared endpoint.
+					switch name {
+					case "id", "url", "name", "layout", "releases", "snapshots":
+					default:
+						c.omit("unsupported_maven_registry_field")
+					}
+				}
 			}
 			stack = append(stack, frame)
 		case xml.EndElement:
@@ -192,6 +201,7 @@ func parseMavenXML(c *Configuration, content []byte, pom bool) {
 				case len(pathNames) == 3 && pathNames[1] == "profiles" && pathNames[2] == "profile":
 					if frame.entry.duplicate {
 						c.omit("duplicate_maven_field")
+						c.DeclarationCountComplete = false
 					} else {
 						id := frame.entry.fields["id"]
 						c.add(qualify(c, Declaration{Section: "profiles", Operation: "add", Semantics: "declared", Applicability: "unresolved", Name: label(id, "name")}))
@@ -295,6 +305,7 @@ func isMavenCapturePath(p []string) bool {
 func emitMavenMirror(c *Configuration, entry *mavenEntry) {
 	if entry.duplicate {
 		c.omit("duplicate_maven_field")
+		c.DeclarationCountComplete = false
 		return
 	}
 	d := Declaration{Section: "mirrors", Operation: "add", Semantics: "declared", Applicability: "unresolved", Name: label(entry.fields["id"], "name"), Pattern: label(entry.fields["mirrorOf"], "pattern"), Endpoint: endpoint(entry.fields["url"])}
@@ -314,6 +325,7 @@ func queueMavenRepository(c *Configuration, stack []mavenFrame, entry *mavenEntr
 func emitMavenRepository(c *Configuration, entry *mavenEntry, section, profileID string, profile bool) {
 	if entry.duplicate {
 		c.omit("duplicate_maven_field")
+		c.DeclarationCountComplete = false
 		return
 	}
 	d := Declaration{Section: section, Operation: "add", Semantics: "declared", Applicability: "unresolved", Name: label(entry.fields["id"], "name"), Endpoint: endpoint(entry.fields["url"])}

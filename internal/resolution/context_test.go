@@ -81,7 +81,7 @@ func TestRegistryQualificationIsPerUnitAndDoesNotChangeFingerprint(t *testing.T)
 	a, b := project("a/pom.xml", "a"), project("b/pom.xml", "b")
 	report := &declarations.Report{Status: "complete", Projects: []declarations.Project{a, b}}
 	r := Build(report, []InputObservation{observation(a.ID, "a"), observation(b.ID, "b")}, true, 0)
-	registry := &registries.Report{Coverage: registries.Coverage{EnumerationComplete: true}, Omissions: map[string]int64{"configuration_limit": 1}, Configurations: []registries.Configuration{{Path: a.ID, Status: "complete"}}}
+	registry := &registries.Report{Coverage: registries.Coverage{EnumerationComplete: true}, Omissions: map[string]int64{"configuration_limit": 1}, Configurations: []registries.Configuration{{Path: a.ID, Status: "complete", SyntaxStatus: "complete", DeclarationCountComplete: true}}}
 	Annotate(r, nil, false, report, registry)
 	for _, u := range r.Units {
 		marked := false
@@ -93,5 +93,90 @@ func TestRegistryQualificationIsPerUnitAndDoesNotChangeFingerprint(t *testing.T)
 		if marked != (u.Root == "b") || u.Fingerprint.Status != "complete" {
 			t.Fatalf("unit: %+v", u)
 		}
+	}
+}
+
+func TestSettingsOriginsFollowMarkersAndSharedInputs(t *testing.T) {
+	complete := func(p string) registries.Configuration {
+		return registries.Configuration{Path: p, Status: "complete", SyntaxStatus: "complete", DeclarationCountComplete: true, Declarations: []registries.Declaration{{Section: "mirrors", Endpoint: &registries.Endpoint{Status: "origin", Origin: "https://mirror.example"}}}}
+	}
+	r := &mapdoc.ResolutionReport{Units: []mapdoc.ResolutionUnit{{Ecosystem: "maven", Inputs: []mapdoc.ResolutionInput{{Path: "consumer/pom.xml"}, {Path: "shared/pom.xml"}}}, {Ecosystem: "maven", Inputs: []mapdoc.ResolutionInput{{Path: "other/pom.xml"}}}}}
+	registry := &registries.Report{Coverage: registries.Coverage{EnumerationComplete: true}, Configurations: []registries.Configuration{complete("consumer/pom.xml"), complete("shared/pom.xml"), complete("other/pom.xml"), complete("settings.xml"), complete("shared/.mvn/settings.xml"), complete("sibling/settings.xml")}}
+	Annotate(r, map[string][]string{"settings.xml": {}, "shared/.mvn/settings.xml": {}, "sibling/settings.xml": {}}, false, nil, registry)
+	for i, u := range r.Units {
+		got := map[string]bool{}
+		for _, s := range u.PackageSources {
+			got[s.Path] = true
+		}
+		if !got["settings.xml"] || got["sibling/settings.xml"] || got["shared/.mvn/settings.xml"] != (i == 0) {
+			t.Fatalf("unit %d sources: %+v", i, u.PackageSources)
+		}
+	}
+}
+
+func TestRegistryCompletenessUsesExtractionFields(t *testing.T) {
+	base := registries.Configuration{Path: "pom.xml", Status: "partial", SyntaxStatus: "complete", DeclarationCountComplete: true}
+	for _, tc := range []struct {
+		name       string
+		mutate     func(*registries.Configuration)
+		incomplete bool
+	}{
+		{"benign metadata", func(c *registries.Configuration) { c.Omissions = map[string]int64{"unsupported_maven_section": 1} }, false},
+		{"syntax", func(c *registries.Configuration) { c.SyntaxStatus = "invalid" }, true},
+		{"count", func(c *registries.Configuration) { c.DeclarationCountComplete = false }, true},
+		{"omitted", func(c *registries.Configuration) { c.OmittedDeclarations = 1 }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base
+			tc.mutate(&c)
+			r := &mapdoc.ResolutionReport{Units: []mapdoc.ResolutionUnit{{Ecosystem: "maven", Inputs: []mapdoc.ResolutionInput{{Path: "pom.xml"}}}}}
+			Annotate(r, nil, false, nil, &registries.Report{Coverage: registries.Coverage{EnumerationComplete: true}, Configurations: []registries.Configuration{c}})
+			found := false
+			for _, x := range r.Units[0].Conditions {
+				if x.Code == "registry_evidence_incomplete" {
+					found = true
+				}
+			}
+			if found != tc.incomplete {
+				t.Fatalf("conditions: %+v", r.Units[0].Conditions)
+			}
+		})
+	}
+}
+
+func TestSettingsSourceBudgetAndEnumeration(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		enumerated, full bool
+	}{
+		{"incomplete enumeration", false, false},
+		{"context limit after marker", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Fragment{Units: []Unit{{Ecosystem: "maven", Inputs: []Input{{Path: "pom.xml"}}}}}
+			codes := map[string][]string{"settings.xml": {}}
+			if tc.full {
+				codes["pom.xml"] = make([]string, 65535)
+				for i := range codes["pom.xml"] {
+					codes["pom.xml"][i] = "maven_profile"
+				}
+			}
+			registry := &registries.Report{Coverage: registries.Coverage{EnumerationComplete: tc.enumerated}, Configurations: []registries.Configuration{
+				{Path: "pom.xml", SyntaxStatus: "complete", DeclarationCountComplete: true},
+				{Path: "settings.xml", SyntaxStatus: "complete", DeclarationCountComplete: true, Declarations: []registries.Declaration{{Section: "mirrors", Endpoint: &registries.Endpoint{Status: "origin", Origin: "https://mirror.example"}}}},
+			}}
+			Annotate(r, codes, false, nil, registry)
+			u := r.Units[0]
+			if !slices.Contains(u.Conditions, condition("settings.xml", "maven_settings")) {
+				t.Fatal("missing settings marker")
+			}
+			if tc.full {
+				if len(u.PackageSources) != 0 || !slices.Contains(u.ReasonCodes, "context_limit") || u.Fingerprint.Status != "partial" {
+					t.Fatal("settings source bypassed the context budget")
+				}
+			} else if len(u.PackageSources) != 1 || !slices.Contains(u.Conditions, mapdoc.ResolutionCondition{Path: "settings.xml", Code: "registry_evidence_incomplete", State: "unresolved"}) {
+				t.Fatalf("missing qualified source: %+v", u)
+			}
+		})
 	}
 }

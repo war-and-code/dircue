@@ -56,7 +56,7 @@ func TestMavenRejectsDuplicateExpandedAttributes(t *testing.T) {
 }
 
 func TestPOMRootRepositoryUnsupportedFieldsQualified(t *testing.T) {
-	c := mustParse(t, "pom.xml", `<project><repositories><repository><id>central</id><url>https://repo.example</url><releases><enabled>false</enabled></releases></repository></repositories></project>`)
+	c := mustParse(t, "pom.xml", `<project><repositories><repository><id>central</id><url>https://repo.example</url><mystery>unknown</mystery></repository></repositories></project>`)
 	if len(c.Declarations) != 1 || c.Omissions["unsupported_maven_registry_field"] == 0 || c.Status != "partial" {
 		t.Fatalf("unqualified unsupported field: %+v", c)
 	}
@@ -94,6 +94,26 @@ func TestMavenRejectsMalformedEncodings(t *testing.T) {
 			if c.Status != "partial" || c.DeclarationCountComplete || len(c.Declarations) != 0 {
 				t.Fatalf("accepted malformed encoding in %s: %+v", filename, c)
 			}
+		}
+	}
+}
+
+func TestPOMStandardRepositoryMetadata(t *testing.T) {
+	for _, repo := range []string{
+		`<repositories><repository><id>r</id><name>Corporate</name><layout>default</layout><url>https://example.org</url>
+		<releases><enabled>true</enabled><updatePolicy>daily</updatePolicy><checksumPolicy>warn</checksumPolicy></releases>
+		<snapshots><enabled>false</enabled></snapshots></repository></repositories>`,
+		`<profiles><profile><id>p</id><pluginRepositories><pluginRepository><id>r</id><name>Plugin</name>
+		<url>https://example.org</url><snapshots><enabled>${flag}</enabled></snapshots>
+		</pluginRepository></pluginRepositories></profile></profiles>`,
+	} {
+		c := mustParse(t, "pom.xml", "<project>"+repo+"</project>")
+		if c.Status != "complete" || !c.DeclarationCountComplete || len(c.Declarations) == 0 {
+			t.Fatalf("standard metadata: %+v", c)
+		}
+		d := c.Declarations[len(c.Declarations)-1]
+		if d.Endpoint == nil || d.Endpoint.Origin != "https://example.org" || d.Applicability != "unresolved" {
+			t.Fatalf("unexpected repository: %+v", d)
 		}
 	}
 }

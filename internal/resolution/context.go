@@ -187,10 +187,10 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit
 		return
 	}
 	sources := map[string][]mapdoc.PackageSource{}
-	registryStatus := map[string]string{}
+	registryComplete := map[string]bool{}
 	if registry != nil {
 		for _, c := range registry.Configurations {
-			registryStatus[c.Path] = c.Status
+			registryComplete[c.Path] = c.SyntaxStatus == "complete" && c.DeclarationCountComplete && c.OmittedDeclarations == 0
 			for _, d := range c.Declarations {
 				if d.Endpoint != nil {
 					sources[c.Path] = append(sources[c.Path], mapdoc.PackageSource{Path: c.Path, Section: d.Section, Origin: d.Endpoint.Origin, Status: d.Endpoint.Status})
@@ -230,27 +230,29 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit
 			textBudget -= cost
 			return true
 		}
-		visited := make(map[string]bool)
-		for _, input := range u.Inputs {
-			if registry != nil && u.Ecosystem == "maven" && path.Base(input.Path) == "pom.xml" {
-				status, present := registryStatus[input.Path]
-				if !present || status != "complete" || !registry.Coverage.EnumerationComplete {
-					if take(len(input.Path) + len("registry_evidence_incomplete")) {
-						u.Conditions = append(u.Conditions, mapdoc.ResolutionCondition{Path: input.Path, Code: "registry_evidence_incomplete", State: "unresolved"})
-					}
+		addSources := func(name string) {
+			if registry != nil && u.Ecosystem == "maven" && (!registry.Coverage.EnumerationComplete || !registryComplete[name]) {
+				if take(len(name) + len("registry_evidence_incomplete")) {
+					u.Conditions = append(u.Conditions, mapdoc.ResolutionCondition{Path: name, Code: "registry_evidence_incomplete", State: "unresolved"})
 				}
 			}
+			for _, source := range sources[name] {
+				if !take(len(source.Path) + len(source.Section) + len(source.Origin) + len(source.Status)) {
+					break
+				}
+				u.PackageSources = append(u.PackageSources, source)
+			}
+		}
+		visited := make(map[string]bool)
+		for _, input := range u.Inputs {
 			for _, code := range codes[input.Path] {
 				if !take(len(input.Path) + len(code)) {
 					break
 				}
 				u.Conditions = append(u.Conditions, condition(input.Path, code))
 			}
-			for _, source := range sources[input.Path] {
-				if !take(len(source.Path) + len(source.Section) + len(source.Origin) + len(source.Status)) {
-					break
-				}
-				u.PackageSources = append(u.PackageSources, source)
+			if u.Ecosystem != "maven" || path.Base(input.Path) == "pom.xml" {
+				addSources(input.Path)
 			}
 			if u.Ecosystem != "maven" || len(markers) == 0 {
 				continue
@@ -262,8 +264,8 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit
 						break
 					}
 					u.Conditions = append(u.Conditions, marker)
-					if marker.Code == "maven_settings" && registry != nil && registryStatus[marker.Path] != "complete" && take(len(marker.Path)+len("registry_evidence_incomplete")) {
-						u.Conditions = append(u.Conditions, mapdoc.ResolutionCondition{Path: marker.Path, Code: "registry_evidence_incomplete", State: "unresolved"})
+					if marker.Code == "maven_settings" {
+						addSources(marker.Path)
 					}
 				}
 			}

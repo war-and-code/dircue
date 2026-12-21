@@ -10,6 +10,29 @@ type gradleToken struct {
 	text string
 }
 
+// A bare Groovy command can take a slashy string argument. For a return
+// or throw expression, recognize a simple divisor ending the block and
+// leave more ambiguous command syntax opaque.
+func groovyDivisionAfterWord(before gradleToken, rest string) bool {
+	if strings.ContainsRune("=(.+-*/%,[", rune(before.kind)) {
+		return true
+	}
+	if before.kind != 'w' || (before.text != "return" && before.text != "throw") {
+		return false
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	end := 0
+	for end < len(rest) && (rest[end] == '_' || unicode.IsLetter(rune(rest[end])) || unicode.IsDigit(rune(rest[end]))) {
+		end++
+	}
+	if end == 0 {
+		return false
+	}
+	tail := strings.TrimLeft(rest[end:], " \t\r\n")
+	tail = strings.TrimLeft(strings.TrimPrefix(tail, ";"), " \t\r\n")
+	return tail == "" || tail[0] == '}'
+}
+
 // gradleTokens recognizes only enough syntax to delimit strings, comments and
 // blocks. It never executes scripts or retains comments in observations.
 func gradleTokens(src string, kotlin bool) ([]gradleToken, bool) {
@@ -72,8 +95,7 @@ func gradleTokens(src string, kotlin bool) ([]gradleToken, bool) {
 			if !kotlin && prev >= 0 {
 				last := tokens[prev].kind
 				if last == 'w' {
-					// A bare Groovy command can take a slashy string argument.
-					if prev == 0 || !strings.ContainsRune("=(.+-*/%,[", rune(tokens[prev-1].kind)) {
+					if prev == 0 || !groovyDivisionAfterWord(tokens[prev-1], src[i+1:]) {
 						return nil, false
 					}
 					division = true

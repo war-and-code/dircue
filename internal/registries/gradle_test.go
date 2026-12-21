@@ -105,3 +105,26 @@ repositories { maven { url = uri("https://repo.example") } }`,
 		}
 	}
 }
+
+func TestGradleGroovyReturnDivision(t *testing.T) {
+	for _, expr := range []string{
+		`def calc(cpus) { return cpus / 2 }`,
+		"def calc(cpus, divisor) { return cpus / divisor;\n}",
+		`def calc(cpus) { throw cpus / 2 }`,
+	} {
+		c := mustParse(t, "build.gradle", expr+"\n"+`repositories { maven { url = "https://repo.example" } }`)
+		if c.Status != "complete" || len(c.Declarations) != 1 || c.Declarations[0].Endpoint.Origin != "https://repo.example" {
+			t.Fatalf("%s: %+v", expr, c)
+		}
+	}
+	for _, expr := range []string{
+		`def calc() { return println /2; repositories { maven { url = "https:\/\/fake.example" } }/; def v = 2 / 2 }`,
+		`def calc() { return println /repositories { maven { url = "https:\/\/fake.example" } }/ }`,
+		`def calc() { return $/repositories { maven { url = "https://fake.example" } }/$ }`,
+	} {
+		c := mustParse(t, "build.gradle", expr+"\n"+`repositories { maven { url = "https://repo.example" } }`)
+		if c.Status != "partial" || len(c.Declarations) != 0 {
+			t.Fatalf("accepted %s: %+v", expr, c)
+		}
+	}
+}
