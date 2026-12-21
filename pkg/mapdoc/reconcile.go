@@ -2,6 +2,7 @@ package mapdoc
 
 import (
 	"encoding/json"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -25,12 +26,13 @@ type report struct {
 	members               map[string]bool
 	membersAsserted       bool
 	incompleteIdentities  bool
+	incompleteOwners      map[string]bool
 }
 type packageOccurrence struct {
 	node     Node
 	identity DependencyIdentity
 	valid    bool
-	owner    string
+	owners   map[string]bool
 }
 
 // WithDependencyReconciliation returns a normalized copy of a map with
@@ -57,12 +59,13 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 	if d.ResolutionUnits == nil || !slices.ContainsFunc(d.ResolutionUnits.Units, func(u ResolutionUnit) bool { return u.Ecosystem == "maven" }) {
 		return nil
 	}
+	legacy := legacySyftTools(d)
 	reports := map[string]report{}
 	components := map[string][]Node{}
-	componentByID := map[string]Node{}
+	roots := packageevidence.OwnerIndex{}
 	for _, n := range d.Nodes {
 		if n.Kind == NodeToolRun {
-			kind := n.Properties["report_kind"]
+			kind := packageReportKind(n, legacy)
 			if kind == "syft-json" || kind == "cyclonedx-json" {
 				r := report{node: n, kind: kind, scope: n.Properties["package_scope"], coverage: n.Properties["report_coverage"], members: map[string]bool{}}
 				if r.scope == "" {
@@ -72,7 +75,7 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 					r.coverage = "unknown"
 				}
 				var ms []string
-				_, r.membersAsserted = n.Properties["covered_member_ids"]
+				r.membersAsserted = n.Properties["covered_member_ids"] != ""
 				if json.Unmarshal([]byte(n.Properties["covered_member_ids"]), &ms) == nil {
 					for _, m := range ms {
 						r.members[m] = true
@@ -82,8 +85,8 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 			}
 		}
 		if n.Kind == NodeComponent {
-			componentByID[n.ID] = n
 			for _, p := range n.Paths {
+				roots.Add(p, n.ID)
 				if path.Base(p) == "pom.xml" {
 					components[p] = append(components[p], n)
 				}
@@ -99,6 +102,11 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 		out.Coverage = Coverage{Status: CoveragePartial, Reasons: []string{"comparison_limit"}}
 		return out
 	}
+	work, bytes := 0, 0
+	stop := func() {
+		out.Truncated = true
+		out.Coverage = Coverage{Status: CoveragePartial, Reasons: []string{"comparison_limit"}}
+	}
 	analyzed := map[string][]string{}
 	owners := map[string]map[string]bool{}
 	for _, e := range d.Edges {
@@ -108,44 +116,62 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 			}
 		}
 		if e.Type == EdgePackagedIn && (e.Discriminator == "provider_location" || strings.HasPrefix(e.Discriminator, "declared_requirement:")) {
-			if _, ok := componentByID[e.To]; ok {
-				if owners[e.From] == nil {
-					owners[e.From] = map[string]bool{}
-				}
-				owners[e.From][e.To] = true
+			if owners[e.From] == nil {
+				owners[e.From] = map[string]bool{}
 			}
+			owners[e.From][e.To] = true
 		}
 	}
 	// Index by report and Maven group/artifact, keeping version conflicts and
 	// unattributed occurrences visible instead of flattening them into one set.
 	index := map[string][]packageOccurrence{}
 	for _, n := range d.Nodes {
-		if n.Kind != NodePackage {
+		if n.Kind != NodePackage || len(analyzed[n.ID]) == 0 {
 			continue
 		}
 		id, valid := packageIdentity(n)
-		// A contradiction can affect a different coordinate than the one
-		// encoded in the URL. No negative observation is safe in that report.
-		if !valid && !otherEcosystem(n.Properties["purl"]) || slices.Contains(n.Coverage.Reasons, "conflicting_component_identity") {
-			for _, rid := range analyzed[n.ID] {
-				r := reports[rid]
-				r.incompleteIdentities = true
-				reports[rid] = r
-			}
-		}
-		if id.Name == "" {
+		conflict := slices.Contains(n.Coverage.Reasons, "conflicting_component_identity")
+		if otherEcosystem(n.Properties["purl"]) {
 			continue
 		}
-		owner := ""
-		if len(owners[n.ID]) == 1 && !uncertainAttribution(n) {
-			for o := range owners[n.ID] {
-				if occurrenceUnder(n, componentByID[o]) {
-					owner = o
-				}
-			}
+		work += len(n.Paths)
+		if work > maxComparisonWork {
+			stop()
+			return out
+		}
+		located := locatedOwners(n, roots)
+		valid = valid && !conflict
+		// Importers can omit edges for unusable identities. Any claimed
+		// ownership must agree with the paths, even for those identities.
+		if claimed := owners[n.ID]; (valid || len(claimed) != 0) && !maps.Equal(located, claimed) {
+			located = nil
+		}
+		if located != nil && len(located) == 0 {
+			// The package is retained in the map, outside all member scopes.
+			continue
 		}
 		for _, rid := range analyzed[n.ID] {
-			index[rid+"\x00"+identityKey(id)] = append(index[rid+"\x00"+identityKey(id)], packageOccurrence{n, id, valid, owner})
+			r := reports[rid]
+			if !valid && !irrelevantComponent(r.kind, n) {
+				if located == nil {
+					r.incompleteIdentities = true
+				} else {
+					work += len(located)
+					if work > maxComparisonWork {
+						stop()
+						return out
+					}
+					if r.incompleteOwners == nil {
+						r.incompleteOwners = map[string]bool{}
+					}
+					maps.Copy(r.incompleteOwners, located)
+				}
+				reports[rid] = r
+			}
+			if id.Name != "" {
+				key := rid + "\x00" + identityKey(id)
+				index[key] = append(index[key], packageOccurrence{n, id, valid, located})
+			}
 		}
 	}
 	units := append([]ResolutionUnit{}, d.ResolutionUnits.Units...)
@@ -155,11 +181,6 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 		rids = append(rids, id)
 	}
 	sort.Strings(rids)
-	work, bytes := 0, 0
-	stop := func() {
-		out.Truncated = true
-		out.Coverage = Coverage{Status: CoveragePartial, Reasons: []string{"comparison_limit"}}
-	}
 	for _, u := range units {
 		if u.Ecosystem != "maven" {
 			continue
@@ -179,23 +200,30 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 				return out
 			}
 			type keyedFact struct {
-				fact Fact
-				key  string
+				fact     Fact
+				key      string
+				identity DependencyIdentity
 			}
 			sortedFacts := []keyedFact{}
+			baseVariants := map[[4]string]bool{}
 			for _, fact := range c.Facts {
 				if len(fact.Value) > 16384 || len(fact.Condition) > 16384 || len(fact.Evidence) > 64 {
 					stop()
 					return out
 				}
 				if fact.Kind == "declared_requirement" && comparisonKind(fact.Name) {
-					sortedFacts = append(sortedFacts, keyedFact{fact, factKey(fact)})
+					id := declarationIdentity(fact)
+					sortedFacts = append(sortedFacts, keyedFact{fact, factKey(fact), id})
+					if _, classified := fact.Properties["maven_classifier"]; !classified && fact.Name == "maven-dependency" && fact.State == "declared" && fact.Condition == "" {
+						baseVariants[[4]string{id.Namespace, id.Name, id.Type, id.Version}] = true
+					}
 				}
 			}
 			sort.SliceStable(sortedFacts, func(i, j int) bool { return sortedFacts[i].key < sortedFacts[j].key })
 			for _, kf := range sortedFacts {
 				fact := kf.fact
-				identity := declarationIdentity(fact)
+				identity := kf.identity
+				baseDeclared := baseVariants[[4]string{identity.Namespace, identity.Name, identity.Type, identity.Version}]
 				key := identityKey(identity)
 				for _, rid := range rids {
 					work++
@@ -204,7 +232,7 @@ func reconcileDependencies(d Document) *DependencyReconciliation {
 						return out
 					}
 					r := reports[rid]
-					row := compareDependency(u, member, c, fact, identity, r, index[rid+"\x00"+key], &work)
+					row := compareDependency(u, member, c, fact, identity, baseDeclared, r, index[rid+"\x00"+key], &work)
 					if work > maxComparisonWork {
 						stop()
 						return out
@@ -301,7 +329,7 @@ func packageIdentity(n Node) (DependencyIdentity, bool) {
 	v := n.Properties["version"]
 	return id, exactMavenField(id.Version) && exactMavenField(id.Namespace) && exactMavenField(id.Name) && exactMavenField(id.Type) && (v == "" || v == id.Version)
 }
-func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity DependencyIdentity, r report, candidates []packageOccurrence, work *int) DependencyComparison {
+func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity DependencyIdentity, baseDeclared bool, r report, candidates []packageOccurrence, work *int) DependencyComparison {
 	row := DependencyComparison{UnitID: u.ID, Member: member, ComponentID: c.ID, ReportID: r.node.ID, ReportKind: r.kind, SourceBinding: bindingOrUnknown(r.node.Properties["binding"]), ReportScope: r.scope, ReportCoverage: r.coverage, Declaration: DependencyDeclaration{Kind: f.Name, Value: f.Value, State: f.State, Condition: f.Condition, Evidence: append([]Evidence{}, f.Evidence...)}, Identity: identity, State: "indeterminate", ReasonCodes: []string{}, PackageIDs: []string{}}
 	add := func(s string) { row.ReasonCodes = append(row.ReasonCodes, s) }
 	if f.Name != "maven-dependency" {
@@ -348,22 +376,31 @@ func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity
 		return row
 	}
 
-	unattributed, conflicting := false, false
+	unattributed, conflicting, otherVariant := false, false, false
 	for _, p := range candidates {
 		*work++
 		if *work > maxComparisonWork {
 			add("comparison_limit")
 			return row
 		}
-		if p.owner == "" {
+		if p.owners == nil {
 			unattributed = true
 			continue
 		}
-		if p.owner != c.ID {
+		if !p.owners[c.ID] {
+			continue
+		}
+		if p.valid && (p.identity.Type != id.Type || p.identity.Classifier != id.Classifier) {
+			otherVariant = true
+			// An unclassified entry could be a lossy representation of
+			// this classifier unless the member also declares the base.
+			if p.identity.Type == id.Type && p.identity.Classifier == "" && (!baseDeclared || p.identity.Version != id.Version) {
+				conflicting = true
+			}
 			continue
 		}
 		row.PackageIDs = append(row.PackageIDs, p.node.ID)
-		if !p.valid || p.identity.Version != id.Version || p.identity.Type != id.Type || p.identity.Classifier != id.Classifier {
+		if !p.valid || p.identity.Version != id.Version {
 			conflicting = true
 		}
 	}
@@ -386,7 +423,7 @@ func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity
 		add("duplicate_member_package_identity")
 		return row
 	}
-	if conflicting {
+	if conflicting || otherVariant && len(row.PackageIDs) == 0 {
 		add("version_or_qualifier_conflict")
 		return row
 	}
@@ -394,7 +431,7 @@ func compareDependency(u ResolutionUnit, member string, c Node, f Fact, identity
 		add("package_attribution_unknown_or_ambiguous")
 		return row
 	}
-	if r.incompleteIdentities {
+	if r.incompleteIdentities || r.incompleteOwners[c.ID] {
 		add("report_contains_uncomparable_package_identities")
 	}
 	if r.scope != "runtime" && r.scope != "all" {
@@ -429,35 +466,46 @@ func uniqueReasons(s []string) []string {
 	return slices.Compact(s)
 }
 
-func occurrenceUnder(n, c Node) bool {
-	root := c.Properties["root"]
-	if root == "" {
-		return false
+// locatedOwners distinguishes unknown locations (nil) from concrete paths
+// outside all known components (an empty set). Only the former can hide an
+// occurrence anywhere.
+func locatedOwners(n Node, roots packageevidence.OwnerIndex) map[string]bool {
+	for _, reason := range n.Coverage.Reasons {
+		switch reason {
+		case "component_location_withheld_or_unconfined", "component_location_unavailable", "duplicate_component_reference", "package_location_withheld_or_unconfined", "attachment_record_limit_reached":
+			return nil
+		}
 	}
-	found := false
+	var found map[string]bool
 	for _, p := range n.Paths {
 		if p == "." {
 			continue
 		}
-		found = true
-		if path.IsAbs(p) || path.Clean(p) != p || strings.HasPrefix(p, "../") {
-			return false
+		if !resolutionFilePath(p) {
+			return nil
 		}
-		if root != "." && p != root && !strings.HasPrefix(p, root+"/") {
-			return false
+		if found == nil {
+			found = map[string]bool{}
 		}
+		id, ok := roots.Lookup(p)
+		if !ok {
+			continue
+		}
+		if id == "" {
+			return nil
+		}
+		found[id] = true
 	}
 	return found
 }
 
-// Some providers retain a usable location alongside a withheld or conflicting
-// one. The remaining path alone cannot establish exclusive member ownership.
-func uncertainAttribution(n Node) bool {
-	for _, reason := range n.Coverage.Reasons {
-		switch reason {
-		case "component_location_withheld_or_unconfined", "component_location_unavailable", "component_unassigned", "duplicate_component_reference", "conflicting_component_identity", "package_location_withheld_or_unconfined", "attachment_record_limit_reached":
-			return true
-		}
+func irrelevantComponent(kind string, n Node) bool {
+	if kind != "cyclonedx-json" || n.Properties["purl"] != "" || slices.Contains(n.Coverage.Reasons, "package_url_withheld_or_invalid") || slices.Contains(n.Coverage.Reasons, "conflicting_component_identity") {
+		return false
+	}
+	switch n.Properties["package_type"] {
+	case "operating-system", "application", "container", "file", "device", "firmware":
+		return true
 	}
 	return false
 }

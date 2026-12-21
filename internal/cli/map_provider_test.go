@@ -399,3 +399,50 @@ func TestCycloneDXMapAttachmentEndToEnd(t *testing.T) {
 		t.Fatal("package missing")
 	}
 }
+
+func TestAttachmentFlagsRejectedBeforeScan(t *testing.T) {
+	hash, tree := strings.Repeat("a", 64), strings.Repeat("b", 40)
+	cases := [][]string{
+		{"--attach-binding", "bad"}, {"--attach-binding", ""}, {"--attach", "bad"},
+		{"--attach-identity", hash + "=" + tree},
+		{"--attach", "syft-json=report", "--attach-identity", "bad"},
+		{"--attach", "sarif=report", "--attach-identity", hash + "=" + tree},
+		{"--attach", "syft-json=report", "--attach-coverage", "bad"},
+		{"--attach", "syft-json=report", "--attach-identity", hash + "=" + tree, "--attach-coverage", hash + `={"scope":"all","status":"complete","members":["../escape/pom.xml"]}`},
+	}
+	for _, args := range cases {
+		args = append([]string{"map"}, args...)
+		args = append(args, filepath.Join(t.TempDir(), "missing"))
+		if _, _, err := invoke(args...); err == nil || strings.Contains(err.Error(), "no such file") {
+			t.Fatalf("args %v: %v", args, err)
+		}
+	}
+	args := []string{"map"}
+	for range 17 {
+		args = append(args, "--attach", "syft-json=report")
+	}
+	args = append(args, filepath.Join(t.TempDir(), "missing"))
+	if _, _, err := invoke(args...); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("attachment limit: %v", err)
+	}
+}
+
+func TestCoverageMemberPaths(t *testing.T) {
+	for _, p := range []string{"../escape", "/absolute", "C:/absolute", "./pom.xml", "a/../pom.xml", "a\\\\b", ".", strings.Repeat("a", 1025)} {
+		if validCoverageMember(p) {
+			t.Errorf("accepted %q", p)
+		}
+	}
+	for _, p := range []string{"pom.xml", "member one:two/pom.xml", "a:b"} {
+		if !validCoverageMember(p) {
+			t.Errorf("rejected %q", p)
+		}
+	}
+}
+
+func TestNamespaceCommaRejectedBeforeScan(t *testing.T) {
+	_, _, err := invoke("map", "--namespace", "maven:org.example,maven:com.other", filepath.Join(t.TempDir(), "missing"))
+	if err == nil || !strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("error: %v", err)
+	}
+}

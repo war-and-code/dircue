@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func TestResolutionContext(t *testing.T) {
 		}
 	}
 	_, schema := compileExportPair(t, "map")
-	build := func(patterns string) mapdoc.ResolutionUnit {
+	build := func(patterns []string) mapdoc.ResolutionUnit {
 		t.Helper()
 		opts := dircuemap.DefaultOptions()
 		opts.NamespacePatterns = patterns
@@ -54,8 +55,8 @@ func TestResolutionContext(t *testing.T) {
 		}
 		return u
 	}
-	u := build("maven:org.example.*,maven:unrelated")
-	if other := build("maven:unrelated,maven:org.example.*,maven:unrelated"); !reflect.DeepEqual(u, other) {
+	u := build([]string{"maven:org.example.*", "maven:unrelated"})
+	if other := build([]string{"maven:unrelated", "maven:org.example.*", "maven:unrelated"}); !reflect.DeepEqual(u, other) {
 		t.Fatal("rule order affected evidence")
 	}
 	if len(u.NamespaceEvidence.Matches) != 1 || u.NamespaceEvidence.Matches[0].Coordinate != "org.example.lib:a:[1,2)" {
@@ -93,7 +94,7 @@ func TestNamespaceUncertaintyAndDuplicates(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
 				t.Fatal(err)
 			}
-			d, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: "maven:org.example"})
+			d, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: []string{"maven:org.example"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +115,7 @@ func TestResolutionContextRejectsContradictions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(pom), 0600); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: "maven:g"})
+	doc, err := dircuemap.Build(t.Context(), root, dircuemap.Options{NamespacePatterns: []string{"maven:g"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +139,94 @@ func TestResolutionContextRejectsContradictions(t *testing.T) {
 			}
 			if err := compiled.Validate(exportJSONValue(t, changed)); err == nil {
 				t.Error("map schema accepted contradictory evidence")
+			}
+		})
+	}
+}
+
+func TestNamespacePatternsInputIsNotMutated(t *testing.T) {
+	patterns := []string{"maven:z", "maven:a", "maven:z"}
+	before := slices.Clone(patterns)
+	_, err := dircuemap.Build(context.Background(), t.TempDir(), dircuemap.Options{NamespacePatterns: patterns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(patterns, before) {
+		t.Fatalf("input changed: %v", patterns)
+	}
+	if _, err := dircuemap.Build(context.Background(), t.TempDir(), dircuemap.Options{NamespacePatterns: []string{"maven:a,maven:b"}}); err == nil {
+		t.Fatal("accepted comma-separated pattern")
+	}
+}
+
+func TestMavenSettingsSourceRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"mod/pom.xml": `<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
+		<repositories><repository><id>r</id><name>Display only</name><releases><enabled>true</enabled></releases>
+		<snapshots><enabled>false</enabled></snapshots><url>https://repo.example/path</url></repository></repositories></project>`,
+		"settings.xml":          `<settings><mirrors><mirror><id>m</id><mirrorOf>*</mirrorOf><url>https://user:canary@mirror.example/private?x=canary</url></mirror></mirrors></settings>`,
+		"mod/.mvn/settings.xml": `<settings><profiles><profile><id>x</id><pluginRepositories><pluginRepository><id>p</id><url>https://plugin.example/secret</url></pluginRepository></pluginRepositories></profile></profiles></settings>`,
+		"module/settings.xml":   `<settings><mirrors><mirror><id>s</id><mirrorOf>*</mirrorOf><url>https://sibling.example</url></mirror></mirrors></settings>`,
+	} {
+		file := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc, err := dircuemap.Build(t.Context(), root, dircuemap.Options{ResolutionUnits: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, compiled := compileExportPair(t, "map")
+	if err := compiled.Validate(exportJSONValue(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := mapdoc.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := mapdoc.UnmarshalStrict(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := saved.ResolutionUnits.Units[0]
+	want := []mapdoc.PackageSource{
+		{Path: "mod/.mvn/settings.xml", Section: "pluginRepositories", Origin: "https://plugin.example", Status: "origin"},
+		{Path: "mod/pom.xml", Section: "repositories", Origin: "https://repo.example", Status: "origin"},
+		{Path: "settings.xml", Section: "mirrors", Origin: "https://mirror.example", Status: "origin"},
+	}
+	if !slices.Equal(u.PackageSources, want) || strings.Contains(string(raw), "canary") {
+		t.Fatalf("unexpected sources: %+v", u.PackageSources)
+	}
+	for _, c := range u.Conditions {
+		if c.Code == "registry_evidence_incomplete" {
+			t.Fatal(c)
+		}
+	}
+	u.PackageSources[0].Section = "servers"
+	if err := mapdoc.Validate(saved); err == nil {
+		t.Fatal("accepted unsupported settings source section")
+	}
+	for _, tc := range []struct{ path, code, state string }{
+		{"module/settings.xml", "maven_settings", "observed"},
+		{"mod/config.xml", "maven_settings", "observed"},
+		{"mod/settings.xml", "maven_wrapper", "observed"},
+		{"mod/settings.xml", "maven_settings", "unresolved"},
+	} {
+		t.Run(tc.path+tc.code+tc.state, func(t *testing.T) {
+			altered, err := mapdoc.UnmarshalStrict(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unit := &altered.ResolutionUnits.Units[0]
+			unit.PackageSources[0].Path = tc.path
+			unit.Conditions = append(unit.Conditions, mapdoc.ResolutionCondition{Path: tc.path, Code: tc.code, State: tc.state})
+			if err := mapdoc.Validate(altered); err == nil {
+				t.Fatal("accepted unrelated settings origin")
 			}
 		})
 	}

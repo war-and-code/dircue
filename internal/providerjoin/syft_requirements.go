@@ -13,6 +13,7 @@ type syftPackageObservation struct {
 	nodeIndex int
 	key       string
 	owner     string
+	evidence  mapdoc.Evidence
 }
 
 func reconcileSyftRequirements(out *Result, in Input, bindingState Binding, observations []syftPackageObservation) {
@@ -22,11 +23,11 @@ func reconcileSyftRequirements(out *Result, in Input, bindingState Binding, obse
 		return
 	}
 	type matchKey struct{ owner, key string }
-	byKey := make(map[matchKey][]int, len(observations))
+	byKey := make(map[matchKey][]syftPackageObservation, len(observations))
 	for _, o := range observations {
 		if o.key != "" {
 			k := matchKey{o.owner, o.key}
-			byKey[k] = append(byKey[k], o.nodeIndex)
+			byKey[k] = append(byKey[k], o)
 		}
 	}
 	for _, component := range in.Nodes {
@@ -41,17 +42,17 @@ func reconcileSyftRequirements(out *Result, in Input, bindingState Binding, obse
 			matches := byKey[matchKey{component.ID, key}]
 			switch len(matches) {
 			case 1:
-				n := &out.Nodes[matches[0]]
+				n := &out.Nodes[matches[0].nodeIndex]
 				state := "candidate_identity"
 				reasons := []string{"version_and_resolution_not_compared"}
 				if bindingState != BindingVerified {
 					state = "candidate_identity_unverified_binding"
 					reasons = append(reasons, "provider_snapshot_binding_"+string(bindingState))
 				}
-				n.Facts = append(n.Facts, comparisonFact("declared_requirement_match", requirement.Name, key, state, appendEvidence(n.Evidence, requirement.Evidence), reasons))
+				n.Facts = append(n.Facts, comparisonFact("declared_requirement_match", requirement.Name, key, state, append([]mapdoc.Evidence{matches[0].evidence}, requirement.Evidence...), reasons))
 				e := mapdoc.NewEdge(mapdoc.EdgePackagedIn, n.ID, component.ID, "declared_requirement:"+key)
 				e.Coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: reasons}
-				e.Evidence = appendEvidence(n.Evidence, requirement.Evidence)
+				e.Evidence = append([]mapdoc.Evidence{matches[0].evidence}, requirement.Evidence...)
 				out.Edges = append(out.Edges, e)
 			case 0:
 				continue

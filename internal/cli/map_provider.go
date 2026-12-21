@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/internal/coverageledger"
@@ -17,17 +19,9 @@ import (
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
-func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs, identities, coverages []string, callerAsserted bool, settings resolvedMapSettings) (mapdoc.Document, error) {
-	if len(specs) == 0 && len(identities) == 0 && len(coverages) == 0 {
+func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, attachments []providerjoin.Attachment, assertions map[string]providerjoin.PackageAssertion, callerAsserted bool, settings resolvedMapSettings) (mapdoc.Document, error) {
+	if len(attachments) == 0 {
 		return doc, nil
-	}
-	attachments, err := parseAttachments(specs)
-	if err != nil {
-		return mapdoc.Document{}, err
-	}
-	assertions, err := parseAttachmentAssertions(identities, coverages)
-	if err != nil {
-		return mapdoc.Document{}, err
 	}
 	input := providerInput(doc)
 	input.Snapshot.CallerAsserted = callerAsserted
@@ -55,6 +49,9 @@ func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs, identiti
 }
 
 func parseAttachments(specs []string) ([]providerjoin.Attachment, error) {
+	if len(specs) > providerjoin.MaxAttachments {
+		return nil, fmt.Errorf("attachments exceed %d-report limit", providerjoin.MaxAttachments)
+	}
 	out := make([]providerjoin.Attachment, 0, len(specs))
 	for _, spec := range specs {
 		kind, filename, ok := strings.Cut(spec, "=")
@@ -299,7 +296,7 @@ func parseAttachmentAssertions(identities, coverages []string) (map[string]provi
 	}
 	for _, item := range coverages {
 		if len(item) > 65536 {
-			return nil, fmt.Errorf("coverage assertion exceeds 64 KiB")
+			return nil, fmt.Errorf("--attach-coverage exceeds 64 KiB")
 		}
 		hash, raw, ok := strings.Cut(item, "=")
 		hash = strings.ToLower(hash)
@@ -327,8 +324,8 @@ func parseAttachmentAssertions(identities, coverages []string) (map[string]provi
 		}
 		seen := map[string]bool{}
 		for _, member := range value.Members {
-			if member == "" || len(member) > 1024 || seen[member] {
-				return nil, fmt.Errorf("invalid or duplicate coverage member")
+			if !validCoverageMember(member) || seen[member] {
+				return nil, fmt.Errorf("--attach-coverage requires distinct, clean root-relative member paths")
 			}
 			seen[member] = true
 		}
@@ -344,4 +341,14 @@ func validHexID(s string, n int) bool {
 	}
 	_, err := hex.DecodeString(s)
 	return err == nil
+}
+
+func validCoverageMember(p string) bool {
+	if p == "" || p == "." || len(p) > 1024 || !utf8.ValidString(p) || strings.ContainsRune(p, 0) || strings.Contains(p, "\\") || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
+		return false
+	}
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && p[2] == '/' {
+		return false
+	}
+	return true
 }

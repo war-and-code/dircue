@@ -134,8 +134,8 @@ func TestIdentityAmbiguityMissingPURLAndLocations(t *testing.T) {
 			if got.Comparisons[0].State != tc.want {
 				t.Fatalf("%+v", got.Comparisons[0])
 			}
-			if tc.name == "no purl" && got.Comparisons[1].State != "indeterminate" {
-				t.Fatal("missing purl falsely proved absence")
+			if tc.name == "no purl" && got.Comparisons[1].State != "missing_from_report" {
+				t.Fatal("missing purl in A affected B")
 			}
 		})
 	}
@@ -238,6 +238,8 @@ func TestUnusablePackageIdentityDoesNotEstablishAbsence(t *testing.T) {
 		t.Run(purl, func(t *testing.T) {
 			d := comparisonFixture()
 			d.Nodes[3].Properties["purl"] = purl
+			d.Nodes[3].Paths = []string{"."}
+			d.Edges = d.Edges[:1]
 			for _, row := range reconcileDependencies(d).Comparisons {
 				if row.State != "indeterminate" {
 					t.Errorf("%q: %s %s", purl, row.Member, row.State)
@@ -247,6 +249,8 @@ func TestUnusablePackageIdentityDoesNotEstablishAbsence(t *testing.T) {
 	}
 	d := comparisonFixture()
 	d.Nodes[3].Properties["purl"] = "pkg:maven/org.other/lib@1.0"
+	d.Nodes[3].Paths = []string{"."}
+	d.Edges = d.Edges[:1]
 	d.Nodes[3].Coverage.Reasons = []string{"conflicting_component_identity"}
 	for _, row := range reconcileDependencies(d).Comparisons {
 		if row.State != "indeterminate" {
@@ -275,5 +279,118 @@ func TestMavenClassifierRequiresLiteralAgreement(t *testing.T) {
 		if got[0].State != tc.want || got[1].State != "indeterminate" {
 			t.Errorf("classifier %q query %q: %s, %s", tc.classifier, tc.query, got[0].State, got[1].State)
 		}
+	}
+}
+
+func TestScopedUncomparablePackages(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		paths, reasons []string
+		a, b           string
+	}{
+		{"A only", []string{"a/deps/lib.jar"}, nil, "indeterminate", "missing_from_report"},
+		{"both", []string{"a/lib.jar", "b/lib.jar"}, nil, "indeterminate", "indeterminate"},
+		{"outside", []string{"libs/vendor.jar"}, []string{"component_unassigned"}, "missing_from_report", "missing_from_report"},
+		{"withheld", []string{"libs/vendor.jar"}, []string{"component_location_withheld_or_unconfined"}, "indeterminate", "indeterminate"},
+		{"unknown", []string{"."}, nil, "indeterminate", "indeterminate"},
+		{"contradictory", []string{"b/file.jar"}, []string{"conflicting_component_identity"}, "missing_from_report", "indeterminate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := comparisonFixture()
+			d.Nodes[3].Properties = map[string]string{"package_type": "java-archive"}
+			d.Nodes[3].Paths = tc.paths
+			d.Nodes[3].Coverage.Reasons = tc.reasons
+			d.Edges = d.Edges[:1]
+			rows := reconcileDependencies(d).Comparisons
+			if rows[0].State != tc.a || rows[1].State != tc.b {
+				t.Fatal(rows)
+			}
+		})
+	}
+}
+
+func TestSharedOccurrenceNeedsAllOwnerEdges(t *testing.T) {
+	d := comparisonFixture()
+	d.Nodes[3].Paths = []string{"a/pom.xml", "b/pom.xml"}
+	d.Edges = append(d.Edges, NewEdge(EdgePackagedIn, d.Nodes[3].ID, d.Nodes[1].ID, "declared_requirement:maven:org.example:lib"))
+	for _, row := range reconcileDependencies(d).Comparisons {
+		if row.State != "supported_match" || len(row.PackageIDs) != 1 {
+			t.Fatal(row)
+		}
+	}
+	d.Nodes[3].Paths = append(d.Nodes[3].Paths, "outside/lib.jar")
+	for _, row := range reconcileDependencies(d).Comparisons {
+		if row.State != "supported_match" || len(row.PackageIDs) != 1 {
+			t.Fatal(row)
+		}
+	}
+	// Removing a real owner's edge still invalidates the attribution.
+	d.Edges = d.Edges[:2]
+	for _, row := range reconcileDependencies(d).Comparisons {
+		if row.State != "indeterminate" {
+			t.Fatal(row)
+		}
+	}
+}
+
+func TestSameVariantConflictsRemainIndeterminate(t *testing.T) {
+	for _, tc := range []struct{ query, version, want string }{
+		{"?classifier=other", "1.0", "supported_match"},
+		{"?type=war", "2.0", "supported_match"},
+		{"?classifier=tests", "1.0", "indeterminate"},
+		{"?classifier=tests", "2.0", "indeterminate"},
+		{"", "1.0", "indeterminate"},
+	} {
+		d := comparisonFixture()
+		d.Nodes[0].Facts[0].Properties = map[string]string{"maven_classifier": "tests"}
+		d.Nodes[3].Properties["purl"] += "?classifier=tests"
+		extra := NewNode(NodePackage, []string{"a/pom.xml"}, "extra")
+		extra.Properties = map[string]string{"purl": "pkg:maven/org.example/lib@" + tc.version + tc.query, "version": tc.version}
+		d.Nodes = append(d.Nodes, extra)
+		d.Edges = append(d.Edges, NewEdge(EdgePackagedIn, extra.ID, d.Nodes[0].ID, "provider_location"), NewEdge(EdgeAnalyzedBy, extra.ID, d.Nodes[2].ID, ""))
+		got := reconcileDependencies(d).Comparisons[0]
+		if got.State != tc.want {
+			t.Errorf("%+v: %+v", tc, got)
+		}
+	}
+}
+
+func TestExternalOccurrencesAndUncertainLocations(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		reasons            []string
+		ambiguous, claimed bool
+	}{
+		{"unowned", []string{"component_unassigned"}, false, false},
+		{"ambiguous root", nil, true, false},
+		{"contradictory edge", nil, false, true},
+		{"contradictory edge and identity", []string{"conflicting_component_identity"}, false, true},
+		{"withheld path", []string{"component_location_withheld_or_unconfined"}, false, false},
+		{"truncated", []string{"attachment_record_limit_reached"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := comparisonFixture()
+			extra := NewNode(NodePackage, []string{".", "third_party/lib.jar"}, "archive")
+			extra.Properties = d.Nodes[3].Properties
+			extra.Coverage.Reasons = tc.reasons
+			d.Nodes = append(d.Nodes, extra)
+			d.Edges = append(d.Edges, NewEdge(EdgeAnalyzedBy, extra.ID, d.Nodes[2].ID, ""))
+			if tc.ambiguous {
+				for i := range 2 {
+					d.Nodes[i].Paths = append(d.Nodes[i].Paths, "third_party")
+				}
+			}
+			if tc.claimed {
+				d.Edges = append(d.Edges, NewEdge(EdgePackagedIn, extra.ID, d.Nodes[0].ID, "provider_location"))
+			}
+			rows := reconcileDependencies(d).Comparisons
+			if tc.name == "unowned" {
+				if rows[0].State != "supported_match" || !reflect.DeepEqual(rows[0].PackageIDs, []string{d.Nodes[3].ID}) || rows[1].State != "missing_from_report" {
+					t.Fatal(rows)
+				}
+			} else if rows[0].State != "indeterminate" || rows[1].State != "indeterminate" {
+				t.Fatal(rows)
+			}
+		})
 	}
 }

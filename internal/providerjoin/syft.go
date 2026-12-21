@@ -1,8 +1,11 @@
 package providerjoin
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/packageevidence"
@@ -65,7 +68,11 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 	covered := []string{}
 	observations := []syftPackageObservation{}
 	ownerIndex := componentOwners(in.Nodes)
-	for index, a := range doc.Artifacts {
+	duplicates := map[[32]byte]int{}
+	if in.syftSlot == "" {
+		in.syftSlot = key
+	}
+	for _, a := range doc.Artifacts {
 		paths := []string{"."}
 		invalidPath := false
 		for _, loc := range a.Locations {
@@ -73,7 +80,13 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 			if p == "" {
 				p = loc.AccessPath
 			}
-			if clean, ok := cleanSyftPath(p, doc.Source.Type); ok {
+			clean, ok := cleanSyftPath(p, doc.Source.Type)
+			if ok && loc.AccessPath != "" && loc.AccessPath != p {
+				access, accessOK := cleanSyftPath(loc.AccessPath, doc.Source.Type)
+				ok = accessOK && (access == clean || validNestedSyftPath(clean, access))
+				clean = access
+			}
+			if ok {
 				paths = append(paths, clean)
 				covered = append(covered, clean)
 			} else {
@@ -81,9 +94,14 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 			}
 		}
 		paths = compact(paths)
-		// An ordinal is unique even for duplicate or missing producer IDs.
-		// Identical report bytes retain native Syft deduplication.
-		disc := fmt.Sprintf("syft:%s:%d", in.reportHash, index)
+		// Attachment position keeps reports separate. Hash the producer record so
+		// unrelated report changes do not rename this package; an ordinal only
+		// distinguishes otherwise identical records within this attachment.
+		record, _ := json.Marshal(a)
+		fingerprint := sha256.Sum256(record)
+		ordinal := duplicates[fingerprint]
+		duplicates[fingerprint]++
+		disc := fmt.Sprintf("syft:%s:%x:%d", in.syftSlot, fingerprint, ordinal)
 		n := mapdoc.NewNode(mapdoc.NodePackage, paths, disc)
 		name, versionText, typ := packageevidence.SafeText(a.Name), packageevidence.SafeText(a.Version), packageevidence.SafeText(a.Type)
 		purl := packageURL(a.PURL)
@@ -100,7 +118,7 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 		if duplicateID {
 			n.Coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: []string{"duplicate_component_reference"}}
 		}
-		withheld := name != a.Name || versionText != a.Version || typ != a.Type || purl != a.PURL
+		withheld := name != a.Name || versionText != a.Version || typ != a.Type || (a.PURL != "" && purl == "")
 		identityConflict := withheld || syftMavenIdentityConflict(purl, name, versionText) || syftMavenTypeConflict(purl, typ)
 		if identityConflict {
 			n.Coverage.Status = mapdoc.CoveragePartial
@@ -123,15 +141,24 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 		e := mapdoc.NewEdge(mapdoc.EdgeAnalyzedBy, n.ID, tool.ID, "")
 		e.Coverage, e.Evidence = n.Coverage, n.Evidence
 		out.Edges = append(out.Edges, e)
-		owner := ""
+		assigned := map[string][]string{}
 		if !invalidPath && !reached && !identityConflict && !duplicateID && b != BindingMismatch {
-			owner = uniqueSyftOwner(ownerIndex, paths)
+			var complete bool
+			assigned, complete = occurrenceOwners(ownerIndex, paths)
+			if !complete {
+				out.Nodes[nodeIndex].Coverage.Status = mapdoc.CoveragePartial
+				out.Nodes[nodeIndex].Coverage.Reasons = append(out.Nodes[nodeIndex].Coverage.Reasons, "component_unassigned")
+			}
 		}
-		if owner != "" {
-			observations = append(observations, syftPackageObservation{nodeIndex: nodeIndex, key: syftPackageKey(typ, purl, name), owner: owner})
+		for _, owner := range sortedOwnerIDs(assigned) {
+			locations := assigned[owner]
+
 			associated := mapdoc.NewEdge(mapdoc.EdgePackagedIn, n.ID, owner, "provider_location")
 			associated.Coverage = mapdoc.Coverage{Status: mapdoc.CoverageComplete}
-			associated.Evidence = n.Evidence
+			for _, p := range locations {
+				associated.Evidence = append(associated.Evidence, evidence(provider, version, p, 0))
+			}
+			observations = append(observations, syftPackageObservation{nodeIndex: nodeIndex, key: syftPackageKey(typ, purl, name), owner: owner, evidence: associated.Evidence[0]})
 			out.Edges = append(out.Edges, associated)
 		}
 	}
@@ -169,7 +196,12 @@ func ingestSyft(data []byte, in Input, limit int, key string) (Result, error) {
 
 func cleanSyftPath(value, sourceType string) (string, bool) {
 	v := strings.ReplaceAll(strings.TrimSpace(value), "\\", "/")
-	if strings.Contains(v, "://") || (len(v) >= 2 && v[1] == ':') {
+	for segment := range strings.SplitSeq(v, "/") {
+		if segment == ".." {
+			return "", false
+		}
+	}
+	if strings.Contains(v, ":") || !unambiguousEncodedPath(v) {
 		return "", false
 	}
 	if strings.HasPrefix(v, "/") {
@@ -178,7 +210,20 @@ func cleanSyftPath(value, sourceType string) (string, bool) {
 		}
 		v = strings.TrimPrefix(v, "/")
 	}
-	return cleanReportPath(packageevidence.SafeText(v))
+	clean, ok := cleanReportPath(packageevidence.SafeText(v))
+	return clean, ok && clean != "."
+}
+
+// Nested entries are attributed to the physical archive only when the source
+// explicitly provides its outer path and the entry stays strictly inside it.
+func validNestedSyftPath(nested, outer string) bool {
+	switch strings.ToLower(path.Ext(outer)) {
+	case ".jar", ".war", ".ear":
+		entry, ok := strings.CutPrefix(nested, outer)
+		entry = strings.TrimPrefix(entry, "!")
+		return ok && len(entry) > 1 && entry[0] == '/'
+	}
+	return false
 }
 
 func coverageState(paths []string) string {
@@ -186,21 +231,6 @@ func coverageState(paths []string) string {
 		return "unknown"
 	}
 	return "covered_files_reported"
-}
-
-// uniqueSyftOwner requires every reported location to resolve to the same
-// component; the synthetic dot path is not a location.
-func uniqueSyftOwner(index map[string]string, paths []string) string {
-	locations := make([]string, 0, len(paths))
-	for _, p := range paths {
-		if p != "." {
-			locations = append(locations, p)
-		}
-	}
-	if len(locations) == 0 {
-		return ""
-	}
-	return uniqueCycloneOwner(index, locations)
 }
 
 // Maven names and versions are case-sensitive. Other ecosystems keep their
@@ -234,7 +264,9 @@ func syftMavenTypeConflict(purl, typ string) bool {
 	}
 	maven := strings.HasPrefix(purl, "pkg:maven/")
 	switch strings.ToLower(typ) {
-	case "java-archive", "maven", "java", "gradle", "jenkins-plugin":
+	case "java-archive":
+		return !maven && !strings.HasPrefix(purl, "pkg:generic/")
+	case "maven", "java", "gradle", "jenkins-plugin":
 		return !maven
 	default:
 		return maven

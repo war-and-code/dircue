@@ -25,8 +25,10 @@ The states mean:
   the package's separate version field must agree. A missing type defaults to
   `jar`. A literal classifier must agree on both sides. For example,
   `pkg:maven/org.example/lib@1?type=jar&classifier=tests` matches a declaration
-  of the tests artifact. Unsupported or repeated qualifiers, conflicting versions
-  and duplicate occurrences remain indeterminate. A missing classified artifact
+  of the tests artifact. Distinct type and classifier pairs compare independently.
+  Repeated or malformed identity qualifiers, conflicting versions of the same
+  variant and duplicate occurrences remain indeterminate. Repository URLs and
+  other nonidentity qualifiers are discarded during import. A missing classified artifact
   stays indeterminate because scope alone cannot establish variant coverage.
 - `missing_from_report`: no member occurrence matches a comparable direct
   declaration, and caller-supplied coverage explicitly attests this member,
@@ -54,9 +56,19 @@ Omit `DIRCUE_CANDIDATE` to build the CLI from this checkout with Go.
 
 A report covering only `a/pom.xml` cannot establish presence or absence for
 `b/pom.xml`, even when both declare `org.example:lib:1.0` and belong to the same
-reactor. An occurrence attributed to A never satisfies B. An occurrence without
-location evidence, one spanning competing member roots, or one without a usable
-package URL cannot establish absence. Duplicate coordinates remain separate
+reactor. An occurrence attributed to A never satisfies B. A single package with separate,
+unambiguous paths in A and B can support both matches. A path with competing
+owners cannot. A concrete path outside all known components stays in the
+map without affecting any member. For example, a second copy of the same JAR
+under `third_party/` outside every project leaves a match in `a/pom.xml` intact,
+whether the report lists two packages or two locations on one package. If a
+component covers the repository root, that directory can have an owner.
+
+An unusable identity with reliable locations blocks absence only in affected
+members. Unknown or withheld locations can affect the whole
+report. Packages with explicit non-Maven coordinates and CycloneDX operating
+systems, applications, containers, files, devices and firmware without package
+URLs do not by themselves prevent a Maven absence observation. Duplicate coordinates remain separate
 provider occurrences. Different attachments are compared separately.
 
 Binding is not inferred from an SBOM serial number, tool name, absolute source

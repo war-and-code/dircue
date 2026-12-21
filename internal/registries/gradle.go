@@ -10,9 +10,32 @@ type gradleToken struct {
 	text string
 }
 
+// A bare Groovy command can take a slashy string argument. For a return
+// or throw expression, recognize a simple divisor ending the block and
+// leave more ambiguous command syntax opaque.
+func groovyDivisionAfterWord(before gradleToken, rest string) bool {
+	if strings.ContainsRune("=(.+-*/%,[", rune(before.kind)) {
+		return true
+	}
+	if before.kind != 'w' || (before.text != "return" && before.text != "throw") {
+		return false
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	end := 0
+	for end < len(rest) && (rest[end] == '_' || unicode.IsLetter(rune(rest[end])) || unicode.IsDigit(rune(rest[end]))) {
+		end++
+	}
+	if end == 0 {
+		return false
+	}
+	tail := strings.TrimLeft(rest[end:], " \t\r\n")
+	tail = strings.TrimLeft(strings.TrimPrefix(tail, ";"), " \t\r\n")
+	return tail == "" || tail[0] == '}'
+}
+
 // gradleTokens recognizes only enough syntax to delimit strings, comments and
 // blocks. It never executes scripts or retains comments in observations.
-func gradleTokens(src string) ([]gradleToken, bool) {
+func gradleTokens(src string, kotlin bool) ([]gradleToken, bool) {
 	tokens := make([]gradleToken, 0, 128)
 	for i := 0; i < len(src); {
 		if len(tokens) >= MaxXMLTokens {
@@ -36,18 +59,74 @@ func gradleTokens(src string) ([]gradleToken, bool) {
 			continue
 		}
 		if ch == '/' && i+1 < len(src) && src[i+1] == '*' {
-			end := strings.Index(src[i+2:], "*/")
-			if end < 0 {
+			i += 2
+			depth := 1
+			newline := false
+			for i < len(src) && depth > 0 {
+				if src[i] == '\n' {
+					newline = true
+				}
+				if kotlin && i+1 < len(src) && src[i:i+2] == "/*" {
+					depth++
+					i += 2
+				} else if i+1 < len(src) && src[i:i+2] == "*/" {
+					depth--
+					i += 2
+				} else {
+					i++
+				}
+			}
+			if depth != 0 {
 				return nil, false
 			}
-			if strings.Contains(src[i+2:i+2+end], "\n") {
+			if newline {
 				tokens = append(tokens, gradleToken{kind: '\n'})
 			}
-			i += end + 4
 			continue
 		}
-		if ch == '/' {
+		if ch == '$' && i+1 < len(src) && src[i+1] == '/' {
 			return nil, false
+		}
+		if ch == '/' {
+			// A slash after an expression is division; otherwise it may start
+			// a Groovy slashy string, whose contents must remain opaque.
+			prev := len(tokens) - 1
+			division := kotlin
+			if !kotlin && prev >= 0 {
+				last := tokens[prev].kind
+				if last == 'w' {
+					if prev == 0 || !groovyDivisionAfterWord(tokens[prev-1], src[i+1:]) {
+						return nil, false
+					}
+					division = true
+				} else {
+					division = last == 's' || last == 'd' || last == ')' || last == ']' || last >= '0' && last <= '9'
+				}
+			}
+			if division {
+				tokens = append(tokens, gradleToken{kind: '/'})
+				i++
+				continue
+			}
+			i++
+			closed := false
+			for i < len(src) {
+				if src[i] == '\\' {
+					i += 2
+					continue
+				}
+				if src[i] == '/' {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			tokens = append(tokens, gradleToken{kind: 'd'})
+			continue
 		}
 		if (ch == '\'' || ch == '"') && i+2 < len(src) && src[i+1] == ch && src[i+2] == ch {
 			return nil, false
@@ -98,7 +177,7 @@ func gradleTokens(src string) ([]gradleToken, bool) {
 }
 
 func parseGradle(c *Configuration, content []byte) {
-	tokens, ok := gradleTokens(string(content))
+	tokens, ok := gradleTokens(string(content), strings.HasSuffix(c.Path, ".kts"))
 	if !ok {
 		c.fail("unsupported_gradle_syntax", "unsupported")
 		return

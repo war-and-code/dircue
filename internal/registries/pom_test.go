@@ -56,8 +56,64 @@ func TestMavenRejectsDuplicateExpandedAttributes(t *testing.T) {
 }
 
 func TestPOMRootRepositoryUnsupportedFieldsQualified(t *testing.T) {
-	c := mustParse(t, "pom.xml", `<project><repositories><repository><id>central</id><url>https://repo.example</url><releases><enabled>false</enabled></releases></repository></repositories></project>`)
+	c := mustParse(t, "pom.xml", `<project><repositories><repository><id>central</id><url>https://repo.example</url><mystery>unknown</mystery></repository></repositories></project>`)
 	if len(c.Declarations) != 1 || c.Omissions["unsupported_maven_registry_field"] == 0 || c.Status != "partial" {
 		t.Fatalf("unqualified unsupported field: %+v", c)
+	}
+}
+
+func TestPOMEncodingsAndUnrelatedConfiguration(t *testing.T) {
+	for _, src := range []string{
+		"\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"UTF-8\"?><project><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories></project>",
+		"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><project><name>caf\xe9</name><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories></project>",
+		"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><project><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories></project>",
+		`<project><build><configuration combine.children="append"><x:task xmlns:x="urn:foreign"/></configuration></build><profiles><profile><id>dev</id><dependencies/><build/><modules/><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories></profile></profiles></project>`,
+	} {
+		c := mustParse(t, "pom.xml", src)
+		if c.Status != "complete" || len(c.Declarations) == 0 {
+			t.Fatalf("POM: %+v", c)
+		}
+	}
+	for _, src := range []string{`<project><repositories><x:repository xmlns:x="urn:evil"><url>https://evil.example</url></x:repository></repositories></project>`, `<project><repositories><repository><id>central</id><url>https://repo.example</url></repository></repositories><build><broken></build></project>`} {
+		c := mustParse(t, "pom.xml", src)
+		if c.Status != "partial" || len(c.Declarations) != 0 {
+			t.Fatalf("unsafe POM: %+v", c)
+		}
+	}
+}
+
+func TestMavenRejectsMalformedEncodings(t *testing.T) {
+	for _, src := range []string{
+		"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><project>\xff</project>",
+		"\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><project/>",
+		"\xff\xfe<",
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?><project>\xff</project>",
+	} {
+		for _, filename := range []string{"pom.xml", "settings.xml"} {
+			c := mustParse(t, filename, src)
+			if c.Status != "partial" || c.DeclarationCountComplete || len(c.Declarations) != 0 {
+				t.Fatalf("accepted malformed encoding in %s: %+v", filename, c)
+			}
+		}
+	}
+}
+
+func TestPOMStandardRepositoryMetadata(t *testing.T) {
+	for _, repo := range []string{
+		`<repositories><repository><id>r</id><name>Corporate</name><layout>default</layout><url>https://example.org</url>
+		<releases><enabled>true</enabled><updatePolicy>daily</updatePolicy><checksumPolicy>warn</checksumPolicy></releases>
+		<snapshots><enabled>false</enabled></snapshots></repository></repositories>`,
+		`<profiles><profile><id>p</id><pluginRepositories><pluginRepository><id>r</id><name>Plugin</name>
+		<url>https://example.org</url><snapshots><enabled>${flag}</enabled></snapshots>
+		</pluginRepository></pluginRepositories></profile></profiles>`,
+	} {
+		c := mustParse(t, "pom.xml", "<project>"+repo+"</project>")
+		if c.Status != "complete" || !c.DeclarationCountComplete || len(c.Declarations) == 0 {
+			t.Fatalf("standard metadata: %+v", c)
+		}
+		d := c.Declarations[len(c.Declarations)-1]
+		if d.Endpoint == nil || d.Endpoint.Origin != "https://example.org" || d.Applicability != "unresolved" {
+			t.Fatalf("unexpected repository: %+v", d)
+		}
 	}
 }

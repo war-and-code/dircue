@@ -25,11 +25,13 @@ func parseConfiguration(c *Configuration, content []byte) []string {
 		c.fail("file_size_limit", "not_read")
 		return nil
 	}
-	if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
-		c.fail("unsupported_encoding", "unsupported")
-		return nil
+	if c.Ecosystem != "maven" {
+		if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
+			c.fail("unsupported_encoding", "unsupported")
+			return nil
+		}
+		content = bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf})
 	}
-	content = bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf})
 	// XML declarations can be validated before any endpoint or label sanitizer
 	// runs, so prepare the shared expressions on the registry opt-in path.
 	preparePatterns()

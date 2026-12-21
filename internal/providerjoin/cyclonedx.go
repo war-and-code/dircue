@@ -4,9 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"path"
+	"sort"
 	"strings"
-	"unicode"
 
 	"github.com/war-and-code/dircue/internal/packageevidence"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -105,7 +104,7 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 		name := safeCycloneField(c.Name)
 		version := safeCycloneField(c.Version)
 		typ := safeCycloneField(c.Type)
-		purl := safeCyclonePURL(c.PURL)
+		purl := packageURL(c.PURL)
 		if c.PURL != "" && purl == "" {
 			reasons = append(reasons, "package_url_withheld_or_invalid")
 		}
@@ -121,7 +120,7 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 				break
 			}
 			usedRecords++
-			if p, ok := cleanReportPath(occ.Location); ok && safeCyclonePath(p) {
+			if p, ok := cleanReportPath(occ.Location); ok && p != "." && unambiguousEncodedPath(occ.Location) && safeCyclonePath(p) {
 				paths = append(paths, p)
 			} else {
 				invalidPath = true
@@ -162,16 +161,21 @@ func ingestCycloneDX(data []byte, in Input, limit int, key string) (Result, erro
 		}
 		// Do not attribute duplicate or contradictory identities. Location alone is
 		// candidate attribution, and remains partial regardless of snapshot binding.
-		owner := ""
+		assigned := map[string][]string{}
+		complete := false
 		if b != BindingMismatch && !reached && !invalidPath && (c.PURL == "" || purl != "") && !(c.Ref != "" && refs[c.Ref] > 1) && !identityConflict {
-			owner = uniqueCycloneOwner(owners, paths)
+			assigned, complete = occurrenceOwners(owners, paths)
 		}
-		if owner != "" {
+		for _, owner := range sortedOwnerIDs(assigned) {
+			locations := assigned[owner]
 			e := mapdoc.NewEdge(mapdoc.EdgePackagedIn, n.ID, owner, "provider_location")
 			e.Coverage = mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: []string{"provider_location_is_candidate_attribution"}}
-			e.Evidence = n.Evidence
+			for _, p := range locations {
+				e.Evidence = append(e.Evidence, evidence("cyclonedx", doc.SpecVersion, p, 0))
+			}
 			out.Edges = append(out.Edges, e)
-		} else {
+		}
+		if !complete {
 			out.Nodes[len(out.Nodes)-1].Coverage.Reasons = compact(append(out.Nodes[len(out.Nodes)-1].Coverage.Reasons, "component_unassigned"))
 		}
 	}
@@ -189,63 +193,111 @@ func safeCycloneField(s string) string {
 	if err != nil || strings.ContainsAny(decoded, "?#%") || strings.Contains(decoded, "@") && !strings.HasPrefix(decoded, "@") {
 		return ""
 	}
-	if !safePackageText(decoded) {
+	if len(decoded) > 256 || packageevidence.SafeText(strings.TrimSpace(decoded)) == "" {
 		return ""
 	}
 	return strings.TrimSpace(s)
 }
-func safePackageText(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) > 256 || strings.Contains(s, "://") || strings.ContainsAny(s, "\\\r\n\t") {
-		return false
-	}
-	low := strings.ToLower(s)
-	for _, x := range []string{"password", "secret", "token", "apikey", "api_key", "authorization"} {
-		if strings.Contains(low, x) {
+
+// Encoded separators or dot segments can change location ownership when a
+// consumer decodes a path. Inspect nested escapes without exposing them.
+func unambiguousEncodedPath(value string) bool {
+	current := value
+	for i := 0; strings.Contains(current, "%"); i++ {
+		if i >= 5 {
 			return false
 		}
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) {
+		decoded, err := url.PathUnescape(current)
+		if err != nil || decoded == current || strings.Count(decoded, "/") != strings.Count(current, "/") || strings.Count(decoded, "\\") != strings.Count(current, "\\") || strings.Count(decoded, ":") != strings.Count(current, ":") {
 			return false
 		}
+		before, after := strings.Split(current, "/"), strings.Split(decoded, "/")
+		for j, part := range after {
+			if (part == "." || part == "..") && before[j] != part {
+				return false
+			}
+		}
+		current = decoded
 	}
-	return s != ""
+	return true
 }
 func safeCyclonePath(s string) bool {
 	return safeCycloneField(s) != "" && !strings.Contains(s, "@") && !strings.ContainsAny(s, "?#")
 }
-func safeCyclonePURL(s string) string {
-	if !safePackageText(s) {
-		return ""
-	}
-	decoded, err := url.PathUnescape(s)
-	if err != nil || !safePackageText(decoded) {
-		return ""
-	}
-	return packageURL(s)
-}
 
-func packageURL(s string) string {
-	base, query, hasQuery := strings.Cut(s, "?")
-	if hasQuery {
-		if _, _, ok := packageevidence.MavenQualifiers(query); !ok || !strings.HasPrefix(base, "pkg:maven/") {
+// A version containing a colon fails SafePURL's credential check. Only
+// discard recognized epochs or digest versions, never part of the coordinate.
+func versionlessPURL(base string) string {
+	coord, version, found := strings.Cut(base, "@")
+	if !found || strings.HasPrefix(coord, "pkg:maven/") || len(version) > 4096 {
+		return ""
+	}
+	decoded, err := url.PathUnescape(version)
+	prefix, suffix, ok := strings.Cut(decoded, ":")
+	if err != nil || !ok || prefix == "" || suffix == "" {
+		return ""
+	}
+	switch strings.ToLower(prefix) {
+	case "md5", "sha1", "sha256", "sha384", "sha512":
+		if len(suffix) > 128 || strings.Trim(suffix, "0123456789abcdefABCDEF") != "" {
+			return ""
+		}
+	default:
+		if strings.Trim(prefix, "0123456789") != "" {
 			return ""
 		}
 	}
-	if packageevidence.SafePURL(base) == "" {
+	if packageevidence.SafePURL(coord) == "" || strings.Contains(strings.TrimPrefix(coord, "pkg:"), ":") || !unambiguousEncodedPath(coord) {
 		return ""
+	}
+	return coord
+}
+
+// Keep only bounded Maven identity qualifiers. Other qualifier values and
+// fragments may contain credentials and never enter the map.
+func packageURL(s string) string {
+	base, _, _ := strings.Cut(s, "#")
+	base, query, hasQuery := strings.Cut(base, "?")
+	if packageevidence.SafePURL(base) == "" {
+		base = versionlessPURL(base)
+		if base == "" {
+			return ""
+		}
 	}
 	rest := strings.TrimPrefix(base, "pkg:")
 	typ, tail, ok := strings.Cut(rest, "/")
-	if !ok || typ == "" || strings.Trim(typ, "abcdefghijklmnopqrstuvwxyz0123456789.+-") != "" || tail == "" || strings.Contains(tail, ":") {
+	if !ok || typ == "" || strings.Trim(typ, "abcdefghijklmnopqrstuvwxyz0123456789.+-") != "" || tail == "" {
 		return ""
 	}
-	decoded, err := url.PathUnescape(tail)
-	if err != nil || strings.ContainsAny(decoded, ":?#%") || strings.Count(strings.TrimPrefix(decoded, "@"), "@") > 1 {
+	if typ != "maven" {
+		return base
+	}
+	if strings.Contains(s, "#") {
 		return ""
 	}
-	return s
+	if hasQuery {
+		kept := []string{}
+		for pair := range strings.SplitSeq(query, "&") {
+			k, _, _ := strings.Cut(pair, "=")
+			if k == "" || strings.Contains(k, "%") {
+				return ""
+			}
+			if strings.EqualFold(k, "type") || strings.EqualFold(k, "classifier") {
+				if len(kept) >= 2 || len(pair) > len("classifier=")+64 {
+					return ""
+				}
+				kept = append(kept, pair)
+			}
+		}
+		if len(kept) > 0 {
+			q := strings.Join(kept, "&")
+			if _, _, ok := packageevidence.MavenQualifiers(q); !ok {
+				return ""
+			}
+			base += "?" + q
+		}
+	}
+	return base
 }
 func cycloneIdentityConflict(purl, name, version string) bool {
 	if purl == "" {
@@ -284,42 +336,48 @@ func cycloneIdentityConflict(purl, name, version string) bool {
 	}
 	return false
 }
-func uniqueCycloneOwner(index map[string]string, paths []string) string {
-	owner := ""
+
+// occurrenceOwners associates every concrete path independently. A missing or
+// ambiguous path makes the package globally uncertain, even if others match.
+// A path outside all components is harmless when another path has an owner.
+func occurrenceOwners(index packageevidence.OwnerIndex, paths []string) (map[string][]string, bool) {
+	result := map[string][]string{}
+	complete := true
 	for _, p := range paths {
 		if p == "." {
-			return ""
+			continue
 		}
-		for {
-			if id, ok := index[p]; ok {
-				if id == "" || owner != "" && owner != id {
-					return ""
-				}
-				owner = id
-				break
-			}
-			if p == "." {
-				return ""
-			}
-			p = path.Dir(p)
+		owner, found := index.Lookup(p)
+		if !found {
+			continue
 		}
+		if owner == "" {
+			complete = false
+			continue
+		}
+		result[owner] = append(result[owner], p)
 	}
-	return owner
+	return result, complete && len(result) > 0
+}
+
+func sortedOwnerIDs(owners map[string][]string) []string {
+	ids := make([]string, 0, len(owners))
+	for id := range owners {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // componentOwners records shared roots as ambiguous regardless of input order.
-func componentOwners(nodes []mapdoc.Node) map[string]string {
-	owners := make(map[string]string)
+func componentOwners(nodes []mapdoc.Node) packageevidence.OwnerIndex {
+	owners := make(packageevidence.OwnerIndex)
 	for _, n := range nodes {
 		if n.Kind != mapdoc.NodeComponent {
 			continue
 		}
 		for _, root := range n.Paths {
-			if previous, ok := owners[root]; !ok {
-				owners[root] = n.ID
-			} else if previous != n.ID {
-				owners[root] = ""
-			}
+			owners.Add(root, n.ID)
 		}
 	}
 	return owners

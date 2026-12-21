@@ -39,7 +39,7 @@ type Input struct {
 	Nodes      []mapdoc.Node
 	Edges      []mapdoc.Edge
 	reportTree string
-	reportHash string
+	syftSlot   string
 }
 
 type Options struct {
