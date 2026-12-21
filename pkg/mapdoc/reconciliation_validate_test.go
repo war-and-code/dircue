@@ -38,3 +38,56 @@ func TestValidateReconciliation(t *testing.T) {
 		})
 	}
 }
+
+func TestUnassertedSyftCoverage(t *testing.T) {
+	for _, scope := range []string{"", "unknown"} {
+		for _, coverage := range []string{"", "unknown", "partial"} {
+			d := comparisonFixture()
+			p := map[string]string{"tool": "syft", "report_kind": "syft-json", "binding": "unknown", "package_scope": scope, "report_coverage": coverage}
+			d.Nodes[2].Properties = p
+			if err := validatePackageReports(d); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range reconcileDependencies(d).Comparisons {
+				if row.State != "indeterminate" {
+					t.Fatal(row)
+				}
+			}
+			for k, v := range map[string]string{"coverage_basis": "caller_asserted", "covered_member_ids": "[]", "report_coverage": "complete", "package_scope": "all"} {
+				old := p[k]
+				p[k] = v
+				if validatePackageReports(d) == nil {
+					t.Errorf("accepted %s=%s", k, v)
+				}
+				p[k] = old
+			}
+		}
+	}
+}
+
+func TestLegacySyftToolWithoutReportKind(t *testing.T) {
+	d := New()
+	d.Coverage = []QuestionCoverage{{Question: QuestionSourceBinding, Scope: ".", Coverage: Coverage{Status: CoverageUnknown, Reasons: []string{"report_has_no_snapshot_identity"}}}}
+	n := NewNode(NodeToolRun, []string{"."}, "syft:attachment:0")
+	n.Coverage = Coverage{Status: CoverageUnknown, Reasons: []string{"report_has_no_snapshot_identity"}}
+	n.Evidence = []Evidence{{Path: ".", Basis: BasisProviderReported, SourceKind: SourceFile, Provider: &Producer{ID: "syft", Version: "1"}}}
+	n.Properties = map[string]string{"tool": "syft", "report_identity": "attachment:0", "binding": "unknown"}
+	d.Nodes = []Node{n}
+	ledger := []CoverageLedgerEntry{{Tool: "syft", ReportKind: "syft-json", Scope: ".", Ran: true, Binding: "unknown", State: "unknown"}}
+	d.CoverageLedger = ledger
+	if _, err := WithDependencyReconciliation(d); err != nil {
+		t.Fatal(err)
+	}
+	d = comparisonFixture()
+	d.Nodes[2] = n
+	d.CoverageLedger = ledger
+	got := reconcileDependencies(d)
+	if got == nil || len(got.Comparisons) != 2 {
+		t.Fatal(got)
+	}
+	for _, row := range got.Comparisons {
+		if row.ReportKind != "syft-json" || row.ReportScope != "unknown" || row.ReportCoverage != "unknown" || row.State != "indeterminate" {
+			t.Fatal(row)
+		}
+	}
+}

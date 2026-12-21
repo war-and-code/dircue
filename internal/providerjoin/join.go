@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	defaultMaxBytes       = 32 << 20
-	defaultMaxRecords     = 100_000
-	defaultMaxAttachments = 16
+	defaultMaxBytes   = 32 << 20
+	defaultMaxRecords = 100_000
+	// MaxAttachments bounds the number of reports accepted by Join.
+	MaxAttachments = 16
 )
 
 type reportIdentity struct {
@@ -29,8 +30,8 @@ type reportIdentity struct {
 }
 
 func join(ctx context.Context, in Input, attachments []Attachment, opts Options) (Result, error) {
-	if len(attachments) > defaultMaxAttachments {
-		return Result{}, fmt.Errorf("attachments exceed %d-report limit", defaultMaxAttachments)
+	if len(attachments) > MaxAttachments {
+		return Result{}, fmt.Errorf("attachments exceed %d-report limit", MaxAttachments)
 	}
 	if opts.MaxReportBytes <= 0 {
 		opts.MaxReportBytes = defaultMaxBytes
@@ -40,6 +41,7 @@ func join(ctx context.Context, in Input, attachments []Attachment, opts Options)
 	}
 	var out Result
 	usedAssertions := make(map[string]bool)
+	syftSlots := map[[sha256.Size]byte]string{}
 	for attachmentIndex, a := range attachments {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -62,10 +64,17 @@ func join(ctx context.Context, in Input, attachments []Attachment, opts Options)
 				usedAssertions[hash] = true
 			}
 			attachmentInput := in
-			attachmentInput.reportTree, attachmentInput.reportHash = assertion.SourceTree, hash
+			attachmentInput.reportTree = assertion.SourceTree
 			ingest := ingestSyft
 			if kind == "cyclonedx" || kind == "cyclonedx-json" {
 				ingest = ingestCycloneDX
+			} else {
+				// Preserve package sharing for byte-identical unasserted reports.
+				// Distinct reports get independent slots even for identical artifacts.
+				if _, seen := syftSlots[sum]; !seen {
+					syftSlots[sum] = key
+				}
+				attachmentInput.syftSlot = syftSlots[sum]
 			}
 			r, err := ingest(data, attachmentInput, opts.MaxRecords, key)
 			if err != nil {

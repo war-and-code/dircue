@@ -144,11 +144,11 @@ func TestBoundPackageInventoriesAndTypedCoordinates(t *testing.T) {
 		t.Fatal("missing artifacts treated as empty inventory")
 	}
 	typed := "pkg:maven/org.example/demo@1?type=war"
-	if safeCyclonePURL(typed) != typed || cycloneIdentityConflict(typed, "demo", "1") {
+	if packageURL(typed) != typed || cycloneIdentityConflict(typed, "demo", "1") {
 		t.Fatal("literal Maven type lost")
 	}
-	if safeCyclonePURL(typed+"&auth=abc") != "" {
-		t.Fatal("undeclared qualifier survived")
+	if packageURL(typed+"&auth=abc") != typed {
+		t.Fatal("undeclared qualifier not stripped")
 	}
 }
 
@@ -178,7 +178,7 @@ func TestCycloneDXDoesNotAttributeIncompleteOccurrences(t *testing.T) {
 func TestSyftDoesNotAttributeAmbiguousLocations(t *testing.T) {
 	a := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
 	b := mapdoc.NewNode(mapdoc.NodeComponent, []string{"b"}, "b")
-	for _, tc := range []struct{ name, locations string }{{"multiple owners", `{"path":"a/pom.xml"},{"path":"b/pom.xml"}`}, {"invalid", `{"path":"a/pom.xml"},{"path":"../private"}`}} {
+	for _, tc := range []struct{ name, locations string }{{"invalid", `{"path":"a/pom.xml"},{"path":"../private"}`}} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"artifacts":[{"name":"x","locations":[` + tc.locations + `]}]}`
 			r, err := ingestSyft([]byte(body), Input{Nodes: []mapdoc.Node{a, b}}, 10, "x")
@@ -208,8 +208,13 @@ func TestPackageOwnerRequiresUnambiguousActualLocation(t *testing.T) {
 		{"duplicate roots", []mapdoc.Node{root, mapdoc.NewNode(mapdoc.NodeComponent, []string{"."}, "other"), root}, []string{"pom.xml"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := uniqueSyftOwner(componentOwners(tc.nodes), tc.locations); got != tc.want {
-				t.Fatalf("owner %q, want %q", got, tc.want)
+			owners, complete := occurrenceOwners(componentOwners(tc.nodes), tc.locations)
+			if tc.want == "" {
+				if complete || len(owners) != 0 {
+					t.Fatalf("unexpected owners %v", owners)
+				}
+			} else if !complete || len(owners) != 1 || len(owners[tc.want]) != 1 {
+				t.Fatalf("owners %v, want %q", owners, tc.want)
 			}
 		})
 	}
@@ -326,7 +331,7 @@ func TestCycloneDXWithheldIdentityUnassigned(t *testing.T) {
 	root := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
 	for _, field := range []string{"name", "version"} {
 		component := map[string]any{"name": "demo", "version": "1", "purl": "pkg:maven/g/demo@1", "evidence": map[string]any{"occurrences": []any{map[string]string{"location": "a/pom.xml"}}}}
-		component[field] = "secret-value"
+		component[field] = "https://user:secret-value@example.test"
 		data, _ := json.Marshal(map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []any{component}})
 		r, err := ingestCycloneDX(data, Input{Nodes: []mapdoc.Node{root}}, 10, "x")
 		if err != nil {
@@ -340,6 +345,177 @@ func TestCycloneDXWithheldIdentityUnassigned(t *testing.T) {
 		encoded, _ := json.Marshal(r)
 		if strings.Contains(string(encoded), "secret-value") {
 			t.Fatal("withheld identity leaked")
+		}
+	}
+}
+
+func TestSanitizedPackageURLs(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"pkg:maven/io.jsonwebtoken/jjwt-api@1?type=jar&repository_url=https://user:canary@example.test", "pkg:maven/io.jsonwebtoken/jjwt-api@1?type=jar"},
+		{"pkg:deb/debian/openssl@3%3A1?arch=amd64&token=canary", "pkg:deb/debian/openssl"},
+		{"pkg:golang/example.com/x@1#private-canary", "pkg:golang/example.com/x@1"},
+		{"pkg:maven/g/a@1?type=jar&type=war", ""},
+		{"pkg:maven/g/a@1?type=jar&TYPE=jar", ""},
+		{"pkg:maven/g/a@1?classifier=", ""},
+		{"pkg:maven/g/a@1?classifier=tests&vcs_url=https://private.example/repo", "pkg:maven/g/a@1?classifier=tests"},
+		{"pkg:rpm/rhel/glibc@2.34?arch=x86_64&distro=rhel-9", "pkg:rpm/rhel/glibc@2.34"},
+		{"pkg:apk/alpine/musl@1.2.4?arch=x86_64", "pkg:apk/alpine/musl@1.2.4"},
+		{"pkg:maven/g/a@1?type=jar%26classifier=canary", ""},
+		{"pkg:npm/user%3Acanary@host", ""},
+	} {
+		if got := packageURL(tc.input); got != tc.want {
+			t.Errorf("packageURL(%q)=%q want %q", tc.input, got, tc.want)
+		}
+	}
+	for _, name := range []string{"jjwt-token", "secretsmanager", "authorization-server"} {
+		if safeCycloneField(name) != name {
+			t.Errorf("rejected %q", name)
+		}
+	}
+}
+
+func TestMultipleOwnerOccurrenceEvidence(t *testing.T) {
+	a := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
+	b := mapdoc.NewNode(mapdoc.NodeComponent, []string{"b"}, "b")
+	for _, tc := range []struct{ kind, body string }{
+		{"cyclonedx", `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"name":"x","evidence":{"occurrences":[{"location":"a/pom.xml"},{"location":"b/pom.xml"}]}}]}`},
+		{"syft", `{"artifacts":[{"name":"x","locations":[{"path":"a/pom.xml"},{"path":"b/pom.xml"}]}]}`},
+	} {
+		var r Result
+		var err error
+		if tc.kind == "syft" {
+			r, err = ingestSyft([]byte(tc.body), Input{Nodes: []mapdoc.Node{a, b}}, 20, "x")
+		} else {
+			r, err = ingestCycloneDX([]byte(tc.body), Input{Nodes: []mapdoc.Node{a, b}}, 20, "x")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]string{}
+		for _, e := range r.Edges {
+			if e.Discriminator == "provider_location" {
+				if len(e.Evidence) != 1 {
+					t.Fatalf("bad evidence: %+v", e)
+				}
+				seen[e.To] = e.Evidence[0].Path
+			}
+		}
+		if seen[a.ID] != "a/pom.xml" || seen[b.ID] != "b/pom.xml" {
+			t.Fatalf("%s: %+v", tc.kind, seen)
+		}
+	}
+}
+
+func TestSyftIDsStableAcrossUnrelatedEdits(t *testing.T) {
+	first := `{"artifacts":[{"id":"a","name":"a"},{"id":"b","name":"b"}]}`
+	second := `{"artifacts":[{"id":"z","name":"z"},{"id":"a","name":"a"},{"id":"b","name":"b"}]}`
+	a, _ := ingestSyft([]byte(first), Input{}, 20, "attachment:0")
+	b, _ := ingestSyft([]byte(second), Input{}, 20, "attachment:0")
+	if a.Nodes[1].ID != b.Nodes[2].ID || a.Nodes[2].ID != b.Nodes[3].ID {
+		t.Fatal("unrelated edit changed package IDs")
+	}
+	c, _ := ingestSyft([]byte(first), Input{}, 20, "attachment:1")
+	if a.Nodes[1].ID == c.Nodes[1].ID {
+		t.Fatal("reports share package IDs")
+	}
+}
+
+func TestCycloneDXNonMavenEpochDoesNotConflict(t *testing.T) {
+	body := `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"openssl","version":"3:3.0.11","purl":"pkg:deb/debian/openssl@3%3A3.0.11?arch=amd64&distro=debian-12"}]}`
+	r, err := ingestCycloneDX([]byte(body), Input{}, 20, "attachment:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := r.Nodes[1]
+	if n.Properties["purl"] != "pkg:deb/debian/openssl" || strings.Contains(strings.Join(n.Coverage.Reasons, ","), "conflicting_component_identity") {
+		t.Fatalf("epoch package: %+v", n)
+	}
+}
+
+func TestSyftDuplicateProducerIDsRemainDistinct(t *testing.T) {
+	body := `{"artifacts":[{"id":"same","name":"a"},{"id":"same","name":"b"},{"id":"same","name":"a"}]}`
+	r, err := ingestSyft([]byte(body), Input{}, 20, "attachment:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, n := range r.Nodes[1:] {
+		if seen[n.ID] {
+			t.Fatalf("unsafe ID: %+v", n)
+		}
+		seen[n.ID] = true
+		if !strings.Contains(strings.Join(n.Coverage.Reasons, ","), "duplicate_component_reference") {
+			t.Fatal("missing duplicate reference reason")
+		}
+	}
+}
+
+func TestOccurrencePathsRejectEncodedTraversal(t *testing.T) {
+	root := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
+	for _, p := range []string{"a/%2e%2e/b/pom.xml", "a/%252e%252e/b/pom.xml", "a%2fb/pom.xml", "a/%2E/pom.xml", "a/%255cb/pom.xml"} {
+		for _, kind := range []string{"cyclonedx", "syft"} {
+			var body []byte
+			var r Result
+			var err error
+			if kind == "cyclonedx" {
+				body, _ = json.Marshal(map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []any{map[string]any{"name": "x", "evidence": map[string]any{"occurrences": []any{map[string]string{"location": p}}}}}})
+				r, err = ingestCycloneDX(body, Input{Nodes: []mapdoc.Node{root}}, 20, "x")
+			} else {
+				body, _ = json.Marshal(map[string]any{"artifacts": []any{map[string]any{"name": "x", "locations": []any{map[string]string{"path": p}}}}})
+				r, err = ingestSyft(body, Input{Nodes: []mapdoc.Node{root}}, 20, "x")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range r.Edges {
+				if e.Discriminator == "provider_location" {
+					t.Fatalf("%s accepted %q", kind, p)
+				}
+			}
+			if !strings.Contains(strings.Join(r.Nodes[1].Coverage.Reasons, ","), "component_location_withheld_or_unconfined") {
+				t.Fatalf("%s failed to qualify %q", kind, p)
+			}
+		}
+	}
+}
+
+func TestSyftAccessPathMustAgree(t *testing.T) {
+	root := mapdoc.NewNode(mapdoc.NodeComponent, []string{"a"}, "a")
+	for _, tc := range []struct {
+		access   string
+		assigned bool
+	}{
+		{"a/pom.xml", true}, {"b/pom.xml", false}, {"a/pom.xml:inside.jar", false}, {"a/pom.xml%3Ainside.jar", false}, {"a/%2e%2e/b/pom.xml", false},
+	} {
+		body, _ := json.Marshal(map[string]any{"artifacts": []any{map[string]any{"name": "x", "locations": []any{map[string]string{"path": "a/pom.xml", "accessPath": tc.access}}}}})
+		r, err := ingestSyft(body, Input{Nodes: []mapdoc.Node{root}}, 20, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		assigned := false
+		for _, e := range r.Edges {
+			if e.Discriminator == "provider_location" {
+				assigned = true
+			}
+		}
+		if assigned != tc.assigned {
+			t.Errorf("access %q: assigned %v", tc.access, assigned)
+		}
+	}
+}
+
+func TestGenericJavaArchivePURLDoesNotConflict(t *testing.T) {
+	for _, tc := range []struct {
+		purl, typ string
+		conflict  bool
+	}{
+		{"pkg:generic/legacy@1", "java-archive", false},
+		{"pkg:npm/x@1", "java-archive", true},
+		{"pkg:maven/g/x@1", "npm", true},
+		{"pkg:maven/g/x@1", "java-archive", false},
+	} {
+		if got := syftMavenTypeConflict(tc.purl, tc.typ); got != tc.conflict {
+			t.Errorf("%s %s: conflict %v", tc.purl, tc.typ, got)
 		}
 	}
 }

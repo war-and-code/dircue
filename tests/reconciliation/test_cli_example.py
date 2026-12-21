@@ -138,6 +138,86 @@ class SharedInputsExample(unittest.TestCase):
                 self.assertTrue(all(unlocated[(m, "lib")]["state"] == "indeterminate"
                                     for m in ("a/pom.xml", "b/pom.xml")))
 
+    def test_enterprise_shared_and_classified_packages(self):
+        members = ["services/token-service/pom.xml", "b/pom.xml"]
+        dependencies = [
+            ("io.jsonwebtoken", "jjwt-api", ""),
+            ("software.amazon.awssdk", "secretsmanager", ""),
+            ("org.example", "shared", ""),
+            ("org.example", "native", "linux-x86_64"),
+            ("org.example", "native", "linux-aarch_64"),
+            ("org.example", "mixed", ""),
+            ("org.example", "mixed", "tests"),
+            ("org.example", "absent", ""),
+        ]
+        dependency_xml = "".join(
+            "<dependency><groupId>{}</groupId><artifactId>{}</artifactId><version>1</version>{}</dependency>".format(
+                group, name, "<classifier>{}</classifier>".format(classifier) if classifier else "")
+            for group, name, classifier in dependencies)
+        for member in members:
+            pom = self.root / member
+            pom.parent.mkdir(parents=True, exist_ok=True)
+            pom.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>"
+                           "<artifactId>{}</artifactId><version>1</version><dependencies>{}</dependencies>"
+                           "</project>".format(pom.parent.name, dependency_xml))
+        run("git", "add", ".", cwd=self.root)
+        run("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={self.base / 'no-hooks'}",
+            "commit", "--quiet", "-m", "enterprise fixtures", cwd=self.root)
+        tree = run("git", "rev-parse", "HEAD^{tree}", cwd=self.root)
+
+        for kind in ("cyclonedx-json", "syft-json"):
+            with self.subTest(kind=kind):
+                records = []
+                for index, (group, name, classifier) in enumerate(dependencies[:-1]):
+                    qualifier = "?type=jar&classifier=" + classifier if classifier else ""
+                    purl = f"pkg:maven/{group}/{name}@1{qualifier}"
+                    if name == "jjwt-api":
+                        purl += "?repository_url=https://user:password@private.example/path-secret"
+                    if kind == "cyclonedx-json":
+                        records.append({"type": "library", "bom-ref": f"maven-{index}", "name": name,
+                                        "version": "1", "purl": purl,
+                                        "evidence": {"occurrences": [{"location": m} for m in members]}})
+                    else:
+                        records.append({"id": f"maven-{index}", "type": "java-archive", "name": name,
+                                        "version": "1", "purl": purl,
+                                        "locations": [{"path": m} for m in members]})
+                if kind == "cyclonedx-json":
+                    records.extend([
+                        {"type": "library", "bom-ref": "os-pkg", "name": "openssl", "version": "1",
+                         "purl": "pkg:deb/debian/openssl@1?arch=amd64&distro=debian-12"},
+                        {"type": "operating-system", "bom-ref": "os", "name": "debian", "version": "12"},
+                    ])
+                    report_doc = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": records}
+                else:
+                    records.extend([
+                        {"id": "os-pkg", "type": "deb", "name": "openssl", "version": "1",
+                         "purl": "pkg:deb/debian/openssl@1?arch=amd64&distro=debian-12"},
+                        {"id": "legacy", "type": "java-archive", "name": "legacy-vendor-helper",
+                         "version": "1", "purl": "", "locations": [{"path": "/libs/legacy.jar"}]},
+                    ])
+                    report_doc = {"descriptor": {"name": "syft", "version": "1"},
+                                  "source": {"type": "directory"}, "artifacts": records}
+                raw = json.dumps(report_doc, separators=(",", ":")).encode()
+                report = self.base / (self._testMethodName + kind + ".json")
+                report.write_bytes(raw)
+                digest = hashlib.sha256(raw).hexdigest()
+                coverage = json.dumps({"scope": "runtime", "status": "complete", "members": members})
+                output = run(self.binary, "map", "--json", "--source", "git", "--resolution-units",
+                             "--attach", f"{kind}={report}", "--attach-identity", f"{digest}={tree}",
+                             "--attach-coverage", f"{digest}={coverage}", self.root)
+                for secret in ("private.example", "path-secret", "password", "repository_url"):
+                    self.assertNotIn(secret, output)
+                comparisons = json.loads(output)["dependency_reconciliation"]["comparisons"]
+                rows = {(row["member"], row["identity"]["name"], row["identity"].get("classifier", "")): row
+                        for row in comparisons if row["declaration"]["kind"] == "maven-dependency"
+                        and row["member"] in members}
+                for member in members:
+                    for _, name, classifier in dependencies[:-1]:
+                        self.assertEqual(rows[(member, name, classifier)]["state"], "supported_match",
+                                         rows[(member, name, classifier)])
+                    self.assertEqual(rows[(member, "absent", "")]["state"], "missing_from_report")
+
     def test_shared_inputs_and_dirty_directory(self):
         kind = "cyclonedx-json"
         baseline = self.scan(kind)

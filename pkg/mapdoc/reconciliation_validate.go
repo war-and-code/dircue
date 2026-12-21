@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 func validateDependencyReconciliation(d Document) error {
@@ -25,12 +26,36 @@ func validateDependencyReconciliation(d Document) error {
 	return nil
 }
 
+// Older Syft maps record the report kind only in the coverage ledger.
+// Recognize their attachment nodes without inventing a coverage assertion.
+func legacySyftTools(d Document) map[string]bool {
+	tools := map[string]bool{}
+	for _, run := range d.CoverageLedger {
+		if !run.Ran {
+			continue
+		}
+		previous, seen := tools[run.Tool]
+		tools[run.Tool] = run.ReportKind == "syft-json" && (!seen || previous)
+	}
+	return tools
+}
+
+func packageReportKind(n Node, legacy map[string]bool) string {
+	p := n.Properties
+	if p["report_kind"] == "" && legacy[p["tool"]] && strings.HasPrefix(p["report_identity"], "attachment:") && n.Discriminator == p["tool"]+":"+p["report_identity"] {
+		return "syft-json"
+	}
+	return p["report_kind"]
+}
+
 // The saved document can verify internal consistency, never the provenance
 // of a caller's assertion about an external report.
 func validatePackageReports(d Document) error {
+	legacy := legacySyftTools(d)
 	for _, n := range d.Nodes {
 		p := n.Properties
-		if n.Kind != NodeToolRun || p["report_kind"] != "syft-json" && p["report_kind"] != "cyclonedx-json" {
+		kind := packageReportKind(n, legacy)
+		if n.Kind != NodeToolRun || kind != "syft-json" && kind != "cyclonedx-json" {
 			continue
 		}
 		fail := func(field string) error { return fmt.Errorf("%w: inconsistent package report %s", ErrInvalid, field) }
@@ -48,10 +73,13 @@ func validatePackageReports(d Document) error {
 		if p["binding"] == "mismatch" && (d.Source.Mode != "git" || tree == "" || tree == d.Source.Tree) {
 			return fail("source mismatch")
 		}
-		if p["package_scope"] == "unknown" && p["report_coverage"] == "partial" && p["covered_member_ids"] == "" {
+		if p["covered_member_ids"] == "" && p["coverage_basis"] == "" &&
+			(p["package_scope"] == "unknown" && p["report_coverage"] == "partial" ||
+				kind == "syft-json" && (p["package_scope"] == "" || p["package_scope"] == "unknown") &&
+					slices.Contains([]string{"", "unknown", "partial"}, p["report_coverage"])) {
 			continue
 		}
-		if tree == "" || p["coverage_basis"] != "caller_asserted" || !slices.Contains([]string{"all", "runtime"}, p["package_scope"]) || !slices.Contains([]string{"complete", "partial"}, p["report_coverage"]) {
+		if p["report_kind"] == "" || tree == "" || p["coverage_basis"] != "caller_asserted" || !slices.Contains([]string{"all", "runtime"}, p["package_scope"]) || !slices.Contains([]string{"complete", "partial"}, p["report_coverage"]) {
 			return fail("coverage")
 		}
 		var members []string
