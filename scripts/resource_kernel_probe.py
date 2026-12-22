@@ -63,9 +63,24 @@ def accepted_probe(probe, tree, memory):
         if int(before['memory.max']) != memory or int(after['memory.max']) != memory:
             return False
         def events(text):
-            return {key: int(value) for key, value in (line.split() for line in text.splitlines())}
+            result = {}
+            for line in text.splitlines():
+                fields = line.split()
+                if len(fields) != 2:
+                    raise ValueError('invalid memory.events line')
+                key, value = fields
+                if key in result or not value.isascii() or not value.isdecimal():
+                    raise ValueError('invalid or duplicate memory.events counter')
+                result[key] = int(value)
+            return result
         b, a = events(before['memory.events']), events(after['memory.events'])
-        return all(a.get(key, 0) <= b.get(key, 0) for key in ('oom', 'oom_kill', 'oom_group_kill'))
+        required = ('oom', 'oom_kill')
+        if any(key not in b or key not in a for key in required):
+            return False
+        if ('oom_group_kill' in b) != ('oom_group_kill' in a):
+            return False
+        keys = required + (('oom_group_kill',) if 'oom_group_kill' in b else ())
+        return all(a[key] == b[key] for key in keys)
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
 

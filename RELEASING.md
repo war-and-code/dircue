@@ -115,11 +115,11 @@ After the GitHub Release is public, use the separate, manually dispatched [PyPI 
 - Go dependencies are downloaded into each clean release build's fresh module cache with bounded retries and credential-redacted diagnostics before compilation.
 - `GOENV=off GOFLAGS='' GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0` are set to eliminate host-environment variation.
 
+The draft preparation also requires an independent macOS rebuild of the Linux amd64 core archive with an exact archive-hash match. It attaches SPDX and CycloneDX reports for that core binary and the structural worker binary plus Cargo lock, a reproducibility receipt, and a benchmark-derived quality report before signing checksums. The other platform archives and worker binaries are not independently rebuilt by this cross-OS gate. The benchmark compares differently packaged builds of the same source to validate output and record descriptive timings; it is not a performance-regression gate. Review all evidence and the draft before any separate publication decision.
+
 ## No Dependabot or scheduled automation
 
 - Dependency updates must be reviewed manually, as of this writing.
     - The CI policy prohibits `schedule:` triggers and automated dependency PRs (Dependabot/Renovate) until explicitly enabled at some future date.
 - The Enry and go-git forks require canonical regeneration and provenance checks on version bumps.
     - An automated bump that skips those checks is a correctness defect.
-
-The draft preparation also requires an independent macOS rebuild of the Linux amd64 core archive with an exact archive-hash match. It attaches SPDX and CycloneDX reports for that core binary and the structural worker binary plus Cargo lock, a reproducibility receipt, and a benchmark-derived quality report before signing checksums. The other platform archives and worker binaries are not independently rebuilt by this cross-OS gate. The benchmark compares differently packaged builds of the same source to validate output and record descriptive timings; it is not a performance-regression gate. Review all evidence and the draft before any separate publication decision.

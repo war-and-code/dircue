@@ -204,10 +204,13 @@ jobs:
           set -euo pipefail
           docker pull "$SYFT_IMAGE"
           for component in core worker; do
+            binary=dircue
+            if [ "$component" = worker ]; then binary=dircue-structural-worker; fi
+            sha="$(sha256sum "$RUNNER_TEMP/release-sbom/$component/$binary" | cut -d' ' -f1)"
             for format in spdx-json cyclonedx-json; do
               suffix=spdx
               if [ "$format" = cyclonedx-json ]; then suffix=cdx; fi
-              docker run --rm --network none -v "$RUNNER_TEMP/release-sbom/$component:/src:ro" "$SYFT_IMAGE" scan dir:/src -o "$format" -q > ".cache/draft-release/evidence/$component.$suffix.json"
+              docker run --rm --network none -v "$RUNNER_TEMP/release-sbom/$component:/src:ro" "$SYFT_IMAGE" scan dir:/src --source-name "dircue-$component-$sha" --source-version "$RELEASE_VERSION" -o "$format" -q > ".cache/draft-release/evidence/$component.$suffix.json"
             done
           done
       - name: Record release quality benchmark from the packaged core
@@ -237,13 +240,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/draft_release.py upload --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" --notes "$RELEASE_NOTES" --output .cache/draft-release/assets
-      - name: Upload signing bundle to draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload "v${RELEASE_VERSION}" \
-            --repo "${{ github.repository }}" \
-            .cache/draft-release/SHA256SUMS.sigstore.json
       - name: Verify attestation and cosign signature
         env:
           GH_TOKEN: ${{ github.token }}

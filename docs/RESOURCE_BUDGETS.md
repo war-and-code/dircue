@@ -1,6 +1,6 @@
 # Running with resource budgets
 
-Use operating-system limits when a profiling job must share a machine with other workloads. Dircue does not currently expose a hard memory-budget or CPU quota flag. `--workers` controls scanner concurrency; it does not limit all process memory or CPU use.
+Use operating-system limits when a profiling job must share a machine with other workloads. For a single `dircue map` run, v2 can explicitly request Linux cgroup v2 enforcement with `--enforce-limits`, a delegated `--cgroup-parent` and nonzero `--memory-limit` or `--cpu-limit`. Without `--strict-limits`, an unavailable backend produces a warning and cooperative fallback; strict mode fails. See [OS budgets and diagnostics](OS_BUDGETS_AND_DIAGNOSTICS.md) for delegation, verification and cleanup requirements. `--workers` controls scanner concurrency; it does not limit all process memory or CPU use.
 
 For Linux containers, this example assigns one scan a 512 MiB memory limit, disables swap for that container, and caps CPU bandwidth at half a core:
 
@@ -47,4 +47,4 @@ The [September 19, 2026 Linux/arm64 receipt](../tests/resources/results-linux-ar
 
 A [September 20 follow-up](../tests/resources/README.md#final-reader-follow-up-september-20-2026) repeated the matrix after the bounded-reader optimization. All 18 constrained reports again matched their unrestricted references. This validates those workloads under the selected limits; the two campaigns are not a controlled performance comparison.
 
-Future cooperative admission and resource flags remain tracked in [#1](https://github.com/war-and-code/dircue/issues/1) and [#2](https://github.com/war-and-code/dircue/issues/2).
+The separately selected [Linux kernel budget probe](LINUX_KERNEL_BUDGET_PROBE.md) can compare `balanced` and `low-memory` under a Docker cgroup limit. It has not established a general RSS target.

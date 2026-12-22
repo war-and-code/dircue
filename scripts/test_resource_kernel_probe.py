@@ -38,6 +38,29 @@ class ProbeDryRunTest(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn('HEAD mismatch', bad.stderr)
 
+class ProbeAcceptanceTest(unittest.TestCase):
+    def test_oom_counter_validation(self):
+        from scripts import resource_kernel_probe as probe
+        def record(before, after):
+            return {'valid_map': True, 'source_tree': 'abc', 'peak_rss_bytes': 100,
+                    'cgroup_before': {'memory.max': '512', 'memory.events': before},
+                    'cgroup_after': {'memory.max': '512', 'memory.events': after}}
+        valid = 'low 0\noom 1\noom_kill 0\n'
+        self.assertTrue(probe.accepted_probe(record(valid, valid), 'abc', 512))
+        group = valid + 'oom_group_kill 2\n'
+        self.assertTrue(probe.accepted_probe(record(group, group), 'abc', 512))
+        bad_pairs = [('', valid), (valid, ''), ('oom 0\n', valid),
+                     (valid, 'oom_kill 0\n'), ('oom nope\noom_kill 0\n', valid),
+                     (valid, 'oom 0\noom_kill -1\n'),
+                     ('oom 0\noom 0\noom_kill 0\n', valid),
+                     (valid, 'oom 1\noom_kill 1\n'),
+                     (valid, 'oom 0\noom_kill 0\n'),
+                     (group, valid), (valid, group),
+                     (group, valid + 'oom_group_kill 3\n')]
+        for before, after in bad_pairs:
+            with self.subTest(before=before, after=after):
+                self.assertFalse(probe.accepted_probe(record(before, after), 'abc', 512))
+
 class ProbeChildTest(unittest.TestCase):
     def test_simulated_cgroup_receipt(self):
         from scripts import resource_kernel_child as child
