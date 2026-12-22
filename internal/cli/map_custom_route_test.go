@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -116,5 +117,27 @@ func TestCustomRoutingFlagDiscovery(t *testing.T) {
 		if !strings.Contains(capabilities, flag) {
 			t.Fatalf("capabilities omit %s", flag)
 		}
+	}
+}
+
+func TestCustomRouteValidatesDescriptorFirst(t *testing.T) {
+	descriptor := filepath.Join(t.TempDir(), "descriptor.json")
+	if err := os.WriteFile(descriptor, []byte(`{"bad":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := invoke("map", "route", "--descriptor", descriptor, "--json", filepath.Join(t.TempDir(), "missing-map.json"))
+	if err == nil || !strings.Contains(err.Error(), "descriptor") {
+		t.Fatalf("descriptor was not validated first: %v", err)
+	}
+}
+
+func TestCustomRouteTextReportsOmittedPairs(t *testing.T) {
+	var out bytes.Buffer
+	result := customroute.Result{Reasons: []string{"non_applicable_pairs_omitted"}, Proposals: []customroute.Proposal{{DescriptorID: "a", UnitID: "b", State: "unknown", UnitRoot: "."}}}
+	if err := writeCustomUnitRoutes(&out, result); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Non-applicable descriptor and unit pairs omitted") {
+		t.Fatalf("missing omission: %q", out.String())
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -18,90 +19,154 @@ import (
 	"github.com/war-and-code/dircue/internal/resolutionrules"
 )
 
-const adapterBytes = 16 << 20
-
-type adapterObservation struct {
-	file                       resolution.AdapterFile
-	selected                   *job
-	auxiliary, evicted, legacy bool
+// Each family has an independent selection heap and retention allowance.
+// JavaScript managers share one because their competing claims overlap.
+type adapterPool struct {
+	adapters               adapterHeap
+	text                   textHeap
+	bytes, lockBytes       int64
+	heapReady, legacyLimit bool
 }
 
-// Prefer actual manifests and configuration over text that might be included.
-// On overflow retain the same lexical prefix regardless of worker order.
+type adapterObservation struct {
+	file            resolution.AdapterFile
+	selected        *job
+	evicted, legacy bool
+}
+
 type adapterHeap []*adapterObservation
 
 func (h adapterHeap) Len() int           { return len(h) }
-func (h adapterHeap) Less(i, j int) bool { return adapterAfter(h[i], h[j]) }
+func (h adapterHeap) Less(i, j int) bool { return h[i].file.Path > h[j].file.Path }
 func (h adapterHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *adapterHeap) Push(x any)        { *h = append(*h, x.(*adapterObservation)) }
 func (h *adapterHeap) Pop() any          { v := (*h)[len(*h)-1]; *h = (*h)[:len(*h)-1]; return v }
-func adapterAfter(x, y *adapterObservation) bool {
-	if x.auxiliary != y.auxiliary {
-		return x.auxiliary
-	}
-	return x.file.Path > y.file.Path
-}
 
-func (a *resolutionInventory) omitAdapter(name string) {
-	a.incomplete = true
+// An arbitrary text file can become an input only through a requirements
+// include. Retain selected jobs, allocating observations only for reached files.
+type textHeap []*job
+
+func (h textHeap) Len() int           { return len(h) }
+func (h textHeap) Less(i, j int) bool { return h[i].path > h[j].path }
+func (h textHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *textHeap) Push(x any)        { *h = append(*h, x.(*job)) }
+func (h *textHeap) Pop() any          { v := (*h)[len(*h)-1]; *h = (*h)[:len(*h)-1]; return v }
+
+func (a *resolutionInventory) omitAdapter(group, name string) {
+	if a.adapterLimits.Omitted == nil {
+		a.adapterLimits.Omitted = make(map[string]string)
+	}
+	if previous, ok := a.adapterLimits.Omitted[group]; !ok || name < previous {
+		a.adapterLimits.Omitted[group] = name
+	}
 	if resolution.AdapterManifest(name) {
-		a.omitted++
+		a.adapterOmitted++
 	}
 }
 
 func (a *resolutionInventory) observeAdapter(v result) {
-	if !resolution.IsAdapterInput(v.path) && !resolution.IsGradleInput(v.path) || declarations.InstalledNPM(v.path) {
+	if strings.Contains(v.path, "node_modules") && declarations.InstalledNPM(v.path) {
 		return
+	}
+	if !a.buildSrcLimit && strings.Contains(v.path, "buildSrc/") {
+		// Infer directory presence from selected paths, including Git trees
+		// containing only source files and no buildSrc manifest.
+		for dir := path.Dir(v.path); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if path.Base(dir) != "buildSrc" || !resolution.ValidPath(dir) {
+				continue
+			}
+			if a.buildSrc == nil {
+				a.buildSrc = map[string]bool{}
+			}
+			if len(a.buildSrc) >= a.adapterLimits.Normalized().MaxFiles && !a.buildSrc[dir] {
+				// An arbitrary prefix depends on worker completion order.
+				a.buildSrc = nil
+				a.buildSrcLimit = true
+				a.omitAdapter("gradle", "buildSrc")
+				break
+			}
+			a.buildSrc[dir] = true
+		}
+	}
+	group := resolution.AdapterGroup(v.path)
+	if group == "" {
+		if !resolution.IsGradleInput(v.path) {
+			return
+		}
+		group = "gradle"
 	}
 	if !resolution.ValidPath(v.path) {
-		a.omitAdapter(v.path)
+		a.omitAdapter(group, v.path)
 		return
 	}
-	text, root := resolutionrules.RequirementsPath(v.path)
-	a.hasRequirementsRoot = a.hasRequirementsRoot || root
-	o := &adapterObservation{file: resolution.AdapterFile{Path: v.path, Status: "nonregular"}, selected: v.selectedJob, auxiliary: text && !root}
-	// The optional combined Projects scan parses JVM and MSBuild inputs in
-	// workers. On overflow, qualify the whole set rather than whichever worker
-	// happened to arrive last. Declaration callbacks below run in path order.
+	if a.pools == nil {
+		a.pools = make(map[string]*adapterPool)
+		a.adapterLimits = a.adapterLimits.Normalized()
+	}
+	p := a.pools[group]
+	if p == nil {
+		p = &adapterPool{}
+		a.pools[group] = p
+	}
+	if group == "python" {
+		text, root := resolutionrules.RequirementsPath(v.path)
+		a.hasRequirementsRoot = a.hasRequirementsRoot || root
+		if text && !root {
+			j := v.selectedJob
+			if j == nil || v.omission == "file_read_error" || v.omission == "missing_git_object" {
+				j = &job{path: v.path, size: -1}
+			}
+			limit := a.adapterLimits.MaxFiles
+			if len(p.text) < limit {
+				p.text = append(p.text, j)
+				if len(p.text) == limit {
+					heap.Init(&p.text)
+				}
+			} else {
+				if j.path < p.text[0].path {
+					p.text[0], j = j, p.text[0]
+					heap.Fix(&p.text, 0)
+				}
+				a.omitText(j.path)
+			}
+			return
+		}
+	}
+	o := &adapterObservation{file: resolution.AdapterFile{Path: v.path, Status: "nonregular"}, selected: v.selectedJob}
+	// Legacy reads arrive in worker order. Qualify all of them on byte
+	// overflow, including any files displaced from the final lexical prefix.
 	if c := v.declarationFile; c != nil && c.Legacy != nil {
 		o.legacy = true
 		o.selected = nil
-		if !a.legacyLimit && int64(len(v.legacyAdapter)) > adapterBytes-a.bytes {
-			a.legacyLimit = true
-			a.bytes = 0
-			for _, prev := range a.adapters {
+		if !p.legacyLimit && int64(len(v.legacyAdapter)) > a.adapterLimits.MaxBytes-p.bytes {
+			p.legacyLimit = true
+			p.bytes = 0
+			for _, prev := range p.adapters {
 				if prev.legacy {
 					prev.file = resolution.AdapterFile{Path: prev.file.Path, Status: "adapter_limit"}
 				}
 			}
 		}
-		if a.legacyLimit {
+		if p.legacyLimit {
 			o.file.Status = "adapter_limit"
 		} else {
-			a.captureAdapter(&o.file, v.legacyAdapter, c.Size, int64(len(v.legacyAdapter)), declarations.MaxManifestBytes+1, nil)
+			p.capture(&o.file, v.legacyAdapter, c.Size, int64(len(v.legacyAdapter)), declarations.MaxManifestBytes+1, nil, a.adapterLimits)
 		}
 	}
-	if len(a.adapters) < declarations.MaxDocuments {
-		a.adapters = append(a.adapters, o)
+	if len(p.adapters) < a.adapterLimits.MaxFiles {
+		p.adapters = append(p.adapters, o)
 	} else {
-		if !a.adapterHeapReady {
-			heap.Init(&a.adapters)
-			a.adapterHeapReady = true
+		if !p.heapReady {
+			heap.Init(&p.adapters)
+			p.heapReady = true
 		}
 		dropped := o
-		if adapterAfter(a.adapters[0], o) {
-			dropped = a.adapters[0]
-			a.adapters[0] = o
-			heap.Fix(&a.adapters, 0)
+		if p.adapters[0].file.Path > v.path {
+			dropped = p.adapters[0]
+			p.adapters[0] = o
+			heap.Fix(&p.adapters, 0)
 		}
-		cutoff := &a.adapterLimits.FirstOmittedText
-		if !dropped.auxiliary {
-			a.omitAdapter(dropped.file.Path)
-			cutoff = &a.adapterLimits.FirstOmitted
-		}
-		if *cutoff == "" || dropped.file.Path < *cutoff {
-			*cutoff = dropped.file.Path
-		}
+		a.omitAdapter(group, dropped.file.Path)
 		if dropped == o {
 			return
 		}
@@ -115,25 +180,38 @@ func (a *resolutionInventory) observeAdapter(v result) {
 		return
 	}
 	o.file.Status = "uninspected"
-	if o.selected.size > declarations.MaxManifestBytes {
-		o.file.Status = "oversize"
-	}
-	// Reuse the declaration reader's bytes. A skipped manifest must not
-	// acquire a newer, apparently complete identity in a subsequent read.
+	// A declaration outside the collector's lexical prefix was never read.
+	// Keep the selected job until the callback actually runs. A failed or
+	// changed read is final and must never be retried against newer bytes.
 	if c := v.declarationFile; v.declarationSelected && c != nil && c.Read != nil {
-		o.selected = nil
 		read := c.Read
 		c.Read = func(ctx context.Context, limit int64) ([]byte, int64, error) {
+			o.selected = nil
 			data, size, err := read(ctx, limit)
 			if !o.evicted {
-				a.captureAdapter(&o.file, data, c.Size, size, limit, err)
+				p.capture(&o.file, data, c.Size, size, limit, err, a.adapterLimits)
 			}
 			return data, size, err
 		}
 	}
 }
 
-func (a *resolutionInventory) captureAdapter(f *resolution.AdapterFile, data []byte, expected, size, limit int64, err error) {
+func (a *resolutionInventory) omitText(name string) {
+	if first := a.adapterLimits.FirstOmittedText; first == "" || name < first {
+		a.adapterLimits.FirstOmittedText = name
+	}
+}
+
+func (p *adapterPool) fits(name string, size int64, limits resolution.AdapterLimits) bool {
+	if resolution.IsAdapterLock(name) {
+		// Lock syntax and digests survive only as compact facts. Bound total
+		// bytes inspected separately from retained manifest buffers.
+		return size <= max(limits.LockfileBytes, 4*limits.MaxBytes)-p.lockBytes
+	}
+	return size <= limits.MaxBytes-p.bytes
+}
+
+func (p *adapterPool) capture(f *resolution.AdapterFile, data []byte, expected, size, limit int64, err error, limits resolution.AdapterLimits) {
 	switch {
 	case err != nil:
 		f.Status = "unreadable"
@@ -141,10 +219,13 @@ func (a *resolutionInventory) captureAdapter(f *resolution.AdapterFile, data []b
 		f.Status = "oversize"
 	case size != expected || size != int64(len(data)):
 		f.Status = "changed"
-	case size > adapterBytes-a.bytes:
+	case !p.fits(f.Path, size, limits):
 		f.Status = "adapter_limit"
+	case resolution.IsAdapterLock(f.Path):
+		p.lockBytes += size
+		*f = resolution.ObserveLock(f.Path, data)
 	default:
-		a.bytes += size
+		p.bytes += size
 		sum := sha256.Sum256(data)
 		f.Status = "complete"
 		f.SHA256 = hex.EncodeToString(sum[:])
@@ -152,81 +233,113 @@ func (a *resolutionInventory) captureAdapter(f *resolution.AdapterFile, data []b
 	}
 }
 
-func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Options, report *profile.Report) error {
-	if a.codes == nil && len(a.adapters) > 0 {
-		a.codes = make(map[string][]string)
-	}
-	slices.SortFunc(a.adapters, func(x, y *adapterObservation) int { return strings.Compare(x.file.Path, y.file.Path) })
-	limit := declarations.MaxManifestBytes
-	if opts.MaxFileBytes > 0 {
-		limit = min(limit, opts.MaxFileBytes)
-	}
-	// Only follow explicit requirement/constraint links from selected roots.
-	// A queue avoids recursive host reads and naturally terminates cycles.
-	var pending map[string]*adapterObservation
-	queue := a.adapters[:0]
-	for _, o := range a.adapters {
-		if o.auxiliary {
-			if !a.hasRequirementsRoot {
-				continue
-			}
-			if pending == nil {
-				pending = make(map[string]*adapterObservation)
-			}
-			pending[o.file.Path] = o
-		} else {
-			queue = append(queue, o)
-		}
-	}
-	files := make([]resolution.AdapterFile, 0, len(queue))
-	for i := 0; i < len(queue); i++ {
-		o := queue[i]
-		if err := ctx.Err(); err != nil {
+func (p *adapterPool) readSelected(ctx context.Context, root *os.Root, s *job, f *resolution.AdapterFile, limit int64, limits resolution.AdapterLimits) error {
+	if s.read == nil && resolution.IsAdapterLock(f.Path) {
+		file, size, err := openSelectedRegular(root, f.Path)
+		if err != nil {
+			f.Status = "unreadable"
 			return err
 		}
-		f := &o.file
-		if s := o.selected; s != nil {
-			switch {
-			case s.size < 0 || s.size > limit:
-				f.Status = "oversize"
-			case s.size > adapterBytes-a.bytes:
-				f.Status = "adapter_limit"
-			default:
-				data, size, err := selectedSourceAvailabilityRead(root, *s)(ctx, limit+1)
-				if err != nil {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-						return err
-					}
-					if opts.ErrorPolicy != ErrorPolicyContinue {
-						return fmt.Errorf("read resolution input %s: %w", s.path, err)
-					}
-				}
-				a.captureAdapter(f, data, s.size, size, limit+1, err)
-			}
+		defer file.Close()
+		if size != s.size {
+			f.Status = "changed"
+			return nil
 		}
+		*f, err = resolution.ReadLock(f.Path, file, size)
 		if f.Status == "complete" {
-			if text, _ := resolutionrules.RequirementsPath(f.Path); text && len(pending) > 0 {
-				for _, target := range resolution.RequirementsLinks(f.Path, f.Data) {
-					if next := pending[target]; next != nil {
-						queue = append(queue, next)
-						delete(pending, target)
+			p.lockBytes += size
+		}
+		return err
+	}
+	data, size, err := selectedSourceAvailabilityRead(root, *s)(ctx, limit+1)
+	p.capture(f, data, s.size, size, limit+1, err, limits)
+	return err
+}
+
+func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Options, report *profile.Report) error {
+	if a.codes == nil && len(a.pools) > 0 {
+		a.codes = make(map[string][]string)
+	}
+	var files []resolution.AdapterFile
+	for dir := range a.buildSrc {
+		files = append(files, resolution.AdapterFile{Path: dir, Status: "directory"})
+	}
+	for _, group := range slices.Sorted(maps.Keys(a.pools)) {
+		p := a.pools[group]
+		slices.SortFunc(p.adapters, func(x, y *adapterObservation) int { return strings.Compare(x.file.Path, y.file.Path) })
+		queue := p.adapters
+		var pending map[string]*job
+		if a.hasRequirementsRoot && len(p.text) > 0 {
+			remaining := a.adapterLimits.MaxFiles - len(queue)
+			for len(p.text) > remaining {
+				a.omitText(heap.Pop(&p.text).(*job).path)
+			}
+			pending = make(map[string]*job, len(p.text))
+			for _, j := range p.text {
+				pending[j.path] = j
+			}
+		}
+		for i := 0; i < len(queue); i++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			o := queue[i]
+			f := &o.file
+			if s := o.selected; s != nil {
+				limit := declarations.MaxManifestBytes
+				if resolution.IsAdapterLock(f.Path) {
+					limit = a.adapterLimits.LockfileBytes
+				}
+				if opts.MaxFileBytes > 0 {
+					limit = min(limit, opts.MaxFileBytes)
+				}
+				switch {
+				case s.size < 0:
+					f.Status = "unreadable"
+				case s.size > limit:
+					f.Status = "oversize"
+				case !p.fits(s.path, s.size, a.adapterLimits):
+					f.Status = "adapter_limit"
+				default:
+					if err := p.readSelected(ctx, root, s, f, limit, a.adapterLimits); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+							return err
+						}
+						if opts.ErrorPolicy != ErrorPolicyContinue {
+							return fmt.Errorf("read resolution input %s: %w", s.path, err)
+						}
 					}
 				}
 			}
-			switch path.Base(f.Path) {
-			case "setup.py":
-				a.codes[f.Path] = []string{"python_setup_script"}
-			case "gradle-wrapper.properties":
-				a.codes[f.Path] = []string{"gradle_wrapper_properties"}
+			if f.Status == "adapter_limit" {
+				a.omitAdapter(group, f.Path)
 			}
+			if f.Status == "complete" {
+				if text, _ := resolutionrules.RequirementsPath(f.Path); text && len(pending) > 0 {
+					for _, target := range resolution.RequirementsLinks(f.Path, f.Data) {
+						if next := pending[target]; next != nil {
+							queue = append(queue, &adapterObservation{file: resolution.AdapterFile{Path: target}, selected: next})
+							delete(pending, target)
+						}
+					}
+				}
+				switch path.Base(f.Path) {
+				case "setup.py":
+					a.codes[f.Path] = []string{"python_setup_script"}
+				case "gradle-wrapper.properties":
+					a.codes[f.Path] = []string{"gradle_wrapper_properties"}
+				}
+			}
+			files = append(files, *f)
 		}
-		files = append(files, *f)
 	}
 	a.adapterLimits.Work = a.work
-	resolution.Extend(report.ResolutionUnits, files, report.Declarations, a.adapterLimits)
-	a.adapters = nil
+	a.adapterLimits.SourceIncomplete = a.incomplete
+	report.ResolutionUnits.OmittedManifests += a.adapterOmitted
+	resolution.Extend(report.ResolutionUnits, files, a.pythonFacts, a.adapterLimits)
+	a.pools = nil
 	return ctx.Err()
 }

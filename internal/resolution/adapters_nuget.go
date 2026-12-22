@@ -23,7 +23,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	if len(projects) == 0 {
 		return nil
 	}
-	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}}
+	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}, directories: map[string][]nugetConfig{}}
 	for _, name := range a.paths {
 		key := strings.ToLower(name)
 		index.paths[key] = append(index.paths[key], name)
@@ -43,9 +43,10 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 }
 
 type nugetIndex struct {
-	paths  map[string][]string
-	owners map[string]int
-	parsed map[string]msbuildFile
+	paths       map[string][]string
+	owners      map[string]int
+	parsed      map[string]msbuildFile
+	directories map[string][]nugetConfig
 }
 
 // Keep the generic fallback when only a case variant of a specific lock
@@ -90,57 +91,22 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 		a.nugetInputs(p, candidate, active, depth+1, index)
 	}
 
-	// Restore invocations stay independent even when they consume one central
-	// package/configuration file. Automatic MSBuild imports select the nearest.
-	for _, base := range []string{"Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets", "global.json"} {
-		dir := path.Dir(name)
-		for {
-			if !a.charge() {
-				a.partial(p, "adapter_limit")
-				break
-			}
-			target := path.Join(dir, base)
-			variants := index.paths[strings.ToLower(target)]
-			if len(variants) > 0 {
-				for _, candidate := range variants {
-					if a.limited {
-						return
-					}
-					if candidate != target || len(variants) > 1 {
-						a.partial(p, "msbuild_config_case_unresolved")
-					}
-					if strings.HasSuffix(base, ".props") || strings.HasSuffix(base, ".targets") {
-						a.nugetInputs(p, candidate, active, depth+1, index)
-					} else {
-						a.add(p, candidate, "toolchain-config")
-					}
-				}
-				if slices.Contains(variants, target) {
-					break
-				}
-			}
-			if dir == "." {
-				break
-			}
-			dir = path.Dir(dir)
-		}
-	}
 	dir := path.Dir(name)
-	for {
-		if !a.charge() {
-			a.partial(p, "adapter_limit")
-			break
-		}
-		for _, target := range index.paths[strings.ToLower(path.Join(dir, "NuGet.Config"))] {
-			a.add(p, target, "restore-config")
-			if (path.Base(target) != "NuGet.Config" && path.Base(target) != "nuget.config") || len(index.paths[strings.ToLower(target)]) > 1 {
-				a.partial(p, "nuget_config_case_unresolved")
+	if key := "directory:" + dir; !p.visited[key] {
+		p.visited[key] = true
+		for _, cfg := range a.nugetConfigs(index, dir) {
+			if a.limited {
+				return
+			}
+			if cfg.reason != "" {
+				a.partial(p, cfg.reason)
+			}
+			if cfg.role == "manifest-or-import" {
+				a.nugetInputs(p, cfg.name, active, depth+1, index)
+			} else {
+				a.add(p, cfg.name, cfg.role)
 			}
 		}
-		if dir == "." {
-			break
-		}
-		dir = path.Dir(dir)
 	}
 	for _, lock := range index.locks(name) {
 		key := strings.ToLower(lock)
@@ -157,12 +123,84 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 			if !a.add(p, observed, "lockfile") {
 				continue
 			}
-			state, _, reason := lockfiles.InspectSyntax(observed, a.files[observed].Data)
-			if state != "supported" {
+			if reason := a.files[observed].lockReason; reason != "" {
 				a.partial(p, reason)
 			}
 		}
 	}
+}
+
+type nugetConfig struct{ name, role, reason string }
+
+// Project references can revisit a directory from many restore roots.
+// Cache its lexical search once. Each consumer still pays for its own inputs.
+func (a *adapterInventory) nugetConfigs(index *nugetIndex, root string) []nugetConfig {
+	if cached, ok := index.directories[root]; ok {
+		return cached
+	}
+	var configs []nugetConfig
+	add := func(candidate, role, reason string) {
+		configs = append(configs, nugetConfig{candidate, role, reason})
+	}
+	legacy := index.paths[strings.ToLower(path.Join(root, "packages.config"))]
+	for _, name := range legacy {
+		if !a.charge() {
+			return nil
+		}
+		reason := ""
+		if len(legacy) > 1 {
+			reason = "nuget_config_case_unresolved"
+		}
+		add(name, "legacy-packages", reason)
+	}
+	// Each automatic import shadows its ancestors independently. NuGet.Config
+	// files, by contrast, accumulate all the way to the selected root.
+	automatic := [...]string{"Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets", "global.json"}
+	var found [len(automatic)]bool
+	for dir := root; ; dir = path.Dir(dir) {
+		if !a.charge() {
+			return nil
+		}
+		for i, base := range automatic {
+			if found[i] {
+				continue
+			}
+			target := path.Join(dir, base)
+			variants := index.paths[strings.ToLower(target)]
+			for _, name := range variants {
+				if !a.charge() {
+					return nil
+				}
+				role, reason := "manifest-or-import", ""
+				if base == "global.json" {
+					role = "toolchain-config"
+				}
+				if name != target || len(variants) > 1 {
+					reason = "msbuild_config_case_unresolved"
+				}
+				add(name, role, reason)
+				if name == target {
+					found[i] = true
+				}
+			}
+		}
+		variants := index.paths[strings.ToLower(path.Join(dir, "NuGet.Config"))]
+		for _, name := range variants {
+			if !a.charge() {
+				return nil
+			}
+			reason := ""
+			if len(variants) > 1 || (path.Base(name) != "NuGet.Config" && path.Base(name) != "nuget.config") {
+				reason = "nuget_config_case_unresolved"
+			}
+			add(name, "restore-config", reason)
+		}
+		if dir == "." {
+			break
+		}
+	}
+	index.directories[root] = configs
+	return configs
 }
 
 func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[string]bool, depth int, index *nugetIndex) {
@@ -186,17 +224,17 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 	file, ok := index.parsed[name]
 	if !ok {
 		file = readMSBuild(a.files[name].Data, a.limits.Work)
-		index.parsed[name] = file
-	}
-	// An import consumes the same budget at the same position in each
-	// traversal. Only XML decoding is shared between restore units.
-	visited := 0
-	for _, event := range file.events {
-		if !a.spend(event.node - visited) {
+		if !a.spend(file.nodes) {
 			a.partial(p, "adapter_limit")
 			return
 		}
-		visited = event.node
+		index.parsed[name] = file
+	}
+	if !a.spend(1 + len(file.events)) {
+		a.partial(p, "adapter_limit")
+		return
+	}
+	for _, event := range file.events {
 		switch event.kind {
 		case "reason":
 			a.partial(p, event.value)
@@ -219,9 +257,6 @@ func (a *adapterInventory) nugetInputs(p *adapterPlan, name string, active map[s
 			a.nugetInputs(p, target, active, depth+1, index)
 		}
 	}
-	if !a.spend(file.nodes - visited) {
-		a.partial(p, "adapter_limit")
-	}
 }
 
 type msbuildFile struct {
@@ -229,7 +264,6 @@ type msbuildFile struct {
 	events []msbuildEvent
 }
 type msbuildEvent struct {
-	node        int
 	kind, value string
 }
 
@@ -237,7 +271,18 @@ type msbuildEvent struct {
 // The available work only decreases, so a capped parse cannot be reused later
 // with a larger allowance.
 func readMSBuild(input []byte, remaining int) (file msbuildFile) {
-	record := func(kind, value string) { file.events = append(file.events, msbuildEvent{file.nodes, kind, value}) }
+	// A qualification is a set membership fact, even if a shared props
+	// file contains hundreds of conditional elements.
+	reasons := map[string]bool{}
+	record := func(kind, value string) {
+		if kind == "reason" {
+			if reasons[value] {
+				return
+			}
+			reasons[value] = true
+		}
+		file.events = append(file.events, msbuildEvent{kind, value})
+	}
 	data, err := xmlencoding.Decode(input)
 	if err != nil {
 		record("reason", "unsupported_msbuild_xml")
@@ -327,8 +372,30 @@ func readMSBuild(input []byte, remaining int) (file msbuildFile) {
 		if property == "restoreconfigfile" {
 			record("reason", "custom_nuget_config_path_unmodeled")
 		}
+		if property == "project" && depthXML == 1 {
+			if sdk, exists := attrs["sdk"]; exists {
+				for _, name := range strings.Split(sdk, ";") {
+					if !lockfiles.IsNuGetModeledSDK(name) {
+						record("reason", "unsupported_msbuild_sdk")
+					}
+				}
+			}
+		}
+		if property == "sdk" {
+			if _, versioned := attrs["version"]; versioned || attrs["minimumversion"] != "" || !lockfiles.IsNuGetModeledSDK(attrs["name"]) {
+				record("reason", "unsupported_msbuild_sdk")
+			}
+		}
 		if property == "projectreference" {
-			record("project-reference", attrs["include"])
+			include, hasInclude := attrs["include"]
+			_, update := attrs["update"]
+			_, remove := attrs["remove"]
+			if !hasInclude || update || remove {
+				record("reason", "unsupported_msbuild_project_reference")
+			}
+			if hasInclude {
+				record("project-reference", include)
+			}
 		}
 		if start.Name.Local == "Import" {
 			raw := attrs["project"]

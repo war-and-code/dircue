@@ -2,7 +2,6 @@ package resolution
 
 import (
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
@@ -13,6 +12,7 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 	plans := []*adapterPlan{}
 	a.python = make(map[string]pythonManifest)
 	parents := map[string][]*adapterPlan{}
+	uncertain := map[string]bool{}
 	// A uv workspace groups only explicitly listed selected pyprojects. Other
 	// requirements environments remain separate units even in the same directory.
 	for _, root := range a.paths {
@@ -66,7 +66,13 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 				}
 			}
 		}
+		if p.unit.Coverage.LocalMembership == "partial" {
+			uncertain[path.Dir(root)] = true
+		}
 		plans = append(plans, p)
+	}
+	for _, p := range plans {
+		a.qualifyUncertainAncestor(p, uncertain)
 	}
 	// Suppress standalone pyproject units selected by one containing uv workspace;
 	// explicit nested workspace roots remain competing ownership claims.
@@ -115,7 +121,7 @@ func (a *adapterInventory) pythonPlans() []*adapterPlan {
 }
 func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 	dir := path.Dir(name)
-	bases := []string{"uv.toml", "uv.lock", "poetry.lock"}
+	bases := []string{"uv.toml", "uv.lock", "poetry.lock", "pdm.lock", "pylock.toml"}
 	if path.Base(name) == "Pipfile" {
 		bases = []string{"Pipfile.lock"}
 	} else {
@@ -132,13 +138,14 @@ func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 		if strings.HasSuffix(base, ".lock") && name != p.unit.Members[0] {
 			a.partial(p, "nested_lock_ownership")
 		}
+		if base == "pdm.lock" || base == "pylock.toml" {
+			a.partial(p, "unsupported_python_lockfile")
+		}
 		if base == "uv.toml" {
 			a.partial(p, "unsupported_python_environment_syntax")
 		}
-		if strings.HasSuffix(base, ".lock") && base != "Pipfile.lock" {
-			if _, err := declarations.ValidateTOML(a.files[target].Data); err != nil {
-				a.partial(p, "unsupported_lockfile_syntax")
-			}
+		if reason := a.files[target].lockReason; reason != "" {
+			a.partial(p, reason)
 		}
 	}
 }
@@ -167,7 +174,14 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 	}
 	info, ok := a.python[name]
 	if !ok {
-		info = readPythonManifest(name, a.files[name].Data)
+		if facts := a.files[name].PythonFacts; facts != nil && base == "pyproject.toml" {
+			info = pythonManifest{PythonInputSelection: facts.PythonInputSelection, parsed: facts.Parsed, qualified: facts.Qualified, refs: append([]declarations.Reference(nil), facts.References...)}
+			for _, target := range info.SourcePaths {
+				info.refs = append(info.refs, declarations.Reference{Kind: "uv-source-path", Target: target})
+			}
+		} else {
+			info = readPythonManifest(name, a.files[name].Data)
+		}
 		a.python[name] = info
 	}
 	if !info.parsed {
@@ -190,9 +204,6 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 		a.partial(p, "uv_workspace_source_unresolved")
 	}
 	refs := info.refs
-	if observed, ok := a.projects[name]; ok && base == "pyproject.toml" {
-		refs = append(slices.Clip(refs), observed.References...)
-	}
 	type link struct{ kind, target string }
 	seenRefs := map[link]bool{}
 	for _, r := range refs {

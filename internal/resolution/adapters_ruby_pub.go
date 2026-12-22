@@ -295,10 +295,8 @@ func (a *adapterInventory) pubInputs(p *adapterPlan, name string, manifests map[
 	if name == p.unit.Members[0] {
 		lock := path.Join(path.Dir(name), "pubspec.lock")
 		if f, ok := a.files[lock]; ok && a.add(p, lock, "lockfile") {
-			var raw map[string]any
-			err := decodeAdapterYAML(f.Data, &raw)
-			if _, ok := raw["packages"].(map[string]any); err != nil || !ok {
-				a.partial(p, "unsupported_lockfile_syntax")
+			if f.lockReason != "" {
+				a.partial(p, f.lockReason)
 			}
 		}
 	} else if _, ok := a.files[path.Join(path.Dir(name), "pubspec.lock")]; ok {

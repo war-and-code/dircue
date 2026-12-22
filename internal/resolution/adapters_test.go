@@ -277,11 +277,11 @@ func TestAdapterDeletionAcrossFormats(t *testing.T) {
 
 func TestAdapterBudgetAndMalformedInputs(t *testing.T) {
 	files := []AdapterFile{}
-	for i := 0; i < adapterMaxFiles+1; i++ {
+	for i := 0; i < DefaultAdapterFiles+1; i++ {
 		files = append(files, adapterFiles(map[string]string{fmt.Sprintf("p%05d/package.json", i): `{}`})...)
 	}
 	units, unassigned := Adapters(files, nil)
-	if len(units) > adapterMaxFiles || len(unassigned) == 0 {
+	if len(units) > DefaultAdapterFiles || len(unassigned) == 0 {
 		t.Fatal("candidate cap missing")
 	}
 	for _, u := range units {
@@ -369,8 +369,8 @@ func TestPythonSharedUVSource(t *testing.T) {
 	}
 }
 
-func Adapters(files []AdapterFile, report *declarations.Report) ([]Unit, []Unassigned) {
-	u, ua, _ := buildAdapters(files, report, AdapterLimits{Work: DefaultWork})
+func Adapters(files []AdapterFile, facts map[string]declarations.PythonInputFacts) ([]Unit, []Unassigned) {
+	u, ua, _ := buildAdapters(files, facts, AdapterLimits{Work: DefaultWork})
 	return u, ua
 }
 

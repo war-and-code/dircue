@@ -98,6 +98,9 @@ func TestRoutingOutputBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := mapdoc.Document{ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", Units: make([]mapdoc.ResolutionUnit, MaxProposals+1)}}
+	for i := range doc.ResolutionUnits.Units {
+		doc.ResolutionUnits.Units[i].Ecosystem = "maven"
+	}
 	if _, err := Build(doc, nil, nil, f, nil); err == nil {
 		t.Fatal("accepted too many proposals")
 	}
@@ -368,5 +371,37 @@ func TestSourceBindingRequiresSupportedIdentity(t *testing.T) {
 				t.Errorf("got %s with prerequisite %s, want %s", p.State, p.Prerequisites[0].Status, tc.want)
 			}
 		})
+	}
+}
+
+func TestRoutingFiltersNonmatchingPairs(t *testing.T) {
+	f, _ := Parse([]byte(descriptor))
+	for i := 0; i < 41; i++ {
+		d := f.Descriptors[0]
+		d.ID = fmt.Sprintf("other-%d", i)
+		d.Ecosystems = []string{"go"}
+		f.Descriptors = append(f.Descriptors, d)
+	}
+	doc := mapdoc.Document{ResolutionUnits: &mapdoc.ResolutionReport{Units: make([]mapdoc.ResolutionUnit, 100)}}
+	for i := range doc.ResolutionUnits.Units {
+		doc.ResolutionUnits.Units[i] = mapdoc.ResolutionUnit{ID: fmt.Sprint(i), Ecosystem: "maven"}
+	}
+	result, err := Build(doc, nil, nil, f, nil)
+	if err != nil || len(result.Proposals) != 100 || !strings.Contains(strings.Join(result.Reasons, ","), "non_applicable_pairs_omitted") {
+		t.Fatalf("result: %+v, error: %v", result, err)
+	}
+}
+
+func TestPrerequisiteReasonsAndPartialState(t *testing.T) {
+	f, _ := Parse([]byte(descriptor))
+	doc := mapdoc.Document{Source: mapdoc.Source{Mode: "git", Tree: strings.Repeat("a", 40)}, Coverage: []mapdoc.QuestionCoverage{{Question: mapdoc.QuestionSourceBinding, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageComplete}}}, ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", Units: []mapdoc.ResolutionUnit{{ID: "maven:pom.xml", Ecosystem: "maven", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "partial"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "partial"}}}}}
+	result, err := Build(doc, nil, nil, f, nil)
+	if err != nil || result.Proposals[0].State != "blocked" || !strings.Contains(strings.Join(result.Proposals[0].Reasons, ","), "prerequisite_unmet") {
+		t.Fatalf("result: %+v, error: %v", result, err)
+	}
+	f.Descriptors[0].Prerequisites = []string{"tool_available"}
+	result, err = Build(doc, nil, nil, f, nil)
+	if err != nil || result.Proposals[0].State != "unknown" || !strings.Contains(strings.Join(result.Proposals[0].Reasons, ","), "prerequisite_not_established") {
+		t.Fatalf("result: %+v, error: %v", result, err)
 	}
 }

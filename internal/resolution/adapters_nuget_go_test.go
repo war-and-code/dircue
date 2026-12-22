@@ -215,8 +215,6 @@ func BenchmarkNuGetSharedImports(b *testing.B) {
 }
 
 func TestNuGetSharedImportReplaysEvidenceAtWorkLimit(t *testing.T) {
-	// The second restore must spend the same traversal work whether the
-	// projects import identical copies or the same selected file.
 	for _, body := range []string{
 		"<Project><ItemGroup><PackageVersion Include='x' Version='1'/></ItemGroup></Project>",
 		"<Project><Import Project='common.props' Condition='x'/></Project><Project/>",
@@ -227,16 +225,29 @@ func TestNuGetSharedImportReplaysEvidenceAtWorkLimit(t *testing.T) {
 			units, _, limited := buildAdapters(adapterFiles(files), nil, AdapterLimits{Work: work})
 			return units, limited
 		}
-		for work := 1; work <= 50; work++ {
-			shared, limit := run("a.props", work)
-			copies, other := run("b.props", work)
-			if limit != other || len(shared) != 2 || len(copies) != 2 {
-				t.Fatalf("work %d: inconsistent cap or unit count", work)
+		sharedBoundary, copiesBoundary := 0, 0
+		for work := 1; work <= 100; work++ {
+			shared, sl := run("a.props", work)
+			copies, cl := run("b.props", work)
+			if !sl && sharedBoundary == 0 {
+				sharedBoundary = work
 			}
-			a, b := shared[1], copies[1]
-			if !reflect.DeepEqual(a.ReasonCodes, b.ReasonCodes) || a.Coverage != b.Coverage || len(a.Inputs) != len(b.Inputs) || len(a.Relationships) != len(b.Relationships) {
-				t.Fatalf("shared and copied imports differ at work %d: %+v vs %+v", work, a, b)
+			if !cl && copiesBoundary == 0 {
+				copiesBoundary = work
 			}
+			if !sl && !cl {
+				a, b := shared[1], copies[1]
+				if !reflect.DeepEqual(a.ReasonCodes, b.ReasonCodes) || a.Coverage != b.Coverage || len(a.Inputs) != len(b.Inputs) || len(a.Relationships) != len(b.Relationships) {
+					t.Fatalf("shared replay lost evidence at %d: %+v vs %+v", work, a, b)
+				}
+			}
+		}
+		if sharedBoundary == 0 || copiesBoundary == 0 || sharedBoundary >= copiesBoundary {
+			t.Fatalf("unexpected work boundaries: shared=%d copies=%d", sharedBoundary, copiesBoundary)
+		}
+		shared, limited := run("a.props", sharedBoundary-1)
+		if !limited || shared[1].Fingerprint.Status != "partial" {
+			t.Fatalf("work boundary did not qualify incomplete unit: %+v", shared)
 		}
 	}
 }
@@ -259,5 +270,51 @@ func TestNuGetProjectUserInputs(t *testing.T) {
 	u := adapterUnit(t, files, "nuget:App.csproj")
 	if u.Fingerprint.Status != "partial" || u.Fingerprint.Digest != "" {
 		t.Errorf("uninspected restore configuration claimed complete")
+	}
+}
+
+func TestNuGetSDKAndProjectReferenceQualifications(t *testing.T) {
+	for _, body := range []string{
+		`<Project Sdk="Custom.Corp.Sdk/1.2.3"/>`,
+		`<Project Sdk="Microsoft.NET.Sdk/8.0.0"/>`,
+		`<Project><Sdk Name="Microsoft.DotNet.Arcade.Sdk" Version="9.0.0"/></Project>`,
+		`<Project><ItemGroup><ProjectReference Update="lib.csproj"/></ItemGroup></Project>`,
+		`<Project><ItemGroup><ProjectReference Remove="lib.csproj"/></ItemGroup></Project>`,
+		`<Project><ItemGroup><ProjectReference/></ItemGroup></Project>`,
+	} {
+		u := adapterUnit(t, map[string]string{"app.csproj": body}, "nuget:app.csproj")
+		if u.Fingerprint.Status != "partial" {
+			t.Fatalf("unqualified %s: %+v", body, u)
+		}
+	}
+	u := adapterUnit(t, map[string]string{"app.csproj": `<Project Sdk="Microsoft.NET.Sdk"><Sdk Name="Microsoft.NET.Sdk.Web"/></Project>`}, "nuget:app.csproj")
+	if u.Fingerprint.Status != "complete" {
+		t.Fatalf("standard SDKs: %+v", u)
+	}
+}
+
+func TestNuGetPackagesConfigFingerprint(t *testing.T) {
+	files := map[string]string{"app.csproj": `<Project/>`, "Packages.Config": `<packages><package id="x" version="1"/></packages>`}
+	before := adapterUnit(t, files, "nuget:app.csproj")
+	files["Packages.Config"] = `<packages><package id="x" version="2"/></packages>`
+	after := adapterUnit(t, files, "nuget:app.csproj")
+	if !hasAdapterInput(before, "Packages.Config") || before.Fingerprint.Digest == "" || before.Fingerprint.Digest == after.Fingerprint.Digest {
+		t.Fatalf("packages.config not fingerprinted: %+v %+v", before, after)
+	}
+}
+
+func TestNuGetSharedXMLParsingChargedOnce(t *testing.T) {
+	files := map[string]string{"Directory.Build.props": "<Project>" + strings.Repeat("<PropertyGroup><X>y</X></PropertyGroup>", 400) + "</Project>"}
+	for i := 0; i < 300; i++ {
+		files[fmt.Sprintf("p%03d/a.csproj", i)] = "<Project/>"
+	}
+	units, _ := Adapters(adapterFiles(files), nil)
+	if len(units) != 300 {
+		t.Fatalf("got %d units", len(units))
+	}
+	for _, u := range units {
+		if u.Fingerprint.Status != "complete" {
+			t.Fatalf("shared XML exhausted work: %+v", u)
+		}
 	}
 }

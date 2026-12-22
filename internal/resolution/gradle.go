@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/gradlelexer"
 	"github.com/war-and-code/dircue/internal/projects"
 	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -64,14 +65,21 @@ var gradleConfigName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 var gradleCoordinate = regexp.MustCompile(`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.+\-]+)?$`)
 
 // buildGradle builds bounded source-only candidates without evaluating Gradle.
-func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUnassigned, bool) {
-	if maxWork <= 0 {
-		maxWork = DefaultWork
+func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUnassigned, bool) {
+	limits = limits.Normalized()
+	maxWork := limits.Work
+	buildSrcRoots := map[string]bool{}
+	for _, f := range files {
+		if !strings.Contains(f.Path, "buildSrc") || !ValidPath(f.Path) {
+			continue
+		}
+		for dir := f.Path; dir != "."; dir = path.Dir(dir) {
+			if path.Base(dir) == "buildSrc" && (dir != f.Path || f.Status == "directory") {
+				buildSrcRoots[path.Dir(dir)] = true
+			}
+		}
 	}
-	if maxWork > MaxWork {
-		maxWork = MaxWork
-	}
-	selected := make([]AdapterFile, 0, min(len(files), adapterMaxFiles))
+	selected := make([]AdapterFile, 0, min(len(files), limits.MaxFiles))
 	for _, f := range files {
 		if ValidPath(f.Path) && IsGradleInput(f.Path) {
 			selected = append(selected, f)
@@ -81,13 +89,19 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	byPath := map[string]AdapterFile{}
 	var settings, builds []string
-	truncated := len(files) > adapterMaxFiles
+	truncated := len(files) > limits.MaxFiles
 	totalBytes := 0
 	if truncated {
-		files = files[:adapterMaxFiles]
+		files = files[:limits.MaxFiles]
 	}
 	for _, f := range files {
-		if len(f.Data) > adapterMaxBytes-totalBytes {
+		if IsAdapterLock(f.Path) {
+			if int64(len(f.Data)) > limits.LockfileBytes {
+				f.Status = "oversize"
+				f.Data = nil
+				f.SHA256 = ""
+			}
+		} else if int64(len(f.Data)+totalBytes) > limits.MaxBytes {
 			f.Data = nil
 			f.SHA256 = ""
 			f.Status = "adapter_limit"
@@ -112,9 +126,9 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 		if f.Status == "" {
 			f.Status = "uninspected"
 		}
-		if f.Status == "complete" {
+		if f.Status == "complete" && !f.compact {
 			digest := ""
-			if len(f.Data) <= 1<<20 {
+			if len(f.Data) <= 1<<20 || IsAdapterLock(f.Path) {
 				h := sha256.Sum256(f.Data)
 				digest = hex.EncodeToString(h[:])
 			}
@@ -161,37 +175,29 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 			c.reasons = append(c.reasons, "settings_uninspected")
 			continue
 		}
-		doc := projects.ParseJVM(s, f.Data)
+		tokens, ok := gradlelexer.Script(f.Data, strings.HasSuffix(s, ".kts"))
+		if !ok {
+			c.reasons = append(c.reasons, "settings_unsupported")
+			continue
+		}
+		doc := projects.ParseGradleTokens(s, tokens)
 		if len(doc.Diagnostics) > 0 {
 			c.reasons = append(c.reasons, "settings_unsupported")
 		}
-		tokens, ok := gradleTokens(f.Data)
-		if !ok {
-			c.reasons = append(c.reasons, "settings_unsupported")
-		} else {
-			lines := strings.Split(string(f.Data), "\n")
-			lastInclude := 0
-			for _, t := range tokens {
-				if t.literal {
-					continue
+
+		for i, t := range tokens {
+			if t.Literal {
+				continue
+			}
+			switch t.Value {
+			case "include":
+				// The project reader parses complete calls. Require at least one
+				// matching declaration, including on malformed mixed input.
+				if i > 0 && tokens[i-1].Line == t.Line || !gradleIncludeLiteral(tokens, i) || len(doc.References) == 0 {
+					c.reasons = append(c.reasons, "gradle_member_unresolved")
 				}
-				switch t.value {
-				case "include":
-					// Parse each source line at most once, even on repeated tokens.
-					if t.line == lastInclude {
-						c.reasons = append(c.reasons, "gradle_member_unresolved")
-						continue
-					}
-					lastInclude = t.line
-					if t.line > 0 && t.line <= len(lines) {
-						probe := projects.ParseJVM(s, []byte(lines[t.line-1]))
-						if len(probe.References) == 0 {
-							c.reasons = append(c.reasons, "gradle_member_unresolved")
-						}
-					}
-				case "includeBuild", "apply", "plugins", "versionCatalogs", "<dynamic>", "if", "when", "for", "while":
-					c.reasons = append(c.reasons, "settings_build_logic_unresolved")
-				}
+			case "includeBuild", "apply", "plugins", "buildscript", "dependencyResolutionManagement", "versionCatalogs", "<dynamic>", "if", "when", "for", "while":
+				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
 			}
 		}
 		for _, ref := range doc.References {
@@ -300,10 +306,14 @@ func buildGradle(files []AdapterFile, maxWork int) ([]mapdoc.ResolutionUnit, []m
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].key < candidates[j].key })
 	units := []mapdoc.ResolutionUnit{}
-	outputBudget := adapterMaxBytes - (1 << 20)
+	outputBudget := gradleOutputBytes - (1 << 20)
 	omittedAt := len(candidates)
 	for candidateIndex, c := range candidates {
 		u := Unit{AdapterVersion: "gradle-local-inputs-v1", ID: "gradle:" + c.key, Ecosystem: "gradle", Root: c.root, Members: []string{}, Inputs: []Input{}, ExternalReferences: []ExternalReference{}, Relationships: []Relationship{}, ReasonCodes: []string{}, Coverage: Coverage{LocalMembership: "complete", LocalInputs: "complete", ExternalInputs: "unknown"}}
+		if buildSrcRoots[c.root] {
+			c.reasons = append(c.reasons, "gradle_buildsrc_uninspected")
+			u.Conditions = append(u.Conditions, condition(c.key, "gradle_buildsrc_uninspected"))
+		}
 		if gradleSettings(c.key) {
 			logic, syntax := false, false
 			for _, reason := range c.reasons {
@@ -518,12 +528,15 @@ func validGradleCatalogLibrary(value any, versions map[string]any) bool {
 		case string:
 			return v != "" && strings.TrimSpace(v) == v
 		case map[string]any:
-			if len(v) != 1 {
-				return false
+			if _, hasRef := v["ref"]; hasRef {
+				if len(v) != 1 {
+					return false
+				}
+				ref, ok := v["ref"].(string)
+				version, found := versions[ref]
+				return ok && ref != "" && found && validGradleVersion(version)
 			}
-			ref, ok := v["ref"].(string)
-			version, found := versions[ref].(string)
-			return ok && ref != "" && found && version != "" && strings.TrimSpace(version) == version
+			return validGradleVersion(v)
 		default:
 			return false
 		}
@@ -531,34 +544,115 @@ func validGradleCatalogLibrary(value any, versions map[string]any) bool {
 	return true
 }
 
+// validGradleVersion accepts Gradle's literal rich-version constraints.
+func validGradleVersion(v any) bool {
+	switch value := v.(type) {
+	case string:
+		return value != "" && strings.TrimSpace(value) == value
+	case map[string]any:
+		if len(value) == 0 {
+			return false
+		}
+		for key, item := range value {
+			switch key {
+			case "strictly", "require", "prefer":
+				text, ok := item.(string)
+				if !ok || text == "" || strings.TrimSpace(text) != text {
+					return false
+				}
+			case "reject":
+				rejected, ok := item.([]any)
+				if !ok || len(rejected) == 0 {
+					return false
+				}
+				for _, x := range rejected {
+					text, ok := x.(string)
+					if !ok || text == "" || strings.TrimSpace(text) != text {
+						return false
+					}
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func gradleIncludeLiteral(tokens []gradlelexer.ScriptToken, i int) bool {
+	j := i + 1
+	wrapped := j < len(tokens) && !tokens[j].Literal && tokens[j].Value == "("
+	if wrapped {
+		j++
+	}
+	expectValue, count := true, 0
+	for j < len(tokens) {
+		t := tokens[j]
+		if wrapped && !t.Literal && t.Value == ")" {
+			if count == 0 || (expectValue && tokens[j-1].Value != ",") {
+				return false
+			}
+			if j+1 < len(tokens) {
+				next := tokens[j+1]
+				if next.Line == t.Line && (next.Literal || (next.Value != ";" && next.Value != "}")) {
+					return false
+				}
+				if !next.Literal && strings.Contains("+-*/%?.[<>=!&|", next.Value) && len(next.Value) == 1 {
+					return false
+				}
+			}
+			return true
+		}
+		if !wrapped && (t.Line != tokens[i].Line || (!t.Literal && t.Value == ";")) {
+			break
+		}
+		if expectValue {
+			if !t.Literal || t.Value == "" {
+				return false
+			}
+			count++
+			expectValue = false
+		} else {
+			if t.Literal || t.Value != "," {
+				return false
+			}
+			expectValue = true
+		}
+		j++
+	}
+	return !wrapped && count > 0 && !expectValue
+}
+
 // An unbraced condition can precede a dependencies block on another
 // line. Match the controlling parentheses, including nested calls.
-func standaloneGradleBlock(tokens []gradleToken, name int) bool {
+func standaloneGradleBlock(tokens []gradlelexer.ScriptToken, name int) bool {
 	if name == 0 {
 		return true
 	}
 	prev := tokens[name-1]
-	if prev.line == tokens[name].line {
-		return !prev.literal && (prev.value == ";" || prev.value == "}")
+	if prev.Line == tokens[name].Line {
+		return !prev.Literal && (prev.Value == ";" || prev.Value == "}")
 	}
-	if prev.literal {
+	if prev.Literal {
 		return true
 	}
-	if prev.value != ")" {
-		return !slices.Contains([]string{"else", ".", "do"}, prev.value)
+	if prev.Value != ")" {
+		return !slices.Contains([]string{"else", ".", "do"}, prev.Value)
 	}
 	depth := 1
 	for i := name - 2; i >= 0; i-- {
-		if tokens[i].literal {
+		if tokens[i].Literal {
 			continue
 		}
-		switch tokens[i].value {
+		switch tokens[i].Value {
 		case ")":
 			depth++
 		case "(":
 			depth--
 			if depth == 0 {
-				return i == 0 || tokens[i-1].literal || !slices.Contains([]string{"if", "when", "for", "while"}, tokens[i-1].value)
+				return i == 0 || tokens[i-1].Literal || !slices.Contains([]string{"if", "when", "for", "while"}, tokens[i-1].Value)
 			}
 		}
 	}
@@ -568,7 +662,7 @@ func standaloneGradleBlock(tokens []gradleToken, name int) bool {
 // gradleDependencies recognizes only literal calls in a dependencies block.
 // Any expression outside that small subset is preserved as unresolved evidence.
 func gradleDependencies(filename string, data []byte, aliases map[string]bool, budget *int) ([]mapdoc.GradleDependency, []string) {
-	tokens, ok := gradleTokens(data)
+	tokens, ok := gradlelexer.Script(data, strings.HasSuffix(filename, ".kts"))
 	if !ok {
 		return nil, []string{"gradle_build_syntax_unsupported"}
 	}
@@ -588,21 +682,21 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		return true
 	}
 	for i, t := range tokens {
-		if !t.literal && (t.value == "plugins" || t.value == "apply" || t.value == "buildscript" || t.value == "subprojects" || t.value == "allprojects") {
+		if !t.Literal && (t.Value == "plugins" || t.Value == "apply" || t.Value == "buildscript" || t.Value == "subprojects" || t.Value == "allprojects") {
 			reasons = append(reasons, "gradle_build_logic_unresolved")
 		}
 		// Calls such as dependencies.add(...) bypass the block grammar.
-		if !t.literal && t.value == "dependencies" && i+1 < len(tokens) && !tokens[i+1].literal && tokens[i+1].value == "." {
+		if !t.Literal && t.Value == "dependencies" && i+1 < len(tokens) && !tokens[i+1].Literal && tokens[i+1].Value == "." {
 			reasons = append(reasons, "gradle_build_logic_unresolved")
 		}
 	}
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
-		if !t.literal && t.value == "{" {
+		if !t.Literal && t.Value == "{" {
 			conditionalStatement = false
 			name := ""
-			if i > 0 && !tokens[i-1].literal {
-				name = tokens[i-1].value
+			if i > 0 && !tokens[i-1].Literal {
+				name = tokens[i-1].Value
 			}
 			if name == "dependencies" && (len(stack) != 0 || !standaloneGradleBlock(tokens, i-1)) {
 				reasons = append(reasons, "gradle_build_logic_unresolved")
@@ -611,7 +705,7 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 			stack = append(stack, name)
 			continue
 		}
-		if !t.literal && t.value == "}" {
+		if !t.Literal && t.Value == "}" {
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
 			} else {
@@ -619,37 +713,53 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 			}
 			continue
 		}
-		if t.literal || !((len(stack) == 1 && stack[0] == "dependencies") || (len(stack) == 2 && stack[0] == "dependencies" && stack[1] == "constraints")) {
+		inDependencies := (len(stack) == 1 && stack[0] == "dependencies") || (len(stack) == 2 && stack[0] == "dependencies" && stack[1] == "constraints")
+		if !inDependencies {
 			continue
 		}
-		if t.value == "if" || t.value == "else" || t.value == "when" || t.value == "for" || t.value == "while" {
+		statementStart := i == 0 || tokens[i-1].Line != t.Line || slices.Contains([]string{"{", "}", ";", ")"}, tokens[i-1].Value)
+		if t.Literal {
+			// Kotlin supports invoking a literal configuration name directly.
+			// Other string expressions at statement start remain uninspected.
+			if !statementStart {
+				continue
+			}
+			if !strings.HasSuffix(filename, ".kts") || !gradleConfigName.MatchString(t.Value) || i+1 >= len(tokens) || tokens[i+1].Literal || tokens[i+1].Value != "(" {
+				reasons = append(reasons, "gradle_dependency_unresolved")
+				continue
+			}
+		} else if statementStart && (t.Value == "<dynamic>" || t.Value == "(") {
+			reasons = append(reasons, "gradle_dependency_unresolved")
+			continue
+		}
+		if !t.Literal && (t.Value == "if" || t.Value == "else" || t.Value == "when" || t.Value == "for" || t.Value == "while") {
 			conditionalStatement = true
 			reasons = append(reasons, "gradle_build_logic_unresolved")
 			continue
 		}
-		if !gradleConfigName.MatchString(t.value) || t.value == "constraints" {
+		if !gradleConfigName.MatchString(t.Value) || (!t.Literal && t.Value == "constraints") {
 			continue
 		}
 		// Only the first token on a source line is a declaration, except for an
 		// immediately opened dependencies/constraints block on the same line.
-		if i > 0 && tokens[i-1].line == t.line && tokens[i-1].value != "{" && tokens[i-1].value != ")" && tokens[i-1].value != "}" && tokens[i-1].value != ";" {
+		if !statementStart {
 			continue
 		}
-		d := mapdoc.GradleDependency{Configuration: t.value, Kind: "dependency", Value: "<unresolved>", Evidence: filename, State: "unresolved"}
+		d := mapdoc.GradleDependency{Configuration: t.Value, Kind: "dependency", Value: "<unresolved>", Evidence: filename, State: "unresolved"}
 		if stack[len(stack)-1] == "constraints" {
 			d.Kind = "constraint"
 		}
 		j := i + 1
 		wrapped := false
-		if j < len(tokens) && tokens[j].value == "(" && !tokens[j].literal {
+		if j < len(tokens) && tokens[j].Value == "(" && !tokens[j].Literal {
 			wrapped = true
 			j++
 		}
 		platform := false
-		if j < len(tokens) && !tokens[j].literal && (tokens[j].value == "platform" || tokens[j].value == "enforcedPlatform") {
+		if j < len(tokens) && !tokens[j].Literal && (tokens[j].Value == "platform" || tokens[j].Value == "enforcedPlatform") {
 			platform = true
 			j++
-			if j >= len(tokens) || tokens[j].value != "(" {
+			if j >= len(tokens) || tokens[j].Value != "(" {
 				if !emit(d) {
 					break
 				}
@@ -660,14 +770,14 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		}
 		value := ""
 		alias := false
-		if j < len(tokens) && tokens[j].literal && gradleCoordinate.MatchString(tokens[j].value) {
-			value = tokens[j].value
+		if j < len(tokens) && tokens[j].Literal && gradleCoordinate.MatchString(tokens[j].Value) {
+			value = tokens[j].Value
 			j++
-		} else if j < len(tokens) && !tokens[j].literal && tokens[j].value == "libs" {
+		} else if j < len(tokens) && !tokens[j].Literal && tokens[j].Value == "libs" {
 			j++
 			var parts []string
-			for j+1 < len(tokens) && tokens[j].value == "." && !tokens[j].literal && gradleConfigName.MatchString(tokens[j+1].value) && !tokens[j+1].literal {
-				parts = append(parts, tokens[j+1].value)
+			for j+1 < len(tokens) && tokens[j].Value == "." && !tokens[j].Literal && gradleConfigName.MatchString(tokens[j+1].Value) && !tokens[j+1].Literal {
+				parts = append(parts, tokens[j+1].Value)
 				j += 2
 			}
 			if len(parts) > 0 {
@@ -676,7 +786,7 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 			}
 		}
 		if platform {
-			if j >= len(tokens) || tokens[j].value != ")" {
+			if j >= len(tokens) || tokens[j].Value != ")" {
 				value = ""
 			} else {
 				j++
@@ -688,13 +798,13 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 			}
 		}
 		if wrapped {
-			if j >= len(tokens) || tokens[j].value != ")" {
+			if j >= len(tokens) || tokens[j].Value != ")" {
 				value = ""
 			} else {
 				j++
 			}
 		}
-		if j < len(tokens) && tokens[j].line == tokens[j-1].line && (tokens[j].literal || (tokens[j].value != "}" && tokens[j].value != ";")) {
+		if j < len(tokens) && tokens[j].Line == tokens[j-1].Line && (tokens[j].Literal || (tokens[j].Value != "}" && tokens[j].Value != ";")) {
 			value = ""
 		}
 		if conditionalStatement {

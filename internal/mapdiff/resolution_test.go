@@ -172,3 +172,22 @@ func TestUnitComparisonRequiresKnownAdapterOnBothSides(t *testing.T) {
 		}
 	}
 }
+
+func TestIncompleteInventoryStillComparesPresentCompleteUnits(t *testing.T) {
+	unit := mapdoc.ResolutionUnit{ID: "go:go.mod", Ecosystem: "go", AdapterVersion: "go-local-inputs-v1", Members: []string{"go.mod"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: "before"}}
+	a := &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v1", Units: []mapdoc.ResolutionUnit{unit}}
+	b := &mapdoc.ResolutionReport{Version: a.Version, RuleSet: a.RuleSet, InventoryComplete: true, Units: []mapdoc.ResolutionUnit{unit}}
+	check := func(left, right *mapdoc.ResolutionReport, want string) {
+		t.Helper()
+		got := compareUnits(left, right)
+		if !got.Uncertain || got.Reason != "incomplete_inventory" || len(got.Units) != 1 || got.Units[0].Status != want || want != "unmappable" && got.Units[0].Reason != "" {
+			t.Fatalf("want %s, got %+v", want, got)
+		}
+	}
+	check(a, b, "unchanged")
+	b.Units[0].Fingerprint.Digest = "after"
+	check(a, b, "changed")
+	a.Units = nil
+	check(a, b, "unmappable")
+	check(b, a, "unmappable")
+}

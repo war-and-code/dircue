@@ -21,12 +21,16 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 	}
 	plans := []*adapterPlan{}
 	claimed := map[string]bool{}
+	uncertain := map[string]bool{}
 	for _, root := range ids {
 		if path.Base(root) != "go.work" {
 			continue
 		}
 		p := a.newPlan("go", root)
 		if !a.goInputs(p, root, docs) {
+			p.unit.Coverage.LocalMembership = "partial"
+		}
+		if doc := docs[root]; doc != nil && len(doc.Diagnostics) > 0 {
 			p.unit.Coverage.LocalMembership = "partial"
 		}
 		if doc := docs[root]; doc != nil && doc.Project != nil {
@@ -58,6 +62,9 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 				claimed[target] = true
 			}
 		}
+		if p.unit.Coverage.LocalMembership == "partial" {
+			uncertain[path.Dir(root)] = true
+		}
 		plans = append(plans, p)
 	}
 	for _, name := range ids {
@@ -67,6 +74,9 @@ func (a *adapterInventory) goPlans() []*adapterPlan {
 		p := a.newPlan("go", name)
 		a.goInputs(p, name, docs)
 		plans = append(plans, p)
+	}
+	for _, p := range plans {
+		a.qualifyUncertainAncestor(p, uncertain)
 	}
 	return plans
 }
@@ -85,6 +95,7 @@ func (a *adapterInventory) goInputs(p *adapterPlan, name string, docs map[string
 		sum = "go.work.sum"
 	}
 	a.optional(p, path.Join(path.Dir(name), sum), "checksum")
+	a.optional(p, path.Join(path.Dir(name), "vendor/modules.txt"), "vendor-metadata")
 	for _, r := range docs[name].Project.References {
 		if r.Kind != "go-local-replacement" {
 			continue

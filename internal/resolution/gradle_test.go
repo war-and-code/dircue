@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/war-and-code/dircue/internal/gradlelexer"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func Gradle(files []AdapterFile) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUnassigned) {
-	u, a, _ := buildGradle(files, DefaultWork)
+	u, a, _ := buildGradle(files, AdapterLimits{Work: DefaultWork})
 	return u, a
 }
 
@@ -220,7 +221,7 @@ func TestGradleAmbiguousMemberBuildsRemainUnassigned(t *testing.T) {
 }
 
 func TestGradleTokenLimit(t *testing.T) {
-	if _, ok := gradleTokens(make([]byte, (1<<20)+1)); ok {
+	if _, ok := gradlelexer.Script(make([]byte, (1<<20)+1), false); ok {
 		t.Fatal("oversized token input accepted")
 	}
 }
@@ -236,7 +237,7 @@ func TestGradleCatalogAliasCollisionIsUnresolved(t *testing.T) {
 func TestGradleWorkAndOutputLimits(t *testing.T) {
 	settings := gradleFile("settings.gradle", "include(':a', ':b')\n")
 	files := []AdapterFile{settings, gradleFile("a/build.gradle", ""), gradleFile("b/build.gradle", "")}
-	units, _, limited := buildGradle(files, 1)
+	units, _, limited := buildGradle(files, AdapterLimits{Work: 1})
 	if !limited {
 		t.Fatal("work budget not enforced")
 	}
@@ -247,7 +248,7 @@ func TestGradleWorkAndOutputLimits(t *testing.T) {
 	}
 	longPath := strings.Repeat("a/", 3900) + "build.gradle"
 	script := "dependencies {\n" + strings.Repeat("implementation('g:a:1')\n", 4000) + "}\n"
-	units, omitted, limited := buildGradle([]AdapterFile{gradleFile(longPath, script)}, DefaultWork)
+	units, omitted, limited := buildGradle([]AdapterFile{gradleFile(longPath, script)}, AdapterLimits{Work: DefaultWork})
 	if !limited || len(omitted) != 1 || omitted[0].Path != longPath || omitted[0].Reason != "resolution_limit" {
 		t.Fatalf("repeated evidence exceeded output budget: %d units, omitted=%+v", len(units), omitted)
 	}
@@ -303,7 +304,7 @@ func TestGradleCustomCatalogWiringRemainsQualified(t *testing.T) {
 }
 
 func testGradleDependencies(filename string, data []byte, aliases map[string]bool) ([]mapdoc.GradleDependency, []string) {
-	budget := adapterMaxBytes
+	budget := gradleOutputBytes
 	return gradleDependencies(filename, data, aliases, &budget)
 }
 
@@ -358,6 +359,8 @@ func TestGradleCatalogVersionReferences(t *testing.T) {
 		{"[versions]\ncore='1.1'\n[libraries]\nfoo={module='g:a',version.ref='core'}", true},
 		{"[libraries]\nfoo={module='g:a',version.ref='missing'}", false},
 		{"[versions]\ncore=42\n[libraries]\nfoo={module='g:a',version.ref='core'}", false},
+		{"[libraries]\nfoo={module='g:a',version={strictly='1.0',prefer='1.1'}}", true},
+		{"[versions]\ncore={strictly=42}\n[libraries]\nfoo={module='g:a',version.ref='core'}", false},
 		{"[libraries]\nfoo={group='g:other', name='a'}", false},
 		{"[libraries]\nfoo={module='g:a',version='  '}", false},
 	} {
@@ -438,7 +441,7 @@ func TestManyIndependentGradleBuilds(t *testing.T) {
 	for i := range files {
 		files[i] = gradleFile(fmt.Sprintf("lib%d/build.gradle", i), "")
 	}
-	units, unassigned, limited := buildGradle(files, DefaultWork)
+	units, unassigned, limited := buildGradle(files, AdapterLimits{Work: DefaultWork})
 	if limited || len(units) != len(files) || len(unassigned) != 0 {
 		t.Fatalf("unrelated builds exhausted work: %d units, %d unassigned", len(units), len(unassigned))
 	}
@@ -449,5 +452,97 @@ func TestGradleMultilineCatalogCall(t *testing.T) {
 	deps, reasons := testGradleDependencies("build.gradle.kts", []byte(source), map[string]bool{"core": true})
 	if len(reasons) != 0 || len(deps) != 1 || deps[0].Configuration != "implementation" || deps[0].Value != "libs.core" || deps[0].State != "declared" {
 		t.Fatalf("multiline alias parsed as a second declaration: %+v %v", deps, reasons)
+	}
+}
+
+func TestGradleReviewRegressions(t *testing.T) {
+	t.Run("multiline include", func(t *testing.T) {
+		files := []AdapterFile{gradleFile("settings.gradle.kts", "include(\n \":app\",\n \":lib\",\n)\n"), gradleFile("app/build.gradle.kts", ""), gradleFile("lib/build.gradle.kts", "")}
+		units, unassigned := Gradle(files)
+		if len(units) != 1 || len(unassigned) != 0 || len(units[0].Members) != 3 || units[0].Fingerprint.Status != "complete" {
+			t.Fatalf("units=%+v unassigned=%+v", units, unassigned)
+		}
+	})
+	t.Run("division and comments", func(t *testing.T) {
+		for _, tc := range []struct{ name, source string }{
+			{"build.gradle.kts", "val cpus = Runtime.getRuntime().availableProcessors() / 2\ndependencies { implementation(\"g:a:1\") }"},
+			{"build.gradle", "/* comment /* nested marker */\ndependencies { implementation 'g:a:1' }"},
+		} {
+			units, _ := Gradle([]AdapterFile{gradleFile(tc.name, tc.source)})
+			if len(units) != 1 || units[0].Fingerprint.Status != "complete" || len(units[0].GradleDependencies) != 1 {
+				t.Errorf("%s: %+v", tc.name, units)
+			}
+		}
+	})
+	t.Run("unmodeled build logic", func(t *testing.T) {
+		for _, tc := range []struct{ name, source, reason string }{
+			{"build.gradle.kts", `dependencies { "implementation-${variant}"("g:a:1") }`, "gradle_dependency_unresolved"},
+			{"settings.gradle.kts", `buildscript { dependencies { classpath("g:a:1") } }`, "settings_build_logic_unresolved"},
+			{"settings.gradle.kts", `dependencyResolutionManagement { repositories { mavenCentral() } }`, "settings_build_logic_unresolved"},
+		} {
+			units, _ := Gradle([]AdapterFile{gradleFile(tc.name, tc.source)})
+			if len(units) != 1 || units[0].Fingerprint.Status != "partial" || !slices.Contains(units[0].ReasonCodes, tc.reason) {
+				t.Errorf("%s: %+v", tc.source, units)
+			}
+		}
+	})
+	t.Run("buildSrc", func(t *testing.T) {
+		for _, evidence := range []AdapterFile{{Path: "buildSrc", Status: "directory"}, {Path: "buildSrc/src/main/kotlin/Deps.kt", Status: "complete"}} {
+			for _, root := range []string{"settings.gradle.kts", "build.gradle.kts"} {
+				units, _ := Gradle([]AdapterFile{gradleFile(root, ""), evidence})
+				if len(units) != 1 || units[0].Fingerprint.Status != "partial" || !slices.Contains(units[0].ReasonCodes, "gradle_buildsrc_uninspected") {
+					t.Errorf("%s %+v: %+v", root, evidence, units)
+				}
+			}
+		}
+	})
+	t.Run("rich versions", func(t *testing.T) {
+		catalog := "[versions]\ncore = { strictly = '2.0.9', reject = ['2.0.8'] }\n[libraries]\nfoo = { module = 'g:a', version.ref = 'core' }\n"
+		units, _ := Gradle([]AdapterFile{gradleFile("build.gradle.kts", `dependencies { implementation(libs.foo) }`), gradleFile("gradle/libs.versions.toml", catalog)})
+		if len(units) != 1 || units[0].Fingerprint.Status != "complete" || len(units[0].GradleDependencies) != 1 || units[0].GradleDependencies[0].State != "declared" {
+			t.Fatalf("%+v", units)
+		}
+	})
+}
+
+func TestKotlinStringConfigurations(t *testing.T) {
+	for _, tc := range []struct {
+		source      string
+		aliases     map[string]bool
+		kind, value string
+		complete    bool
+	}{
+		{`dependencies { "implementation"("g:a:1") }`, nil, "dependency", "g:a:1", true},
+		{`dependencies { "customRuntime"(libs.core) }`, map[string]bool{"core": true}, "dependency", "libs.core", true},
+		{`dependencies { constraints { "runtimeOnly"(platform("g:p:1")) } }`, nil, "constraint_platform", "g:p:1", true},
+		{`dependencies { "implementation"(libs.missing) }`, nil, "dependency", "libs.missing", false},
+		{`dependencies { "invalid-name"("g:a:1") }`, nil, "", "", false},
+		{`dependencies { "${config}"("g:a:1") }`, nil, "", "", false},
+		{`dependencies { ("impl" + suffix)("g:a:1") }`, nil, "", "", false},
+		{`dependencies { "implementation"(computed()) }`, nil, "dependency", "<unresolved>", false},
+	} {
+		deps, reasons := testGradleDependencies("build.gradle.kts", []byte(tc.source), tc.aliases)
+		if (len(reasons) == 0) != tc.complete {
+			t.Errorf("%s: deps=%+v reasons=%v", tc.source, deps, reasons)
+			continue
+		}
+		if tc.kind != "" && (len(deps) != 1 || deps[0].Kind != tc.kind || deps[0].Value != tc.value) {
+			t.Errorf("%s: %+v", tc.source, deps)
+		}
+	}
+}
+
+func TestGradleMultilineIncludeTrailingExpression(t *testing.T) {
+	for _, source := range []string{
+		"include(\n ':app',\n) + computed\n",
+		"include(\n ':app',\n)\n + computed\n",
+		"include(\n ':app',\n).also { include(':other') }\n",
+	} {
+		units, _ := Gradle([]AdapterFile{gradleFile("settings.gradle.kts", source), gradleFile("app/build.gradle.kts", "")})
+		for _, unit := range units {
+			if unit.Fingerprint.Status == "complete" {
+				t.Errorf("%q: %+v", source, unit)
+			}
+		}
 	}
 }

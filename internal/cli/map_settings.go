@@ -45,20 +45,22 @@ type mapSettingsReport struct {
 }
 
 type resolvedMapSettings struct {
-	Workers               int
-	MaxFiles              int
-	MaxFileBytes          int64
-	GitCacheBytes         int64
-	DigestScope           string // git, raw or off
-	DigestFormat          string
-	DigestBytes           int64
-	CPULimit              int
-	MemoryLimit           int64
-	SummarizeTrees        bool
-	AttachmentRecordLimit int
-	IntentObservations    int // intentmap MaxObservations; 0 uses the intentmap package default
-	ResolutionWork        int
-	Report                mapSettingsReport
+	Workers                                     int
+	MaxFiles                                    int
+	MaxFileBytes                                int64
+	GitCacheBytes                               int64
+	DigestScope                                 string // git, raw or off
+	DigestFormat                                string
+	DigestBytes                                 int64
+	CPULimit                                    int
+	MemoryLimit                                 int64
+	SummarizeTrees                              bool
+	AttachmentRecordLimit                       int
+	IntentObservations                          int // intentmap MaxObservations; 0 uses the intentmap package default
+	ResolutionWork                              int
+	ResolutionMaxFiles                          int
+	ResolutionMaxBytes, ResolutionLockfileBytes int64
+	Report                                      mapSettingsReport
 }
 
 func addMapSettingsFlags(command *cobra.Command, flags *mapSettingsFlags, name string) {
@@ -81,7 +83,8 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	attachmentRecordLimit := defaultAttachmentRecordLimit
 	intentObservations := 0 // 0 means use intentmap.DefaultMaxObservations
 	resolutionWork := defaults.ResolutionWork
-	origins := map[string]string{"workers": "default", "inventory.files": "default", "content.file_bytes": "default", "git.object_cache_bytes": "default", "runtime.cpu": "inherited", "runtime.memory_bytes": "inherited", "source.digest": "default", "source.digest_format": "default", "source.digest_bytes": "default", "content.summarize_trees": "default", "attachment.record_limit": "default", "content.intent_observations": "default", "resolution.work": "default"}
+	resolutionMaxFiles, resolutionMaxBytes, resolutionLockfileBytes := defaults.ResolutionMaxFiles, defaults.ResolutionMaxBytes, defaults.ResolutionLockfileBytes
+	origins := map[string]string{"workers": "default", "inventory.files": "default", "content.file_bytes": "default", "git.object_cache_bytes": "default", "runtime.cpu": "inherited", "runtime.memory_bytes": "inherited", "source.digest": "default", "source.digest_format": "default", "source.digest_bytes": "default", "content.summarize_trees": "default", "attachment.record_limit": "default", "content.intent_observations": "default", "resolution.work": "default", "resolution.max_files": "default", "resolution.max_bytes": "default", "resolution.lockfile_bytes": "default"}
 	switch flags.Preset {
 	case "low-memory":
 		workers, origins["workers"] = 2, "preset:low-memory"
@@ -168,6 +171,26 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 				return resolvedMapSettings{}, err
 			}
 			intentObservations = parsed
+		case "resolution.max_files":
+			parsed, err := parseMapSettingInt(name, value, 1, resolution.MaxAdapterFiles)
+			if err != nil {
+				return resolvedMapSettings{}, err
+			}
+			resolutionMaxFiles = parsed
+		case "resolution.max_bytes", "resolution.lockfile_bytes":
+			maximum := int64(resolution.MaxAdapterBytes)
+			if name == "resolution.lockfile_bytes" {
+				maximum = resolution.MaxLockfileBytes
+			}
+			parsed, err := parseByteSize(value)
+			if err != nil || parsed < 1 || parsed > maximum {
+				return resolvedMapSettings{}, fmt.Errorf("--set %s requires 1 to %d bytes (optional KiB, MiB, or GiB suffix)", name, maximum)
+			}
+			if name == "resolution.max_bytes" {
+				resolutionMaxBytes = parsed
+			} else {
+				resolutionLockfileBytes = parsed
+			}
 		case "resolution.work":
 			parsed, err := parseMapSettingInt(name, value, 1, resolution.MaxWork)
 			if err != nil {
@@ -180,7 +203,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 					return resolvedMapSettings{}, fmt.Errorf("map setting %q is a fixed bound and cannot be overridden", diagnosticValue(name))
 				}
 			}
-			return resolvedMapSettings{}, fmt.Errorf("unknown map setting %q; supported settings: workers, inventory.files, content.file_bytes, git.object_cache_bytes, runtime.cpu, runtime.memory_bytes, source.digest, source.digest_format, source.digest_bytes, content.summarize_trees, attachment.record_limit, content.intent_observations, resolution.work", diagnosticValue(name))
+			return resolvedMapSettings{}, fmt.Errorf("unknown map setting %q; supported settings: workers, inventory.files, content.file_bytes, git.object_cache_bytes, runtime.cpu, runtime.memory_bytes, source.digest, source.digest_format, source.digest_bytes, content.summarize_trees, attachment.record_limit, content.intent_observations, resolution.work, resolution.max_files, resolution.max_bytes, resolution.lockfile_bytes", diagnosticValue(name))
 		}
 		origins[name] = "--set"
 	}
@@ -239,10 +262,13 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		{Name: "classification.prefix_bytes", Value: strconv.FormatInt(scanner.ClassificationBytes, 10), Unit: "bytes", Category: "conformance-locked", Origin: "fixed:linguist-parity", Description: "Fixed classifier input window. Changing this value can change language results and invalidates the current Linguist conformance claim.", Minimum: strconv.FormatInt(scanner.ClassificationBytes, 10), Maximum: strconv.FormatInt(scanner.ClassificationBytes, 10)},
 		{Name: "attachment.record_limit", Value: strconv.Itoa(attachmentRecordLimit), Unit: "records", Category: "coverage-affecting", Origin: origins["attachment.record_limit"], Description: "Maximum combined records (artifacts, locations, relationships, components, occurrences, endpoints, results) per attached report before coverage degrades to partial with reason attachment_record_limit_reached. Reports exceeding this limit are still recorded in the coverage ledger; they do not cause map to exit non-zero.", Minimum: "1", Maximum: "10000000"},
 		{Name: "content.intent_observations", Value: strconv.Itoa(intentObservations), Unit: "observations", Category: "coverage-affecting", Origin: origins["content.intent_observations"], Description: "Maximum retained interface and capability observations from static intent analysis; 0 uses the built-in default (4096). Raise for large repos where many entry points are expected; lower to reduce memory pressure.", Minimum: "0", Maximum: strconv.Itoa(intentmap.MaxObservations)},
+		{Name: "resolution.max_files", Value: strconv.Itoa(resolutionMaxFiles), Unit: "files", Category: "coverage-affecting", Origin: origins["resolution.max_files"], Description: "Maximum selected files per non-Maven adapter family; npm, Yarn, and pnpm share one family.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxAdapterFiles)},
+		{Name: "resolution.max_bytes", Value: strconv.FormatInt(resolutionMaxBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["resolution.max_bytes"], Description: "Maximum retained manifest bytes per non-Maven adapter family, excluding lockfiles; npm, Yarn, and pnpm share one family.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxAdapterBytes)},
+		{Name: "resolution.lockfile_bytes", Value: strconv.FormatInt(resolutionLockfileBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["resolution.lockfile_bytes"], Description: "Maximum size of each selected non-Maven lockfile.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxLockfileBytes)},
 		{Name: "resolution.work", Value: strconv.Itoa(resolutionWork), Unit: "traversal steps", Category: "coverage-affecting", Origin: origins["resolution.work"], Description: "Maximum dependency input traversal steps when --resolution-units is enabled; reaching the limit qualifies incomplete results.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxWork)},
 	}
 	settings = append(settings, fixedMapSettings()...)
-	return resolvedMapSettings{Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, Report: mapSettingsReport{
+	return resolvedMapSettings{Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, ResolutionMaxFiles: resolutionMaxFiles, ResolutionMaxBytes: resolutionMaxBytes, ResolutionLockfileBytes: resolutionLockfileBytes, Report: mapSettingsReport{
 		SchemaVersion: "1.0.0", Kind: "map_settings", Preset: flags.Preset, Settings: settings,
 		Notes: []string{
 			"balanced is the default preset; it suits most repositories and serves as the reference for answer-stability guarantees",
@@ -262,7 +288,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 // rather than exiting non-zero.
 const defaultAttachmentRecordLimit = 100_000
 
-func parseMemoryLimit(value string) (int64, error) {
+func parseByteSize(value string) (int64, error) {
 	value = strings.TrimSpace(value)
 	units := []struct {
 		suffix string
@@ -280,7 +306,14 @@ func parseMemoryLimit(value string) (int64, error) {
 	if err != nil || parsed < 0 || parsed > (1<<63-1)/factor {
 		return 0, fmt.Errorf("requires zero or a positive integer in bytes or with a KiB, MiB, or GiB suffix")
 	}
-	bytes := parsed * factor
+	return parsed * factor, nil
+}
+
+func parseMemoryLimit(value string) (int64, error) {
+	bytes, err := parseByteSize(value)
+	if err != nil {
+		return 0, err
+	}
 	if bytes > 0 && bytes < 1<<20 {
 		return 0, fmt.Errorf("requires zero or at least 1MiB (1048576 bytes)")
 	}

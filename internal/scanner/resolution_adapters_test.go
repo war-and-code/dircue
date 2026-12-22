@@ -1,11 +1,14 @@
 package scanner
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/declarations"
@@ -171,5 +174,89 @@ func BenchmarkAdapterSelection(b *testing.B) {
 			b.ReportMetric(float64(reads)/float64(b.N), "reads/op")
 			b.ReportMetric(float64(total)/float64(b.N), "read-bytes/op")
 		})
+	}
+}
+
+func TestAdaptersRecoverSkippedDeclarationsWithoutRetryingReads(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		var inv resolutionInventory
+		collector := declarations.New("directory", "", 0)
+		collector.SetErrorPolicy("continue")
+		// Earlier manifests in another family fill the declaration prefix.
+		if !failed {
+			for i := range declarations.MaxDocuments {
+				name := fmt.Sprintf("a%04d/go.mod", i)
+				j := job{path: name, size: 9, read: func(int64) ([]byte, int64, error) { return []byte("module m\n"), 9, nil }}
+				collector.Add(name, declarationCandidate(nil, j))
+			}
+		}
+		reads := 0
+		j := job{path: "z/package.json", size: 2, read: func(int64) ([]byte, int64, error) {
+			reads++
+			if failed && reads == 1 {
+				return nil, 0, os.ErrPermission
+			}
+			return []byte("{}"), 2, nil
+		}}
+		c := declarationCandidate(nil, j)
+		inv.observe(result{path: j.path, selectedJob: &j, declarationSelected: true, declarationFile: c}, 0)
+		collector.Add(j.path, c)
+		decl, err := collector.Finish(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !failed && reads != 0 {
+			t.Fatal("fixture did not exceed declaration prefix")
+		}
+		report := &profile.Report{Declarations: decl, ResolutionUnits: inv.finish(decl)}
+		if err := inv.extend(t.Context(), nil, Options{}, report); err != nil {
+			t.Fatal(err)
+		}
+		units := report.ResolutionUnits.Units
+		if reads != 1 || len(units) != 1 || (units[0].Fingerprint.Status == "complete") == failed {
+			t.Fatalf("failed=%v reads=%d units=%+v", failed, reads, units)
+		}
+	}
+}
+
+func TestLargeLocksDoNotConsumeManifestRetention(t *testing.T) {
+	var inv resolutionInventory
+	lock := append([]byte(`{"lockfileVersion":3,"packages":{"":{}}}`), bytes.Repeat([]byte(" "), 6<<20)...)
+	for i := range 3 {
+		for name, body := range map[string][]byte{"package.json": []byte("{}"), "package-lock.json": lock} {
+			file := fmt.Sprintf("app%d/%s", i, name)
+			inv.observe(result{path: file, selectedJob: &job{path: file, size: int64(len(body)), read: func(int64) ([]byte, int64, error) { return body, int64(len(body)), nil }}}, 0)
+		}
+	}
+	pool := inv.pools["node"]
+	report := &profile.Report{ResolutionUnits: inv.finish(&declarations.Report{Status: "complete"})}
+	if err := inv.extend(t.Context(), nil, Options{}, report); err != nil {
+		t.Fatal(err)
+	}
+	if pool.bytes != 6 || pool.lockBytes != 3*int64(len(lock)) || !report.ResolutionUnits.InventoryComplete || len(report.ResolutionUnits.Units) != 3 {
+		t.Fatal("incorrect byte accounting")
+	}
+	for _, o := range pool.adapters {
+		if strings.HasSuffix(o.file.Path, "package-lock.json") && o.file.Data != nil {
+			t.Fatal("retained lock bytes")
+		}
+	}
+	for _, u := range report.ResolutionUnits.Units {
+		if u.Fingerprint.Status != "complete" || len(u.Inputs) != 2 || u.Inputs[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256(lock)) {
+			t.Fatalf("bad lock identity: %+v", u)
+		}
+	}
+}
+
+func TestBuildSrcOverflowIsIndependentOfArrivalOrder(t *testing.T) {
+	for _, names := range [][]string{{"a", "b", "c"}, {"c", "b", "a"}} {
+		var inv resolutionInventory
+		inv.adapterLimits.MaxFiles = 1
+		for _, root := range names {
+			inv.observeAdapter(result{path: root + "/buildSrc/src/Deps.kt"})
+		}
+		if len(inv.buildSrc) != 0 || inv.adapterLimits.Omitted["gradle"] != "buildSrc" {
+			t.Fatalf("unstable buildSrc evidence for %v: %v %v", names, inv.buildSrc, inv.adapterLimits.Omitted)
+		}
 	}
 }

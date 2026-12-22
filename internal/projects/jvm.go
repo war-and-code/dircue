@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/war-and-code/dircue/internal/gradlelexer"
 )
 
 const jvmMavenNamespace = "http://maven.apache.org/POM/4.0.0"
@@ -807,139 +809,20 @@ func jvmParseProperties(name string, content []byte, d *Document) {
 
 var jvmGradleDistribution = regexp.MustCompile(`/gradle-([0-9][0-9A-Za-z.\-]*)-(?:bin|all)\.zip(?:[?#].*)?$`)
 
-// Gradle is executable code. Tokenization lets us recognize a small set of
-// top-level declarations while ignoring comments and string contents. Observed
-// literals are conditional; they are not the result of evaluating the script.
-type jvmToken struct {
-	value   string
-	literal bool
-	line    int
+// ParseGradleTokens reuses the same script tokens for settings membership
+// and the more conservative resolution inventory.
+func ParseGradleTokens(name string, tokens []gradlelexer.ScriptToken) Document {
+	d := Document{Projects: []Project{}, Requirements: []Requirement{}, References: []Reference{}, Diagnostics: []Diagnostic{}}
+	jvmParseGradleTokens(path.Clean(name), tokens, true, &d)
+	return d
 }
 
-func jvmTokens(content []byte) ([]jvmToken, bool) {
-	out := []jvmToken{}
-	line := 1
-	for i := 0; i < len(content); {
-		c := content[i]
-		if c == '\n' {
-			line++
-			i++
-			continue
-		}
-		if c == ' ' || c == '\r' || c == '\t' {
-			i++
-			continue
-		}
-		if c == '/' && i+1 < len(content) && content[i+1] == '/' {
-			for i < len(content) && content[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		if c == '/' && i+1 < len(content) && content[i+1] == '*' {
-			i += 2
-			closed := false
-			commentDepth := 1
-			for i+1 < len(content) {
-				if content[i] == '\n' {
-					line++
-				}
-				if content[i] == '/' && content[i+1] == '*' {
-					commentDepth++
-					i += 2
-					continue
-				}
-				if content[i] == '*' && content[i+1] == '/' {
-					i += 2
-					commentDepth--
-					if commentDepth == 0 {
-						closed = true
-						break
-					}
-					continue
-				}
-				i++
-			}
-			if !closed {
-				return nil, false
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote := c
-			startLine := line
-			i++
-			start := i
-			// Triple quoted strings and slashy Groovy strings are not in this subset.
-			if i+1 < len(content) && content[i] == quote && content[i+1] == quote {
-				return nil, false
-			}
-			escaped := false
-			for i < len(content) && content[i] != quote {
-				if content[i] == '\\' {
-					escaped = true
-					i++
-					if i >= len(content) {
-						return nil, false
-					}
-				}
-				if content[i] == '\n' {
-					return nil, false
-				}
-				i++
-			}
-			if i >= len(content) {
-				return nil, false
-			}
-			value := string(content[start:i])
-			i++
-			if escaped || strings.Contains(value, "$") {
-				out = append(out, jvmToken{value: "<dynamic>", line: startLine})
-			} else {
-				out = append(out, jvmToken{value: value, literal: true, line: startLine})
-			}
-			continue
-		}
-		if c == '/' {
-			return nil, false
-		}
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9') {
-			start := i
-			for i < len(content) {
-				b := content[i]
-				if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') {
-					break
-				}
-				i++
-			}
-			out = append(out, jvmToken{value: string(content[start:i]), line: line})
-			continue
-		}
-		out = append(out, jvmToken{value: string(c), line: line})
-		i++
-	}
-	stack := []string{}
-	for _, token := range out {
-		if token.literal {
-			continue
-		}
-		switch token.value {
-		case "(", "[", "{":
-			stack = append(stack, token.value)
-		case ")", "]", "}":
-			if len(stack) == 0 {
-				return nil, false
-			}
-			open := stack[len(stack)-1]
-			if (token.value == ")" && open != "(") || (token.value == "]" && open != "[") || (token.value == "}" && open != "{") {
-				return nil, false
-			}
-			stack = stack[:len(stack)-1]
-		}
-	}
-	return out, len(stack) == 0
-}
 func jvmParseGradle(name string, content []byte, d *Document) {
+	tokens, ok := gradlelexer.Script(content, strings.HasSuffix(name, ".kts"))
+	jvmParseGradleTokens(name, tokens, ok, d)
+}
+
+func jvmParseGradleTokens(name string, tokens []gradlelexer.ScriptToken, ok bool, d *Document) {
 	req := Requirement{Kind: "build-evaluation", Value: "Gradle declarations require build evaluation to resolve", State: "unresolved", Evidence: name}
 	var p *Project
 	if strings.HasPrefix(path.Base(name), "build.gradle") {
@@ -951,7 +834,6 @@ func jvmParseGradle(name string, content []byte, d *Document) {
 		d.Requirements = append(d.Requirements, req)
 	}
 	budget := &jvmObservationBudget{document: d, project: p, name: name, observations: 1, bytes: len(req.Kind) + len(req.Value) + len(req.State) + len(req.Evidence)}
-	tokens, ok := jvmTokens(content)
 	if !ok {
 		d.Diagnostics = append(d.Diagnostics, Diagnostic{Path: name, Code: "unresolved_build_script", Message: "Gradle script contains syntax outside the passive declaration reader."})
 		return
@@ -961,14 +843,42 @@ func jvmParseGradle(name string, content []byte, d *Document) {
 	unresolvedLayout := false
 	for i := 0; i < len(tokens); {
 		start := i
-		line := tokens[i].line
-		for i < len(tokens) && tokens[i].line == line {
+		line := tokens[i].Line
+		for i < len(tokens) && tokens[i].Line == line {
 			i++
+		}
+		// Include calls may span lines while their parentheses remain open.
+		if depth == 0 && !tokens[start].Literal && tokens[start].Value == "include" && i < len(tokens) && start+1 < len(tokens) && !tokens[start+1].Literal && tokens[start+1].Value == "(" {
+			balance := 0
+			for _, t := range tokens[start:i] {
+				if !t.Literal && t.Value == "(" {
+					balance++
+				}
+				if !t.Literal && t.Value == ")" {
+					balance--
+				}
+			}
+			for i < len(tokens) && balance > 0 {
+				t := tokens[i]
+				i++
+				if !t.Literal && t.Value == "(" {
+					balance++
+				}
+				if !t.Literal && t.Value == ")" {
+					balance--
+				}
+			}
+			if i > start {
+				closingLine := tokens[i-1].Line
+				for i < len(tokens) && tokens[i].Line == closingLine {
+					i++
+				}
+			}
 		}
 		row := tokens[start:i]
 		// Only complete top-level statements are interpreted. A declaration in
 		// a closure, multiline call, or conditional is not a root declaration.
-		if depth == 0 && len(row) > 0 && !row[0].literal && row[0].value == "include" && strings.HasPrefix(path.Base(name), "settings.gradle") {
+		if depth == 0 && len(row) > 0 && !row[0].Literal && row[0].Value == "include" && strings.HasPrefix(path.Base(name), "settings.gradle") {
 			values, valid := jvmInclude(row)
 			if valid {
 				for _, value := range values {
@@ -1011,34 +921,34 @@ func jvmParseGradle(name string, content []byte, d *Document) {
 				overrides[id] = target
 			} else {
 				for _, token := range row {
-					if !token.literal && token.value == "projectDir" {
+					if !token.Literal && token.Value == "projectDir" {
 						unresolvedLayout = true
 					}
 				}
 			}
 		} else {
 			for _, token := range row {
-				if !token.literal && token.value == "projectDir" {
+				if !token.Literal && token.Value == "projectDir" {
 					unresolvedLayout = true
 				}
 			}
 		}
-		if depth == 0 && p != nil && len(row) == 3 && !row[0].literal && row[1].value == "=" && (row[0].value == "sourceCompatibility" || row[0].value == "targetCompatibility") {
-			value := row[2].value
-			if value != "" && (row[2].literal || jvmDigits(value)) {
+		if depth == 0 && p != nil && len(row) == 3 && !row[0].Literal && row[1].Value == "=" && (row[0].Value == "sourceCompatibility" || row[0].Value == "targetCompatibility") {
+			value := row[2].Value
+			if value != "" && (row[2].Literal || jvmDigits(value)) {
 				kind := "java-source"
-				if row[0].value == "targetCompatibility" {
+				if row[0].Value == "targetCompatibility" {
 					kind = "java-target"
 				}
 				budget.requirement(Requirement{Kind: kind, Value: value, State: "conditional", Evidence: name, Condition: "Gradle script evaluation"})
 			}
 		}
 		for _, t := range row {
-			if !t.literal {
-				if t.value == "{" || t.value == "(" || t.value == "[" {
+			if !t.Literal {
+				if t.Value == "{" || t.Value == "(" || t.Value == "[" {
 					depth++
 				}
-				if t.value == "}" || t.value == ")" || t.value == "]" {
+				if t.Value == "}" || t.Value == ")" || t.Value == "]" {
 					depth--
 				}
 			}
@@ -1077,31 +987,31 @@ func jvmParseGradle(name string, content []byte, d *Document) {
 }
 
 // jvmRootProjectName recognizes rootProject.name = "name" or rootProject.name = 'name'.
-func jvmRootProjectName(row []jvmToken) (string, bool) {
+func jvmRootProjectName(row []gradlelexer.ScriptToken) (string, bool) {
 	if len(row) != 5 {
 		return "", false
 	}
-	if row[0].literal || row[0].value != "rootProject" {
+	if row[0].Literal || row[0].Value != "rootProject" {
 		return "", false
 	}
-	if row[1].literal || row[1].value != "." {
+	if row[1].Literal || row[1].Value != "." {
 		return "", false
 	}
-	if row[2].literal || row[2].value != "name" {
+	if row[2].Literal || row[2].Value != "name" {
 		return "", false
 	}
-	if row[3].literal || row[3].value != "=" {
+	if row[3].Literal || row[3].Value != "=" {
 		return "", false
 	}
-	if !row[4].literal || row[4].value == "" || row[4].value == "<dynamic>" {
+	if !row[4].Literal || row[4].Value == "" || row[4].Value == "<dynamic>" {
 		return "", false
 	}
-	return row[4].value, true
+	return row[4].Value, true
 }
 
 // jvmProjectDir recognizes the literal form project(":id").projectDir = file("dir").
-func jvmProjectDir(row []jvmToken) (string, string, bool) {
-	if len(row) == 12 && row[11].value == ";" && !row[11].literal {
+func jvmProjectDir(row []gradlelexer.ScriptToken) (string, string, bool) {
+	if len(row) == 12 && row[11].Value == ";" && !row[11].Literal {
 		row = row[:11]
 	}
 	pattern := []string{"project", "(", "", ")", ".", "projectDir", "=", "file", "(", "", ")"}
@@ -1110,37 +1020,37 @@ func jvmProjectDir(row []jvmToken) (string, string, bool) {
 	}
 	for i, expected := range pattern {
 		if i == 2 || i == 9 {
-			if !row[i].literal {
+			if !row[i].Literal {
 				return "", "", false
 			}
-		} else if row[i].literal || row[i].value != expected {
+		} else if row[i].Literal || row[i].Value != expected {
 			return "", "", false
 		}
 	}
-	return row[2].value, row[9].value, true
+	return row[2].Value, row[9].Value, true
 }
 
-func jvmGradleToolchains(name string, tokens []jvmToken, p *Project, budget *jvmObservationBudget) {
+func jvmGradleToolchains(name string, tokens []gradlelexer.ScriptToken, p *Project, budget *jvmObservationBudget) {
 	scopes := []string{}
 	for i, token := range tokens {
 		if budget.exceeded {
 			return
 		}
-		if token.literal {
+		if token.Literal {
 			continue
 		}
-		if token.value == "{" {
+		if token.Value == "{" {
 			label := ""
-			if i > 0 && !tokens[i-1].literal {
-				label = tokens[i-1].value
+			if i > 0 && !tokens[i-1].Literal {
+				label = tokens[i-1].Value
 			}
 			scopes = append(scopes, label)
-		} else if token.value == "}" {
+		} else if token.Value == "}" {
 			if len(scopes) > 0 {
 				scopes = scopes[:len(scopes)-1]
 			}
 		}
-		if token.value != "languageVersion" || len(scopes) < 2 || scopes[len(scopes)-1] != "toolchain" || scopes[len(scopes)-2] != "java" {
+		if token.Value != "languageVersion" || len(scopes) < 2 || scopes[len(scopes)-1] != "toolchain" || scopes[len(scopes)-2] != "java" {
 			continue
 		}
 		pattern := []string{"languageVersion", "=", "JavaLanguageVersion", ".", "of", "(", "", ")"}
@@ -1150,40 +1060,43 @@ func jvmGradleToolchains(name string, tokens []jvmToken, p *Project, budget *jvm
 		valid := true
 		for j, expected := range pattern {
 			if j == 6 {
-				valid = valid && !tokens[i+j].literal && jvmDigits(tokens[i+j].value)
+				valid = valid && !tokens[i+j].Literal && jvmDigits(tokens[i+j].Value)
 			} else {
-				valid = valid && !tokens[i+j].literal && tokens[i+j].value == expected
+				valid = valid && !tokens[i+j].Literal && tokens[i+j].Value == expected
 			}
 		}
 		if valid {
 			next := i + len(pattern)
-			if next < len(tokens) && tokens[next].line == tokens[next-1].line && tokens[next].value != "}" && tokens[next].value != ";" {
+			if next < len(tokens) && tokens[next].Line == tokens[next-1].Line && tokens[next].Value != "}" && tokens[next].Value != ";" {
 				continue
 			}
-			budget.requirement(Requirement{Kind: "java-toolchain", Value: tokens[i+6].value, State: "conditional", Evidence: name, Condition: "Gradle script evaluation"})
+			budget.requirement(Requirement{Kind: "java-toolchain", Value: tokens[i+6].Value, State: "conditional", Evidence: name, Condition: "Gradle script evaluation"})
 		}
 	}
 }
 
-func jvmInclude(row []jvmToken) ([]string, bool) {
+func jvmInclude(row []gradlelexer.ScriptToken) ([]string, bool) {
 	row = row[1:]
-	if len(row) > 0 && row[len(row)-1].value == ";" && !row[len(row)-1].literal {
+	if len(row) > 0 && row[len(row)-1].Value == ";" && !row[len(row)-1].Literal {
 		row = row[:len(row)-1]
 	}
-	if len(row) > 0 && row[0].value == "(" && !row[0].literal {
-		if len(row) < 2 || row[len(row)-1].value != ")" || row[len(row)-1].literal {
+	if len(row) > 0 && row[0].Value == "(" && !row[0].Literal {
+		if len(row) < 2 || row[len(row)-1].Value != ")" || row[len(row)-1].Literal {
 			return nil, false
 		}
 		row = row[1 : len(row)-1]
 	}
+	if len(row) > 0 && row[len(row)-1].Value == "," && !row[len(row)-1].Literal {
+		row = row[:len(row)-1]
+	}
 	values := []string{}
 	for i, t := range row {
 		if i%2 == 0 {
-			if !t.literal {
+			if !t.Literal {
 				return nil, false
 			}
-			values = append(values, t.value)
-		} else if t.value != "," || t.literal {
+			values = append(values, t.Value)
+		} else if t.Value != "," || t.Literal {
 			return nil, false
 		}
 	}

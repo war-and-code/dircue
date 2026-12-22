@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/lockfiles"
 	"gopkg.in/yaml.v3"
 )
 
@@ -166,15 +165,35 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 		}
 		packages[name] = n
 	}
+	// Parse each npm configuration once even when many workspace members share it.
+	npmrcUnmodeled := map[string]bool{}
+	for _, name := range a.paths {
+		if path.Base(name) != ".npmrc" {
+			continue
+		}
+		config := a.files[name]
+		for _, line := range strings.Split(string(config.Data), "\n") {
+			key, _, _ := strings.Cut(line, "=")
+			key = strings.ToLower(strings.TrimSpace(key))
+			switch key {
+			case "pnpmfile", "global-pnpmfile", "userconfig", "globalconfig", "workspace-dir":
+				npmrcUnmodeled[name] = true
+			}
+		}
+	}
 	plans := []*adapterPlan{}
 	claimed := map[string]bool{}
+	uncertain := map[string]bool{}
 	for _, root := range ids {
 		n := packages[root]
+		if !n.valid {
+			uncertain[path.Dir(root)] = true
+		}
 		if !n.workspace {
 			continue
 		}
 		p := a.newPlan(n.manager, root)
-		a.nodeInputs(p, root, packages)
+		a.nodeInputs(p, root, packages, npmrcUnmodeled)
 		if n.workspacePartial {
 			p.unit.Coverage.LocalMembership = "partial"
 		}
@@ -217,7 +236,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 				p.unit.Coverage.LocalMembership = "partial"
 				a.partial(p, "workspace_member_uninspected")
 			}
-			a.nodeInputs(p, candidate, packages)
+			a.nodeInputs(p, candidate, packages, npmrcUnmodeled)
 			if child.workspace {
 				a.partial(p, "nested_workspace_root")
 			}
@@ -233,6 +252,9 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			}
 		}
 		a.checkNodeWorkspace(p, packages)
+		if p.unit.Coverage.LocalMembership == "partial" {
+			uncertain[path.Dir(root)] = true
+		}
 		plans = append(plans, p)
 	}
 	for _, name := range ids {
@@ -241,9 +263,12 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			continue
 		}
 		p := a.newPlan(n.manager, name)
-		a.nodeInputs(p, name, packages)
+		a.nodeInputs(p, name, packages, npmrcUnmodeled)
 		a.checkNodeWorkspace(p, packages)
 		plans = append(plans, p)
+	}
+	for _, p := range plans {
+		a.qualifyUncertainAncestor(p, uncertain)
 	}
 	// Workspace roots participate in containing-root claims so nested invocation
 	// ownership remains explicit rather than silently picking the nearest root.
@@ -274,10 +299,30 @@ func (a *adapterInventory) checkNodeWorkspace(p *adapterPlan, packages map[strin
 	}
 }
 
-func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[string]nodePackage) {
+func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[string]nodePackage, npmrcUnmodeled map[string]bool) {
 	n := packages[name]
 	a.nodeLocalInputs(p, name, packages, map[string]bool{}, 0)
 	dir := path.Dir(name)
+	for d := dir; ; d = path.Dir(d) {
+		if !a.charge() {
+			return
+		}
+		for _, base := range []string{".npmrc", ".yarnrc", ".yarnrc.yml", "rush.json", "bun.lock", "bun.lockb"} {
+			if base == ".yarnrc.yml" && d == p.unit.Root && p.unit.Ecosystem == "yarn" {
+				continue
+			}
+			target := path.Join(d, base)
+			if _, ok := a.files[target]; ok {
+				a.add(p, target, "manager-config")
+				if base != ".npmrc" || npmrcUnmodeled[target] {
+					a.partial(p, "unmodeled_manager_input")
+				}
+			}
+		}
+		if d == "." {
+			break
+		}
+	}
 	// Only the invocation root owns a manager lock. Member locks are qualified
 	// separately by nodePlans, never silently substituted for that root's lock.
 	if name != p.unit.Members[0] {
@@ -304,16 +349,6 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 			}
 		}
 	}
-	a.optional(p, path.Join(dir, ".npmrc"), "manager-config")
-	if config, ok := a.files[path.Join(dir, ".npmrc")]; ok {
-		for _, line := range strings.Split(string(config.Data), "\n") {
-			key := strings.ToLower(strings.TrimSpace(strings.SplitN(line, "=", 2)[0]))
-			switch key {
-			case "pnpmfile", "global-pnpmfile", "userconfig", "globalconfig", "workspace-dir":
-				a.partial(p, "manager_config_local_reference_unmodeled")
-			}
-		}
-	}
 	for _, hook := range []string{".pnpmfile.cjs", "pnpmfile.cjs"} {
 		if _, ok := a.files[path.Join(dir, hook)]; ok {
 			a.optional(p, path.Join(dir, hook), "manager-hook")
@@ -337,28 +372,8 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 		}
 	}
 	for input, roles := range p.inputs {
-		if !roles["lockfile"] {
-			continue
-		}
-		f := a.files[input]
-		if f.Status != "complete" {
-			continue
-		}
-		switch path.Base(input) {
-		case "package-lock.json", "npm-shrinkwrap.json":
-			state, _, reason := lockfiles.InspectSyntax(input, f.Data)
-			if state != "supported" {
-				a.partial(p, reason)
-			}
-		case "pnpm-lock.yaml":
-			var lock map[string]any
-			if decodeAdapterYAML(f.Data, &lock) != nil || lock["lockfileVersion"] == nil {
-				a.partial(p, "unsupported_lockfile_syntax")
-			}
-		case "yarn.lock":
-			if !yarnLockHeader(f.Data) {
-				a.partial(p, "unsupported_lockfile_syntax")
-			}
+		if reason := a.files[input].lockReason; roles["lockfile"] && reason != "" {
+			a.partial(p, reason)
 		}
 	}
 }
@@ -426,6 +441,10 @@ func (a *adapterInventory) patterns(patterns []string, target string) (matched, 
 	return
 }
 func decodeAdapterYAML(data []byte, out any) error {
+	return decodeBoundedYAML(data, out, 8192)
+}
+
+func decodeBoundedYAML(data []byte, out any, maxNodes int) error {
 	var root yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&root); err != nil {
@@ -438,7 +457,7 @@ func decodeAdapterYAML(data []byte, out any) error {
 	var check func(*yaml.Node, int) bool
 	check = func(n *yaml.Node, depth int) bool {
 		count++
-		if count > 8192 || depth > 64 || n.Kind == yaml.AliasNode {
+		if count > maxNodes || depth > 64 || n.Kind == yaml.AliasNode {
 			return false
 		}
 		if n.Kind == yaml.MappingNode {

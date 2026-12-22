@@ -49,7 +49,7 @@ func requirementsDirective(line string) (string, string) {
 		{"-c", "--constraint", "python-constraint"},
 	} {
 		if raw, ok := strings.CutPrefix(line, opt.short); ok {
-			return opt.kind, raw
+			return opt.kind, strings.TrimPrefix(raw, "=")
 		}
 		if raw, ok := strings.CutPrefix(line, opt.long); ok {
 			if raw == "" {

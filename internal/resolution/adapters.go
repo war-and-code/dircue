@@ -15,14 +15,13 @@ import (
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
-const adapterMaxFiles = declarations.MaxDocuments
 const adapterMaxInputs = 4096
-const adapterMaxBytes = 16 << 20
+const gradleOutputBytes = 16 << 20
 
 type adapterInventory struct {
-	files         map[string]AdapterFile
-	paths         []string
-	projects      map[string]declarations.Project
+	files map[string]AdapterFile
+	paths []string
+
 	python        map[string]pythonManifest
 	limits        AdapterLimits
 	textRemaining int
@@ -34,89 +33,139 @@ type adapterPlan struct {
 	visited map[string]bool
 }
 
-// IsAdapterInput names the bounded, syntactic inventory supported by v1. Maven
-// and Gradle retain their own adapters. No path is reopened by these adapters.
-func IsAdapterInput(p string) bool {
+// AdapterGroup identifies inputs that can affect one another's ownership.
+// npm, Yarn and pnpm share manifests and must compete within the same budget.
+func AdapterGroup(p string) string {
 	if strings.Contains(p, "node_modules") && declarations.InstalledNPM(p) {
-		return false
+		return ""
 	}
 	b := path.Base(p)
 	switch b {
-	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "go.mod", "go.sum", "go.work", "go.work.sum", "Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets", "global.json", "pyproject.toml", "uv.toml", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", "setup.cfg", "setup.py", "Gemfile", "Gemfile.lock", "pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml":
-		return true
+	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json":
+		return "node"
+	case "go.mod", "go.sum", "go.work", "go.work.sum":
+		return "go"
+	case "modules.txt":
+		if path.Base(path.Dir(p)) == "vendor" {
+			return "go"
+		}
+	case "pyproject.toml", "uv.toml", "uv.lock", "poetry.lock", "pdm.lock", "pylock.toml", "Pipfile", "Pipfile.lock", "setup.cfg", "setup.py":
+		return "python"
+	case "Gemfile", "Gemfile.lock":
+		return "ruby"
+	case "pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml":
+		return "pub"
 	}
-	ext := strings.ToLower(path.Ext(b))
-	if ext == ".csproj" || ext == ".fsproj" || ext == ".vbproj" || ext == ".props" || ext == ".targets" || ext == ".gemspec" {
-		return true
+	if text, _ := resolutionrules.RequirementsPath(p); text {
+		return "python"
 	}
-	if ext == ".user" && nugetProject(b[:len(b)-len(ext)]) {
-		return true
+	switch strings.ToLower(path.Ext(b)) {
+	case ".gemspec":
+		return "ruby"
+	case ".csproj", ".fsproj", ".vbproj", ".props", ".targets":
+		return "nuget"
+	case ".user":
+		if nugetProject(b[:len(b)-len(".user")]) {
+			return "nuget"
+		}
 	}
-	text, _ := resolutionrules.RequirementsPath(p)
-	return text || lockfiles.IsNuGetLockCandidateName(b) || strings.EqualFold(b, "NuGet.Config") || strings.EqualFold(b, "global.json")
+	if lockfiles.IsNuGetLockCandidateName(b) || strings.EqualFold(b, "NuGet.Config") || strings.EqualFold(b, "packages.config") || strings.EqualFold(b, "global.json") {
+		return "nuget"
+	}
+	return ""
 }
+
+func IsAdapterInput(p string) bool { return AdapterGroup(p) != "" }
 
 // Extend adds the separately bounded Gradle and workspace inventories. A
 // truncated inventory cannot establish that a new or deleted unit is absent.
-func Extend(r *Fragment, files []AdapterFile, report *declarations.Report, limits AdapterLimits) {
+func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) {
 	for i := range r.Units {
 		r.Units[i].AdapterVersion = resolutionrules.Legacy
 	}
-	if len(files) == 0 {
-		return
+	limits = limits.Normalized()
+	g, gu, gl := buildGradle(files, limits)
+	if _, omitted := limits.Omitted["gradle"]; gl || omitted || limits.SourceIncomplete {
+		qualifyInventory(g)
 	}
-	if limits.Work <= 0 {
-		limits.Work = DefaultWork
-	}
-	limits.Work = min(limits.Work, MaxWork)
-	g, gu, gl := buildGradle(files, limits.Work)
-	other, ou, ol := buildAdapters(files, report, limits)
+	other, ou, ol := buildAdapters(files, facts, limits)
 	r.Units = append(append(r.Units, g...), other...)
 	r.Unassigned = append(append(r.Unassigned, gu...), ou...)
 	slices.SortFunc(r.Units, func(x, y Unit) int { return strings.Compare(x.ID, y.ID) })
 	slices.SortFunc(r.Unassigned, func(x, y Unassigned) int { return strings.Compare(x.Path, y.Path) })
-	r.InventoryComplete = r.InventoryComplete && !gl && !ol
-	if !r.InventoryComplete {
-		for i := range r.Units {
-			u := &r.Units[i]
-			u.Coverage.LocalMembership = "partial"
-			u.Coverage.LocalInputs = "partial"
-			u.ReasonCodes = unique(append(u.ReasonCodes, "inventory_incomplete"))
-			u.Fingerprint.Status = "partial"
-			u.Fingerprint.Digest = ""
-		}
+	r.InventoryComplete = r.InventoryComplete && !gl && !ol && !limits.SourceIncomplete && len(limits.Omitted) == 0
+}
+
+// Only a source-wide omission can hide files from every ecosystem.
+func qualifyInventory(units []Unit) {
+	for i := range units {
+		u := &units[i]
+		u.Coverage.LocalMembership = "partial"
+		u.Coverage.LocalInputs = "partial"
+		u.ReasonCodes = unique(append(u.ReasonCodes, "inventory_incomplete"))
+		u.Fingerprint.Status = "partial"
+		u.Fingerprint.Digest = ""
 	}
 }
 
-func buildAdapters(files []AdapterFile, report *declarations.Report, limits AdapterLimits) ([]Unit, []Unassigned, bool) {
+func buildAdapters(files []AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) ([]Unit, []Unassigned, bool) {
+	limits = limits.Normalized()
+	groups := map[string][]AdapterFile{}
+	for _, f := range files {
+		if group := AdapterGroup(f.Path); group != "" {
+			groups[group] = append(groups[group], f)
+		}
+	}
 	units := []Unit{}
 	unassigned := []Unassigned{}
-	a := &adapterInventory{files: map[string]AdapterFile{}, projects: map[string]declarations.Project{}, limits: limits, textRemaining: declarations.MaxOutputBytes}
-	sorted := append([]AdapterFile{}, files...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	limited := false
+	for group, inputs := range groups {
+		cutoff, omitted := limits.Omitted[group]
+		limits.FirstOmitted = cutoff
+		u, ua, hit := buildAdapterGroup(group, inputs, facts, limits)
+		if hit || omitted || limits.SourceIncomplete {
+			qualifyInventory(u)
+			limited = true
+		}
+		units = append(units, u...)
+		unassigned = append(unassigned, ua...)
+	}
+	sort.Slice(units, func(i, j int) bool { return units[i].ID < units[j].ID })
+	sort.Slice(unassigned, func(i, j int) bool { return unassigned[i].Path < unassigned[j].Path })
+	return units, unassigned, limited
+}
+
+func buildAdapterGroup(group string, files []AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) ([]Unit, []Unassigned, bool) {
+	units := []Unit{}
+	unassigned := []Unassigned{}
+	a := &adapterInventory{files: map[string]AdapterFile{}, limits: limits, textRemaining: declarations.MaxOutputBytes}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	bytes := 0
-	for _, f := range sorted {
+	truncated := false
+	for _, f := range files {
 		if !ValidPath(f.Path) {
-			a.limited = true
+			truncated = true
 			continue
 		}
-		if !IsAdapterInput(f.Path) {
+		lock := IsAdapterLock(f.Path)
+		if len(a.files) >= limits.MaxFiles || !lock && int64(bytes+len(f.Data)) > limits.MaxBytes {
+			truncated = true
 			continue
 		}
-		if len(a.files) >= adapterMaxFiles || bytes+len(f.Data) > adapterMaxBytes {
-			a.limited = true
-			continue
+		if !lock {
+			bytes += len(f.Data)
 		}
-		bytes += len(f.Data)
 		if f.Status == "" {
 			f.Status = "uninspected"
 		}
-		if int64(len(f.Data)) > declarations.MaxManifestBytes {
+		if lock && int64(len(f.Data)) > limits.LockfileBytes || !lock && int64(len(f.Data)) > declarations.MaxManifestBytes {
 			f.Status = "oversize"
-		} else if f.Status == "complete" {
+		} else if f.Status == "complete" && !f.compact {
 			sum := sha256.Sum256(f.Data)
 			if f.SHA256 != hex.EncodeToString(sum[:]) {
 				f.Status = "invalid_digest"
+			} else if lock {
+				f.compactLock(f.Data)
 			}
 		}
 		if f.Status != "complete" {
@@ -132,20 +181,26 @@ func buildAdapters(files []AdapterFile, report *declarations.Report, limits Adap
 		} else {
 			a.paths = append(a.paths, f.Path)
 		}
+		if fact, ok := facts[f.Path]; ok && f.Status == "complete" {
+			f.PythonFacts = &fact
+		}
 		a.files[f.Path] = f
 	}
-	if report != nil {
-		for _, p := range report.Projects {
-			a.projects[p.ID] = p
-		}
+	var plans []*adapterPlan
+	switch group {
+	case "node":
+		plans = a.nodePlans()
+	case "go":
+		plans = a.goPlans()
+	case "nuget":
+		plans = a.nugetPlans()
+	case "python":
+		plans = a.pythonPlans()
+	case "ruby":
+		plans = a.rubyPlans()
+	case "pub":
+		plans = a.pubPlans()
 	}
-	plans := []*adapterPlan{}
-	plans = append(plans, a.nodePlans()...)
-	plans = append(plans, a.goPlans()...)
-	plans = append(plans, a.nugetPlans()...)
-	plans = append(plans, a.pythonPlans()...)
-	plans = append(plans, a.rubyPlans()...)
-	plans = append(plans, a.pubPlans()...)
 	claims := map[string]int{}
 	for _, p := range plans {
 		for _, m := range unique(slices.Clone(p.unit.Members)) {
@@ -189,7 +244,7 @@ func buildAdapters(files []AdapterFile, report *declarations.Report, limits Adap
 		units = append(units, p.unit)
 	}
 	for _, f := range files {
-		if !ValidPath(f.Path) || !IsAdapterInput(f.Path) || !AdapterManifest(f.Path) {
+		if !ValidPath(f.Path) || !AdapterManifest(f.Path) {
 			continue
 		}
 		if claims[f.Path] > 1 {
@@ -202,15 +257,13 @@ func buildAdapters(files []AdapterFile, report *declarations.Report, limits Adap
 			unassigned = append(unassigned, mapdoc.ResolutionUnassigned{Path: f.Path, Reason: reason})
 		}
 	}
-	sort.Slice(units, func(i, j int) bool { return units[i].ID < units[j].ID })
-	sort.Slice(unassigned, func(i, j int) bool { return unassigned[i].Path < unassigned[j].Path })
 	out := unassigned[:0]
 	for _, v := range unassigned {
 		if len(out) == 0 || out[len(out)-1] != v {
 			out = append(out, v)
 		}
 	}
-	return units, out, a.limited
+	return units, out, a.limited || truncated
 }
 func AdapterManifest(p string) bool {
 	b := path.Base(p)

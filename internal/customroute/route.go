@@ -172,9 +172,11 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 		result.Reasons = append(result.Reasons, "resolution_units_not_recorded")
 		return result, nil
 	}
-	if len(file.Descriptors) == 0 || len(doc.ResolutionUnits.Units) > MaxProposals/len(file.Descriptors) {
-		return Result{}, fmt.Errorf("unit routing proposals exceed %d limit", MaxProposals)
+	if len(file.Descriptors) == 0 {
+		return Result{}, fmt.Errorf("at least one routing descriptor is required")
 	}
+	filterNonmatching := len(doc.ResolutionUnits.Units) > MaxProposals/len(file.Descriptors)
+	omittedNonmatching := false
 	outputBytes := 1024
 	sourceStatus := "unknown"
 	for _, coverage := range doc.Coverage {
@@ -185,10 +187,22 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 	}
 	sourceBound := sourceStatus == "complete" && supportedSource(doc.Source)
 	for _, unit := range doc.ResolutionUnits.Units {
-		if len(unit.ID)+len(unit.Root) > MaxOutputBytes-outputBytes {
-			return Result{}, fmt.Errorf("unit routing output exceeds %d-byte limit", MaxOutputBytes)
-		}
+		supported := resolutionrules.Supported(doc.ResolutionUnits.Version, doc.ResolutionUnits.RuleSet, unit.Ecosystem, unit.AdapterVersion)
 		for _, d := range file.Descriptors {
+			match := false
+			for _, eco := range d.Ecosystems {
+				if eco == unit.Ecosystem {
+					match = true
+					break
+				}
+			}
+			if filterNonmatching && !match {
+				omittedNonmatching = true
+				continue
+			}
+			if len(result.Proposals) >= MaxProposals {
+				return Result{}, fmt.Errorf("unit routing proposals exceed %d limit", MaxProposals)
+			}
 			p := Proposal{DescriptorID: d.ID, DescriptorVersion: d.Version, DescriptorSHA256: result.DescriptorSHA256, ReportSHA256: result.ReportSHA256, UnitID: unit.ID, UnitRoot: unit.Root, Tool: d.Tool, ToolVersion: d.ToolVersion, State: "proposed", Reasons: []string{"source_freshness_not_checked"}, Prerequisites: []Prerequisite{}, ExpectedCoverage: d.ExpectedCoverage, ObservedCoverage: "unknown", OutputKind: d.OutputKind, Argv: append([]string{}, d.Argv...)}
 			if unit.Fingerprint.Status == "complete" && unit.Fingerprint.RuleSet == mapdoc.ResolutionFingerprintRuleSet {
 				p.InputDigest = unit.Fingerprint.Digest
@@ -200,15 +214,9 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 				p.State = "unknown"
 				p.Reasons = append(p.Reasons, "source_binding_not_established")
 			}
-			if !resolutionrules.Supported(doc.ResolutionUnits.Version, doc.ResolutionUnits.RuleSet, unit.Ecosystem, unit.AdapterVersion) {
+			if !supported {
 				p.State = "unknown"
 				p.Reasons = append(p.Reasons, "unsupported_resolution_version")
-			}
-			match := false
-			for _, eco := range d.Ecosystems {
-				if eco == unit.Ecosystem {
-					match = true
-				}
 			}
 			if !match {
 				p.State = "not_applicable"
@@ -255,12 +263,16 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 				}
 				p.Prerequisites = append(p.Prerequisites, v)
 			}
-			if p.State == "proposed" {
-				if prerequisiteUnknown {
-					p.State = "unknown"
-				} else if prerequisitePartial {
-					p.State = "blocked"
-				}
+			if prerequisitePartial {
+				p.Reasons = append(p.Reasons, "prerequisite_unmet")
+			}
+			if prerequisiteUnknown {
+				p.Reasons = append(p.Reasons, "prerequisite_not_established")
+			}
+			if p.State == "proposed" && prerequisiteUnknown {
+				p.State = "unknown"
+			} else if p.State != "not_applicable" && p.State != "blocked" && prerequisitePartial && !prerequisiteUnknown && sourceBound && supported {
+				p.State = "blocked"
 			}
 			encoded, err := json.MarshalIndent(p, "    ", "  ")
 			if err != nil {
@@ -272,6 +284,9 @@ func Build(doc mapdoc.Document, reportBytes, descriptorBytes []byte, file File, 
 			}
 			result.Proposals = append(result.Proposals, p)
 		}
+	}
+	if omittedNonmatching {
+		result.Reasons = append(result.Reasons, "non_applicable_pairs_omitted")
 	}
 	sort.Slice(result.Proposals, func(i, j int) bool {
 		a, b := result.Proposals[i], result.Proposals[j]

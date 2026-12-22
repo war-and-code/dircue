@@ -524,6 +524,10 @@ type parsedLock struct {
 
 func parseLock(ecosystem string, data []byte) parsedLock {
 	root, err := declarations.ValidateJSON(data)
+	return inspectLockRoot(ecosystem, root, err)
+}
+
+func inspectLockRoot(ecosystem string, root map[string]any, err error) parsedLock {
 	if err != nil {
 		return parsedLock{state: "unsupported", reason: "invalid-lockfile-json"}
 	}

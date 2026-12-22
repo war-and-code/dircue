@@ -3,6 +3,8 @@ package lockfiles
 import (
 	"path"
 	"strings"
+
+	"github.com/war-and-code/dircue/internal/declarations"
 )
 
 // InspectSyntax reuses the bounded native npm/NuGet lock reader without running
@@ -12,6 +14,15 @@ func InspectSyntax(name string, data []byte) (state, version, reason string) {
 	if len(data) > int(DefaultMaxFileBytes) {
 		return "unsupported", "", "lockfile-byte-limit"
 	}
+	return inspectSyntax(name, data, declarations.ValidateJSON)
+}
+
+// InspectResolutionSyntax uses the larger bounded reader only for opt-in maps.
+func InspectResolutionSyntax(name string, data []byte) (state, version, reason string) {
+	return inspectSyntax(name, data, declarations.ValidateLockJSON)
+}
+
+func inspectSyntax(name string, data []byte, decode func([]byte) (map[string]any, error)) (state, version, reason string) {
 	ecosystem := ""
 	base := path.Base(name)
 	if base == "package-lock.json" || base == "npm-shrinkwrap.json" {
@@ -21,6 +32,7 @@ func InspectSyntax(name string, data []byte) (state, version, reason string) {
 	} else {
 		return "unsupported", "", "unsupported-lockfile-format"
 	}
-	parsed := parseLock(ecosystem, data)
+	root, err := decode(data)
+	parsed := inspectLockRoot(ecosystem, root, err)
 	return parsed.state, parsed.version, parsed.reason
 }

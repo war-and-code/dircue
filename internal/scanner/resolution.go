@@ -16,17 +16,19 @@ import (
 // Capture the exact bytes the declaration reader accepts. A second lookup
 // could bind a newly edited file to facts from the old one in directory mode.
 type resolutionInventory struct {
-	adapters                      adapterHeap
-	adapterLimits                 resolution.AdapterLimits
-	hasRequirementsRoot           bool
-	bytes                         int64
-	adapterHeapReady, legacyLimit bool
-	work, omitted                 int
-	observations                  manifestHeap
-	configRoots                   map[string]bool
-	incomplete, heapReady         bool
-	codes                         map[string][]string
-	markerLimit                   bool
+	pythonFacts           map[string]declarations.PythonInputFacts
+	pools                 map[string]*adapterPool
+	adapterLimits         resolution.AdapterLimits
+	buildSrc              map[string]bool
+	buildSrcLimit         bool
+	hasRequirementsRoot   bool
+	adapterOmitted        int
+	work, omitted         int
+	observations          manifestHeap
+	configRoots           map[string]bool
+	incomplete, heapReady bool
+	codes                 map[string][]string
+	markerLimit           bool
 }
 
 // Keep the same lexical prefix as declaration selection. Delay heap setup

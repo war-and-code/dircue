@@ -214,16 +214,18 @@ dircue map --resolution-units --json /checkout > /tmp/map.json
 dircue map route --descriptor docs/examples/unit-route-descriptor-v1.json --json /tmp/map.json
 ```
 
-The example describes a fictional analyzer for npm and NuGet. A matching npm workspace produces one proposal for the workspace, even when it has several members. Two NuGet projects sharing a central props file still produce separate proposals. A Maven unit returns `not_applicable` with this descriptor. To exercise the mixed example offline, run `python3 -m unittest discover -s tests/reconciliation -v`.
+The example describes a fictional analyzer for npm and NuGet. A matching npm workspace produces one proposal for the workspace, even when it has several members. Two NuGet projects sharing a central props file still produce separate proposals. A Maven unit returns `not_applicable` with this descriptor when the full set of pairs fits the output limit. To exercise the mixed example offline, run `python3 -m unittest discover -s tests/reconciliation -v`.
 
 Each `unit_routes` result pairs one descriptor with one unit. It carries the SHA-256 of the exact saved map bytes and the entire descriptor file, descriptor ID and version, unit ID and root, and the complete input fingerprint when available. `expected_coverage` comes from the caller. `observed_coverage` stays `unknown` and `executable` is always false.
 
 | State | Meaning |
 | --- | --- |
 | `proposed` | The ecosystem matches, the source binding and input fingerprint are complete under supported rules, and all requested prerequisites are complete. |
-| `blocked` | A separately supplied digest conflicts with the saved input digest, or a required prerequisite is known to be partial and no higher-priority uncertainty applies. |
+| `blocked` | A separately supplied digest conflicts with the saved input digest, or a requested prerequisite is partial while the source binding and adapter version are supported and no prerequisite is unknown. |
 | `unknown` | The binding, fingerprint, adapter version or prerequisite evidence is insufficient. |
 | `not_applicable` | The descriptor does not list the unit's ecosystem. |
+
+A partial prerequisite adds `prerequisite_unmet`. An unknown prerequisite adds `prerequisite_not_established`. The per-prerequisite records identify which checks produced these reasons.
 
 A source binding requires a complete source assessment and a full hexadecimal Git tree ID or a supported directory digest. Directory digests use Git SHA-1 or SHA-256 with either Git-normalized, ignore-filtered entries or raw bytes for all entries. A symbolic revision such as `HEAD` cannot establish a binding.
 
@@ -238,7 +240,7 @@ The [descriptor schema](examples/unit-route-descriptor-v1.schema.json) and [outp
 - `argv` starts with a literal command. Option names must also be literal. Only `{source}`, `{unit_root}` and `{report}` are recognized as placeholders. Use them as arguments or option values, for example `--unit={unit_root}`.
 - Dircue returns the templates unchanged. It never invokes a shell, expands arguments, checks PATH, opens source paths named by a saved map or launches a tool. Before executing anything independently, validate the source snapshot, tool, version, prerequisites and every final argument, including paths beginning with a dash.
 - The reader rejects duplicate keys or descriptor IDs, unknown or incorrectly cased fields, malformed Unicode, unknown placeholders, invalid versions and trailing JSON. It accepts up to 1 MiB, 64 descriptors and 32 arguments per descriptor. Each argument is limited to 1,024 UTF-8 bytes. JSON Schema counts characters, so the parser also checks the encoded length.
-- The output is bounded at 4,096 descriptor and unit pairs and 8 MiB. Exceeding either bound returns an error without emitting a truncated plan.
+- The output is bounded at 4,096 descriptor and unit pairs and 8 MiB. If the full Cartesian product exceeds 4,096 pairs, nonmatching pairs are omitted before enforcing the proposal limit, and `non_applicable_pairs_omitted` is reported. Exceeding either bound returns an error without emitting a truncated plan.
 
 ## Attach saved provider reports
 
