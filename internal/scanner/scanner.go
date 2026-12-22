@@ -40,6 +40,10 @@ const DefaultMaxTreeSize = 100_000
 const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
+	LockfileLimits                              lockfiles.Limits
+	RegistryMaxConfigurations                   int
+	DeclarationMaxDocuments                     int
+	DeclarationMaxInputBytes                    int64
 	ResolutionUnits                             bool
 	ResolutionWork                              int
 	NamespaceRules                              resolution.NamespaceRules
@@ -672,6 +676,11 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			source, tree = "git", snapshot.tree.Hash.String()
 		}
 		declarationCollector = declarations.New(source, tree, opts.MaxFileBytes)
+		if opts.DeclarationMaxDocuments != 0 || opts.DeclarationMaxInputBytes != 0 {
+			if err := declarationCollector.SetEcosystemBudgets(opts.DeclarationMaxDocuments, opts.DeclarationMaxInputBytes); err != nil {
+				return nil, err
+			}
+		}
 		declarationCollector.SetErrorPolicy(string(opts.ErrorPolicy))
 		if opts.ResolutionUnits {
 			declarationCollector.EnablePythonInputFacts()

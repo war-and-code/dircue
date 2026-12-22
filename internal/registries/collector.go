@@ -40,7 +40,7 @@ func (c *Collector) SetErrorPolicy(policy string) { c.errorPolicy = policy }
 func (c *Collector) ReadErrors() []string { return c.readErrors }
 
 func New(source Source, opts Options) (*Collector, error) {
-	if opts.MaxFileBytes < 0 || source.Mode != "git" && source.Mode != "directory" {
+	if opts.MaxFileBytes < 0 || opts.MaxConfigurations < 0 || opts.MaxConfigurations > MaxConfigurableConfigurations || source.Mode != "git" && source.Mode != "directory" {
 		return nil, ErrOptions
 	}
 	if source.Mode == "git" {
@@ -58,6 +58,10 @@ func New(source Source, opts Options) (*Collector, error) {
 	if opts.MaxFileBytes > 0 {
 		limit = min(limit, opts.MaxFileBytes)
 	}
+	maxConfigs := opts.MaxConfigurations
+	if maxConfigs == 0 {
+		maxConfigs = MaxConfigurationsPerEcosystem
+	}
 	return &Collector{
 		pending: map[string][]Candidate{},
 		report: Report{
@@ -67,7 +71,7 @@ func New(source Source, opts Options) (*Collector, error) {
 				Population:                      "selected_regular_files_including_vendor_and_data",
 				Evaluation:                      "declarations_only_no_effective_source_set",
 				IdentifierDisclosure:            "qualified_identifiers_and_origins_may_reveal_internal_names_not_secret_detection",
-				MaxConfigurationsPerEcosystem:   MaxConfigurationsPerEcosystem,
+				MaxConfigurationsPerEcosystem:   maxConfigs,
 				MaxFileBytes:                    limit,
 				MaxDeclarationsPerConfiguration: MaxDeclarationsPerConfiguration,
 				MaxDeclarationsPerEcosystem:     MaxDeclarationsPerEcosystem,
@@ -103,7 +107,14 @@ func (c *Collector) Add(file Candidate) error {
 	if exists {
 		return ErrCandidate
 	}
-	if len(files) == MaxConfigurationsPerEcosystem {
+	if len(files) == c.report.Scope.MaxConfigurationsPerEcosystem {
+		if c.report.OmissionsByEcosystem == nil {
+			c.report.OmissionsByEcosystem = map[string]map[string]int64{}
+		}
+		if c.report.OmissionsByEcosystem[eco] == nil {
+			c.report.OmissionsByEcosystem[eco] = map[string]int64{}
+		}
+		c.report.OmissionsByEcosystem[eco]["max_configurations_per_ecosystem"]++
 		if err := c.Omit("configuration_limit", 1); err != nil {
 			return err
 		}
@@ -325,7 +336,7 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 						}
 						continue
 					}
-					if len(c.pending["python"])+included >= MaxConfigurationsPerEcosystem {
+					if len(c.pending["python"])+included >= c.report.Scope.MaxConfigurationsPerEcosystem {
 						cfg.omit("pip_include_limit")
 						cfg.DeclarationCountComplete = false
 						continue

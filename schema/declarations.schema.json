@@ -4,6 +4,8 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "ecosystem_budgets": {"type":"boolean"},
+    "budget_omissions": {"type":"object","additionalProperties":{"type":"object","additionalProperties":{"type":"integer","minimum":1}}},
     "provider": {
       "const": "dircue"
     },

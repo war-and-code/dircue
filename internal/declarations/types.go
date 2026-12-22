@@ -76,15 +76,17 @@ type Limits struct {
 }
 
 type Report struct {
-	Provider            string       `json:"provider"`
-	ProviderVersion     string       `json:"provider_version"`
-	SupportedEcosystems []string     `json:"supported_ecosystems"`
-	Selection           string       `json:"selection"`
-	Status              string       `json:"status"`
-	Source              string       `json:"source"`
-	Tree                string       `json:"tree,omitempty"`
-	Coverage            Coverage     `json:"coverage"`
-	Limits              Limits       `json:"limits"`
-	Projects            []Project    `json:"projects"`
-	Diagnostics         []Diagnostic `json:"diagnostics"`
+	EcosystemBudgets    bool                        `json:"ecosystem_budgets,omitempty"`
+	BudgetOmissions     map[string]map[string]int64 `json:"budget_omissions,omitempty"`
+	Provider            string                      `json:"provider"`
+	ProviderVersion     string                      `json:"provider_version"`
+	SupportedEcosystems []string                    `json:"supported_ecosystems"`
+	Selection           string                      `json:"selection"`
+	Status              string                      `json:"status"`
+	Source              string                      `json:"source"`
+	Tree                string                      `json:"tree,omitempty"`
+	Coverage            Coverage                    `json:"coverage"`
+	Limits              Limits                      `json:"limits"`
+	Projects            []Project                   `json:"projects"`
+	Diagnostics         []Diagnostic                `json:"diagnostics"`
 }

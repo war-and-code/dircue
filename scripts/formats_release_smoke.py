@@ -109,7 +109,7 @@ def evidence(row, format_name, basis):
 
 
 def check_report(report):
-    require(report['provider'] == 'dircue-formats' and report['provider_version'] == '1.0.0' and
+    require(report['provider'] == 'dircue-formats' and report['provider_version'] == '1.1.0' and
             report['status'] == 'complete', 'format report provider/status differs')
     require(report['scope']['archive_expansion'] is False, 'format scan expanded an archive')
     observations = report['observations']

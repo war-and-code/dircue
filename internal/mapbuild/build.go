@@ -310,7 +310,27 @@ func contentNodes(r *profile.Report) []mapdoc.Node {
 	for _, role := range roles {
 		nodes = append(nodes, population(role, roleCounts[role]))
 	}
+	enhancedFormats := map[string]bool{}
+	if r.Formats != nil {
+		for _, o := range r.Formats.Observations {
+			role, format, basis := formatRole(o)
+			if format == "jar" || format == "war" || format == "ear" || format == "docker_save" || format == "bzip2" || format == "xz" || format == "zstd" || format == "rar" || strings.HasPrefix(format, "pem_") {
+				enhancedFormats[o.Path] = true
+				nodes = append(nodes, fileNode(o.Path, role, format, basis, o.Bytes))
+			}
+			for _, e := range o.Evidence {
+				if e.Format == "oci_layout_marker" {
+					n := fileNode(path.Dir(o.Path), "oci_image_layout", "oci_image_layout_candidate", "extension_hint", 0)
+					n.Evidence[0].Path = o.Path
+					nodes = append(nodes, n)
+				}
+			}
+		}
+	}
 	for _, c := range r.Discovery.Candidates {
+		if enhancedFormats[c.Path] {
+			continue
+		}
 		role := ""
 		if c.Kind == "artifact" {
 			role = "binary"
@@ -325,6 +345,9 @@ func contentNodes(r *profile.Report) []mapdoc.Node {
 	}
 	if r.Formats != nil {
 		for _, o := range r.Formats.Observations {
+			if enhancedFormats[o.Path] {
+				continue
+			}
 			role, format, basis := formatRole(o)
 			if role != "" {
 				nodes = append(nodes, fileNode(o.Path, role, format, basis, o.Bytes))
@@ -381,13 +404,25 @@ func fileNode(filename, role, format, basis string, size int64) mapdoc.Node {
 }
 
 func formatRole(o formats.Observation) (role, format, basis string) {
+	for _, e := range o.Evidence {
+		switch e.Format {
+		case "jar", "war", "ear", "docker_save":
+			if e.Basis == "parsed_prefix" {
+				return "archive", e.Format, e.Basis
+			}
+		case "pem_certificate":
+			return "certificate", e.Format, e.Basis
+		case "pem_private_key", "pem_public_key":
+			return "key_material", e.Format, e.Basis
+		}
+	}
 	filename := strings.ToLower(o.Path)
 	for _, e := range o.Evidence {
 		if e.Basis == "signature_match" {
 			switch e.Format {
 			case "elf", "pe", "dos-executable", "mach_o", "mach_o_fat", "java_class", "wasm":
 				return "binary", e.Format, e.Basis
-			case "zip", "gzip", "7z", "tar":
+			case "zip", "gzip", "7z", "tar", "bzip2", "xz", "zstd", "rar":
 				return "archive", e.Format, e.Basis
 			case "sqlite":
 				return "data", e.Format, e.Basis

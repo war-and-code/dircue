@@ -23,6 +23,14 @@ func extension(name string) string {
 		return "json"
 	case ".zip", ".jar", ".war", ".ear", ".whl", ".nupkg", ".docx", ".xlsx", ".pptx":
 		return "zip"
+	case ".bz2":
+		return "bzip2"
+	case ".xz":
+		return "xz"
+	case ".zst", ".zstd":
+		return "zstd"
+	case ".rar":
+		return "rar"
 	case ".gz", ".tgz":
 		return "gzip"
 	case ".7z":
@@ -61,6 +69,9 @@ func inspect(name string, data []byte, complete bool) Observation {
 	if hint != "" {
 		add(hint, "extension_hint", "")
 	}
+	if path.Base(name) == "oci-layout" {
+		add("oci_layout_marker", "extension_hint", "marker_presence_only")
+	}
 	if len(data) == 0 {
 		if complete {
 			add("empty", "complete_validation", "zero_bytes")
@@ -72,6 +83,7 @@ func inspect(name string, data []byte, complete bool) Observation {
 		magic  []byte
 	}{
 		{"zip", []byte{'P', 'K', 3, 4}}, {"zip", []byte{'P', 'K', 5, 6}}, {"zip", []byte{'P', 'K', 7, 8}},
+		{"xz", []byte{0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00}}, {"zstd", []byte{0x28, 0xb5, 0x2f, 0xfd}}, {"rar", []byte{0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00}}, {"rar", []byte{0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00}},
 		{"gzip", []byte{0x1f, 0x8b, 8}}, {"7z", []byte{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c}},
 		{"elf", []byte{0x7f, 'E', 'L', 'F'}}, {"pdf", []byte("%PDF-")},
 		{"png", []byte{137, 80, 78, 71, 13, 10, 26, 10}}, {"jpeg", []byte{0xff, 0xd8, 0xff}},
@@ -85,6 +97,9 @@ func inspect(name string, data []byte, complete bool) Observation {
 			add(signature.format, "signature_match", "header_magic_only")
 			break
 		}
+	}
+	if len(data) >= 4 && bytes.Equal(data[:3], []byte("BZh")) && data[3] >= '1' && data[3] <= '9' {
+		add("bzip2", "signature_match", "header_magic_only")
 	}
 	if len(data) >= 8 && bytes.Equal(data[:4], []byte{0xca, 0xfe, 0xba, 0xbe}) {
 		minor := uint16(data[4])<<8 | uint16(data[5])
@@ -108,6 +123,8 @@ func inspect(name string, data []byte, complete bool) Observation {
 			}
 		}
 	}
+	out.Evidence = append(out.Evidence, inspectContainers(name, data, complete)...)
+	out.Evidence = append(out.Evidence, inspectPEM(data)...)
 	textData := data
 	// A prefix may end in the middle of a UTF-8 character. Only inspect its complete code points.
 	if !complete {

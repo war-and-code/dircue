@@ -11,7 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/registries"
 	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/internal/scanner"
 )
@@ -45,6 +47,9 @@ type mapSettingsReport struct {
 }
 
 type resolvedMapSettings struct {
+	RegistryMaxConfigurations                   int
+	DeclarationMaxDocuments                     int
+	DeclarationMaxInputBytes                    int64
 	Workers                                     int
 	MaxFiles                                    int
 	MaxFileBytes                                int64
@@ -82,9 +87,12 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	summarizeTrees := !defaults.DisableTreeSummary
 	attachmentRecordLimit := defaultAttachmentRecordLimit
 	intentObservations := 0 // 0 means use intentmap.DefaultMaxObservations
+	declarationMaxDocuments := 0
+	declarationMaxInputBytes := int64(0)
+	registryMaxConfigurations := registries.MaxConfigurationsPerEcosystem
 	resolutionWork := defaults.ResolutionWork
 	resolutionMaxFiles, resolutionMaxBytes, resolutionLockfileBytes := defaults.ResolutionMaxFiles, defaults.ResolutionMaxBytes, defaults.ResolutionLockfileBytes
-	origins := map[string]string{"workers": "default", "inventory.files": "default", "content.file_bytes": "default", "git.object_cache_bytes": "default", "runtime.cpu": "inherited", "runtime.memory_bytes": "inherited", "source.digest": "default", "source.digest_format": "default", "source.digest_bytes": "default", "content.summarize_trees": "default", "attachment.record_limit": "default", "content.intent_observations": "default", "resolution.work": "default", "resolution.max_files": "default", "resolution.max_bytes": "default", "resolution.lockfile_bytes": "default"}
+	origins := map[string]string{"workers": "default", "inventory.files": "default", "content.file_bytes": "default", "git.object_cache_bytes": "default", "runtime.cpu": "inherited", "runtime.memory_bytes": "inherited", "source.digest": "default", "source.digest_format": "default", "source.digest_bytes": "default", "content.summarize_trees": "default", "attachment.record_limit": "default", "content.intent_observations": "default", "declarations.documents": "default", "declarations.input_bytes": "default", "registries.max_configurations": "default", "resolution.work": "default", "resolution.max_files": "default", "resolution.max_bytes": "default", "resolution.lockfile_bytes": "default"}
 	switch flags.Preset {
 	case "low-memory":
 		workers, origins["workers"] = 2, "preset:low-memory"
@@ -171,6 +179,24 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 				return resolvedMapSettings{}, err
 			}
 			intentObservations = parsed
+		case "declarations.documents":
+			parsed, err := parseMapSettingInt(name, value, 1, declarations.MaxConfigurableDocuments)
+			if err != nil {
+				return resolvedMapSettings{}, err
+			}
+			declarationMaxDocuments = parsed
+		case "declarations.input_bytes":
+			parsed, err := parseByteSize(value)
+			if err != nil || parsed < 1 || parsed > declarations.MaxConfigurableInputBytes {
+				return resolvedMapSettings{}, fmt.Errorf("invalid declaration input budget")
+			}
+			declarationMaxInputBytes = parsed
+		case "registries.max_configurations":
+			parsed, err := parseMapSettingInt(name, value, 1, registries.MaxConfigurableConfigurations)
+			if err != nil {
+				return resolvedMapSettings{}, err
+			}
+			registryMaxConfigurations = parsed
 		case "resolution.max_files":
 			parsed, err := parseMapSettingInt(name, value, 1, resolution.MaxAdapterFiles)
 			if err != nil {
@@ -203,7 +229,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 					return resolvedMapSettings{}, fmt.Errorf("map setting %q is a fixed bound and cannot be overridden", diagnosticValue(name))
 				}
 			}
-			return resolvedMapSettings{}, fmt.Errorf("unknown map setting %q; supported settings: workers, inventory.files, content.file_bytes, git.object_cache_bytes, runtime.cpu, runtime.memory_bytes, source.digest, source.digest_format, source.digest_bytes, content.summarize_trees, attachment.record_limit, content.intent_observations, resolution.work, resolution.max_files, resolution.max_bytes, resolution.lockfile_bytes", diagnosticValue(name))
+			return resolvedMapSettings{}, fmt.Errorf("unknown map setting %q; supported settings: declarations.documents, declarations.input_bytes, registries.max_configurations, workers, inventory.files, content.file_bytes, git.object_cache_bytes, runtime.cpu, runtime.memory_bytes, source.digest, source.digest_format, source.digest_bytes, content.summarize_trees, attachment.record_limit, content.intent_observations, resolution.work, resolution.max_files, resolution.max_bytes, resolution.lockfile_bytes", diagnosticValue(name))
 		}
 		origins[name] = "--set"
 	}
@@ -267,8 +293,12 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		{Name: "resolution.lockfile_bytes", Value: strconv.FormatInt(resolutionLockfileBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["resolution.lockfile_bytes"], Description: "Maximum size of each selected non-Maven lockfile.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxLockfileBytes)},
 		{Name: "resolution.work", Value: strconv.Itoa(resolutionWork), Unit: "traversal steps", Category: "coverage-affecting", Origin: origins["resolution.work"], Description: "Maximum dependency input traversal steps when --resolution-units is enabled; reaching the limit qualifies incomplete results.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxWork)},
 	}
+	settings = append(settings, mapEffectiveSetting{Name: "registries.max_configurations", Value: strconv.Itoa(registryMaxConfigurations), Unit: "files per ecosystem", Category: "coverage-affecting", Origin: origins["registries.max_configurations"], Description: "Maximum selected registry configuration files per ecosystem.", Minimum: "1", Maximum: strconv.Itoa(registries.MaxConfigurableConfigurations)})
+	settings = append(settings,
+		mapEffectiveSetting{Name: "declarations.documents", Value: strconv.Itoa(declarationMaxDocuments), Unit: "files per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.documents"], Description: "Set a per-ecosystem manifest limit; 0 retains the historical shared budget.", Minimum: "0", Maximum: strconv.Itoa(declarations.MaxConfigurableDocuments)},
+		mapEffectiveSetting{Name: "declarations.input_bytes", Value: strconv.FormatInt(declarationMaxInputBytes, 10), Unit: "bytes per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.input_bytes"], Description: "Set a per-ecosystem manifest input limit; 0 retains the historical shared budget.", Minimum: "0", Maximum: strconv.FormatInt(declarations.MaxConfigurableInputBytes, 10)})
 	settings = append(settings, fixedMapSettings()...)
-	return resolvedMapSettings{Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, ResolutionMaxFiles: resolutionMaxFiles, ResolutionMaxBytes: resolutionMaxBytes, ResolutionLockfileBytes: resolutionLockfileBytes, Report: mapSettingsReport{
+	return resolvedMapSettings{DeclarationMaxDocuments: declarationMaxDocuments, DeclarationMaxInputBytes: declarationMaxInputBytes, RegistryMaxConfigurations: registryMaxConfigurations, Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, ResolutionMaxFiles: resolutionMaxFiles, ResolutionMaxBytes: resolutionMaxBytes, ResolutionLockfileBytes: resolutionLockfileBytes, Report: mapSettingsReport{
 		SchemaVersion: "1.0.0", Kind: "map_settings", Preset: flags.Preset, Settings: settings,
 		Notes: []string{
 			"balanced is the default preset; it suits most repositories and serves as the reference for answer-stability guarantees",
