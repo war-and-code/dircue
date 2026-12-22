@@ -10,6 +10,7 @@ import (
 const (
 	RuleVersion                           = "1.2.0"
 	MaxConfigurationsPerEcosystem         = 64
+	MaxConfigurableConfigurations         = 4096
 	MaxFileBytes                    int64 = 256 * 1024
 	MaxDeclarationsPerConfiguration       = 256
 	MaxDeclarationsPerEcosystem           = 1024
@@ -33,7 +34,10 @@ type Source struct {
 	Tree        string `json:"tree,omitempty"`
 	Consistency string `json:"consistency"`
 }
-type Options struct{ MaxFileBytes int64 }
+type Options struct {
+	MaxFileBytes      int64
+	MaxConfigurations int
+}
 
 // Read receives a maximum byte count; its returned byte slice must not exceed
 // that count. Its separate integer return is the full selected-file size, which
@@ -69,14 +73,15 @@ type Coverage struct {
 	EnumerationComplete  bool  `json:"enumeration_complete"`
 }
 type Report struct {
-	Status         string           `json:"status"`
-	Engine         string           `json:"engine"`
-	RuleVersion    string           `json:"rule_version"`
-	Source         Source           `json:"source"`
-	Scope          Scope            `json:"scope"`
-	Coverage       Coverage         `json:"coverage"`
-	Configurations []Configuration  `json:"configurations"`
-	Omissions      map[string]int64 `json:"omissions"`
+	Status               string                      `json:"status"`
+	Engine               string                      `json:"engine"`
+	RuleVersion          string                      `json:"rule_version"`
+	Source               Source                      `json:"source"`
+	Scope                Scope                       `json:"scope"`
+	Coverage             Coverage                    `json:"coverage"`
+	Configurations       []Configuration             `json:"configurations"`
+	Omissions            map[string]int64            `json:"omissions"`
+	OmissionsByEcosystem map[string]map[string]int64 `json:"omissions_by_ecosystem,omitempty"`
 }
 type Configuration struct {
 	Path                     string           `json:"path"`

@@ -20,7 +20,7 @@ func newRegistryAccumulator(opts Options, snapshot *gitSnapshot) (*registryAccum
 	if snapshot != nil {
 		source.Mode, source.Tree = "git", snapshot.tree.Hash.String()
 	}
-	collector, err := registries.New(source, registries.Options{MaxFileBytes: opts.MaxFileBytes})
+	collector, err := registries.New(source, registries.Options{MaxFileBytes: opts.MaxFileBytes, MaxConfigurations: opts.RegistryMaxConfigurations})
 	if err != nil {
 		return nil, err
 	}

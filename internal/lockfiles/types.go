@@ -15,6 +15,9 @@ const (
 	LegacyProviderVersion          = "1.0.0"
 	DefaultMaxInventoryPaths       = 200000
 	DefaultMaxLockfiles            = 256
+	MaxLockfiles                   = 4096
+	MaxFileBytes             int64 = 32 << 20
+	MaxInputBytes            int64 = 128 << 20
 	DefaultMaxFileBytes      int64 = 1 << 20
 	DefaultMaxInputBytes     int64 = 16 << 20
 	DefaultMaxPackageNames         = 65536
@@ -64,6 +67,7 @@ type Input struct {
 }
 
 type Limits struct {
+	EcosystemPools bool  `json:"ecosystem_pools,omitempty"`
 	InventoryPaths int   `json:"inventory_paths"`
 	Lockfiles      int   `json:"lockfiles"`
 	FileBytes      int64 `json:"file_bytes"`
@@ -172,14 +176,15 @@ type Diagnostic struct {
 // Report summarizes bounded inspection of the selected inventory. Status is
 // complete, partial, or skipped and describes coverage, not dependency health.
 type Report struct {
-	Provider        string       `json:"provider"`
-	ProviderVersion string       `json:"provider_version"`
-	Status          string       `json:"status"`
-	Source          string       `json:"source"`
-	Tree            string       `json:"tree,omitempty"`
-	Semantics       []string     `json:"semantics"`
-	Limits          Limits       `json:"limits"`
-	Coverage        Coverage     `json:"coverage"`
-	Contexts        []Context    `json:"contexts"`
-	Diagnostics     []Diagnostic `json:"diagnostics"`
+	BudgetOmissions map[string]map[string]int64 `json:"budget_omissions,omitempty"`
+	Provider        string                      `json:"provider"`
+	ProviderVersion string                      `json:"provider_version"`
+	Status          string                      `json:"status"`
+	Source          string                      `json:"source"`
+	Tree            string                      `json:"tree,omitempty"`
+	Semantics       []string                    `json:"semantics"`
+	Limits          Limits                      `json:"limits"`
+	Coverage        Coverage                    `json:"coverage"`
+	Contexts        []Context                   `json:"contexts"`
+	Diagnostics     []Diagnostic                `json:"diagnostics"`
 }

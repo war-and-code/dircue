@@ -28,7 +28,7 @@ import (
 const exportResourceBase = "https://dircue.invalid/schema/"
 
 func TestSchemaExportNamesAndIsolation(t *testing.T) {
-	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "declarations", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "map", "map-compare", "planning", "profile", "stats"}
+	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "map", "map-compare", "planning", "profile", "stats"}
 	if got := schema.Names(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("schema export allowlist: got %v, want %v", got, want)
 	}
@@ -182,6 +182,7 @@ func TestExportedSchemasMatchOriginalResourcesOffline(t *testing.T) {
 		"cli-capabilities": exportCLIValue(t, "capabilities", "--cli", "--json"),
 		"guide":            exportCLIValue(t, "capabilities", "--guide", "--json"),
 		"availability":     base["availability"], "capabilities": capabilities.Dircue("test"),
+		"content":    exportCLIValue(t, "analyze", "content", "--shapes", "--artifacts", "--source", "directory", "--json", root),
 		"comparison": comparison, "declarations": base["declarations"],
 		"lockfiles": base["lockfiles"], "environments": base["environments"], "explanation": explanation["explanation"],
 		"findings": exportCLIValue(t, "analyze", "frameworks", "--json", "--source", "directory", root),

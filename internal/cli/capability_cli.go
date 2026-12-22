@@ -165,6 +165,7 @@ func describeCLI(root *cobra.Command) cliContract {
 		{"languages-directory", "language-keyed object", "languages", "whole output", "Legacy directory JSON; percentages are strings, including documented NaN for attributed empty files."},
 		{"languages-file", "single-file inspection object", "", "unavailable", "Distinct legacy single-file layout; no bundled schema currently covers this variant."},
 		{"findings", "finding array", "findings", "whole output", "Standalone ecosystem/framework results."},
+		{"content", "streaming content inventory", "content", "whole output", "Optional artifact and shape readers have independent limits."},
 		{"profile", "versioned aggregate profile", "profile", "whole output", "Version depends on selected modules. Module schemas below describe components, not the full standalone analyzer envelope."},
 		{"map", "portable node and edge map", "map", "whole output", "Question coverage distinguishes unknown and partial evidence; --summary selects a separate compact text view."},
 		{"map-summary", "compact text map", "", "unavailable", "Human summary omits detailed facts and evidence; use --json for the full map."},
@@ -245,6 +246,8 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 	switch canonicalCommandPath(cmd) {
 	case "dircue", "dircue analyze languages":
 		return []string{"languages-directory", "languages-file"}
+	case "dircue analyze content":
+		return []string{"content"}
 	case "dircue analyze ecosystems", "dircue analyze frameworks":
 		return []string{"findings"}
 	case "dircue capabilities":

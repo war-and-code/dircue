@@ -275,6 +275,7 @@
             }
           ]
         },
+        "omissions_by_ecosystem": {"type":"object", "additionalProperties":{"type":"object", "additionalProperties":{"type":"integer", "minimum":1}}},
         "scope": {
           "type": "object",
           "additionalProperties": false,
@@ -314,7 +315,7 @@
               "enum": [["nuget_config_basename_case_insensitive", "npmrc_basename_exact"], ["cargo_dot_cargo_config_basename_exact", "cargo_dot_cargo_config_toml_basename_exact", "maven_settings_xml_basename_exact", "nuget_config_basename_case_insensitive", "npmrc_basename_exact"], ["cargo_dot_cargo_config_basename_exact", "cargo_dot_cargo_config_toml_basename_exact", "gradle_build_and_settings_scripts_basename_exact", "maven_pom_xml_basename_exact", "maven_settings_xml_basename_exact", "nuget_config_basename_case_insensitive", "npmrc_basename_exact", "python_pip_conf_and_requirements_basename_exact"]]
             },
             "max_configurations_per_ecosystem": {
-              "const": 64
+              "type": "integer", "minimum": 1, "maximum": 4096
             },
             "max_file_bytes": {
               "type": "integer",

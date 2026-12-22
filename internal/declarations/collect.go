@@ -18,6 +18,8 @@ import (
 
 const MaxInventoryPaths = 200000
 const MaxInputBytes int64 = 64 << 20
+const MaxConfigurableInputBytes int64 = 256 << 20
+const MaxConfigurableDocuments = 16384
 const MaxOutputBytes = 16 << 20
 const MaxDiagnostics = 1024
 
@@ -47,6 +49,9 @@ type Collector struct {
 	files                  map[string]bool
 	fileSizes              map[string]int64
 	paths                  candidates
+	groupPaths             map[string]*candidates
+	groupDocuments         int
+	groupInputBytes        int64
 	inventory              candidates
 	readLimit              int64
 	finished               bool
@@ -103,6 +108,36 @@ func New(source, tree string, maxFileBytes int64) *Collector {
 		"php-composer", "python", "python-uv", "r-package", "ruby-bundler", "ruby-gem",
 		"scala-sbt", "swift-package", "zig-build",
 	}, Selection: "selected-regular-files-excluding-node-modules", Source: source, Tree: tree, Limits: Limits{ManifestBytes: limit, Documents: MaxDocuments, ObservationsPerManifest: MaxObservationsPerManifest, TotalObservations: MaxTotalObservations, StringBytes: MaxStringBytes, Patterns: MaxPatterns, InventoryPaths: MaxInventoryPaths, InputBytes: MaxInputBytes, OutputBytes: MaxOutputBytes, ResolutionWork: map[string]int{"npm": 1 << 20, "python-uv": pythonMatchBudget, "cargo": cargoMaxResolutionWork}}, Projects: []Project{}, Diagnostics: []Diagnostic{}}, files: map[string]bool{}, readLimit: limit}
+}
+
+// SetEcosystemBudgets enables independent lexical candidate and byte pools.
+// Zero values use historical per-pool defaults. Call before adding candidates.
+func (c *Collector) SetEcosystemBudgets(documents int, inputBytes int64) error {
+	if documents < 0 || documents > MaxConfigurableDocuments || inputBytes < 0 || inputBytes > MaxConfigurableInputBytes || len(c.paths) > 0 {
+		return errors.New("invalid declaration ecosystem budgets")
+	}
+	if documents == 0 {
+		documents = MaxDocuments
+	}
+	if inputBytes == 0 {
+		inputBytes = MaxInputBytes
+	}
+	c.report.EcosystemBudgets = true
+	c.groupPaths = map[string]*candidates{}
+	c.groupDocuments = documents
+	c.groupInputBytes = inputBytes
+	c.report.Limits.Documents = documents
+	c.report.Limits.InputBytes = inputBytes
+	return nil
+}
+func (c *Collector) budgetOmit(eco, budget string) {
+	if c.report.BudgetOmissions == nil {
+		c.report.BudgetOmissions = map[string]map[string]int64{}
+	}
+	if c.report.BudgetOmissions[eco] == nil {
+		c.report.BudgetOmissions[eco] = map[string]int64{}
+	}
+	c.report.BudgetOmissions[eco][budget]++
 }
 
 // InstalledNPM reports whether a path belongs to an excluded dependency tree.
@@ -308,18 +343,33 @@ func (c *Collector) Add(name string, candidate *Candidate) {
 		return
 	}
 	c.report.Coverage.ManifestCandidates++
-	if len(c.paths) < MaxDocuments {
-		heap.Push(&c.paths, *candidate)
+	pool := &c.paths
+	limit := MaxDocuments
+	eco := manifestFamily(candidate.Path)
+	if c.groupPaths != nil {
+		pool = c.groupPaths[eco]
+		if pool == nil {
+			pool = &candidates{}
+			c.groupPaths[eco] = pool
+		}
+		limit = c.groupDocuments
+	}
+	if len(*pool) < limit {
+		heap.Push(pool, *candidate)
 		return
 	}
 	c.diagnostic("manifest-count-limit", "Only the lexically first supported manifests were retained.")
-	if candidate.Path < c.paths[0].Path {
-		c.OmitPath(c.paths[0].Path)
-		c.paths[0] = *candidate
-		heap.Fix(&c.paths, 0)
+	if c.groupPaths != nil {
+		c.budgetOmit(eco, "documents")
+	}
+	if candidate.Path < (*pool)[0].Path {
+		c.OmitPath((*pool)[0].Path)
+		(*pool)[0] = *candidate
+		heap.Fix(pool, 0)
 	} else {
 		c.OmitPath(candidate.Path)
 	}
+
 }
 
 func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
@@ -328,14 +378,35 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 	}
 	c.finished = true
 	defer func() { c.finishErr = err }()
+	if c.groupPaths != nil {
+		for _, pool := range c.groupPaths {
+			c.paths = append(c.paths, (*pool)...)
+		}
+		c.groupPaths = nil
+	}
 	slices.SortFunc(c.paths, func(a, b Candidate) int { return strings.Compare(a.Path, b.Path) })
 	docs := make([]*Document, 0, len(c.paths))
 	var bytesRead int64
+	groupBytes := map[string]int64{}
+	isolated := c.groupDocuments > 0
 	for _, candidate := range c.paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if candidate.Size > c.readLimit || candidate.Size < 0 || candidate.Size > MaxInputBytes-bytesRead {
+		eco := manifestFamily(candidate.Path)
+		available := MaxInputBytes - bytesRead
+		if isolated {
+			available = c.groupInputBytes - groupBytes[eco]
+		}
+		if candidate.Size > c.readLimit || candidate.Size < 0 || candidate.Size > available {
+			if isolated {
+				if candidate.Size > c.readLimit {
+					c.budgetOmit(eco, "manifest_bytes")
+				}
+				if candidate.Size > available {
+					c.budgetOmit(eco, "input_bytes")
+				}
+			}
 			c.OmitPath(candidate.Path)
 			c.diagnostic("manifest-read-limit", "One or more manifests exceeded the per-file or total manifest read limit.")
 			continue
@@ -344,6 +415,7 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 		if candidate.Legacy != nil {
 			d = fromLegacy(candidate.Path, *candidate.Legacy)
 			bytesRead += candidate.Size
+			groupBytes[eco] += candidate.Size
 		} else {
 			if candidate.Read == nil {
 				return nil, errors.New("declaration candidate has no selected-source reader")
@@ -378,12 +450,13 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 				}
 				return nil, errors.New("could not read a selected declaration manifest")
 			}
-			if size != int64(len(content)) || size > c.readLimit || size > MaxInputBytes-bytesRead {
+			if size != int64(len(content)) || size > c.readLimit || size > available {
 				c.OmitPath(candidate.Path)
 				c.diagnostic("incomplete-manifest", "One or more manifests changed, were incomplete, or exceeded a read limit.")
 				continue
 			}
 			bytesRead += size
+			groupBytes[eco] += size
 			d = Parse(candidate.Path, content)
 		}
 		if c.retainPythonInputFacts && path.Base(candidate.Path) == "pyproject.toml" {
