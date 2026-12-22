@@ -140,6 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -coverprofile="$RUNNER_TEMP/coverage.out" ./... -count=1 | tee "$RUNNER_TEMP/cover-run.txt"
+          python3 scripts/check_coverage_floor.py "$RUNNER_TEMP/coverage.out" | tee -a "$GITHUB_STEP_SUMMARY"
           {
             echo '## Per-package test coverage'
             echo '```'
@@ -235,6 +236,20 @@ jobs:
       - name: Forest E2E conformance (quick, POSIX only)
         if: runner.os != 'Windows'
         run: python3 tests/forest/run.py --binary bin/dircue${{ runner.os == 'Windows' && '.exe' || '' }} --quick
+
+  linux-arm64-tests:
+    needs: preflight
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Execute tests on native Linux arm64
+        run: go test ./...
 
   linguist-conformance:
     needs: preflight

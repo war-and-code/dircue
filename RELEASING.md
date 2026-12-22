@@ -121,3 +121,5 @@ After the GitHub Release is public, use the separate, manually dispatched [PyPI 
     - The CI policy prohibits `schedule:` triggers and automated dependency PRs (Dependabot/Renovate) until explicitly enabled at some future date.
 - The Enry and go-git forks require canonical regeneration and provenance checks on version bumps.
     - An automated bump that skips those checks is a correctness defect.
+
+The draft preparation also requires an independent macOS rebuild of the Linux amd64 core archive with an exact archive-hash match. It attaches SPDX and CycloneDX reports for that core binary and the structural worker binary plus Cargo lock, a reproducibility receipt, and a benchmark-derived quality report before signing checksums. The other platform archives and worker binaries are not independently rebuilt by this cross-OS gate. The benchmark compares differently packaged builds of the same source to validate output and record descriptive timings; it is not a performance-regression gate. Review all evidence and the draft before any separate publication decision.

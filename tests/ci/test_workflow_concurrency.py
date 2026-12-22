@@ -278,7 +278,7 @@ class WorkflowExpressionTests(unittest.TestCase):
 
     def test_full_pr_events_retain_expensive_job_selection(self) -> None:
         expected = {
-            "CI": {"preflight", "test", "linguist-conformance", "metrics-conformance", "map-diff-dogfood", "counter-regression"},
+            "CI": {"preflight", "test", "linux-arm64-tests", "linguist-conformance", "metrics-conformance", "map-diff-dogfood", "counter-regression"},
             "Structural worker": {"package"},
             "Structural prototype": {"prototype"},
         }
@@ -291,7 +291,7 @@ class WorkflowExpressionTests(unittest.TestCase):
         ci = non_pr_context("CI", "push", "refs/heads/main")
         worker = non_pr_context("Structural worker", "push", "refs/heads/main")
         self.assertEqual(
-            {"preflight", "test", "linguist-conformance", "metrics-conformance", "counter-regression"},
+            {"preflight", "test", "linux-arm64-tests", "linguist-conformance", "metrics-conformance", "counter-regression"},
             selected_jobs(WORKFLOWS["CI"], ci),
         )
         self.assertEqual({"package"}, selected_jobs(WORKFLOWS["Structural worker"], worker))

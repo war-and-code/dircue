@@ -30,7 +30,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # Test-fixture version only; this selects no release version and creates no tags/releases.
-      DIRCUE_CI_VERSION: '1.8.0-rc.1'
+      DIRCUE_CI_VERSION: '1.10.0-rc.1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -62,6 +62,10 @@ jobs:
           key: rust-structural-worker-v1-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.target }}-1.94.0-${{ hashFiles('prototypes/structural/worker/Cargo.lock', 'prototypes/structural/worker/Cargo.toml', '.cargo/config.toml', 'prototypes/structural/worker/.cargo/config.toml') }}
           restore-keys: |
             rust-structural-worker-v1-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.target }}-1.94.0-
+      - name: Install pinned Clippy component
+        run: rustup component add --toolchain 1.94.0 clippy
+      - name: Clippy native worker
+        run: rustup run 1.94.0 cargo-clippy clippy --locked --manifest-path prototypes/structural/worker/Cargo.toml -- -D warnings
       - name: Test native worker
         run: rustup run 1.94.0 cargo test --locked --manifest-path prototypes/structural/worker/Cargo.toml
       - name: Audit Rust dependencies for known advisories
