@@ -156,19 +156,23 @@ func describeCLI(root *cobra.Command) cliContract {
 		Scope  string `json:"scope"`
 		Effect string `json:"effect"`
 	}{
+		{"DIRCUE_CACHE_DIR", "map, history and cache", "Optional user-owned language fact cache outside the analyzed source. An explicit --cache flag takes precedence."},
 		{"GOMAXPROCS", "Go runtime", "Automatic file workers use min(GOMAXPROCS, 16); map --cpu-limit temporarily sets GOMAXPROCS, while --workers explicitly selects worker count."},
 		{"GOMEMLIMIT", "Go runtime", "map --memory-limit temporarily sets the cooperative Go-managed memory target. Neither setting is a hard CPU, RSS, subprocess, or operating-system ceiling."},
 		{"SystemRoot", "Windows worker cancellation", "Locates System32/taskkill.exe for worker-tree cancellation; falls back to C:\\Windows."},
 	}
-	d.Behavior = []string{"No dircue-specific environment configuration, telemetry, or scan-time downloads.", "Output is unstyled and noninteractive, including when NO_COLOR, CI, or TERM=dumb is set. These variables do not activate a separate rendering mode.", "Reports contain no wall-clock timestamps; SOURCE_DATE_EPOCH does not change them.", "Core inspection does not execute inspected code. Structural analysis executes only the explicitly supplied trusted worker; the worker is not a sandbox.", "Saved-report planning, comparison, and capabilities never open the report's declared source root. Planned argv is inert and requires caller revalidation.", "Metadata describes supported command syntax and explicit semantic restrictions; it is not a host tool-availability probe."}
+	d.Behavior = []string{"No telemetry or scan-time downloads. DIRCUE_CACHE_DIR opts into local fact storage.", "Output is unstyled and noninteractive, including when NO_COLOR, CI, or TERM=dumb is set. These variables do not activate a separate rendering mode.", "Reports contain no wall-clock timestamps; SOURCE_DATE_EPOCH does not change them.", "Core inspection does not execute inspected code. Structural analysis executes only the explicitly supplied trusted worker; the worker is not a sandbox.", "Saved-report planning, comparison, and capabilities never open the report's declared source root. Planned argv is inert and requires caller revalidation.", "Metadata describes supported command syntax and explicit semantic restrictions; it is not a host tool-availability probe."}
 	d.OutputContracts = []cliOutputContract{
 		{"languages-directory", "language-keyed object", "languages", "whole output", "Legacy directory JSON; percentages are strings, including documented NaN for attributed empty files."},
 		{"languages-file", "single-file inspection object", "", "unavailable", "Distinct legacy single-file layout; no bundled schema currently covers this variant."},
 		{"findings", "finding array", "findings", "whole output", "Standalone ecosystem/framework results."},
+		{"history-jsonl", "bounded history records", "", "self-described", "One map or composition row per selected revision and a final coverage record."},
+		{"cache-stats", "local cache storage statistics", "", "self-described", "Bounded recognized-entry counts; prune reports resulting statistics."},
 		{"content", "streaming content inventory", "content", "whole output", "Optional artifact and shape readers have independent limits."},
 		{"profile", "versioned aggregate profile", "profile", "whole output", "Version depends on selected modules. Module schemas below describe components, not the full standalone analyzer envelope."},
 		{"map", "portable node and edge map", "map", "whole output", "Question coverage distinguishes unknown and partial evidence; --summary selects a separate compact text view."},
 		{"map-summary", "compact text map", "", "unavailable", "Human summary omits detailed facts and evidence; use --json for the full map."},
+		{"map-scope", "scoped resolution inputs", "map-scope", "whole output", "Only the selected input associations are covered."},
 		{"map-routing", "inert analyzer plan array", "", "self-described", "Plans contain placeholders and prerequisites; no plan is executed and host tool availability is not checked."},
 		{"map-comparison", "saved map comparison", "", "self-described", "Stable IDs distinguish material, evidence, coverage, and indeterminate changes without opening either source."},
 		{"map-settings", "effective map settings", "", "self-described", "Typed execution and coverage controls with resolved values, categories, origins, and honest resource-limit qualifications."},
@@ -204,8 +208,8 @@ func flagAllowedValues(cmd *cobra.Command, name string) []string {
 	if name == "preset" && (canonical == "dircue map" || canonical == "dircue map settings") {
 		return slices.Clone(mapPresetNames)
 	}
-	scanCommand := cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
-	if scanCommand {
+	scanCommand := canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
+	if scanCommand || canonical == "dircue history" || canonical == "dircue cache" || strings.HasPrefix(canonical, "dircue cache ") {
 		switch name {
 		case "source":
 			return []string{"auto", "git", "directory"}
@@ -246,6 +250,10 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 	switch canonicalCommandPath(cmd) {
 	case "dircue", "dircue analyze languages":
 		return []string{"languages-directory", "languages-file"}
+	case "dircue history":
+		return []string{"history-jsonl"}
+	case "dircue cache stats", "dircue cache prune":
+		return []string{"cache-stats"}
 	case "dircue analyze content":
 		return []string{"content"}
 	case "dircue analyze ecosystems", "dircue analyze frameworks":
@@ -258,6 +266,8 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 		return []string{"comparison"}
 	case "dircue map":
 		return []string{"map", "map-summary"}
+	case "dircue map scope":
+		return []string{"map-scope"}
 	case "dircue map route":
 		return []string{"map-routing"}
 	case "dircue map compare":
@@ -284,6 +294,9 @@ func commandRestrictions(cmd *cobra.Command) []string {
 	if cmd.Parent() == nil || (cmd.Parent() != nil && cmd.Parent().Name() == "analyze") {
 		r = append(r, "At most one source path. --rev and --tree are mutually exclusive. --rev requires a Git source.")
 	}
+	if canonical == "dircue cache stats" || canonical == "dircue cache prune" {
+		return []string{"Requires an explicit cache directory; prune requires a nonnegative size target."}
+	}
 	if canonical == "dircue map compare" {
 		return append(r, "Exactly two saved map documents; inherited source scan flags are rejected. By default zero means comparison completed and handled errors exit 1. --exit-code selects outcome statuses: 0 unchanged, 1 changed, 2 uncertain, 3 handled errors. --on-uncertain requires --exit-code and can explicitly allow uncertainty; reports retain the original status and caveats.")
 	}
@@ -291,10 +304,16 @@ func commandRestrictions(cmd *cobra.Command) []string {
 		return append(r, "No source is scanned. --preset and repeatable --set resolve effective values; inherited analysis flags are rejected. Resource notes are contractual qualifications, not measured ceiling claims.")
 	}
 	switch cmd.Name() {
+	case "history":
+		r = append(r, "JSONL only; select local --tags or --first-parent, with optional A..B range and bounded revisions. Cache is optional and never changes observed map facts.")
+	case "cache":
+		r = append(r, "Use stats or prune; only recognized cache entry files are managed. --cache or DIRCUE_CACHE_DIR selects the directory.")
 	case "all":
 		r = append(r, "Optional modules require explicit flags; --environments and --lockfiles reuse declarations, --npm-workspace-locks implies --lockfiles, --assessment implies discovery, declarations, and lockfiles with npm workspace semantics, --graph includes projects. --files and metrics options require --metrics unless --files is used with --structure. Structural options require --structure.")
 	case "map":
 		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question.")
+	case "scope":
+		r = append(r, "Select one root-relative subtree, solution, or Git base/head pair. Output covers the selection only.")
 	case "route":
 		r = append(r, "Exactly one saved map document; inherited source scan flags are rejected. Output plans are inert templates with placeholders and require caller validation before execution.")
 	case "locate":

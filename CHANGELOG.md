@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.0 (candidate)
+
+- Select ancestor-aware subtrees, solutions and changed Git resolution inputs.
+- Expose map settings provenance, optional language caching, bounded history and forest details.
+- Share eligible worker reads and define Git subtree and bare repository selection.
+
 ## 1.11.0 (candidate)
 
 - Link Cargo workspace inputs, Gradle build logic, version catalogs and Visual Studio solution members to local resolution evidence.

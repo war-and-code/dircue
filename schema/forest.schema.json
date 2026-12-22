@@ -13,10 +13,14 @@
     "coverage": { "type": "array", "items": { "$ref": "#/$defs/question_coverage" } },
     "roots": { "type": "array", "items": { "$ref": "#/$defs/root_entry" } },
     "environment_trees": { "type": "array", "items": { "$ref": "#/$defs/env_tree_summary" } },
+    "archives": {"type":"array","maxItems":256,"items":{"$ref":"#/$defs/archive"}},
+    "opaque_bundles": {"type":"array","items":{"$ref":"#/$defs/opaque"}},
     "residual": { "$ref": "#/$defs/residual_map" },
     "residual_totals": { "$ref": "#/$defs/residual_totals" }
   },
   "$defs": {
+    "archive": {"type":"object","additionalProperties":false,"required":["path","format","bytes","status","members"],"properties":{"path":{"$ref":"#/$defs/nonempty"},"format":{"type":"string"},"bytes":{"type":"integer","minimum":0},"status":{"enum":["complete","partial"]},"reason":{"type":"string"},"members":{"type":"array","maxItems":4096,"items":{"type":"object","additionalProperties":false,"required":["path","size"],"properties":{"path":{"type":"string"},"size":{"type":"integer","minimum":0},"language":{"type":"string"}}}}}},
+    "opaque": {"type":"object","additionalProperties":false,"required":["path","kind","bytes","entries","status"],"properties":{"path":{"$ref":"#/$defs/nonempty"},"kind":{"type":"string"},"bytes":{"type":"integer","minimum":0},"entries":{"type":"integer","minimum":0},"status":{"enum":["complete","partial"]},"reason":{"type":"string"}}},
     "nonempty": { "type": "string", "minLength": 1 },
     "relative_path": { "type": "string", "minLength": 1, "pattern": "^[^/\\\\]" },
     "coverage_status": { "enum": ["complete", "partial", "unknown"] },
@@ -60,7 +64,7 @@
       "required": ["path", "kind", "head", "identity_status", "remotes"],
       "properties": {
         "path": { "$ref": "#/$defs/nonempty" },
-        "kind": { "enum": ["git_worktree", "git_bare", "git_submodule"] },
+        "kind": { "enum": ["git_worktree", "git_bare", "git_submodule", "mercurial", "svn"] },
         "head": { "$ref": "#/$defs/nonempty" },
         "commit": { "type": "string", "pattern": "^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$" },
         "tree": { "$ref": "#/$defs/nonempty" },
@@ -69,6 +73,7 @@
         "submodule_of": { "$ref": "#/$defs/nonempty" },
         "identity_status": { "enum": ["resolved", "unknown"] },
         "identity_reason": { "$ref": "#/$defs/nonempty" },
+        "dirty": {"type":"object","additionalProperties":false,"required":["status","reasons","modified","deleted","untracked","modified_paths","deleted_paths","untracked_paths"],"properties":{"status":{"const":"partial"},"reasons":{"type":"array","items":{"type":"string"}},"modified":{"type":"integer","minimum":0},"deleted":{"type":"integer","minimum":0},"untracked":{"type":"integer","minimum":0},"modified_paths":{"type":"array","maxItems":20,"items":{"type":"string"}},"deleted_paths":{"type":"array","maxItems":20,"items":{"type":"string"}},"untracked_paths":{"type":"array","maxItems":20,"items":{"type":"string"}}}},
         "map_status": { "type": "string", "enum": ["ok", "failed"] },
         "map_reason": { "type": "string" },
         "working_tree_only_files": { "type": "integer", "minimum": 0 },

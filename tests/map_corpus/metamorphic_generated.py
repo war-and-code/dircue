@@ -16,6 +16,8 @@ import tempfile
 import sys
 from pathlib import Path
 
+from map_facts import map_facts
+
 from generated_trees import CI_SEEDS, MANUAL_SEEDS, create_tree
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import smoke_process
@@ -324,7 +326,7 @@ def run_directory_properties(binary: Path, seed: int, pair, workspace: Path) -> 
     relation_cases = 1  # Literal path membership in the legacy language breakdown.
 
     parallel = invoke(binary, "map", "--source", "directory", "--workers", "4", "--json", source)
-    if baseline != parallel:
+    if map_facts(baseline) != map_facts(parallel):
         raise AssertionError(f"seed {seed}: worker count changed map semantics")
     relation_cases += 1
 
@@ -337,7 +339,7 @@ def run_directory_properties(binary: Path, seed: int, pair, workspace: Path) -> 
     for controls in (("--preset", "low-memory"), ("--set", "workers=3"),
                      ("--set", "workers=16", "--set", "git.object_cache_bytes=128MiB")):
         controlled = invoke(binary, "map", "--source", "directory", *controls, "--json", source)
-        if baseline != controlled:
+        if map_facts(baseline) != map_facts(controlled):
             raise AssertionError(f"seed {seed}: answer-preserving control changed output: {controls}")
         relation_cases += 1
 

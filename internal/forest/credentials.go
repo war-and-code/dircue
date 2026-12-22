@@ -11,7 +11,7 @@ import (
 //   - SCP-like forms: git@host:org/repo.git → host:org/repo.git
 //   - Query strings and fragments are dropped.
 //
-// Malformed or unrecognized strings are returned unchanged.
+// Malformed or ambiguous credential-bearing strings are redacted.
 func StripCredentials(rawURL string) string {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -36,13 +36,19 @@ func StripCredentials(rawURL string) string {
 				return host + ":" + pathPart
 			}
 		}
+		if strings.Contains(rawURL, "@") {
+			return "[redacted]"
+		}
+		if q := strings.IndexAny(rawURL, "?#"); q >= 0 {
+			return rawURL[:q]
+		}
 		return rawURL
 	}
 
 	// Standard URL: parse and strip userinfo.
 	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
+	if err != nil || u.Host == "" {
+		return "[redacted]"
 	}
 	// Drop userinfo.
 	u.User = nil

@@ -15,6 +15,21 @@ func Validate(d Document) error {
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 	}
+	if len(d.EffectiveSettings) > 256 {
+		return fail("too many effective settings")
+	}
+	seenSettings := make(map[string]bool, len(d.EffectiveSettings))
+	for _, s := range d.EffectiveSettings {
+		if seenSettings[s.Name] {
+			return fail("duplicate effective setting %q", s.Name)
+		}
+		seenSettings[s.Name] = true
+		for _, v := range []string{s.Name, s.Value, s.Unit, s.Category, s.Origin} {
+			if strings.TrimSpace(v) == "" || len(v) > 256 || strings.ContainsAny(v, "\r\n\x00") {
+				return fail("invalid effective setting")
+			}
+		}
+	}
 	if d.SchemaVersion != SchemaVersion {
 		return fail("schema_version must be %q", SchemaVersion)
 	}

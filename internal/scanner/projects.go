@@ -80,7 +80,7 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 		return result{path: item.path, skipped: true, discoveryFile: metadata, rulesFile: ruleFile, rulesRead: originalRead}, nil
 	}
 	if opts.Projects || opts.Structure != nil {
-		item.read = cachedFileReader(root, item)
+		item.read = cachedFileReader(root, item, opts.RunCounters)
 	}
 	value, err := analyzeFileBase(ctx, root, item, opts)
 	value.formatFile = formatFile
@@ -176,7 +176,7 @@ func contentRole(filename, language string, vendored, generated, documentation b
 
 // A per-file cache lets optional consumers reuse complete reads. It is released
 // when that scanner job finishes and is never shared across goroutines.
-func cachedFileReader(root *os.Root, item job) func(int64) ([]byte, int64, error) {
+func cachedFileReader(root *os.Root, item job, counters ...*RunCounters) func(int64) ([]byte, int64, error) {
 	original := item.read
 	var cached []byte
 	var size int64
@@ -188,13 +188,20 @@ func cachedFileReader(root *os.Root, item job) func(int64) ([]byte, int64, error
 		var data []byte
 		var actual int64
 		var err error
+		var workerBytes int64
 		if original != nil {
 			data, actual, err = original(limit)
+			workerBytes = int64(len(data))
 		} else {
 			data, _, actual, err = readBoundedSize(root, item.path, limit)
+			workerBytes = int64(len(data))
 			if int64(len(data)) > limit {
 				data = data[:limit]
 			}
+		}
+		if len(counters) > 0 && counters[0] != nil {
+			counters[0].WorkerSourceReads.Add(1)
+			counters[0].WorkerSourceBytes.Add(workerBytes)
 		}
 		if err != nil {
 			return nil, 0, err

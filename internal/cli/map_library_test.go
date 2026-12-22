@@ -95,7 +95,7 @@ func TestMapLibraryCLIParity(t *testing.T) {
 			if err := Execute(context.Background(), args, &out, &stderr); err != nil {
 				t.Fatalf("CLI: %v; stderr: %s", err, stderr.String())
 			}
-			if !bytes.Equal(out.Bytes(), want) {
+			if !bytes.Equal(mapFacts(t, out.String()), want) {
 				t.Fatalf("library and CLI differ:\nlibrary: %s\nCLI: %s", want, out.Bytes())
 			}
 		})
@@ -128,7 +128,7 @@ func TestMapLibraryCLIGitParity(t *testing.T) {
 	if err := Execute(context.Background(), []string{"map", "--json", "--source", "git", root}, &out, &stderr); err != nil {
 		t.Fatalf("CLI: %v: %s", err, stderr.String())
 	}
-	if !bytes.Equal(out.Bytes(), want) {
+	if !bytes.Equal(mapFacts(t, out.String()), want) {
 		t.Fatal("Git map differs between library and CLI")
 	}
 }

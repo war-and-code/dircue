@@ -200,13 +200,17 @@ func isPythonVenv(root *os.Root, dirPath string) bool {
 // first line starts with the standard signature.
 func hasCachedirTag(root *os.Root, dirPath string) bool {
 	tagPath := path.Join(dirPath, "CACHEDIR.TAG")
-	f, err := root.Open(tagPath)
+	before, err := root.Lstat(tagPath)
+	if err != nil || !before.Mode().IsRegular() {
+		return false
+	}
+	f, err := openForestFile(root, tagPath)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
 		return false
 	}
 	// Read only the first line (up to 200 bytes).
