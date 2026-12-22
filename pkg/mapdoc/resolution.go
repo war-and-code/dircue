@@ -91,6 +91,7 @@ type ResolutionUnassigned struct {
 // OmittedManifests counts known manifest paths that could not be retained. It
 // excludes retained but unassigned paths and cannot count unseen subtrees.
 type ResolutionReport struct {
+	SolutionGroups    []SolutionGroup        `json:"solution_groups,omitempty"`
 	OmittedManifests  int                    `json:"omitted_manifests,omitempty"`
 	InventoryComplete bool                   `json:"inventory_complete"`
 	Version           string                 `json:"version"`
@@ -136,6 +137,7 @@ func compareInputPath(a, b ResolutionInput) int { return strings.Compare(a.Path,
 // normalizeResolution treats unordered evidence collections as sets while
 // leaving duplicate keyed records for validation to reject.
 func normalizeResolution(r *ResolutionReport) {
+	normalizeSolutionGroups(r.SolutionGroups)
 	for i := range r.Units {
 		u := &r.Units[i]
 		normalizeMavenManagement(u.MavenManagement)
@@ -197,6 +199,9 @@ func decodeResolutionHex(s string, dst *[sha256.Size]byte) bool {
 }
 
 func validateResolution(r *ResolutionReport) error {
+	if err := validateSolutionGroups(r.SolutionGroups, r.Units); err != nil {
+		return err
+	}
 	if r.OmittedManifests < 0 || r.OmittedManifests > 0 && r.InventoryComplete {
 		return fmt.Errorf("inconsistent omitted manifest count")
 	}

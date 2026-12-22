@@ -149,6 +149,7 @@ func structurePopulationKey(population, ecosystem, role string) string {
 // here; TestDiagnosticRelationshipScopeIsExhaustive scans the parser sources
 // and fails when one is missing.
 var diagnosticRelationshipScopeTable = map[string]string{
+	"native-build-unresolved": "both",
 	// Cargo workspace membership.
 	"cargo-ambiguous-workspace":             "membership",
 	"cargo-conflicting-workspace":           "membership",

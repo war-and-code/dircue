@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.0 (candidate)
+
+- Link Cargo workspace inputs, Gradle build logic, version catalogs and Visual Studio solution members to local resolution evidence.
+- Expand qualified dependency, infrastructure, migration and notebook observations.
+- Map literal native build targets and static COBOL and JCL references with explicit uncertainty.
+
 ## 1.10.0 (candidate)
 
 - Stream regular-file and byte totals, category and extension counts, project-role hints, size thresholds and heavy directories above the ordinary tree limit.

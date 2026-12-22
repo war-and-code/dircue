@@ -89,9 +89,6 @@ func (a *resolutionInventory) observeAdapter(v result) {
 		}
 	}
 	group := resolution.AdapterGroup(v.path)
-	if a.cargoNamespaces && path.Base(v.path) == "Cargo.toml" {
-		group = "cargo"
-	}
 	if group == "" {
 		if !resolution.IsGradleInput(v.path) {
 			return
@@ -111,8 +108,12 @@ func (a *resolutionInventory) observeAdapter(v result) {
 		p = &adapterPool{}
 		a.pools[group] = p
 	}
-	if group == "python" {
+	if group == "python" || group == "gradle" {
 		text, root := resolutionrules.RequirementsPath(v.path)
+		if group == "gradle" {
+			text = strings.HasSuffix(v.path, ".toml") && !strings.HasSuffix(v.path, ".versions.toml")
+			root = false
+		}
 		a.hasRequirementsRoot = a.hasRequirementsRoot || root
 		if text && !root {
 			j := v.selectedJob
@@ -130,7 +131,9 @@ func (a *resolutionInventory) observeAdapter(v result) {
 					p.text[0], j = j, p.text[0]
 					heap.Fix(&p.text, 0)
 				}
-				a.omitText(j.path)
+				if group == "python" {
+					a.omitText(j.path)
+				}
 			}
 			return
 		}
@@ -272,7 +275,7 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 		slices.SortFunc(p.adapters, func(x, y *adapterObservation) int { return strings.Compare(x.file.Path, y.file.Path) })
 		queue := p.adapters
 		var pending map[string]*job
-		if a.hasRequirementsRoot && len(p.text) > 0 {
+		if (group == "gradle" || a.hasRequirementsRoot) && len(p.text) > 0 {
 			remaining := a.adapterLimits.MaxFiles - len(queue)
 			// A full text pool is already a heap. A shorter one can still
 			// overflow once primary manifests take their slots.
@@ -280,7 +283,10 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 				heap.Init(&p.text)
 			}
 			for len(p.text) > remaining {
-				a.omitText(heap.Pop(&p.text).(*job).path)
+				dropped := heap.Pop(&p.text).(*job).path
+				if group == "python" {
+					a.omitText(dropped)
+				}
 			}
 			pending = make(map[string]*job, len(p.text))
 			for _, j := range p.text {
@@ -326,11 +332,20 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 				a.omitAdapter(group, f.Path)
 			}
 			if f.Status == "complete" {
-				if text, _ := resolutionrules.RequirementsPath(f.Path); text && len(pending) > 0 {
-					for _, target := range resolution.RequirementsLinks(f.Path, f.Data) {
+				if len(pending) > 0 {
+					enqueue := func(target string) {
 						if next := pending[target]; next != nil {
 							queue = append(queue, &adapterObservation{file: resolution.AdapterFile{Path: target}, selected: next})
 							delete(pending, target)
+						}
+					}
+					if group == "gradle" {
+						for _, target := range resolution.GradleCatalogPaths(f.Path, f.Data) {
+							enqueue(target)
+						}
+					} else if text, _ := resolutionrules.RequirementsPath(f.Path); text {
+						for _, target := range resolution.RequirementsLinks(f.Path, f.Data) {
+							enqueue(target)
 						}
 					}
 				}
@@ -348,9 +363,6 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 	a.adapterLimits.SourceIncomplete = a.incomplete
 	report.ResolutionUnits.OmittedManifests += a.adapterOmitted
 	resolution.Extend(report.ResolutionUnits, files, a.pythonFacts, a.adapterLimits)
-	if a.cargoNamespaces {
-		resolution.AddCargo(report.ResolutionUnits, files, a.adapterLimits)
-	}
 	opts.NamespaceRules.ApplyFiles(report.ResolutionUnits, report.Declarations, files)
 	a.pools = nil
 	return ctx.Err()

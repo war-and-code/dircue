@@ -417,6 +417,7 @@
           "kbuild-kconfig",
           "maven",
           "meson",
+          "native-build",
           "npm",
           "perl-cpanfile",
           "perl-extutils",

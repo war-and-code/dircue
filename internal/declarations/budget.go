@@ -1,9 +1,10 @@
 package declarations
 
 import (
-	"github.com/war-and-code/dircue/internal/projects"
 	"path"
 	"strings"
+
+	"github.com/war-and-code/dircue/internal/projects"
 )
 
 // manifestFamily groups formats that share dependency resolution semantics.
@@ -28,9 +29,11 @@ func manifestFamily(name string) string {
 		return "cmake"
 	case "meson.build":
 		return "meson"
-	case "configure.ac":
+	case "configure.ac", "Makefile.am":
 		return "autoconf"
-	case "MODULE.bazel", "WORKSPACE":
+	case "Makefile", "GNUmakefile", "makefile":
+		return "make"
+	case "MODULE.bazel", "WORKSPACE", "BUILD", "BUILD.bazel", "BUCK":
 		return "bazel"
 	case "deps.edn", "project.clj":
 		return "clojure"

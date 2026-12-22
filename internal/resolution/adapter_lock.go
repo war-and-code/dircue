@@ -17,7 +17,7 @@ import (
 func IsAdapterLock(name string) bool {
 	b := path.Base(name)
 	switch b {
-	case "gradle.lockfile", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Pipfile.lock", "uv.lock", "poetry.lock", "pdm.lock", "pylock.toml", "Gemfile.lock", "pubspec.lock", "go.sum", "go.work.sum":
+	case ".terraform.lock.hcl", "Chart.lock", "Package.resolved", "mix.lock", "composer.lock", "Cargo.lock", "gradle.lockfile", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Pipfile.lock", "uv.lock", "poetry.lock", "pdm.lock", "pylock.toml", "Gemfile.lock", "pubspec.lock", "go.sum", "go.work.sum":
 		return true
 	}
 	return isLegacyGradleLock(name) || lockfiles.IsNuGetLockCandidateName(b)
