@@ -441,17 +441,21 @@ func (a *adapterInventory) patterns(patterns []string, target string) (matched, 
 	return
 }
 func decodeAdapterYAML(data []byte, out any) error {
-	return decodeBoundedYAML(data, out, 8192)
+	root, err := parseBoundedYAML(data, 8192)
+	if err != nil {
+		return err
+	}
+	return root.Decode(out)
 }
 
-func decodeBoundedYAML(data []byte, out any, maxNodes int) error {
+func parseBoundedYAML(data []byte, maxNodes int) (*yaml.Node, error) {
 	var root yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&root); err != nil {
-		return err
+		return nil, err
 	}
 	if len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode || decoder.Decode(new(yaml.Node)) != io.EOF {
-		return errors.New("expected one YAML mapping")
+		return nil, errors.New("expected one YAML mapping")
 	}
 	count := 0
 	var check func(*yaml.Node, int) bool
@@ -460,8 +464,16 @@ func decodeBoundedYAML(data []byte, out any, maxNodes int) error {
 		if count > maxNodes || depth > 64 || n.Kind == yaml.AliasNode {
 			return false
 		}
+		// The parser already resolved implicit scalars. Explicit tags can
+		// still fail conversion (for example !!int or !!binary).
+		if n.Kind == yaml.ScalarNode && n.Style&yaml.TaggedStyle != 0 {
+			var value any
+			if n.Decode(&value) != nil {
+				return false
+			}
+		}
 		if n.Kind == yaml.MappingNode {
-			keys := map[string]bool{}
+			keys := make(map[string]bool, min(len(n.Content)/2, maxNodes-count))
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				key := n.Content[i].Value
 				if n.Content[i].Kind != yaml.ScalarNode || n.Content[i].Tag == "!!merge" || keys[key] {
@@ -478,9 +490,9 @@ func decodeBoundedYAML(data []byte, out any, maxNodes int) error {
 		return true
 	}
 	if !check(&root, 0) {
-		return errors.New("unsupported YAML structure")
+		return nil, errors.New("unsupported YAML structure")
 	}
-	return root.Decode(out)
+	return root.Content[0], nil
 }
 
 func (a *adapterInventory) nodeLocalInputs(p *adapterPlan, name string, packages map[string]nodePackage, active map[string]bool, depth int) {

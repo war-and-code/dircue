@@ -86,7 +86,7 @@ type ResolutionUnassigned struct {
 
 // ResolutionReport groups the observed manifests for one versioned rule set.
 // InventoryComplete describes discovery. Individual units may still be partial.
-// OmittedManifests counts known Maven paths that could not be retained. It
+// OmittedManifests counts known manifest paths that could not be retained. It
 // excludes retained but unassigned paths and cannot count unseen subtrees.
 type ResolutionReport struct {
 	OmittedManifests  int                    `json:"omitted_manifests,omitempty"`
@@ -299,11 +299,12 @@ func validateResolution(r *ResolutionReport) error {
 				return fmt.Errorf("invalid package source evidence")
 			}
 		}
+		localComplete := (r.InventoryComplete || known && !legacy) && u.Coverage.LocalInputs == "complete" && u.Coverage.LocalMembership == "complete"
 		if ns := u.NamespaceEvidence; ns != nil {
 			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
 				return fmt.Errorf("invalid namespace evidence")
 			}
-			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && (!r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete") {
+			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && !localComplete {
 				return fmt.Errorf("inconsistent namespace coverage")
 			}
 			for _, m := range ns.Matches {
@@ -318,7 +319,7 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		switch fp.Status {
 		case "complete":
-			if !r.InventoryComplete && (!known || legacy) || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
+			if !localComplete || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
 				return fmt.Errorf("unqualified fingerprint")
 			}
 			for _, member := range u.Members {

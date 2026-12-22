@@ -9,6 +9,7 @@ import (
 
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/lockfiles"
+	"gopkg.in/yaml.v3"
 )
 
 // IsAdapterLock identifies lock inputs that need a digest and at most one
@@ -84,14 +85,9 @@ func lockSyntax(name string) func([]byte) string {
 		}
 	case b == "pubspec.lock" || b == "pnpm-lock.yaml":
 		return func(data []byte) string {
-			var raw map[string]any
-			if decodeBoundedYAML(data, &raw, 250000) == nil {
-				if b == "pnpm-lock.yaml" && raw["lockfileVersion"] != nil {
-					return ""
-				}
-				if _, ok := raw["packages"].(map[string]any); b == "pubspec.lock" && ok {
-					return ""
-				}
+			root, err := parseBoundedYAML(data, 250000)
+			if err == nil && validYAMLLock(root, b) {
+				return ""
 			}
 			return "unsupported_lockfile_syntax"
 		}
@@ -105,4 +101,39 @@ func lockSyntax(name string) func([]byte) string {
 	default:
 		return nil
 	}
+}
+
+// The bounded walk has already validated the tree and checked duplicate keys.
+// Decoding a whole mapping again would compare every pair of package names.
+func validYAMLLock(mapping *yaml.Node, name string) bool {
+	field := "packages"
+	if name == "pnpm-lock.yaml" {
+		field = "lockfileVersion"
+	}
+	var selected *yaml.Node
+	for i := 0; i < len(mapping.Content); i += 2 {
+		k := mapping.Content[i]
+		key := k.Value
+		if k.ShortTag() == "!!binary" && k.Decode(&key) != nil {
+			return false
+		}
+		if key == field {
+			selected = mapping.Content[i+1]
+		}
+	}
+	if selected == nil {
+		return false
+	}
+	if name == "pnpm-lock.yaml" {
+		return selected.Kind != yaml.ScalarNode || selected.ShortTag() != "!!null"
+	}
+	if selected.Kind != yaml.MappingNode {
+		return false
+	}
+	for j := 0; j < len(selected.Content); j += 2 {
+		if selected.Content[j].ShortTag() != "!!str" {
+			return false
+		}
+	}
+	return true
 }

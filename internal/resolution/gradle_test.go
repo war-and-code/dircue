@@ -546,3 +546,87 @@ func TestGradleMultilineIncludeTrailingExpression(t *testing.T) {
 		}
 	}
 }
+
+func TestGradleNestedAndUnparsedIncludes(t *testing.T) {
+	for _, tc := range []struct{ settings, body string }{
+		{"settings.gradle.kts", "with(settings) {\n include(\":b\")\n}"},
+		{"settings.gradle.kts", "run {\n include(\":b\")\n}"},
+		{"settings.gradle", "['b'].each {\n include ':b'\n}"},
+		{"settings.gradle.kts", "include(\":b\"); println(1)"},
+	} {
+		source := "include(\":a\")\n" + tc.body
+		units, unassigned := Gradle([]AdapterFile{gradleFile(tc.settings, source), gradleFile("a/build.gradle.kts", ""), gradleFile("b/build.gradle.kts", "")})
+		if len(units) != 1 || units[0].Fingerprint.Status != "partial" || !slices.Contains(units[0].ReasonCodes, "gradle_member_unresolved") ||
+			!slices.Contains(units[0].Members, "a/build.gradle.kts") || len(unassigned) != 1 || unassigned[0].Path != "b/build.gradle.kts" {
+			t.Fatalf("%q: units=%+v unassigned=%+v", source, units, unassigned)
+		}
+	}
+}
+
+func TestGradleSettingsBuildLogic(t *testing.T) {
+	for _, source := range []string{
+		`rootProject.buildFileName = "root.gradle.kts"`, `rootProject.setBuildFileName("root.gradle.kts")`,
+		`project(":a").buildFileName = "a.gradle.kts"`, `gradle.allprojects { }`, `gradle.subprojects { }`,
+		`gradle.beforeProject { }`, `gradle.afterProject { }`, `gradle.projectsLoaded { }`, `gradle.projectsEvaluated { }`, `gradle.settingsEvaluated { }`,
+	} {
+		units, _ := Gradle([]AdapterFile{gradleFile("settings.gradle.kts", "include(\":a\")\n"+source), gradleFile("a/build.gradle.kts", "")})
+		if len(units) != 1 || units[0].Fingerprint.Status != "partial" || !slices.Contains(units[0].ReasonCodes, "settings_build_logic_unresolved") {
+			t.Fatalf("%q: %+v", source, units)
+		}
+	}
+}
+
+func TestGradleIncludeFlatSiblingUncertainty(t *testing.T) {
+	for _, source := range []string{`includeFlat("sibling")`, "includeFlat 'sibling'", "includeFlat(\n \"sibling\",\n \"other\"\n)"} {
+		files := []AdapterFile{gradleFile("main/settings.gradle.kts", source), gradleFile("sibling/build.gradle.kts", ""), gradleFile("independent/build.gradle.kts", "")}
+		units, unassigned := Gradle(files)
+		foundRoot, foundIndependent, foundSibling := false, false, false
+		for _, u := range units {
+			if u.ID == "gradle:main/settings.gradle.kts" {
+				foundRoot = u.Fingerprint.Status == "partial"
+			}
+			if u.ID == "gradle:independent/build.gradle.kts" {
+				foundIndependent = u.Fingerprint.Status == "complete"
+			}
+			if u.ID == "gradle:sibling/build.gradle.kts" {
+				t.Fatalf("sibling reported independent: %+v", u)
+			}
+		}
+		for _, u := range unassigned {
+			if u.Path == "sibling/build.gradle.kts" && u.Reason == "gradle_membership_unresolved" {
+				foundSibling = true
+			}
+		}
+		if !foundRoot || !foundIndependent || !foundSibling {
+			t.Fatalf("%q: units=%+v unassigned=%+v", source, units, unassigned)
+		}
+	}
+	units, _ := Gradle([]AdapterFile{
+		gradleFile("main/settings.gradle.kts", `includeFlat("sibling")`),
+		gradleFile("sibling/settings.gradle.kts", ""),
+		gradleFile("sibling/build.gradle.kts", ""),
+	})
+	if len(units) != 2 || units[0].Fingerprint.Status != "partial" || units[1].Fingerprint.Status != "partial" {
+		t.Fatalf("claimed flat sibling reported complete: %+v", units)
+	}
+}
+
+func TestGradleFlatClaimsAndScope(t *testing.T) {
+	files := []AdapterFile{
+		gradleFile("settings.gradle.kts", `include(":sibling")`),
+		gradleFile("sibling/build.gradle.kts", ""),
+		gradleFile("main/settings.gradle.kts", `includeFlat("sibling")`),
+	}
+	units, _ := Gradle(files)
+	if len(units) != 2 || units[0].Fingerprint.Status != "partial" || units[1].Fingerprint.Status != "partial" {
+		t.Fatalf("competing flat claim: %+v", units)
+	}
+	units, unassigned := Gradle([]AdapterFile{
+		gradleFile("group/main/settings.gradle.kts", "includeFlat(name)"),
+		gradleFile("group/sibling/build.gradle.kts", ""),
+		gradleFile("elsewhere/build.gradle.kts", ""),
+	})
+	if len(units) != 2 || units[0].Root != "elsewhere" || units[0].Fingerprint.Status != "complete" || len(unassigned) != 1 || unassigned[0].Path != "group/sibling/build.gradle.kts" {
+		t.Fatalf("computed flat scope: %+v %+v", units, unassigned)
+	}
+}

@@ -271,6 +271,11 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 		var pending map[string]*job
 		if a.hasRequirementsRoot && len(p.text) > 0 {
 			remaining := a.adapterLimits.MaxFiles - len(queue)
+			// A full text pool is already a heap. A shorter one can still
+			// overflow once primary manifests take their slots.
+			if len(p.text) > remaining && len(p.text) < a.adapterLimits.MaxFiles {
+				heap.Init(&p.text)
+			}
 			for len(p.text) > remaining {
 				a.omitText(heap.Pop(&p.text).(*job).path)
 			}

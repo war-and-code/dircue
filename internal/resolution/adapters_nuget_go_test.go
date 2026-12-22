@@ -318,3 +318,48 @@ func TestNuGetSharedXMLParsingChargedOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestNuGetProjectSpecificPackagesConfig(t *testing.T) {
+	files := map[string]string{
+		"App.csproj": `<Project><ItemGroup><ProjectReference Include="Lib.csproj"/></ItemGroup></Project>`,
+		"Lib.csproj": `<Project/>`, "Other.csproj": `<Project/>`,
+		"packages.config": `<packages/>`, "packages.App.config": `<packages/>`,
+		"packages.Lib.config": `<packages/>`, "packages.Other.config": `<packages/>`,
+	}
+	u := adapterUnit(t, files, "nuget:App.csproj")
+	for _, name := range []string{"packages.config", "packages.App.config", "packages.Lib.config"} {
+		if !hasAdapterInput(u, name) {
+			t.Errorf("missing %s: %+v", name, u)
+		}
+	}
+	if hasAdapterInput(u, "packages.Other.config") {
+		t.Fatalf("included unrelated project config: %+v", u)
+	}
+	before := u.Fingerprint.Digest
+	files["packages.Lib.config"] = `<packages><package id="X" version="1"/></packages>`
+	if after := adapterUnit(t, files, u.ID); before == "" || before == after.Fingerprint.Digest {
+		t.Fatalf("referenced config did not affect fingerprint: %+v", after)
+	}
+}
+
+func TestNuGetProjectSpecificConfigVariants(t *testing.T) {
+	for _, filename := range []string{"packages.My App.config", "packages.My_App.config"} {
+		u := adapterUnit(t, map[string]string{"My App.csproj": "<Project/>", filename: "<packages/>"}, "nuget:My App.csproj")
+		if u.Fingerprint.Status != "complete" || !hasAdapterInput(u, filename) {
+			t.Errorf("%s: %+v", filename, u)
+		}
+	}
+	for _, files := range []map[string]string{
+		{"App.csproj": "<Project/>", "packages.app.config": "<packages/>"},
+		{"A B.csproj": "<Project/>", "A_B.csproj": "<Project/>", "packages.A_B.config": "<packages/>"},
+		{"App.csproj": "<Project/>", "packages.App.config": "<packages/>", "PACKAGES.APP.CONFIG": "<packages/>"},
+	} {
+		for name := range files {
+			if nugetProject(name) {
+				if u := adapterUnit(t, files, "nuget:"+name); u.Fingerprint.Status != "partial" {
+					t.Errorf("ambiguous config for %s: %+v", name, u)
+				}
+			}
+		}
+	}
+}

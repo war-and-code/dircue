@@ -84,10 +84,18 @@ func TestAdapterLimitsIsolateFamiliesEndToEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			files := map[string]string{"java/pom.xml": "<project><modelVersion>4.0.0</modelVersion><groupId>x</groupId><artifactId>x</artifactId><version>1</version></project>", "go/go.mod": "module example.com/x\ngo 1.23\n", "node/package.json": `{"name":"x"}`}
+			files := map[string]string{
+				"java/pom.xml": `<project><modelVersion>4.0.0</modelVersion>
+					<groupId>x</groupId><artifactId>x</artifactId><version>1</version>
+					<dependencies><dependency><groupId>org.example</groupId>
+					<artifactId>lib</artifactId><version>1</version></dependency></dependencies>
+				</project>`,
+				"go/go.mod":         "module example.com/x\ngo 1.23\n",
+				"node/package.json": `{"name":"x"}`,
+			}
 			tc.files(files)
 			writeInventoryFiles(t, root, files)
-			opts := dircuemap.Options{Source: "directory"}
+			opts := dircuemap.Options{Source: "directory", NamespacePatterns: []string{"maven:org.example"}}
 			tc.configure(&opts)
 			limited := buildInventory(t, root, opts)
 			if limited.ResolutionUnits.InventoryComplete {
@@ -108,7 +116,14 @@ func TestAdapterLimitsIsolateFamiliesEndToEnd(t *testing.T) {
 					t.Errorf("unrelated family downgraded: %+v", u)
 				}
 			}
-			full := buildInventory(t, root, dircuemap.Options{Source: "directory"})
+			ns := inventoryUnit(t, limited, "maven:java/pom.xml").NamespaceEvidence
+			if ns == nil || ns.Status != "complete" || len(ns.Matches) != 1 || ns.Matches[0].Coordinate != "org.example:lib:1" {
+				t.Fatalf("unrelated family affected namespace evidence: %+v", ns)
+			}
+			full := buildInventory(t, root, dircuemap.Options{Source: "directory", NamespacePatterns: opts.NamespacePatterns})
+			if !reflect.DeepEqual(ns, inventoryUnit(t, full, "maven:java/pom.xml").NamespaceEvidence) {
+				t.Fatal("namespace evidence changed with unrelated limits")
+			}
 			if !full.ResolutionUnits.InventoryComplete {
 				t.Fatal("default limits should cover fixture")
 			}

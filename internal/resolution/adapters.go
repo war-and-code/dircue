@@ -60,6 +60,10 @@ func AdapterGroup(p string) string {
 		return "python"
 	}
 	switch strings.ToLower(path.Ext(b)) {
+	case ".config":
+		if strings.EqualFold(b, "NuGet.Config") || strings.EqualFold(b, "packages.config") || isNuGetProjectConfig(b) {
+			return "nuget"
+		}
 	case ".gemspec":
 		return "ruby"
 	case ".csproj", ".fsproj", ".vbproj", ".props", ".targets":
@@ -69,7 +73,7 @@ func AdapterGroup(p string) string {
 			return "nuget"
 		}
 	}
-	if lockfiles.IsNuGetLockCandidateName(b) || strings.EqualFold(b, "NuGet.Config") || strings.EqualFold(b, "packages.config") || strings.EqualFold(b, "global.json") {
+	if lockfiles.IsNuGetLockCandidateName(b) || strings.EqualFold(b, "global.json") {
 		return "nuget"
 	}
 	return ""

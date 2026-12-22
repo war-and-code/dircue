@@ -260,3 +260,43 @@ func TestBuildSrcOverflowIsIndependentOfArrivalOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonTextPrefixAfterManifestSelection(t *testing.T) {
+	// Primary manifests take priority, leaving space for the first two
+	// includes. Exercise both a full text heap and a shorter unsorted slice.
+	for _, count := range []int{6, 10, 12} {
+		var first *mapdoc.ResolutionReport
+		for offset := range count {
+			var inv resolutionInventory
+			inv.adapterLimits.MaxFiles = 10
+			add := func(name, body string) {
+				inv.observeAdapter(result{path: name, selectedJob: &job{path: name, size: int64(len(body)), read: func(int64) ([]byte, int64, error) {
+					return []byte(body), int64(len(body)), nil
+				}}})
+			}
+			for i := range count {
+				add(fmt.Sprintf("%c_inc.txt", 'a'+(i+offset)%count), "requests\n")
+			}
+			add("requirements.txt", "-r a_inc.txt\n-c b_inc.txt\n")
+			for i := range 7 {
+				add(fmt.Sprintf("%d/pyproject.toml", i), "[project]\nname='example'\n")
+			}
+			report := &profile.Report{ResolutionUnits: inv.finish(&declarations.Report{Status: "complete"})}
+			if err := inv.extend(t.Context(), nil, Options{}, report); err != nil {
+				t.Fatal(err)
+			}
+			got := report.ResolutionUnits
+			if inv.adapterLimits.FirstOmittedText != "c_inc.txt" {
+				t.Fatalf("count=%d offset=%d: first omitted %q", count, offset, inv.adapterLimits.FirstOmittedText)
+			}
+			idx := slices.IndexFunc(got.Units, func(u mapdoc.ResolutionUnit) bool { return u.ID == "python:requirements.txt" })
+			if idx < 0 || got.Units[idx].Fingerprint.Status != "complete" || len(got.Units[idx].Inputs) != 3 {
+				t.Fatalf("count=%d offset=%d: missing retained includes", count, offset)
+			}
+			if first != nil && !reflect.DeepEqual(first, got) {
+				t.Fatalf("count=%d offset=%d: inventory changed with arrival order", count, offset)
+			}
+			first = got
+		}
+	}
+}

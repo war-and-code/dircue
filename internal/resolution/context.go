@@ -11,6 +11,7 @@ import (
 
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/registries"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -78,7 +79,10 @@ func (rules NamespaceRules) Apply(r *mapdoc.ResolutionReport, decl *declarations
 			ns.Status = "unsupported"
 			continue
 		}
-		if !r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" {
+		// Current adapters qualify affected units when their own inventory
+		// is truncated. A different family's limit cannot hide Maven inputs.
+		isolated := r.RuleSet == RuleSet && resolutionrules.Supported(r.Version, r.RuleSet, u.Ecosystem, u.AdapterVersion)
+		if !r.InventoryComplete && !isolated || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" {
 			ns.Status = "partial"
 		}
 		seen := make(map[mapdoc.NamespaceMatch]bool)

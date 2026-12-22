@@ -147,6 +147,8 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		relationships []Relationship
 	}
 	var candidates []*candidate
+	// Flat includes can refer to siblings outside the settings directory.
+	flatTargets, flatParents := map[string]bool{}, map[string]bool{}
 	buildsByRoot := map[string]int{}
 	for _, b := range builds {
 		buildsByRoot[path.Dir(b)]++
@@ -185,20 +187,60 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			c.reasons = append(c.reasons, "settings_unsupported")
 		}
 
+		depth, included := 0, 0
 		for i, t := range tokens {
 			if t.Literal {
 				continue
 			}
 			switch t.Value {
+			case "{", "(", "[":
+				depth++
+			case "}", ")", "]":
+				depth--
 			case "include":
-				// The project reader parses complete calls. Require at least one
-				// matching declaration, including on malformed mixed input.
-				if i > 0 && tokens[i-1].Line == t.Line || !gradleIncludeLiteral(tokens, i) || len(doc.References) == 0 {
+				args := gradleIncludeArgs(tokens, i)
+				if depth != 0 || i > 0 && tokens[i-1].Line == t.Line || len(args) == 0 {
 					c.reasons = append(c.reasons, "gradle_member_unresolved")
+				} else {
+					included += (len(args) + 1) / 2
 				}
-			case "includeBuild", "apply", "plugins", "buildscript", "dependencyResolutionManagement", "versionCatalogs", "<dynamic>", "if", "when", "for", "while":
+			case "includeFlat":
+				c.reasons = append(c.reasons, "gradle_member_unresolved")
+				if c.root == "." {
+					// Flat siblings of the selected root lie outside the inventory.
+					continue
+				}
+				parent := path.Dir(c.root)
+				args := gradleIncludeArgs(tokens, i)
+				if len(args) == 0 {
+					flatParents[parent] = true
+				}
+				for j := 0; j < len(args); j += 2 {
+					work++
+					if work > maxWork {
+						truncated = true
+						break
+					}
+					name := args[j].Value
+					if name == "." || name == ".." || strings.ContainsAny(name, "/\\:") {
+						flatParents[parent] = true
+						break
+					}
+					dir := path.Join(parent, name)
+					if buildsByRoot[dir] != 0 || settingsByRoot[dir] != 0 {
+						flatTargets[dir] = true
+					}
+				}
+			case "includeBuild", "apply", "plugins", "buildscript", "dependencyResolutionManagement", "versionCatalogs",
+				"buildFileName", "setBuildFileName", "allprojects", "subprojects", "beforeProject", "afterProject",
+				"projectsLoaded", "projectsEvaluated", "settingsEvaluated", "<dynamic>", "if", "when", "for", "while":
 				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
 			}
+		}
+		// Another valid call must not mask a declaration the project reader
+		// could not interpret as a complete top-level statement.
+		if included != len(doc.References) {
+			c.reasons = append(c.reasons, "gradle_member_unresolved")
 		}
 		for _, ref := range doc.References {
 			work++
@@ -229,11 +271,22 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			c.relationships = append(c.relationships, Relationship{From: s, To: matches[0], Kind: "gradle-include", Evidence: s})
 		}
 	}
-	// Only uncertain settings can prevent an otherwise unclaimed build
-	// from standing alone. Independent builds never claim each other.
+	// Flat projects can already be claimed by another settings file.
+	// For computed names any immediate sibling is a possible target.
+	flatCandidate := func(dir string) bool {
+		return flatTargets[dir] || dir != "." && flatParents[path.Dir(dir)]
+	}
 	uncertainRoots := map[string]bool{}
 	claims := map[string][]*candidate{}
 	for _, c := range candidates {
+		if len(flatTargets) != 0 || len(flatParents) != 0 {
+			for _, member := range c.members {
+				if flatCandidate(path.Dir(member)) {
+					c.reasons = append(c.reasons, "gradle_member_unresolved")
+					break
+				}
+			}
+		}
 		if len(c.reasons) > 0 {
 			uncertainRoots[c.root] = true
 		}
@@ -250,8 +303,8 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			continue
 		}
 		if len(claims[b]) == 0 {
-			uncertain := false
-			for dir := path.Dir(b); len(uncertainRoots) != 0; dir = path.Dir(dir) {
+			uncertain := flatCandidate(path.Dir(b))
+			for dir := path.Dir(b); !uncertain && len(uncertainRoots) != 0; dir = path.Dir(dir) {
 				work++
 				if work > maxWork {
 					truncated = true
@@ -581,48 +634,53 @@ func validGradleVersion(v any) bool {
 	}
 }
 
-func gradleIncludeLiteral(tokens []gradlelexer.ScriptToken, i int) bool {
+// Return the validated alternating literals and commas, without parentheses.
+// A trailing comma is allowed in a parenthesized call.
+func gradleIncludeArgs(tokens []gradlelexer.ScriptToken, i int) []gradlelexer.ScriptToken {
 	j := i + 1
 	wrapped := j < len(tokens) && !tokens[j].Literal && tokens[j].Value == "("
 	if wrapped {
 		j++
 	}
-	expectValue, count := true, 0
+	start := j
+	expectValue := true
 	for j < len(tokens) {
 		t := tokens[j]
 		if wrapped && !t.Literal && t.Value == ")" {
-			if count == 0 || (expectValue && tokens[j-1].Value != ",") {
-				return false
+			if j == start {
+				return nil
 			}
 			if j+1 < len(tokens) {
 				next := tokens[j+1]
 				if next.Line == t.Line && (next.Literal || (next.Value != ";" && next.Value != "}")) {
-					return false
+					return nil
 				}
 				if !next.Literal && strings.Contains("+-*/%?.[<>=!&|", next.Value) && len(next.Value) == 1 {
-					return false
+					return nil
 				}
 			}
-			return true
+			return tokens[start:j]
 		}
 		if !wrapped && (t.Line != tokens[i].Line || (!t.Literal && t.Value == ";")) {
 			break
 		}
 		if expectValue {
 			if !t.Literal || t.Value == "" {
-				return false
+				return nil
 			}
-			count++
 			expectValue = false
 		} else {
 			if t.Literal || t.Value != "," {
-				return false
+				return nil
 			}
 			expectValue = true
 		}
 		j++
 	}
-	return !wrapped && count > 0 && !expectValue
+	if wrapped || expectValue {
+		return nil
+	}
+	return tokens[start:j]
 }
 
 // An unbraced condition can precede a dependencies block on another

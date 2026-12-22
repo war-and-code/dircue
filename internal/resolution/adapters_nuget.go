@@ -27,10 +27,19 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	for _, name := range a.paths {
 		key := strings.ToLower(name)
 		index.paths[key] = append(index.paths[key], name)
+		if isNuGetProjectConfig(path.Base(name)) {
+			index.hasProjectConfigs = true
+		}
 	}
 	for _, name := range projects {
 		for _, lock := range index.locks(name) {
 			index.owners[strings.ToLower(lock)]++
+		}
+		for _, config := range index.projectConfigs(name) {
+			key := strings.ToLower(config)
+			if len(index.paths[key]) != 0 {
+				index.owners[key]++
+			}
 		}
 	}
 	plans := make([]*adapterPlan, 0, len(projects))
@@ -43,10 +52,11 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 }
 
 type nugetIndex struct {
-	paths       map[string][]string
-	owners      map[string]int
-	parsed      map[string]msbuildFile
-	directories map[string][]nugetConfig
+	hasProjectConfigs bool
+	paths             map[string][]string
+	owners            map[string]int
+	parsed            map[string]msbuildFile
+	directories       map[string][]nugetConfig
 }
 
 // Keep the generic fallback when only a case variant of a specific lock
@@ -64,6 +74,26 @@ func (i *nugetIndex) locks(project string) []string {
 		}
 	}
 	return locks
+}
+
+func isNuGetProjectConfig(base string) bool {
+	const prefix, suffix = "packages.", ".config"
+	return len(base) > len(prefix)+len(suffix) && strings.EqualFold(base[:len(prefix)], prefix) && strings.EqualFold(base[len(base)-len(suffix):], suffix)
+}
+
+// NuGet versions have used both the literal project name and the legacy
+// underscore substitution for spaces. Include both when they differ.
+func (i *nugetIndex) projectConfigs(project string) []string {
+	if !i.hasProjectConfigs {
+		return nil
+	}
+	stem := strings.TrimSuffix(path.Base(project), path.Ext(project))
+	literal := path.Join(path.Dir(project), "packages."+stem+".config")
+	if !strings.Contains(stem, " ") {
+		return []string{literal}
+	}
+	legacy := path.Join(path.Dir(project), "packages."+strings.ReplaceAll(stem, " ", "_")+".config")
+	return []string{literal, legacy}
 }
 
 // Each referenced project has its own automatic MSBuild and restore inputs.
@@ -106,6 +136,24 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 			} else {
 				a.add(p, cfg.name, cfg.role)
 			}
+		}
+	}
+	// Project-specific files must be processed per project, including when a
+	// referenced project lives in a directory already visited by this unit.
+	for _, config := range index.projectConfigs(name) {
+		key := strings.ToLower(config)
+		variants := index.paths[key]
+		for _, observed := range variants {
+			if a.limited {
+				return
+			}
+			if index.owners[key] > 1 {
+				a.partial(p, "ambiguous_nuget_config_owner")
+			}
+			if observed != config || len(variants) > 1 {
+				a.partial(p, "nuget_config_case_unresolved")
+			}
+			a.add(p, observed, "legacy-packages")
 		}
 	}
 	for _, lock := range index.locks(name) {
