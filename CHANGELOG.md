@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0 (candidate)
+
+- Combine a graph, profile and optional content in a [versioned snapshot](docs/SNAPSHOT.md) from one source selection.
+- Move Go imports to `github.com/war-and-code/dircue/v2`. Keep the existing CLI and standalone reports.
+- Add optional Linux cgroup v2 enforcement, fractional CPU limits, progress and Go runtime diagnostics.
+- Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
+
 ## 1.12.0 (candidate)
 
 - Select ancestor-aware subtrees, solutions and changed Git resolution inputs.

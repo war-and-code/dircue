@@ -5,8 +5,8 @@ package capabilities
 import (
 	"slices"
 
-	"github.com/war-and-code/dircue/internal/codemetrics"
-	"github.com/war-and-code/dircue/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/codemetrics"
+	"github.com/war-and-code/dircue/v2/internal/structure"
 )
 
 const SchemaVersion = "1.0.0"

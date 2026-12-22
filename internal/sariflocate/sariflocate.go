@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const PropertyName = "dircue.map"

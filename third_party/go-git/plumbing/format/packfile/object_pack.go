@@ -1,7 +1,7 @@
 package packfile
 
 import (
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 // ObjectToPack is a representation of an object that is going to be into a

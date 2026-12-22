@@ -9,7 +9,7 @@ import (
 	"io"
 	"math"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 // ErrIntegerOverflow is returned when a Git-format variable-width integer

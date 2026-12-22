@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/detectors"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/detectors"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 // This harness only reads externally prepared fixtures. It is disabled unless

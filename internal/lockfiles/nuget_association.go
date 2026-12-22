@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 // associateNuGetStatic decides which lockfile, if any, one project's restore

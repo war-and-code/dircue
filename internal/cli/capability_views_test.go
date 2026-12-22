@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/internal/capabilities"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 func TestCapabilityDefaultDescriptorBytesRemainUnchanged(t *testing.T) {
@@ -35,7 +35,7 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &contract); err != nil {
 		t.Fatal(err)
 	}
-	if len(contract.Commands) != 37 || contract.Kind != "dircue-cli-capabilities" {
+	if len(contract.Commands) != 38 || contract.Kind != "dircue-cli-capabilities" {
 		t.Fatalf("commands=%d kind=%s", len(contract.Commands), contract.Kind)
 	}
 	flagLine := regexp.MustCompile(`(?m)^\s+(?:-[A-Za-z0-9],\s+)?--([a-z0-9-]+)(?:\s|$)`)
@@ -230,6 +230,9 @@ func TestGuideTextAndJSONShareSafeExamples(t *testing.T) {
 	plain, _, err := invoke("capabilities", "--guide")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(plain, "dircue snapshot --source git") || !strings.Contains(plain, "dircue capabilities --schema snapshot") {
+		t.Fatal("missing snapshot guidance")
 	}
 	for _, section := range guide.Sections {
 		if !strings.Contains(plain, section.Guidance) {

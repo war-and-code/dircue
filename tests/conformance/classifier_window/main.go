@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	enry "github.com/war-and-code/dircue/third_party/go-enry"
+	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
 )
 
 func main() {

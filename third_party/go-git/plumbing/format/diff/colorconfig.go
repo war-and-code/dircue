@@ -1,6 +1,6 @@
 package diff
 
-import "github.com/war-and-code/dircue/third_party/go-git/plumbing/color"
+import "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/color"
 
 // A ColorKey is a key into a ColorConfig map and also equal to the key in the
 // diff.color subsection of the config. See

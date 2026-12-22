@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/v2/dircuemap"
 )
 
 func TestCargoResolutionSourceAndWorkerParity(t *testing.T) {

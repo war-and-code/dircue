@@ -22,6 +22,16 @@ The [design principles](docs/DESIGN_PRINCIPLES.md) explain the trade-offs behind
 
 Use [`dircue map --resolution-units --json`](docs/RESOLUTION.md) to see which projects share a manifest, lockfile or other dependency input. Compare two saved maps to find affected units. You can also [compare direct Maven declarations with package reports](docs/DEPENDENCY_RECONCILIATION.md) or [plan follow-up work](docs/MAP.md) with your own tool descriptors. The [Go API](docs/GO_API.md) builds maps in process.
 
+## One-shot profile in the v2 candidate
+
+Build this checkout with `make build`, then run
+
+```sh
+bin/dircue snapshot --source git --rev HEAD --resolution-units --lockfiles --content --json .
+```
+
+The [snapshot guide](docs/SNAPSHOT.md) explains the nested map and profile, optional observers, reading limits and Go module migration. The existing language, map and analysis commands remain available.
+
 ## Quick example
 
 The summary for [GoogleCloudPlatform/microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo):
@@ -105,9 +115,9 @@ uvx dircue@1.0.1 map --summary /path/to/checkout
 ```
 
 ```sh
-# Go toolchain (1.26.6 or later): installs the module at the release tag
-go install github.com/war-and-code/dircue@v1.0.0           # dircue
-go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # dirq, the same program
+# After v2.0.0 publication, with Go 1.26.6 or later
+go install github.com/war-and-code/dircue/v2@v2.0.0           # dircue
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # dirq, the same program
 
 # Release archive + checksum verification (Linux amd64 shown; substitute your platform)
 curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/dircue_1.0.0_linux_amd64.tar.gz

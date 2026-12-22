@@ -75,8 +75,8 @@ def main():
         token_dir.mkdir()
         # The maintained Enry is embedded in the dircue module. A probe module
         # path under third_party/go-enry may import its internal tokenizer.
-        embedded = 'github.com/war-and-code/dircue/third_party/go-enry'
-        (token_dir/'go.mod').write_text('module '+embedded+'/conformancetokenizer\n\ngo 1.26.6\n\nrequire github.com/war-and-code/dircue v0.0.0\nreplace github.com/war-and-code/dircue => '+str(ROOT)+'\n')
+        embedded = 'github.com/war-and-code/dircue/v2/third_party/go-enry'
+        (token_dir/'go.mod').write_text('module '+embedded+'/conformancetokenizer\n\ngo 1.26.6\n\nrequire github.com/war-and-code/dircue/v2 v2.0.0\nreplace github.com/war-and-code/dircue/v2 => '+str(ROOT)+'\n')
         (token_dir/'main.go').write_bytes((HERE/'tokenizer_probe.go.txt').read_bytes().replace(b'github.com/go-enry/go-enry/v2/internal/tokenizer', (embedded+'/internal/tokenizer').encode()))
         token_probe = work/'tokenizer-probe-bin'
         run(['go','build','-mod=mod','-trimpath','-o',token_probe,'.'],token_dir)
@@ -104,7 +104,7 @@ def main():
         report={'scope':'Exploratory per-file classification, full identical content, all pinned upstream samples; not repository inclusion or universal correctness.',
                 'provenance':{'archive_url':ARCHIVE_URL,'archive_sha256':ARCHIVE_SHA,'upstream_git_ref':GIT_REF,
                               'image_id':run(['docker','image','inspect',args.image,'--format','{{.Id}}']).strip(),
-                              'go_version':run(['go','version']).strip(),'go_enry_module':'github.com/war-and-code/dircue/third_party/go-enry (embedded, see third_party/go-enry/PROVENANCE.json)',
+                              'go_version':run(['go','version']).strip(),'go_enry_module':'github.com/war-and-code/dircue/v2/third_party/go-enry (embedded, see third_party/go-enry/PROVENANCE.json)',
                               'official_enry_module':baseline_module,'official_enry_probe_sha256':hashlib.sha256(baseline.read_bytes()).hexdigest(),
                               'probe_sha256':hashlib.sha256(probe.read_bytes()).hexdigest(),'generator_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},
                 'summary':summary,'results':results}

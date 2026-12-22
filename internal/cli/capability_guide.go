@@ -22,6 +22,7 @@ type cliGuide struct {
 func automationGuide(root *cobra.Command) cliGuide {
 	name := root.Name()
 	guide := cliGuide{"1.0.0", "dircue-automation-guide", []guideSection{
+		{"Combine a profile and graph", "Use snapshot to share source selection across the map, profile and optional content. Read coverage in each section. Use a pinned Git commit for consistent evidence across reads. Directory digests require an extra walk.", [][]string{{name, "snapshot", "--source", "git", "--rev", "HEAD", "--resolution-units", "--lockfiles", "--content", "."}, {name, "capabilities", "--schema", "snapshot"}}},
 		{"Map a directory", "Run the one-shot map for content populations, components, deployables, declared interfaces and capabilities. JSON is the default when stdout is redirected; --summary gives a compact human view. Facts include evidence and per-question coverage. A budget hit exits 0 with partial coverage, so inspect status and coverage before acting on omissions. Inspected content is never executed.", [][]string{{name, "map", "--json", "/checkout"}, {name, "map", "--summary", "/content"}, {name, "capabilities", "--schema", "map"}}},
 		{"Route resolution units", "Use --resolution-units when creating a map, then supply --descriptor to map route for inert per-unit proposals. Optionally pass --expect-unit-input UNIT_ID=SHA256 to compare a saved fingerprint. Review coverage, source freshness and prerequisites before acting.", [][]string{{name, "map", "--resolution-units", "--json", "/checkout"}, {name, "map", "route", "--descriptor", "descriptor.json", "--expect-unit-input", "UNIT_ID=SHA256", "--json", "map.json"}}},
 		{"Choose the source", "Repository roots read committed HEAD by default. Use --source directory for current files, or --source git to require Git. With no path, the current directory is selected. Use ./name or -- name for paths named commands.", [][]string{{name, "--json", "/checkout"}, {name, "--source", "directory", "--json", "/content"}}},
@@ -40,21 +41,7 @@ func automationGuide(root *cobra.Command) cliGuide {
 	}}
 	for _, group := range root.Commands() {
 		switch group.Name() {
-		case "analyze":
-			for _, command := range group.Commands() {
-				if command.Hidden {
-					continue
-				}
-				guidance := command.Long
-				if guidance == "" {
-					guidance = command.Short
-				}
-				if command.Example != "" {
-					guidance += "\nExamples:\n" + command.Example
-				}
-				guide.Sections = append(guide.Sections, guideSection{command.CommandPath(), guidance, [][]string{}})
-			}
-		case "map":
+		case "analyze", "map":
 			for _, command := range group.Commands() {
 				if command.Hidden {
 					continue

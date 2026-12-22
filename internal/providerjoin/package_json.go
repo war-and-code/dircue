@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
 )
 
 // Check the envelope before decoding into slices of large structs. The byte

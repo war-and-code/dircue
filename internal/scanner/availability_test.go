@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	git "github.com/war-and-code/dircue/third_party/go-git"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/filemode"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	git "github.com/war-and-code/dircue/v2/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/filemode"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
 )
 
 func addGitlinkCommit(t *testing.T, root string, hashString string) {

@@ -5,11 +5,11 @@ package client
 import (
 	"fmt"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport/file"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport/git"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport/http"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport/ssh"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport/file"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport/git"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport/http"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport/ssh"
 )
 
 // Protocols are the protocols supported by default.

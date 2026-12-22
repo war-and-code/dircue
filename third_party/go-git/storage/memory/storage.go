@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/war-and-code/dircue/third_party/go-git/config"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/index"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
-	"github.com/war-and-code/dircue/third_party/go-git/storage"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/config"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/index"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/storage"
 )
 
 var ErrUnsupportedObjectType = fmt.Errorf("unsupported object type")

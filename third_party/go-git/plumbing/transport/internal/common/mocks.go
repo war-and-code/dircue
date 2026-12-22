@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"io"
 
-	gogitioutil "github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
+	gogitioutil "github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport"
 )
 
 type MockCommand struct {

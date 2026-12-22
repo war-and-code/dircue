@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/pathrole"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/pathrole"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // nativeBuildFacts converts already selected, bounded literal observations.

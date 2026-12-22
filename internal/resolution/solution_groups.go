@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/projects"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/projects"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func solutionPath(p string) bool {

@@ -13,15 +13,15 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/deployables"
-	"github.com/war-and-code/dircue/internal/detectors"
-	"github.com/war-and-code/dircue/internal/forest"
-	"github.com/war-and-code/dircue/internal/intentmap"
-	"github.com/war-and-code/dircue/internal/mapbuild"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/internal/treehash"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/deployables"
+	"github.com/war-and-code/dircue/v2/internal/detectors"
+	"github.com/war-and-code/dircue/v2/internal/forest"
+	"github.com/war-and-code/dircue/v2/internal/intentmap"
+	"github.com/war-and-code/dircue/v2/internal/mapbuild"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/treehash"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // ForestDocument is the top-level forest output document.

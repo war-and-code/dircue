@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/assessment"
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/assessment"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 func scanAssessment(t *testing.T, root string, opts Options) *profile.Report {

@@ -23,7 +23,7 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 ENRY = 'github.com/go-enry/go-enry/v2'
 VERSION = 'v2.9.6'
-RUNTIME_MODULE = 'github.com/war-and-code/dircue/third_party/go-enry'
+RUNTIME_MODULE = 'github.com/war-and-code/dircue/v2/third_party/go-enry'
 ENRY_SUM = 'h1:np63eOtMV56zfYDHnFVgpEVOk8fr2kmylcMnAZUDbSs='
 ENRY_GO_MOD_SUM = 'h1:9yrj4ES1YrbNb1Wb7/PWYr2bpaCXUGRt0uafN0ISyG8='
 GO_VERSION = 'go1.26.6'

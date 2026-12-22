@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/structure"
 )
 
 func nativeStructure(t *testing.T, limit int64, timeout time.Duration) *structure.Client {

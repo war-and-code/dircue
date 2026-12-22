@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 )
 
 // The NuGet static model walks one MSBuild project's selected inputs in

@@ -16,7 +16,7 @@ This document describes how a maintainer cuts a versioned release.
 The version string is injected at build time via Go ldflags:
 
 ```
--X github.com/war-and-code/dircue/internal/cli.Version=<version>
+-X github.com/war-and-code/dircue/v2/internal/cli.Version=<version>
 ```
 
 The variable is `Version` in `internal/cli/cli.go`. `scripts/release.py` applies this flag for every platform binary it builds.
@@ -114,6 +114,8 @@ After the GitHub Release is public, use the separate, manually dispatched [PyPI 
 - Builds use `CGO_ENABLED=0 -trimpath -mod=readonly -buildvcs=false` and pinned Go and Rust toolchains.
 - Go dependencies are downloaded into each clean release build's fresh module cache with bounded retries and credential-redacted diagnostics before compilation.
 - `GOENV=off GOFLAGS='' GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0` are set to eliminate host-environment variation.
+
+The draft preparation also requires an independent macOS rebuild of the Linux amd64 core archive with an exact archive-hash match. It attaches SPDX and CycloneDX reports for that core binary and the structural worker binary plus Cargo lock, a reproducibility receipt, and a benchmark-derived quality report before signing checksums. The other platform archives and worker binaries are not independently rebuilt by this cross-OS gate. The benchmark compares differently packaged builds of the same source to validate output and record descriptive timings; it is not a performance-regression gate. Review all evidence and the draft before any separate publication decision.
 
 ## No Dependabot or scheduled automation
 

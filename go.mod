@@ -1,4 +1,4 @@
-module github.com/war-and-code/dircue
+module github.com/war-and-code/dircue/v2
 
 go 1.26.6
 

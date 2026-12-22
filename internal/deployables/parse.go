@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 	yaml "go.yaml.in/yaml/v2"
 )
 

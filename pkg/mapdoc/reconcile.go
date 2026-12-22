@@ -11,7 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/packageevidence"
+	"github.com/war-and-code/dircue/v2/internal/packageevidence"
 )
 
 const comparisonVersion = "1"

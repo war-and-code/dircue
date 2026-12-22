@@ -8,9 +8,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/hash"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/binary"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/hash"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/binary"
 )
 
 // Deprecated: This package uses the wrong types for Generation and Index in CommitData.

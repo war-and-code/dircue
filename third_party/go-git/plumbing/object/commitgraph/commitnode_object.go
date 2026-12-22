@@ -4,9 +4,9 @@ import (
 	"math"
 	"time"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
 )
 
 // objectCommitNode is a representation of Commit as presented in the GIT object format.

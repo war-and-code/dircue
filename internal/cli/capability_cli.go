@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-	"github.com/war-and-code/dircue/internal/capabilities"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 type cliFlagContract struct {
@@ -172,6 +172,7 @@ func describeCLI(root *cobra.Command) cliContract {
 		{"profile", "versioned aggregate profile", "profile", "whole output", "Version depends on selected modules. Module schemas below describe components, not the full standalone analyzer envelope."},
 		{"map", "portable node and edge map", "map", "whole output", "Question coverage distinguishes unknown and partial evidence; --summary selects a separate compact text view."},
 		{"map-summary", "compact text map", "", "unavailable", "Human summary omits detailed facts and evidence; use --json for the full map."},
+		{"snapshot", "v2 shared-source snapshot", "snapshot", "whole output", "Profile, map and optional content carry independent coverage."},
 		{"map-scope", "scoped resolution inputs", "map-scope", "whole output", "Only the selected input associations are covered."},
 		{"map-routing", "inert analyzer plan array", "", "self-described", "Plans contain placeholders and prerequisites; no plan is executed and host tool availability is not checked."},
 		{"map-comparison", "saved map comparison", "", "self-described", "Stable IDs distinguish material, evidence, coverage, and indeterminate changes without opening either source."},
@@ -202,13 +203,19 @@ func describeCLI(root *cobra.Command) cliContract {
 
 func flagAllowedValues(cmd *cobra.Command, name string) []string {
 	canonical := canonicalCommandPath(cmd)
+	if canonical == "dircue map" && name == "progress" {
+		return []string{"text", "json"}
+	}
 	if canonical == "dircue map compare" && name == "on-uncertain" {
 		return []string{"fail", "allow"}
 	}
 	if name == "preset" && (canonical == "dircue map" || canonical == "dircue map settings") {
 		return slices.Clone(mapPresetNames)
 	}
-	scanCommand := canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
+	if canonical == "dircue snapshot" && name == "digest" {
+		return []string{"off", "git", "raw"}
+	}
+	scanCommand := canonical == "dircue snapshot" || canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
 	if scanCommand || canonical == "dircue history" || canonical == "dircue cache" || strings.HasPrefix(canonical, "dircue cache ") {
 		switch name {
 		case "source":
@@ -217,7 +224,7 @@ func flagAllowedValues(cmd *cobra.Command, name string) []string {
 			return []string{"fail", "continue"}
 		}
 	}
-	if slices.Contains([]string{"dircue analyze all", "dircue analyze focus", "dircue analyze metrics"}, canonical) && name == "metrics-scope" {
+	if slices.Contains([]string{"dircue snapshot", "dircue analyze all", "dircue analyze focus", "dircue analyze metrics"}, canonical) && name == "metrics-scope" {
 		return []string{"source", "text"}
 	}
 	if canonical == "dircue capabilities" && name == "schema" {
@@ -266,6 +273,8 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 		return []string{"comparison"}
 	case "dircue map":
 		return []string{"map", "map-summary"}
+	case "dircue snapshot":
+		return []string{"snapshot"}
 	case "dircue map scope":
 		return []string{"map-scope"}
 	case "dircue map route":
@@ -311,7 +320,9 @@ func commandRestrictions(cmd *cobra.Command) []string {
 	case "all":
 		r = append(r, "Optional modules require explicit flags; --environments and --lockfiles reuse declarations, --npm-workspace-locks implies --lockfiles, --assessment implies discovery, declarations, and lockfiles with npm workspace semantics, --graph includes projects. --files and metrics options require --metrics unless --files is used with --structure. Structural options require --structure.")
 	case "map":
-		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question.")
+		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question. --stats and --progress write to stderr; --stats-json, --cpuprofile, --memprofile, --blockprofile, --mutexprofile and --trace write separate diagnostic files. --enforce-limits opts into a delegated cgroup, and --strict-limits rejects fallback.")
+	case "snapshot":
+		r = append(r, "One selected root. Shapes are required for name suppression. Structure requires an explicit trusted worker.")
 	case "scope":
 		r = append(r, "Select one root-relative subtree, solution, or Git base/head pair. Output covers the selection only.")
 	case "route":

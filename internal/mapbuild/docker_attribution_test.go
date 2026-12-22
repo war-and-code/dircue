@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/deployables"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/deployables"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // attributeRootDockerfile runs real Dockerfile and POM text through the

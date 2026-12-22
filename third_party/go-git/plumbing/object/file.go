@@ -5,10 +5,10 @@ import (
 	"io"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/filemode"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/binary"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/filemode"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/binary"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
 )
 
 // File represents git file objects.

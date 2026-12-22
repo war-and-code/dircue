@@ -9,12 +9,12 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 
-	"github.com/war-and-code/dircue/third_party/go-git/config"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	formatcfg "github.com/war-and-code/dircue/third_party/go-git/plumbing/format/config"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/protocol/packp/sideband"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/config"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	formatcfg "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/config"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/protocol/packp/sideband"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport"
 )
 
 // SubmoduleRescursivity defines how depth will affect any submodule recursive

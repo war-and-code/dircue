@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/protocol/packp"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/protocol/packp"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
 )
 
 // ServerCommand is used for a single server command execution.

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // Exercise the full path from bounded adapter observations to a saved map.

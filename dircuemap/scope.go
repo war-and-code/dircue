@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // ScopeRequest selects one projection relative to the repository root.

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie/noder"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie/noder"
 )
 
 // A Frame is a collection of siblings in a trie, sorted alphabetically

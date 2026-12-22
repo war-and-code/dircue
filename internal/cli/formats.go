@@ -5,7 +5,7 @@ import (
 	"io"
 	"slices"
 
-	"github.com/war-and-code/dircue/internal/formats"
+	"github.com/war-and-code/dircue/v2/internal/formats"
 )
 
 func writeFormats(out io.Writer, r *formats.Report) error {

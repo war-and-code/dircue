@@ -8,8 +8,8 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // Exercise scanner, declarations, componentmap and final map construction using

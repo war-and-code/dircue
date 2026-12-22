@@ -1,7 +1,7 @@
 // Package declarations reads project manifests without evaluating repository code.
 package declarations
 
-import "github.com/war-and-code/dircue/internal/projects"
+import "github.com/war-and-code/dircue/v2/internal/projects"
 
 const (
 	MaxManifestBytes           = projects.MaxManifestBytes

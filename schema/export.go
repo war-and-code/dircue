@@ -49,6 +49,9 @@ var guideJSON []byte
 //go:embed forest.schema.json
 var forestJSON []byte
 
+//go:embed snapshot.schema.json
+var snapshotJSON []byte
+
 //go:embed stats.schema.json
 var statsJSON []byte
 
@@ -79,6 +82,7 @@ var exportResources = map[string][]byte{
 	"map-compare":      mapCompareJSON,
 	"planning":         planningJSON,
 	"profile":          profileJSON,
+	"snapshot":         snapshotJSON,
 	"stats":            statsJSON,
 }
 

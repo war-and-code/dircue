@@ -1,7 +1,7 @@
 package mapbuild
 
 import (
-	"github.com/war-and-code/dircue/internal/formats"
+	"github.com/war-and-code/dircue/v2/internal/formats"
 	"testing"
 )
 

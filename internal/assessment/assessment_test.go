@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/discovery"
-	"github.com/war-and-code/dircue/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/discovery"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
 )
 
 func TestDotnetBackslashSelectedPathBoundsProjectMetrics(t *testing.T) {

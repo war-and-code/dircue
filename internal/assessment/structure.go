@@ -8,9 +8,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/componentmap"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/pathrole"
+	"github.com/war-and-code/dircue/v2/internal/componentmap"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/pathrole"
 )
 
 const (

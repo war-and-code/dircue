@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/formats"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/formats"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/structure"
 )
 
 func contentProfile(t *testing.T, paths ...string) profile.Report {

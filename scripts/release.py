@@ -189,7 +189,7 @@ def main():
                 raise ValueError('Go module download failed before release build')
             packaged = temporary/'archives'
             packaged.mkdir()
-            flags = ['-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', f'-s -w -X github.com/war-and-code/dircue/internal/cli.Version={args.version}']
+            flags = ['-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', f'-s -w -X github.com/war-and-code/dircue/v2/internal/cli.Version={args.version}']
             for target in targets:
                 target_os, architecture = target.split('/')
                 name = f'dircue_{args.version}_{target_os}_{architecture}'

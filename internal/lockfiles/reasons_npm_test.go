@@ -3,7 +3,7 @@ package lockfiles
 import (
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 // hasBoundaryReason reports whether any boundary has the given reason.

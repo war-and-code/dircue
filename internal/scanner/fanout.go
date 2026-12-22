@@ -1,6 +1,6 @@
 package scanner
 
-import "github.com/war-and-code/dircue/internal/projects"
+import "github.com/war-and-code/dircue/v2/internal/projects"
 
 // workerReadAheadBytes bounds the optional full-file fan-out per active worker.
 // Larger inputs retain the existing classify-then-read behavior.

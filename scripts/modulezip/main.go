@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	modulePath = "github.com/war-and-code/dircue"
-	version    = "v1.0.0"
+	modulePath = "github.com/war-and-code/dircue/v2"
+	version    = "v2.0.0"
 )
 
 func main() {

@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/xmlencoding"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const nugetLinkLimit = 4096

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/explain"
+	"github.com/war-and-code/dircue/v2/internal/explain"
 )
 
 func traceSource() explain.Source {

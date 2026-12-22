@@ -2,7 +2,7 @@ FROM golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930
 ARG VERSION
 WORKDIR /src
 COPY . .
-RUN test -n "${VERSION}" && CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -X github.com/war-and-code/dircue/internal/cli.Version=${VERSION}" -o /out/dircue .
+RUN test -n "${VERSION}" && CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -X github.com/war-and-code/dircue/v2/internal/cli.Version=${VERSION}" -o /out/dircue .
 # Create a relative symlink so /usr/local/bin/dirq resolves to dircue.
 RUN cd /out && ln -s dircue dirq
 

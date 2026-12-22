@@ -30,9 +30,9 @@ class ManifestTests(unittest.TestCase):
                   b'import (\n\t"github.com/go-enry/go-enry/v2/internal/tokenizer"\n)\n'
                   b'// github.com/go-enry/go-enry/v2 appears in this attribution.\n')
         actual = UPDATE.rewrite_import_paths(source)
-        self.assertIn(b'package enry // import "github.com/war-and-code/dircue/third_party/go-enry"', actual)
-        self.assertIn(b'import "github.com/war-and-code/dircue/third_party/go-enry/data"', actual)
-        self.assertIn(b'"github.com/war-and-code/dircue/third_party/go-enry/internal/tokenizer"', actual)
+        self.assertIn(b'package enry // import "github.com/war-and-code/dircue/v2/third_party/go-enry"', actual)
+        self.assertIn(b'import "github.com/war-and-code/dircue/v2/third_party/go-enry/data"', actual)
+        self.assertIn(b'"github.com/war-and-code/dircue/v2/third_party/go-enry/internal/tokenizer"', actual)
         self.assertIn(b'// github.com/go-enry/go-enry/v2 appears in this attribution.', actual)
 
     def test_embedded_test_manifest_preserves_upstream_module_files(self):

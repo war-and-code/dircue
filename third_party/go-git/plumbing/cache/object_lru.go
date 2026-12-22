@@ -4,7 +4,7 @@ import (
 	"container/list"
 	"sync"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 // ObjectLRU implements an object cache with an LRU eviction policy and a

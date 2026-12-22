@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,13 +12,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/internal/maphooks"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/maphooks"
+	"github.com/war-and-code/dircue/v2/internal/osbudget"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func newMapCommand(opts *options) *cobra.Command {
@@ -36,13 +39,15 @@ func newMapCommand(opts *options) *cobra.Command {
 	var statsJSONPath string
 	var cpuProfilePath string
 	var memProfilePath string
+	var blockProfilePath, mutexProfilePath, tracePath, progressFormat string
+	var statsText bool
 	cmd := &cobra.Command{
 		Use:     "map [path]",
 		Short:   "Map directory content and evidence-backed relationships in one pass",
 		Long:    "Produce a portable, deterministic map from the selected Git tree or directory. Cheap native observers run together. JSON is the default when stdout is redirected; a terminal gets a compact summary. Use --json to force the map document or --summary to force the summary. Use --forest to discover nested Git roots and produce a forest document. Use --resolution-units to inspect local dependency inputs and fingerprints for Maven, Gradle, npm, pnpm, Yarn, NuGet, Go, Python, Ruby and Pub. This option is incompatible with --forest. Supported declarations include literal Gradle workspace includes, root Procfile processes and direct Aspire project calls backed by AppHost SDK and project references. Launch relationships remain partial; commands and arguments are withheld. Use map settings --json for observer limits. Unknown questions and limits remain visible as coverage. Inspected content is never executed.",
 		Example: "  " + opts.displayName + " map --json /checkout\n  " + opts.displayName + " map --summary --source directory /content\n  " + opts.displayName + " map --forest /disk\n  " + opts.displayName + " map --resolution-units --json /checkout\n  " + opts.displayName + " map --budget-files 50000 --json /checkout",
 		Args:    pathArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			for _, name := range []string{"breakdown", "strategies"} {
 				if cmd.Flags().Changed(name) {
 					return fmt.Errorf("--%s applies to language output, not map", name)
@@ -108,6 +113,61 @@ func newMapCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--attach-identity requires a separate Syft or CycloneDX attachment for each assertion")
 				}
 			}
+			if settingsFlags.StrictLimits {
+				settingsFlags.EnforceLimits = true
+			}
+			if settingsFlags.CgroupParent != "" && !settingsFlags.EnforceLimits {
+				return fmt.Errorf("--cgroup-parent requires --enforce-limits")
+			}
+			if forestMode && (progressFormat != "" || statsText || statsJSONPath != "" || tracePath != "" || blockProfilePath != "" || mutexProfilePath != "") {
+				return errors.New("scan statistics and runtime diagnostics require a single map")
+			}
+			if forestMode && settingsFlags.EnforceLimits {
+				return fmt.Errorf("OS enforcement is not supported for --forest")
+			}
+			var budgetSession osbudget.Session
+			budgetBackend := ""
+			if settingsFlags.EnforceLimits {
+				if settings.MemoryLimit == 0 && settings.CPUQuota == 0 {
+					return fmt.Errorf("--enforce-limits requires a nonzero CPU or memory limit")
+				}
+				var e error
+				budgetSession, e = osbudget.Setup(osbudget.Limits{Parent: settingsFlags.CgroupParent, MemoryBytes: settings.MemoryLimit, CPUs: settings.CPUQuota})
+				if e != nil {
+					if !errors.Is(e, osbudget.ErrUnavailable) {
+						return e
+					}
+					if settingsFlags.StrictLimits {
+						return fmt.Errorf("strict resource limits: %w", e)
+					}
+					if _, werr := fmt.Fprintf(cmd.ErrOrStderr(), "warning: OS resource enforcement unavailable; using cooperative runtime limits: %v\n", e); werr != nil {
+						return werr
+					}
+					if settings.MemoryLimit > 0 {
+						budgetBackend = "gomemlimit"
+					} else {
+						budgetBackend = "gomaxprocs"
+					}
+				} else {
+					budgetBackend = budgetSession.Backend()
+				}
+			}
+			defer func() {
+				if budgetSession != nil {
+					_, cleanupErr := budgetSession.Close()
+					runErr = errors.Join(runErr, cleanupErr)
+				}
+			}()
+			if progressFormat != "" && progressFormat != "text" && progressFormat != "json" {
+				return fmt.Errorf("--progress supports text or json")
+			}
+			stopTrace, e := startTrace(tracePath)
+			if e != nil {
+				return e
+			}
+			defer func() { _ = stopTrace() }()
+			stopContention := startContentionProfiles(blockProfilePath, mutexProfilePath)
+			defer func() { _ = stopContention() }()
 			// Start CPU profiling before the scan, if requested. The stop
 			// function is always safe to defer; it is a no-op when disabled.
 			stopCPU, err := startCPUProfile(cpuProfilePath)
@@ -118,10 +178,18 @@ func newMapCommand(opts *options) *cobra.Command {
 			// Stats recording and run counters are only allocated when needed.
 			var rec *statsRecorder
 			var counters *scanner.RunCounters
-			if statsJSONPath != "" {
-				rec = newStatsRecorder()
+			if statsJSONPath != "" || statsText || progressFormat != "" {
 				counters = &scanner.RunCounters{}
 			}
+			if statsJSONPath != "" || statsText {
+				rec = newStatsRecorder()
+			}
+			var gitMetrics *scanner.GitReadMetrics
+			if rec != nil {
+				gitMetrics = &scanner.GitReadMetrics{}
+			}
+			stopProgress := startProgress(cmd.ErrOrStderr(), progressFormat, counters)
+			defer stopProgress()
 			restoreRuntime := applyMapRuntimeSettings(settings)
 			defer restoreRuntime()
 			root := "."
@@ -155,7 +223,8 @@ func newMapCommand(opts *options) *cobra.Command {
 				revision = opts.revision
 			}
 			var report *profile.Report
-			buildCtx := maphooks.With(cmd.Context(), &maphooks.Hooks{Counters: counters, AfterScan: func(scanned *profile.Report) error {
+			buildCtx := maphooks.With(cmd.Context(), &maphooks.Hooks{Counters: counters, GitMetrics: gitMetrics, AfterScan: func(scanned *profile.Report) error {
+				stopProgress()
 				if rec != nil {
 					rec.endScan()
 				}
@@ -187,16 +256,66 @@ func newMapCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if budgetBackend != "" {
+				r := &mapdoc.ResourceEnforcement{Backend: budgetBackend, MemoryBytes: settings.MemoryLimit, CPUs: settings.CPUQuota}
+				if budgetSession != nil {
+					m, e := budgetSession.Close()
+					budgetSession = nil
+					if e != nil {
+						return fmt.Errorf("resource limit cleanup: %w", e)
+					}
+					r.MemoryPeakBytes = m.MemoryPeak
+					r.OOMEvents = m.OOMEvents
+					r.OOMKillEvents = m.OOMKillEvents
+					r.MeasurementsIncomplete = m.ReadIncomplete
+					if m.OOMEvents > 0 || m.OOMKillEvents > 0 || m.ReadIncomplete {
+						reasons := []string{}
+						if m.OOMEvents > 0 || m.OOMKillEvents > 0 {
+							reasons = append(reasons, "cgroup_oom_events")
+						}
+						if m.ReadIncomplete {
+							reasons = append(reasons, "cgroup_measurements_unavailable")
+						}
+						doc.Coverage = append(doc.Coverage, mapdoc.QuestionCoverage{Question: "resource_enforcement", Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: reasons}})
+						doc.Status = mapdoc.CoveragePartial
+					}
+				}
+				doc.ResourceEnforcement = r
+				doc, err = mapdoc.Normalize(doc)
+				if err != nil {
+					return err
+				}
+			}
 			if rec != nil {
 				rec.endBuild()
 				// Stats failures are non-fatal. The map is still written.
 				sourceMode := report.Discovery.Source.Mode
 				statsDoc := buildStatsDoc("map", sourceMode, report, counters, rec)
-				if statsErr := writeStatsJSON(statsJSONPath, statsDoc); statsErr != nil {
-					if _, ferr := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", statsErr); ferr != nil {
-						return ferr
+				if gitMetrics != nil {
+					snapshot := gitMetrics.Snapshot()
+					statsDoc.Measurements.Git = &snapshot
+				}
+				if counters != nil {
+					statsDoc.Measurements.Workers = &workerMeasurements{TasksStarted: counters.TasksStarted.Load(), IdleNanos: counters.WorkerIdleNanos.Load(), MaxQueueDepth: counters.MaxQueueDepth.Load()}
+				}
+				if statsText {
+					if _, e := fmt.Fprintf(cmd.ErrOrStderr(), "stats: wall=%s peak_rss=%d bytes files=%d\n", time.Duration(statsDoc.Measurements.WallTimeNs), statsDoc.Measurements.PeakRSSBytes, statsDoc.DeterministicCosts.FilesEnumerated); e != nil {
+						return e
 					}
 				}
+				if statsJSONPath != "" {
+					if statsErr := writeStatsJSON(statsJSONPath, statsDoc); statsErr != nil {
+						if _, ferr := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", statsErr); ferr != nil {
+							return ferr
+						}
+					}
+				}
+			}
+			profileErr := errors.Join(stopTrace(), stopContention())
+			stopTrace = func() error { return nil }
+			stopContention = func() error { return nil }
+			if profileErr != nil {
+				return profileErr
 			}
 			// Write heap profile after the scan and build are complete.
 			if memProfilePath != "" {
@@ -211,6 +330,13 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			for _, s := range settings.Report.Settings {
 				doc.EffectiveSettings = append(doc.EffectiveSettings, mapdoc.EffectiveSetting{Name: s.Name, Value: s.Value, Unit: s.Unit, Category: s.Category, Origin: s.Origin})
+			}
+			if budgetBackend != "" {
+				origin := "--enforce-limits"
+				if settingsFlags.StrictLimits {
+					origin = "--strict-limits"
+				}
+				doc.EffectiveSettings = append(doc.EffectiveSettings, mapdoc.EffectiveSetting{Name: "runtime.enforcement_backend", Value: budgetBackend, Unit: "backend", Category: "resource-enforcement", Origin: origin})
 			}
 			// Build and attachment joins already normalize the document.
 			data, err := json.MarshalIndent(doc, "", "  ")
@@ -239,10 +365,20 @@ func newMapCommand(opts *options) *cobra.Command {
 	cmd.Flags().StringArrayVar(&attachIdentities, "attach-identity", nil, "Bind a report by SHA256=GIT_TREE (repeatable; caller supplied)")
 	cmd.Flags().StringArrayVar(&attachCoverage, "attach-coverage", nil, "Assert package scope and member coverage as SHA256=JSON (repeatable)")
 	cmd.Flags().StringVar(&attachBinding, "attach-binding", "", "Assert saved reports belong to this fully digested plain directory: caller-asserted (never verified)")
+	cmd.Flags().BoolVar(&statsText, "stats", false, "Print run statistics to stderr")
+	cmd.Flags().StringVar(&progressFormat, "progress", "", "Print live progress to stderr (text or json)")
+	cmd.Flags().Lookup("progress").NoOptDefVal = "text"
+	cmd.Flags().StringVar(&tracePath, "trace", "", "Write a Go runtime trace")
+	cmd.Flags().StringVar(&blockProfilePath, "blockprofile", "", "Write a Go blocking profile")
+	cmd.Flags().StringVar(&mutexProfilePath, "mutexprofile", "", "Write a Go mutex profile")
 	cmd.Flags().StringVar(&statsJSONPath, "stats-json", "", "Write a run-statistics document (deterministic cost counters and timing) to this path; never enters the map payload")
 	cmd.Flags().StringVar(&cpuProfilePath, "cpuprofile", "", "Write a Go CPU profile to this path (off by default; for diagnostic use)")
 	cmd.Flags().StringVar(&memProfilePath, "memprofile", "", "Write a Go heap profile to this path after the scan completes (off by default; for diagnostic use)")
 	addMapSettingsFlags(cmd, &settingsFlags, opts.displayName)
+	cmd.Flags().BoolVar(&settingsFlags.EnforceLimits, "enforce-limits", false, "Request OS-enforced limits in an explicitly delegated cgroup v2")
+	cmd.Flags().BoolVar(&settingsFlags.StrictLimits, "strict-limits", false, "Fail if OS-enforced limits cannot be established")
+	cmd.Flags().StringVar(&settingsFlags.CgroupParent, "cgroup-parent", "", "Delegated cgroup v2 directory for OS enforcement")
+
 	cmd.AddCommand(newMapScopeCommand(opts), newMapLocateCommand(opts), newMapRouteCommand(opts), newMapSettingsCommand(opts))
 	return cmd
 }

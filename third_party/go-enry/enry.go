@@ -11,11 +11,11 @@ It is a port of the https://github.com/github/linguist from Ruby.
 Upstream Linguist YAML files are used to generate datastructures for data
 package.
 */
-package enry // import "github.com/war-and-code/dircue/third_party/go-enry"
+package enry // import "github.com/war-and-code/dircue/v2/third_party/go-enry"
 
 //go:generate make code-generate
 
-import "github.com/war-and-code/dircue/third_party/go-enry/data"
+import "github.com/war-and-code/dircue/v2/third_party/go-enry/data"
 
 // Type represent language's type. Either data, programming, markup, prose, or unknown.
 type Type int

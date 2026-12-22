@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/mapdiff"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/mapdiff"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func testDocument(tree string, component mapdoc.Node, status mapdoc.CoverageStatus) mapdoc.Document {

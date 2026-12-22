@@ -3,7 +3,7 @@ package registries
 import (
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/gradlelexer"
+	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
 )
 
 type gradleToken = gradlelexer.Token

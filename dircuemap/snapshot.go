@@ -1,0 +1,118 @@
+package dircuemap
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/structure"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
+)
+
+// SnapshotOptions composes one selected inventory. Source and resolution
+// options live in Map. A zero digest scope skips the optional directory walk.
+type SnapshotOptions struct {
+	MetricsScope                              string
+	MetricsMaxFileBytes                       int64
+	IncludeFiles, NPMWorkspaceLocks           bool
+	LockfilesPerEcosystem                     int
+	LockfileBytes, LockfileInputBytes         int64
+	Map                                       Options
+	Projects, Metrics, Lockfiles, Assessment  bool
+	Content, Shapes, Artifacts, SuppressNames bool
+	Structure                                 *StructuralOptions
+}
+
+// StructuralOptions requires a separately selected, trusted local worker.
+type StructuralOptions struct {
+	Worker              string
+	Functions, Hotspots bool
+	MaxFileBytes        int64
+	Timeout             time.Duration
+}
+
+type Profile = profile.Report
+type ContentReport = scanner.ContentReport
+
+// SnapshotReport carries compatible profile and graph sections produced by
+// the same scan. Each section retains its own coverage and omission evidence.
+type SnapshotReport struct {
+	SchemaVersion string          `json:"schema_version"`
+	Kind          string          `json:"kind"`
+	Map           mapdoc.Document `json:"map"`
+	Profile       *Profile        `json:"profile"`
+	Content       *ContentReport  `json:"content,omitempty"`
+}
+
+type snapshotRequest struct {
+	options SnapshotOptions
+	report  SnapshotReport
+	content *scanner.SnapshotContent
+}
+
+func (r *snapshotRequest) configure(o *scanner.Options) error {
+	q := r.options
+	o.SharedReads = true
+	o.Projects = q.Projects
+	o.Lockfiles = q.Lockfiles
+	o.NPMWorkspaceLocks = q.NPMWorkspaceLocks
+	if q.LockfilesPerEcosystem != 0 || q.LockfileBytes != 0 || q.LockfileInputBytes != 0 {
+		if !q.Lockfiles && !q.NPMWorkspaceLocks && !q.Assessment {
+			return errors.New("lockfile limits require lockfile inspection")
+		}
+		if q.LockfilesPerEcosystem < 0 || q.LockfilesPerEcosystem > lockfiles.MaxLockfiles || q.LockfileBytes < 0 || q.LockfileBytes > lockfiles.MaxFileBytes || q.LockfileInputBytes < 0 || q.LockfileInputBytes > lockfiles.MaxInputBytes {
+			return errors.New("invalid snapshot lockfile limits")
+		}
+		o.LockfileLimits = lockfiles.Limits{EcosystemPools: true, Lockfiles: q.LockfilesPerEcosystem, FileBytes: q.LockfileBytes, InputBytes: q.LockfileInputBytes}
+	}
+	if q.IncludeFiles && !q.Metrics && q.Structure == nil {
+		return errors.New("per-file observations require metrics or structure")
+	}
+	if !q.Metrics && (q.MetricsScope != "" || q.MetricsMaxFileBytes != 0) {
+		return errors.New("metrics controls require metrics")
+	}
+	o.Assessment = q.Assessment
+	if q.Metrics {
+		o.Metrics = &scanner.MetricsOptions{Scope: q.MetricsScope, MaxFileBytes: q.MetricsMaxFileBytes, IncludeFiles: q.IncludeFiles}
+	}
+	if q.Structure != nil {
+		worker, err := structure.New(structure.Options(*q.Structure))
+		if err != nil {
+			return err
+		}
+		o.Structure = worker
+		o.StructureFiles = q.IncludeFiles
+	}
+	if q.SuppressNames && !q.Shapes {
+		return errors.New("suppressing field names requires shapes")
+	}
+	if q.Content || q.Shapes || q.Artifacts {
+		r.content = &scanner.SnapshotContent{Shapes: q.Shapes, Artifacts: q.Artifacts, SuppressNames: q.SuppressNames}
+		o.Content = r.content
+	}
+	return nil
+}
+
+// Snapshot produces one envelope without rerunning source selection between
+// sections. No structural worker is invoked unless explicitly selected.
+func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotReport, error) {
+	if opts.Map.DigestScope == "" {
+		opts.Map.DigestScope = "off"
+	}
+	r := snapshotRequest{options: opts}
+	d, err := build(ctx, root, opts.Map, &r)
+	if err != nil {
+		return SnapshotReport{}, err
+	}
+	r.report.SchemaVersion = "2.0.0"
+	r.report.Kind = "snapshot"
+	r.report.Map = d
+	r.report.Profile.Root = "."
+	if r.content != nil {
+		r.report.Content = r.content.Report
+	}
+	return r.report, nil
+}

@@ -19,6 +19,9 @@ type RunCounters struct {
 	// reads. Deferred collectors and Git object inflation are separate work.
 	WorkerSourceReads atomic.Int64
 	WorkerSourceBytes atomic.Int64
+	TasksStarted      atomic.Int64
+	WorkerIdleNanos   atomic.Int64
+	MaxQueueDepth     atomic.Int64
 	// FilesContentRead is the number of files whose content was actually
 	// fetched from the source for classification and analysis.
 	FilesContentRead atomic.Int64

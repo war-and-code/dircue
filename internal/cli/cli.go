@@ -15,16 +15,16 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/deployables"
-	"github.com/war-and-code/dircue/internal/detectors"
-	"github.com/war-and-code/dircue/internal/focus"
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/projects"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/deployables"
+	"github.com/war-and-code/dircue/v2/internal/detectors"
+	"github.com/war-and-code/dircue/v2/internal/focus"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/structure"
 )
 
 // nameContextKey is the unexported context key for the display name.
@@ -39,7 +39,7 @@ func contextName(ctx context.Context) string {
 	return "dircue"
 }
 
-// Version may be set by release builds with -ldflags "-X github.com/war-and-code/dircue/internal/cli.Version=...".
+// Version may be set by release builds with -ldflags "-X github.com/war-and-code/dircue/v2/internal/cli.Version=...".
 var Version = defaultVersion
 
 type options struct {
@@ -296,6 +296,7 @@ func newRootCommand(name string, out, errOut io.Writer) *cobra.Command {
 	analyze.AddCommand(newExplainCommand(opts), newContentCommand(opts))
 	root.AddCommand(analyze)
 	root.AddCommand(newHistoryCommand(opts), newCacheCommand())
+	root.AddCommand(newSnapshotCommand(opts))
 	root.AddCommand(newCompareCommand(opts))
 	root.AddCommand(newPlanCommand(opts))
 	root.AddCommand(newCapabilitiesCommand(opts))

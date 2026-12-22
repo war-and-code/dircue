@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,7 +18,9 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv("DIRCUE_PROTOTYPE_TEST_WORKER"); mode != "" {
 		switch mode {
 		case "sleep":
-			time.Sleep(time.Minute)
+			signals := make(chan os.Signal, 1)
+			signal.Notify(signals, os.Interrupt)
+			<-signals
 		case "malformed":
 			fmt.Println(`{"status":"complete"} trailing`)
 		case "wrong-file":
