@@ -19,14 +19,6 @@ type cgOps interface {
 	Remove(string) error
 	PID() int
 }
-type nativeOps struct{}
-
-func (nativeOps) Mkdir(p string, m os.FileMode) error               { return os.Mkdir(p, m) }
-func (nativeOps) WriteFile(p string, b []byte, m os.FileMode) error { return os.WriteFile(p, b, m) }
-func (nativeOps) ReadFile(p string) ([]byte, error)                 { return os.ReadFile(p) }
-func (nativeOps) Remove(p string) error                             { return os.Remove(p) }
-func (nativeOps) PID() int                                          { return os.Getpid() }
-
 type session struct {
 	ops           cgOps
 	parent, child string
@@ -107,7 +99,9 @@ func setup(ops cgOps, l Limits) (Session, error) {
 	}
 	members, e := ops.ReadFile(filepath.Join(child, "cgroup.procs"))
 	if e != nil || !containsPID(string(members), ops.PID()) {
-		_ = ops.WriteFile(filepath.Join(expected, "cgroup.procs"), []byte(strconv.Itoa(ops.PID())), 0644)
+		if err := ops.WriteFile(filepath.Join(expected, "cgroup.procs"), []byte(strconv.Itoa(ops.PID())), 0644); err != nil {
+			return nil, fmt.Errorf("cannot restore original cgroup after failed membership verification: %w", err)
+		}
 		return cleanup(errors.New("cgroup membership could not be verified"))
 	}
 	return &session{ops: ops, parent: expected, child: child, memory: l.MemoryBytes > 0}, nil
@@ -129,6 +123,7 @@ func (s *session) Close() (Measurements, error) {
 		if e != nil {
 			m.ReadIncomplete = true
 		} else {
+			var oom, kill bool
 			for _, line := range strings.Split(string(events), "\n") {
 				f := strings.Fields(line)
 				if len(f) != 2 {
@@ -141,11 +136,16 @@ func (s *session) Close() (Measurements, error) {
 				}
 				switch f[0] {
 				case "oom":
+					m.ReadIncomplete = m.ReadIncomplete || oom
+					oom = true
 					m.OOMEvents = v
 				case "oom_kill":
+					m.ReadIncomplete = m.ReadIncomplete || kill
+					kill = true
 					m.OOMKillEvents = v
 				}
 			}
+			m.ReadIncomplete = m.ReadIncomplete || !oom || !kill
 		}
 	}
 	move := s.ops.WriteFile(filepath.Join(s.parent, "cgroup.procs"), []byte(strconv.Itoa(s.ops.PID())), 0644)

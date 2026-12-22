@@ -76,9 +76,6 @@ func addMapSettingsFlags(command *cobra.Command, flags *mapSettingsFlags, name s
 	command.Flags().StringVar(&flags.Preset, "preset", "balanced", "Resource preset: balanced, low-memory, or thorough")
 	command.Flags().StringArrayVar(&flags.Overrides, "set", nil, "Override a map setting as NAME=VALUE (repeatable; see: "+name+" map settings --json)")
 	command.Flags().Float64Var(&flags.CPULimit, "cpu-limit", 0, "CPU budget in logical CPUs; 0 inherits the process setting")
-	command.Flags().BoolVar(&flags.EnforceLimits, "enforce-limits", false, "Request OS-enforced limits in an explicitly delegated cgroup v2")
-	command.Flags().BoolVar(&flags.StrictLimits, "strict-limits", false, "Fail if OS-enforced limits cannot be established")
-	command.Flags().StringVar(&flags.CgroupParent, "cgroup-parent", "", "Current delegated cgroup v2 directory for OS enforcement")
 	command.Flags().StringVar(&flags.MemoryLimit, "memory-limit", "0", "Cooperative Go memory limit in bytes or KiB/MiB/GiB; 0 inherits the process setting")
 }
 
@@ -328,7 +325,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 			"low-memory is a measured relative preference, not an RSS guarantee or hard memory ceiling",
 			"thorough raises the inventory file limit and retains 4x more intent observations; it may produce more interface answers than balanced on large monorepos",
 			"GOMEMLIMIT is a cooperative Go runtime limit inherited from the process environment; it is not a hard process or native-worker limit",
-			"--cpu-limit and --memory-limit are scoped cooperative runtime controls, not hard CPU, RSS, subprocess, or operating-system ceilings",
+			"--cpu-limit and --memory-limit set cooperative runtime controls by default. Explicit OS enforcement requires a delegated Linux cgroup and is checked only during a map run",
 			"source.digest reads every in-scope directory file once more to compute its Git-compatible tree ID; set it to off for metadata-only runs",
 			"content.summarize_trees only applies to directory-mode maps; Git-mode maps always scan committed content",
 		},

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/war-and-code/dircue/v2/dircuemap"
@@ -93,5 +94,25 @@ func TestSnapshotOptInAndLimits(t *testing.T) {
 	}
 	if _, err = dircuemap.Snapshot(t.Context(), root, dircuemap.SnapshotOptions{SuppressNames: true}); err == nil {
 		t.Fatal("ignored field suppression")
+	}
+}
+
+func TestLiveSnapshotCannotAssertAtomicDigest(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{"a.jsonl": "{\"AAAA\":1}\n"})
+	for _, mode := range []string{"raw", "git"} {
+		r, err := dircuemap.Snapshot(t.Context(), root, dircuemap.SnapshotOptions{Map: dircuemap.Options{Source: "directory", DigestScope: mode}, Shapes: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, q := range r.Map.Coverage {
+			if q.Question == "source_binding" && q.Scope == "." && q.Status == "partial" && slices.Contains(q.Reasons, "live_directory_not_atomic") {
+				found = true
+			}
+		}
+		if !found || r.Map.Source.Digest == nil {
+			t.Fatalf("missing qualification for %s digest", mode)
+		}
 	}
 }

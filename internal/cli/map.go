@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,7 +47,7 @@ func newMapCommand(opts *options) *cobra.Command {
 		Long:    "Produce a portable, deterministic map from the selected Git tree or directory. Cheap native observers run together. JSON is the default when stdout is redirected; a terminal gets a compact summary. Use --json to force the map document or --summary to force the summary. Use --forest to discover nested Git roots and produce a forest document. Use --resolution-units to inspect local dependency inputs and fingerprints for Maven, Gradle, npm, pnpm, Yarn, NuGet, Go, Python, Ruby and Pub. This option is incompatible with --forest. Supported declarations include literal Gradle workspace includes, root Procfile processes and direct Aspire project calls backed by AppHost SDK and project references. Launch relationships remain partial; commands and arguments are withheld. Use map settings --json for observer limits. Unknown questions and limits remain visible as coverage. Inspected content is never executed.",
 		Example: "  " + opts.displayName + " map --json /checkout\n  " + opts.displayName + " map --summary --source directory /content\n  " + opts.displayName + " map --forest /disk\n  " + opts.displayName + " map --resolution-units --json /checkout\n  " + opts.displayName + " map --budget-files 50000 --json /checkout",
 		Args:    pathArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			for _, name := range []string{"breakdown", "strategies"} {
 				if cmd.Flags().Changed(name) {
 					return fmt.Errorf("--%s applies to language output, not map", name)
@@ -118,6 +119,9 @@ func newMapCommand(opts *options) *cobra.Command {
 			if settingsFlags.CgroupParent != "" && !settingsFlags.EnforceLimits {
 				return fmt.Errorf("--cgroup-parent requires --enforce-limits")
 			}
+			if forestMode && (progressFormat != "" || statsText || statsJSONPath != "" || tracePath != "" || blockProfilePath != "" || mutexProfilePath != "") {
+				return errors.New("scan statistics and runtime diagnostics require a single map")
+			}
 			if forestMode && settingsFlags.EnforceLimits {
 				return fmt.Errorf("OS enforcement is not supported for --forest")
 			}
@@ -130,6 +134,9 @@ func newMapCommand(opts *options) *cobra.Command {
 				var e error
 				budgetSession, e = osbudget.Setup(osbudget.Limits{Parent: settingsFlags.CgroupParent, MemoryBytes: settings.MemoryLimit, CPUs: settings.CPUQuota})
 				if e != nil {
+					if !errors.Is(e, osbudget.ErrUnavailable) {
+						return e
+					}
 					if settingsFlags.StrictLimits {
 						return fmt.Errorf("strict resource limits: %w", e)
 					}
@@ -147,7 +154,8 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			defer func() {
 				if budgetSession != nil {
-					_, _ = budgetSession.Close()
+					_, cleanupErr := budgetSession.Close()
+					runErr = errors.Join(runErr, cleanupErr)
 				}
 			}()
 			if progressFormat != "" && progressFormat != "text" && progressFormat != "json" {
@@ -303,14 +311,12 @@ func newMapCommand(opts *options) *cobra.Command {
 					}
 				}
 			}
-			if e := stopTrace(); e != nil {
-				return e
-			}
+			profileErr := errors.Join(stopTrace(), stopContention())
 			stopTrace = func() error { return nil }
-			if e := stopContention(); e != nil {
-				return e
-			}
 			stopContention = func() error { return nil }
+			if profileErr != nil {
+				return profileErr
+			}
 			// Write heap profile after the scan and build are complete.
 			if memProfilePath != "" {
 				if profErr := writeHeapProfile(memProfilePath); profErr != nil {
@@ -324,6 +330,13 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			for _, s := range settings.Report.Settings {
 				doc.EffectiveSettings = append(doc.EffectiveSettings, mapdoc.EffectiveSetting{Name: s.Name, Value: s.Value, Unit: s.Unit, Category: s.Category, Origin: s.Origin})
+			}
+			if budgetBackend != "" {
+				origin := "--enforce-limits"
+				if settingsFlags.StrictLimits {
+					origin = "--strict-limits"
+				}
+				doc.EffectiveSettings = append(doc.EffectiveSettings, mapdoc.EffectiveSetting{Name: "runtime.enforcement_backend", Value: budgetBackend, Unit: "backend", Category: "resource-enforcement", Origin: origin})
 			}
 			// Build and attachment joins already normalize the document.
 			data, err := json.MarshalIndent(doc, "", "  ")
@@ -362,6 +375,10 @@ func newMapCommand(opts *options) *cobra.Command {
 	cmd.Flags().StringVar(&cpuProfilePath, "cpuprofile", "", "Write a Go CPU profile to this path (off by default; for diagnostic use)")
 	cmd.Flags().StringVar(&memProfilePath, "memprofile", "", "Write a Go heap profile to this path after the scan completes (off by default; for diagnostic use)")
 	addMapSettingsFlags(cmd, &settingsFlags, opts.displayName)
+	cmd.Flags().BoolVar(&settingsFlags.EnforceLimits, "enforce-limits", false, "Request OS-enforced limits in an explicitly delegated cgroup v2")
+	cmd.Flags().BoolVar(&settingsFlags.StrictLimits, "strict-limits", false, "Fail if OS-enforced limits cannot be established")
+	cmd.Flags().StringVar(&settingsFlags.CgroupParent, "cgroup-parent", "", "Delegated cgroup v2 directory for OS enforcement")
+
 	cmd.AddCommand(newMapScopeCommand(opts), newMapLocateCommand(opts), newMapRouteCommand(opts), newMapSettingsCommand(opts))
 	return cmd
 }

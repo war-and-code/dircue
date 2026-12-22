@@ -257,6 +257,13 @@ func build(ctx context.Context, path string, opts Options, request *snapshotRequ
 		if digestErr != nil {
 			return mapdoc.Document{}, digestErr
 		}
+		// A separate walk can observe different bytes in a live directory,
+		// even when every selected file retains its size. The digest describes
+		// that walk alone and cannot establish atomic cross-section identity.
+		if request != nil && digest != nil {
+			binding.Status = mapdoc.CoveragePartial
+			binding.Reasons = append(binding.Reasons, "live_directory_not_atomic")
+		}
 		buildOpts.SourceDigest, buildOpts.SourceBinding = digest, binding
 	}
 	if err := ctx.Err(); err != nil {

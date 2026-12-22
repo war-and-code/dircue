@@ -4,8 +4,18 @@ package osbudget
 
 import (
 	"fmt"
+	"os"
+
 	"golang.org/x/sys/unix"
 )
+
+type nativeOps struct{}
+
+func (nativeOps) Mkdir(p string, m os.FileMode) error               { return os.Mkdir(p, m) }
+func (nativeOps) WriteFile(p string, b []byte, m os.FileMode) error { return os.WriteFile(p, b, m) }
+func (nativeOps) ReadFile(p string) ([]byte, error)                 { return os.ReadFile(p) }
+func (nativeOps) Remove(p string) error                             { return os.Remove(p) }
+func (nativeOps) PID() int                                          { return os.Getpid() }
 
 func Setup(l Limits) (Session, error) {
 	if l.Parent == "" {
