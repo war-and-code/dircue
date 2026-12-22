@@ -296,13 +296,40 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	repositoryFS, root, metadataPath, err := openLocalGitFilesystem(directory, discover)
+	// Bare stores and parent-repository discovery require an explicit Git source.
+	if opts.Source == "auto" && !discover && isBareGitDirectory(directory) {
+		if _, e := os.Lstat(filepath.Join(directory, ".git")); errors.Is(e, fs.ErrNotExist) {
+			return nil, nil, nil
+		}
+	}
+	repositoryFS, root, metadataPath, err := openLocalGitFilesystem(directory, discover, opts.Source == "auto" && !discover)
+	subtree := ""
+	if !discover && opts.Source == "git" && errors.Is(err, errGitRepositoryNotFound) {
+		repositoryFS, root, metadataPath, err = openLocalGitFilesystem(directory, true, false)
+		if err == nil {
+			subtree, err = filepath.Rel(root, directory)
+			if err == nil {
+				subtree = filepath.ToSlash(subtree)
+				if subtree == "." {
+					subtree = ""
+				} else if strings.HasPrefix(subtree, "../") || subtree == ".." {
+					return nil, nil, errors.New("Git subtree is outside repository")
+				}
+			}
+		}
+	}
 	if errors.Is(err, errGitRepositoryNotFound) && opts.Source == "auto" && opts.Revision == "" && opts.Tree == "" {
 		// No .git directory present; directory mode is the expected and silent path.
 		return nil, nil, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("open Git repository: %w", err)
+	}
+	// Never follow repository-configured alternate object stores implicitly.
+	if _, e := repositoryFS.Stat("objects/info/alternates"); e == nil {
+		return nil, nil, errors.New("Git alternate object stores are unsupported; scan a self-contained repository or use --source directory")
+	} else if !errors.Is(e, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("inspect Git alternate store marker: %w", e)
 	}
 	objectCache := cache.Object(cache.NewObjectLRUDefault())
 	if opts.GitObjectCacheBytes > 0 {
@@ -414,6 +441,13 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 			return nil, nil, fmt.Errorf("read Git tree: %w", err)
 		}
 	}
+	if subtree != "" {
+		tree, err = tree.Tree(subtree)
+		if err != nil {
+			return nil, nil, fmt.Errorf("select Git subtree %q: %w", subtree, err)
+		}
+		root = directory
+	}
 	root, err = filepath.Abs(root)
 	if err != nil {
 		return nil, nil, err
@@ -454,6 +488,9 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 			}
 		}
 	}
+	if subtree != "" {
+		snapshot.infoWarnings = append(snapshot.infoWarnings, profile.Warning{Path: ".", Code: "git_subtree_ancestor_attributes_uninspected", Message: "Git subtree selected; ancestor .gitattributes are not inspected"})
+	}
 	snapshot.availability = opts.Availability
 	snapshot.explainPath = opts.ExplainPath
 	return snapshot, nil, nil
@@ -461,7 +498,7 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 
 var errGitRepositoryNotFound = errors.New("repository does not exist")
 
-func openLocalGitFilesystem(directory string, discover bool) (billy.Filesystem, string, string, error) {
+func openLocalGitFilesystem(directory string, discover, confined bool) (billy.Filesystem, string, string, error) {
 	root, err := filepath.Abs(directory)
 	if err != nil {
 		return nil, "", "", err
@@ -502,6 +539,11 @@ func openLocalGitFilesystem(directory string, discover bool) (billy.Filesystem, 
 			default:
 				checkout.Close()
 				return nil, "", "", errors.New("Git metadata path is not a directory or regular file")
+			}
+			if confined {
+				if err := checkAutomaticGitBoundary(root, metadataPath); err != nil {
+					return nil, "", "", err
+				}
 			}
 			metadataFS := osfs.New(metadataPath)
 			metadataRoot, rootErr := os.OpenRoot(metadataPath)
@@ -912,4 +954,54 @@ func attributeRoot(metadataPath string) (*os.Root, error) {
 		common = filepath.Join(metadataPath, common)
 	}
 	return os.OpenRoot(common)
+}
+
+// Automatic selection is confined to the requested root, including linked
+// worktree common storage. Explicit Git selection opts into its gitdir.
+func checkAutomaticGitBoundary(directory, metadata string) error {
+	root, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return err
+	}
+	inside := func(candidate string) bool {
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(root, resolved)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	}
+	if !inside(metadata) {
+		return errors.New("automatic Git selection cannot use metadata outside scan root; use --source git explicitly")
+	}
+	r, err := os.OpenRoot(metadata)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	info, err := r.Lstat("commondir")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 4096 {
+		return errors.New("invalid Git common directory marker")
+	}
+	data, tooLarge, err := readBounded(r, "commondir", 4096)
+	if err != nil || tooLarge {
+		return errors.New("cannot read Git common directory marker")
+	}
+	common := strings.TrimSpace(string(data))
+	if common == "" {
+		return errors.New("empty Git common directory marker")
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(metadata, common)
+	}
+	if !inside(common) {
+		return errors.New("automatic Git selection cannot use common storage outside scan root; use --source git explicitly")
+	}
+	return nil
 }

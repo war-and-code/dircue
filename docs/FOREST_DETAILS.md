@@ -1,0 +1,7 @@
+# Optional forest details
+
+`map --forest --forest-details` enables additional bounded, read-only observations. ZIP, JAR, wheel, NuGet package, plain tar, tar.gz and tar.bz2 member names are listed separately from filesystem populations. Member paths are checked and no files are extracted. The limits are 256 archives, 16 MiB per archive, 64 MiB input total, 4,096 entries, 16 MiB expanded data and a 100:1 ratio. Format detection is by filename and unsupported or malformed archives remain partial. ZIP64, spanning, nested archive recursion, xz, zstd, 7z and member-content language detection are not supported; language hints use member filenames only.
+
+Mercurial `.hg` and SVN `.svn` markers produce partial roots; their revision and remote metadata are not inspected. Recognized macOS bundles and photo/music libraries are excluded from residual content scans and summarized by a bounded metadata-only size walk. When any opaque bundle is present, whole-directory source digest is unknown rather than opening its contents.
+
+The Git worktree summary compares bounded raw regular-file content against the index, and reports up to 20 paths per category. It is always partial: staged changes, Git ignore rules, filters, symlinks, and sparse-index details are not fully evaluated. Its untracked count includes ignored files. File counts and hashes can race with live changes. No inspected program, VCS command, archive member, or external service is executed.

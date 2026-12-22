@@ -26,6 +26,8 @@ import (
 
 // ForestDocument is the top-level forest output document.
 type ForestDocument struct {
+	Archives         []forest.Archive          `json:"archives,omitempty"`
+	Opaque           []forest.OpaqueBundle     `json:"opaque_bundles,omitempty"`
 	SchemaVersion    string                    `json:"schema_version"`
 	Kind             string                    `json:"kind"`
 	Status           mapdoc.CoverageStatus     `json:"status"`
@@ -55,22 +57,23 @@ type ForestSource struct {
 
 // ForestRoot holds the identity and map for one discovered root.
 type ForestRoot struct {
-	Path                 string           `json:"path"`
-	Kind                 string           `json:"kind"`
-	HEAD                 string           `json:"head"`
-	Commit               string           `json:"commit,omitempty"`
-	Tree                 string           `json:"tree,omitempty"`
-	CommitterTime        int64            `json:"committer_time,omitempty"`
-	Remotes              []forest.Remote  `json:"remotes"`
-	SubmoduleOf          string           `json:"submodule_of,omitempty"`
-	IdentityStatus       string           `json:"identity_status"`
-	IdentityReason       string           `json:"identity_reason,omitempty"`
-	MapStatus            string           `json:"map_status,omitempty"`              // "ok" or "failed"
-	MapReason            string           `json:"map_reason,omitempty"`              // stable reason when failed
-	WorkingTreeOnlyFiles int64            `json:"working_tree_only_files,omitempty"` // untracked regular files
-	SymlinkFiles         int64            `json:"symlink_files,omitempty"`
-	SpecialFiles         int64            `json:"special_files,omitempty"`
-	Map                  *mapdoc.Document `json:"map,omitempty"`
+	Dirty                *forest.DirtySummary `json:"dirty,omitempty"`
+	Path                 string               `json:"path"`
+	Kind                 string               `json:"kind"`
+	HEAD                 string               `json:"head"`
+	Commit               string               `json:"commit,omitempty"`
+	Tree                 string               `json:"tree,omitempty"`
+	CommitterTime        int64                `json:"committer_time,omitempty"`
+	Remotes              []forest.Remote      `json:"remotes"`
+	SubmoduleOf          string               `json:"submodule_of,omitempty"`
+	IdentityStatus       string               `json:"identity_status"`
+	IdentityReason       string               `json:"identity_reason,omitempty"`
+	MapStatus            string               `json:"map_status,omitempty"`              // "ok" or "failed"
+	MapReason            string               `json:"map_reason,omitempty"`              // stable reason when failed
+	WorkingTreeOnlyFiles int64                `json:"working_tree_only_files,omitempty"` // untracked regular files
+	SymlinkFiles         int64                `json:"symlink_files,omitempty"`
+	SpecialFiles         int64                `json:"special_files,omitempty"`
+	Map                  *mapdoc.Document     `json:"map,omitempty"`
 }
 
 // ForestEnvTree summarizes a recognized environment or build-output tree.
@@ -88,7 +91,7 @@ type ForestEnvTree struct {
 }
 
 // runForest implements `dircue map --forest PATH`.
-func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summary bool, opts *options, settings resolvedMapSettings) error {
+func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summary bool, opts *options, settings resolvedMapSettings, extended bool) error {
 	abs, err := filepath.Abs(inputPath)
 	if err != nil {
 		return fmt.Errorf("forest: resolve path: %w", err)
@@ -105,6 +108,7 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 	// Phase 1: discover roots and env trees.
 	discoverOpts := forest.DiscoverOptions{
 		RootCap:        1000,
+		Extended:       extended,
 		IncludeRemotes: true,
 		SummarizeTrees: true,
 		EnvTreeCap:     1_000_000,
@@ -118,6 +122,9 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 	}
 	for _, et := range discResult.EnvTrees {
 		excludedPaths[et.Path] = true
+	}
+	for _, opaque := range discResult.Opaque {
+		excludedPaths[opaque.Path] = true
 	}
 
 	// Phase 2: build per-root maps.
@@ -166,6 +173,10 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 				fr.SymlinkFiles = wtCounts.Symlinks
 				fr.SpecialFiles = wtCounts.Special
 			}
+		}
+		if extended && (r.Kind == forest.RootGitWorktree || r.Kind == forest.RootGitSubmodule) {
+			dirty := forest.DirtyWorktree(root, r.Path)
+			fr.Dirty = &dirty
 		}
 		forestRoots = append(forestRoots, fr)
 	}
@@ -262,8 +273,26 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 		envTreesCovReasons = []string{"entry_cap_reached"}
 	}
 
+	var archives []forest.Archive
+	archivesPartial := false
+	if extended {
+		archiveExcluded := map[string]bool{}
+		for _, et := range discResult.EnvTrees {
+			archiveExcluded[et.Path] = true
+		}
+		for _, o := range discResult.Opaque {
+			archiveExcluded[o.Path] = true
+		}
+		archives, archivesPartial = forest.CollectArchives(ctx, root, archiveExcluded)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	// Assemble forest document.
 	forestStatus := mapdoc.CoverageComplete
+	if archivesPartial {
+		forestStatus = mapdoc.CoveragePartial
+	}
 	rootsStatus := mapdoc.CoverageComplete
 	rootsReasons := []string{}
 
@@ -297,9 +326,15 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 
 	// The input root's content identity covers everything under it, with
 	// nested repositories recorded as gitlinks at their checked-out commits.
-	sourceDigest, sourceBinding, err := mapbuild.DirectoryDigest(ctx, abs, settings.DigestScope, treehash.Options{Format: treehash.Format(settings.DigestFormat), MaxEntries: settings.MaxFiles, MaxBytes: settings.DigestBytes, Workers: settings.Workers})
-	if err != nil {
-		return err
+	var sourceDigest *mapdoc.Digest
+	var sourceBinding *mapdoc.Coverage
+	if extended && len(discResult.Opaque) > 0 {
+		sourceBinding = &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{"opaque_bundles_excluded_from_digest"}}
+	} else {
+		sourceDigest, sourceBinding, err = mapbuild.DirectoryDigest(ctx, abs, settings.DigestScope, treehash.Options{Format: treehash.Format(settings.DigestFormat), MaxEntries: settings.MaxFiles, MaxBytes: settings.DigestBytes, Workers: settings.Workers})
+		if err != nil {
+			return err
+		}
 	}
 	residualCoverage := mapdoc.Coverage{Status: residualDoc.Status, Reasons: []string{}}
 	if residualCoverage.Status != mapdoc.CoverageComplete {
@@ -320,12 +355,34 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 			{Question: "residual", Scope: ".", Coverage: residualCoverage},
 			{Question: "environment_trees", Scope: ".", Coverage: mapdoc.Coverage{Status: envTreesCovStatus, Reasons: envTreesCovReasons}},
 		},
+		Archives:         archives,
+		Opaque:           discResult.Opaque,
 		Roots:            forestRoots,
 		EnvironmentTrees: envTrees,
 		Residual:         &residualDoc,
 		ResidualTotals:   residualTotals,
 	}
 
+	if extended {
+		for _, r := range forestRoots {
+			if r.Dirty != nil {
+				doc.Status = mapdoc.CoveragePartial
+				doc.Coverage = append(doc.Coverage, mapdoc.QuestionCoverage{Question: "working_tree", Scope: r.Path, Coverage: mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: r.Dirty.Reasons}})
+			}
+		}
+		status := mapdoc.CoverageComplete
+		reasons := []string{}
+		if archivesPartial {
+			status = mapdoc.CoveragePartial
+			reasons = append(reasons, "archive_inspection_incomplete")
+		}
+		doc.Coverage = append(doc.Coverage, mapdoc.QuestionCoverage{Question: "archives", Scope: ".", Coverage: mapdoc.Coverage{Status: status, Reasons: reasons}})
+		for _, o := range discResult.Opaque {
+			if o.Status != "complete" {
+				doc.Status = mapdoc.CoveragePartial
+			}
+		}
+	}
 	// As with a map document, the forest status is the weakest question
 	// status, so a complete forest never hides a partial answer.
 	for _, q := range doc.Coverage {

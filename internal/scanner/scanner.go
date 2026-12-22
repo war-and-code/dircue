@@ -22,6 +22,7 @@ import (
 	"github.com/war-and-code/dircue/internal/discovery"
 	"github.com/war-and-code/dircue/internal/environments"
 	"github.com/war-and-code/dircue/internal/explain"
+	"github.com/war-and-code/dircue/internal/factcache"
 	"github.com/war-and-code/dircue/internal/focus"
 	"github.com/war-and-code/dircue/internal/forest"
 	"github.com/war-and-code/dircue/internal/formats"
@@ -40,6 +41,7 @@ const DefaultMaxTreeSize = 100_000
 const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
+	FactCache                                   *factcache.Store
 	LockfileLimits                              lockfiles.Limits
 	RegistryMaxConfigurations                   int
 	DeclarationMaxDocuments                     int
@@ -1211,29 +1213,27 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 		}
 		return value, nil
 	}
-	limit := ClassificationBytes
-	if len(opts.Detectors) > 0 {
-		limit = maxAttributesBytes
-	}
-	if opts.Projects && projects.IsManifest(item.path) {
-		limit = max(limit, projects.MaxManifestBytes)
-	}
-	if opts.MaxFileBytes > 0 {
-		limit = min(limit, opts.MaxFileBytes)
-	}
+	visibleLimit, limit := workerReadLimits(item, opts)
 	var content []byte
 	var tooLarge bool
 	var err error
 	var actualSize int64
+	var workerBytes int64
 	if item.read != nil {
 		content, actualSize, err = item.read(limit)
+		workerBytes = int64(len(content))
 		tooLarge = opts.MaxFileBytes > 0 && actualSize > opts.MaxFileBytes
 	} else {
 		content, tooLarge, actualSize, err = readBoundedSize(root, item.path, limit)
+		workerBytes = int64(len(content))
 		tooLarge = opts.MaxFileBytes > 0 && (actualSize > opts.MaxFileBytes || (limit == opts.MaxFileBytes && tooLarge))
 		if int64(len(content)) > limit {
 			content = content[:limit]
 		}
+	}
+	if opts.RunCounters != nil && !opts.Projects && opts.Structure == nil {
+		opts.RunCounters.WorkerSourceReads.Add(1)
+		opts.RunCounters.WorkerSourceBytes.Add(workerBytes)
 	}
 	if err != nil {
 		if trace != nil {
@@ -1305,7 +1305,7 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 			addLanguageTraceStep(trace, "binary-preflight", "dircue Linguist-compatible binary preflight", "text", fmt.Sprintf("checked %d bytes", len(classContent)))
 		}
 	}
-	detectedLanguage, strategy := DetectLanguage(path.Base(item.path), classContent)
+	detectedLanguage, strategy := detectCached(opts.FactCache, item.path, classContent)
 	language := detectedLanguage
 	language, value.strategy = applyLanguageOverride(language, strategy, item.attrs)
 	if trace != nil {
@@ -1405,7 +1405,7 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 	if value.skipped {
 		return value, nil
 	}
-	file := profile.File{Path: item.path, Size: value.size, Content: content, Language: language, Included: detectable && language != ""}
+	file := profile.File{Path: item.path, Size: value.size, Content: content[:min(int64(len(content)), visibleLimit)], Language: language, Included: detectable && language != ""}
 	for _, detector := range opts.Detectors {
 		if err := ctx.Err(); err != nil {
 			return result{}, err

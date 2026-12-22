@@ -165,6 +165,8 @@ func describeCLI(root *cobra.Command) cliContract {
 		{"languages-directory", "language-keyed object", "languages", "whole output", "Legacy directory JSON; percentages are strings, including documented NaN for attributed empty files."},
 		{"languages-file", "single-file inspection object", "", "unavailable", "Distinct legacy single-file layout; no bundled schema currently covers this variant."},
 		{"findings", "finding array", "findings", "whole output", "Standalone ecosystem/framework results."},
+		{"history-jsonl", "bounded history records", "", "self-described", "One map per selected revision and a final coverage record."},
+		{"cache-stats", "local cache storage statistics", "", "self-described", "Bounded recognized-entry counts; prune reports resulting statistics."},
 		{"content", "streaming content inventory", "content", "whole output", "Optional artifact and shape readers have independent limits."},
 		{"profile", "versioned aggregate profile", "profile", "whole output", "Version depends on selected modules. Module schemas below describe components, not the full standalone analyzer envelope."},
 		{"map", "portable node and edge map", "map", "whole output", "Question coverage distinguishes unknown and partial evidence; --summary selects a separate compact text view."},
@@ -206,7 +208,7 @@ func flagAllowedValues(cmd *cobra.Command, name string) []string {
 		return slices.Clone(mapPresetNames)
 	}
 	scanCommand := canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
-	if scanCommand {
+	if scanCommand || canonical == "dircue history" || canonical == "dircue cache" || strings.HasPrefix(canonical, "dircue cache ") {
 		switch name {
 		case "source":
 			return []string{"auto", "git", "directory"}
@@ -247,6 +249,10 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 	switch canonicalCommandPath(cmd) {
 	case "dircue", "dircue analyze languages":
 		return []string{"languages-directory", "languages-file"}
+	case "dircue history":
+		return []string{"history-jsonl"}
+	case "dircue cache stats", "dircue cache prune":
+		return []string{"cache-stats"}
 	case "dircue analyze content":
 		return []string{"content"}
 	case "dircue analyze ecosystems", "dircue analyze frameworks":
@@ -287,6 +293,9 @@ func commandRestrictions(cmd *cobra.Command) []string {
 	if cmd.Parent() == nil || (cmd.Parent() != nil && cmd.Parent().Name() == "analyze") {
 		r = append(r, "At most one source path. --rev and --tree are mutually exclusive. --rev requires a Git source.")
 	}
+	if canonical == "dircue cache stats" || canonical == "dircue cache prune" {
+		return []string{"Requires an explicit cache directory; prune requires a nonnegative size target."}
+	}
 	if canonical == "dircue map compare" {
 		return append(r, "Exactly two saved map documents; inherited source scan flags are rejected. By default zero means comparison completed and handled errors exit 1. --exit-code selects outcome statuses: 0 unchanged, 1 changed, 2 uncertain, 3 handled errors. --on-uncertain requires --exit-code and can explicitly allow uncertainty; reports retain the original status and caveats.")
 	}
@@ -294,6 +303,10 @@ func commandRestrictions(cmd *cobra.Command) []string {
 		return append(r, "No source is scanned. --preset and repeatable --set resolve effective values; inherited analysis flags are rejected. Resource notes are contractual qualifications, not measured ceiling claims.")
 	}
 	switch cmd.Name() {
+	case "history":
+		r = append(r, "JSONL only; select local --tags or --first-parent, with optional A..B range and bounded revisions. Cache is optional and never changes observed map facts.")
+	case "cache":
+		r = append(r, "Use stats or prune; only recognized cache entry files are managed. --cache or DIRCUE_CACHE_DIR selects the directory.")
 	case "all":
 		r = append(r, "Optional modules require explicit flags; --environments and --lockfiles reuse declarations, --npm-workspace-locks implies --lockfiles, --assessment implies discovery, declarations, and lockfiles with npm workspace semantics, --graph includes projects. --files and metrics options require --metrics unless --files is used with --structure. Structural options require --structure.")
 	case "map":
