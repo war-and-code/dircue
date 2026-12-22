@@ -34,7 +34,7 @@ import (
 // ResolutionMaxBytes bound selected non-Maven adapter files and retained manifest
 // bytes per adapter family; ResolutionLockfileBytes bounds each lockfile.
 // Zero selects the default for each bound.
-// NamespacePatterns is a list of up to 64 Maven group
+// NamespacePatterns is a list of up to 64 package namespace
 // expressions (for example maven:org.example.*). It implies ResolutionUnits.
 type Options struct {
 	RegistryMaxConfigurations                   int
@@ -235,7 +235,6 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	if err := ctx.Err(); err != nil {
 		return mapdoc.Document{}, err
 	}
-	rules.Apply(report.ResolutionUnits, report.Declarations)
 	return mapbuild.Build(report, buildOpts)
 }
 

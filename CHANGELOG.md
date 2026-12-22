@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.0 (candidate)
+
+- Stream regular-file and byte totals, category and extension counts, project-role hints, size thresholds and heavy directories above the ordinary tree limit.
+- Add optional shape observations for JSON Lines and XML and selected static metadata for Java archives and ELF64 Go artifacts.
+- Extend format evidence with compressed archive signatures, Docker, OCI, JAR, WAR, EAR and PEM header observations.
+- Expose isolated, configurable manifest, registry and lockfile limits with omission accounting.
+
 ## 1.9.0 (candidate)
 
 - Show same-path byte differences in partial saved inventories while retaining uncertainty and exit behavior.
