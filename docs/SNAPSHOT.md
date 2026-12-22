@@ -1,0 +1,50 @@
+# One repository snapshot
+
+Use `snapshot` to select a source once and get a graph and a profile in one JSON document. For example, to inspect the manifests, local dependency inputs, lockfiles and content of a committed tree, run
+
+```sh
+dircue snapshot --source git --rev HEAD --projects --resolution-units \
+  --lockfiles --content --json . > ../snapshot.json
+dircue capabilities --schema snapshot > ../snapshot.schema.json
+```
+
+Write output outside the input directory. Check the exit status before consuming stdout. For reproducible runs pin the executable and use a full commit ID with `--rev` or a tree ID with `--tree`. The default `auto` policy can select the working directory. For a directory without Git, pass `--source directory`.
+
+## Reading the result
+
+Check for `kind: "snapshot"` and `schema_version: "2.0.0"`. Each nested document keeps its own version and coverage. An omitted optional section means it was not requested or was unavailable. Inspect warnings, coverage reasons, limits and omissions before inferring absence. There is no combined success score.
+
+| Section | Included by default | Optional observations |
+| --- | --- | --- |
+| `map` | Source, entities, relationships, deployables, interfaces and capabilities | `--resolution-units`, repeatable `--namespace`, directory `--digest git` or `--digest raw` |
+| `profile` | Languages, discovery, declarations, formats, availability, registries and environments | `--projects`, `--metrics`, `--lockfiles`, `--npm-workspace-locks`, `--assessment`, `--structural-worker PATH` |
+| `content` | Off | `--content`, `--shapes` for XML and JSON Lines, `--artifacts` for selected binary and archive metadata |
+
+Use `--shapes --suppress-names` to omit shape field names. Other sections still include paths and declared identifiers. Choose `--metrics --metrics-scope text --files` for per-file text metrics. Functions and hotspots require an explicitly selected trusted local worker. The built-in profilers run offline and do not execute inspected content. See `snapshot --help` for per-observer limits.
+
+## Go migration
+
+Change the module requirement to `github.com/war-and-code/dircue/v2`. Update imports of both `dircuemap` and `pkg/mapdoc` together. A v1 package and a v2 package with the same exported names have distinct Go types. From this checkout, build with `make build`. Use the [tagged install commands](DISTRIBUTION.md#go-module-installation) after publication.
+
+```go
+import "github.com/war-and-code/dircue/v2/dircuemap"
+
+report, err := dircuemap.Snapshot(ctx, root, dircuemap.SnapshotOptions{
+    Map: dircuemap.Options{Source: "git", Revision: commit, ResolutionUnits: true},
+    Projects: true, Lockfiles: true, Content: true,
+})
+if err != nil {
+    return err
+}
+// Pass report.Map to existing v2 map consumers.
+```
+
+The zero snapshot options select automatic source detection and skip the optional directory digest. Setting `Map` to `dircuemap.DefaultOptions()` explicitly selects the map's Git-style directory digest. Use keyed literals. Provide a cancellation context for bounded caller lifetimes.
+
+The language-only CLI, `analyze`, `map`, the Go `Build` API and their individual JSON formats remain available. Use `map` for provider attachments, forest mode, invocation settings, CLI run statistics and OS resource controls. Give saved-map readers the nested map and profile readers the nested profile when the selected modules are supported. Passing the whole snapshot to a 1.x reader is unsupported. Older strict schemas may reject newly added fields, so export schemas from the producing executable.
+
+## Reading and consistency limits
+
+The graph and profile use one scanner selection. Worker observers [share eligible reads](SHARED_READS.md). Deferred observers can reopen files, especially for larger inputs, streaming readers and exhausted cache budgets. A directory can change between reads. A requested directory digest takes another walk and carries partial source binding with `live_directory_not_atomic`. Use immutable Git objects when consistency across sections matters.
+
+The snapshot content observer retains up to 100,000 selected jobs and 32 MiB of path bytes. Exceeding either limit omits that population with `snapshot_inventory_limit` rather than reporting a scheduling-dependent subset. Tree limits and summarized directories can reduce coverage earlier. For a streaming inventory above these bounds use `dircue analyze content --json` separately.

@@ -42,6 +42,9 @@ const DefaultMaxTreeSize = 100_000
 const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
+	// SharedReads enables bounded cross-observer reuse in a composed scan.
+	SharedReads                                 bool
+	snapshotReads                               *snapshotReadBudget
 	FactCache                                   *factcache.Store
 	Content                                     *SnapshotContent
 	LockfileLimits                              lockfiles.Limits
@@ -156,13 +159,14 @@ func isRecoverableFileError(err error) bool {
 }
 
 type job struct {
-	executable     bool
-	gitlink        *availability.Gitlink
-	path           string
-	size           int64
-	attrs          overrides
-	traceOverrides []explain.Override
-	read           func(int64) ([]byte, int64, error)
+	sharedDirectoryRead bool
+	executable          bool
+	gitlink             *availability.Gitlink
+	path                string
+	size                int64
+	attrs               overrides
+	traceOverrides      []explain.Override
+	read                func(int64) ([]byte, int64, error)
 	// vendorPath caches enry's vendor path rule for path; nil until evaluated.
 	vendorPath *bool
 }
@@ -307,6 +311,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if opts.SharedReads {
+		opts.snapshotReads = &snapshotReadBudget{}
 	}
 	abs, err := filepath.Abs(directory)
 	if err != nil {
@@ -1252,21 +1259,22 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 	}
 	visibleLimit, limit := workerReadLimits(item, opts)
 	var content []byte
-	var tooLarge bool
 	var err error
 	var actualSize int64
-	var workerBytes int64
 	if item.read != nil {
-		content, actualSize, err = item.read(limit)
-		workerBytes = int64(len(content))
-		tooLarge = opts.MaxFileBytes > 0 && actualSize > opts.MaxFileBytes
-	} else {
-		content, tooLarge, actualSize, err = readBoundedSize(root, item.path, limit)
-		workerBytes = int64(len(content))
-		tooLarge = opts.MaxFileBytes > 0 && (actualSize > opts.MaxFileBytes || (limit == opts.MaxFileBytes && tooLarge))
-		if int64(len(content)) > limit {
-			content = content[:limit]
+		requested := limit
+		if item.sharedDirectoryRead {
+			// Preserve the directory reader's one-byte growth check.
+			requested++
 		}
+		content, actualSize, err = item.read(requested)
+	} else {
+		content, _, actualSize, err = readBoundedSize(root, item.path, limit)
+	}
+	workerBytes := int64(len(content))
+	tooLarge := opts.MaxFileBytes > 0 && (actualSize > opts.MaxFileBytes || workerBytes > opts.MaxFileBytes)
+	if workerBytes > limit {
+		content = content[:limit]
 	}
 	if opts.RunCounters != nil && !opts.Projects && opts.Structure == nil {
 		opts.RunCounters.WorkerSourceReads.Add(1)

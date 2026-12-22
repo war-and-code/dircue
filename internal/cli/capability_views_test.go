@@ -231,6 +231,9 @@ func TestGuideTextAndJSONShareSafeExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(plain, "dircue snapshot --source git") || !strings.Contains(plain, "dircue capabilities --schema snapshot") {
+		t.Fatal("missing snapshot guidance")
+	}
 	for _, section := range guide.Sections {
 		if !strings.Contains(plain, section.Guidance) {
 			t.Fatalf("guide drift: %s", section.Title)

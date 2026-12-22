@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/war-and-code/dircue/v2/internal/lockfiles"
-
 	"github.com/war-and-code/dircue/v2/internal/profile"
 	"github.com/war-and-code/dircue/v2/internal/scanner"
 	"github.com/war-and-code/dircue/v2/internal/structure"
@@ -56,6 +55,7 @@ type snapshotRequest struct {
 
 func (r *snapshotRequest) configure(o *scanner.Options) error {
 	q := r.options
+	o.SharedReads = true
 	o.Projects = q.Projects
 	o.Lockfiles = q.Lockfiles
 	o.NPMWorkspaceLocks = q.NPMWorkspaceLocks

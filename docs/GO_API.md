@@ -1,6 +1,6 @@
 # Go map API
 
-Go programs can build a map without invoking a subprocess:
+See the [v2 snapshot guide](SNAPSHOT.md) to request a graph and profile together. To build just the map, call `Build` directly.
 
 ```go
 options := dircuemap.DefaultOptions()
@@ -8,7 +8,7 @@ options.Source = "directory"
 doc, err := dircuemap.Build(ctx, path, options)
 ```
 
-Import `github.com/war-and-code/dircue/v2/dircuemap`. `Build` returns a normalized, validated `pkg/mapdoc.Document` and an error. Use `mapdoc.Marshal` for the same JSON encoding as `dircue map --json`. The zero `Options` value uses the balanced CLI defaults. Start with `DefaultOptions` before changing settings. Partially specified options retain balanced defaults. Set `DisableTreeSummary` to `true` to walk installed trees in full. Zero `DigestBytes` selects the 16 GiB limit even with an explicit digest scope. Use `DigestBytes: -1` to remove the byte limit, equivalent to `--set source.digest_bytes=0` on the CLI. `ResolutionUnits` opts into dependency resolution unit observations. Context cancellation stops the scan. Loading provider attachments and constructing forest documents are CLI-only; warnings and CLI run statistics are not returned by this API. The library does not change process-wide CPU or memory limits.
+Import `github.com/war-and-code/dircue/v2/dircuemap`. `Build` returns a normalized, validated `pkg/mapdoc.Document` and an error. Use `mapdoc.Marshal` to encode the map as JSON. CLI maps also record invocation-specific `effective_settings`, which direct library calls omit. The zero `Options` value uses the balanced CLI defaults. Start with `DefaultOptions` before changing settings. Partially specified options retain balanced defaults. Set `DisableTreeSummary` to `true` to walk installed trees in full. Zero `DigestBytes` selects the 16 GiB limit even with an explicit digest scope. Use `DigestBytes: -1` to remove the byte limit, equivalent to `--set source.digest_bytes=0` on the CLI. `ResolutionUnits` opts into dependency resolution unit observations. Context cancellation stops the scan. Loading provider attachments and constructing forest documents are CLI-only; warnings and CLI run statistics are not returned by this API. The library does not change process-wide CPU or memory limits.
 
 Source and error policies correspond to `--source` and `--on-error`; resource bounds correspond to the settings shown by `dircue map settings --json`. `DigestScope` accepts `git`, `raw`, or `off`, and `DigestFormat` accepts `sha1` or `sha256`. Set `Revision` or `Tree` to select committed Git content; they are incompatible with a directory source. The opt-in inventory has independent traversal and retention budgets. Set `ResolutionWork`, `ResolutionMaxFiles`, `ResolutionMaxBytes` and `ResolutionLockfileBytes` to tune them. Zero selects the default. See [resource limits](RESOLUTION.md#resource-limits) for ranges, CLI equivalents and the scope of each allowance. Check the inventory and each unit for partial coverage even when the call succeeds.
 
