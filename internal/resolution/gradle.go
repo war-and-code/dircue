@@ -27,7 +27,7 @@ func IsGradleInput(p string) bool {
 	if b == "gradle-wrapper.properties" && path.Base(path.Dir(p)) == "wrapper" && path.Base(path.Dir(path.Dir(p))) == "gradle" {
 		return true
 	}
-	if strings.HasSuffix(b, ".versions.toml") && path.Base(path.Dir(p)) == "gradle" {
+	if strings.HasSuffix(b, ".toml") && AdapterGroup(p) == "" {
 		return true
 	}
 	return isLegacyGradleLock(p)
@@ -145,6 +145,8 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		members       []string
 		reasons       []string
 		relationships []Relationship
+		composites    []string
+		catalogs      []string
 	}
 	var candidates []*candidate
 	// Flat includes can refer to siblings outside the settings directory.
@@ -188,6 +190,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		}
 
 		depth, included := 0, 0
+		c.catalogs = literalCatalogs(c.root, tokens)
 		for i, t := range tokens {
 			if t.Literal {
 				continue
@@ -197,6 +200,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 				depth++
 			case "}", ")", "]":
 				depth--
+
 			case "include":
 				args := gradleIncludeArgs(tokens, i)
 				if depth != 0 || i > 0 && tokens[i-1].Line == t.Line || len(args) == 0 {
@@ -231,7 +235,19 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 						flatTargets[dir] = true
 					}
 				}
-			case "includeBuild", "apply", "plugins", "buildscript", "dependencyResolutionManagement", "versionCatalogs",
+			case "includeBuild":
+				args := gradleIncludeArgs(tokens, i)
+				if len(args) == 1 && depth == 0 && safeGradleRelative(args[0].Value) {
+					target := path.Clean(path.Join(c.root, args[0].Value))
+					if ValidPath(target) {
+						c.composites = append(c.composites, target)
+					}
+				}
+				// Composite builds can apply substitutions and settings hooks.
+				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
+			case "versionCatalogs":
+				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
+			case "apply", "plugins", "buildscript", "dependencyResolutionManagement",
 				"buildFileName", "setBuildFileName", "allprojects", "subprojects", "beforeProject", "afterProject",
 				"projectsLoaded", "projectsEvaluated", "settingsEvaluated", "<dynamic>", "if", "when", "for", "while":
 				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
@@ -349,13 +365,30 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			shared[dir] = append(shared[dir], p)
 		}
 		switch {
-		case strings.HasSuffix(base, ".versions.toml"):
+		case strings.HasSuffix(base, ".versions.toml") && path.Base(dir) == "gradle":
 			root := path.Dir(dir)
 			shared[root] = append(shared[root], p)
 		case base == "gradle-wrapper.properties" || isLegacyGradleLock(p):
 			root := path.Dir(path.Dir(dir))
 			shared[root] = append(shared[root], p)
 		}
+	}
+	buildSrcInputs := map[string][]string{}
+	for p := range byPath {
+		for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
+			if path.Base(dir) != "buildSrc" {
+				continue
+			}
+			rel := strings.TrimPrefix(p, dir+"/")
+			if !strings.HasPrefix(rel, "src/") && !strings.Contains(rel, "/src/") && (gradleSettings(p) || gradleBuild(p) || path.Base(p) == "gradle.properties" || strings.HasSuffix(p, ".versions.toml")) {
+				owner := path.Dir(dir)
+				buildSrcInputs[owner] = append(buildSrcInputs[owner], p)
+			}
+			break
+		}
+	}
+	for owner := range buildSrcInputs {
+		sort.Strings(buildSrcInputs[owner])
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].key < candidates[j].key })
 	units := []mapdoc.ResolutionUnit{}
@@ -394,6 +427,49 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		for _, edge := range c.relationships {
 			if len(claims[edge.From]) == 1 && len(claims[edge.To]) == 1 {
 				u.Relationships = append(u.Relationships, edge)
+			}
+		}
+		// Build logic is not evaluated, even when its declared files are hashed.
+		for _, p := range buildSrcInputs[c.root] {
+			work++
+			if work > maxWork {
+				truncated = true
+				break
+			}
+			roles[p] = gradleRole(p)
+			u.Relationships = append(u.Relationships, Relationship{From: c.key, To: p, Kind: "gradle-buildsrc", Evidence: c.key})
+		}
+
+		for _, target := range unique(c.catalogs) {
+			work++
+			if work > maxWork {
+				truncated = true
+				break
+			}
+			if _, ok := byPath[target]; ok {
+				roles[target] = "version-catalog"
+				u.Relationships = append(u.Relationships, Relationship{From: c.key, To: target, Kind: "gradle-catalog", Evidence: c.key})
+			} else {
+				c.reasons = append(c.reasons, "gradle_catalog_uninspected")
+			}
+		}
+		for _, dir := range unique(c.composites) {
+			work++
+			if work > maxWork {
+				truncated = true
+				break
+			}
+			found := false
+			for _, name := range []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties", "gradle/libs.versions.toml"} {
+				target := path.Join(dir, name)
+				if _, ok := byPath[target]; ok {
+					found = true
+					roles[target] = gradleRole(target)
+					u.Relationships = append(u.Relationships, Relationship{From: c.key, To: target, Kind: "gradle-composite", Evidence: c.key})
+				}
+			}
+			if !found {
+				c.reasons = append(c.reasons, "gradle_composite_uninspected")
 			}
 		}
 		// Root-scoped shared inputs feed this build; nested independent settings cut
@@ -890,4 +966,64 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		reasons = append(reasons, "gradle_build_syntax_unsupported")
 	}
 	return out, reasons
+}
+
+func safeGradleRelative(s string) bool {
+	return s != "" && !strings.HasPrefix(s, "/") && !strings.ContainsAny(s, "\\:$*?[]{}\x00\r\n")
+}
+
+// GradleCatalogPaths identifies deferred TOML reads using the same literal
+// grammar as the relationship builder. Unrelated TOML never consumes a slot.
+func GradleCatalogPaths(name string, data []byte) []string {
+	if !gradleSettings(name) {
+		return nil
+	}
+	tokens, ok := gradlelexer.Script(data, strings.HasSuffix(name, ".kts"))
+	if !ok {
+		return nil
+	}
+	return literalCatalogs(path.Dir(name), tokens)
+}
+
+func literalCatalogs(root string, tokens []gradlelexer.ScriptToken) []string {
+	var out []string
+	depth, catalog, management := 0, -1, -1
+	for i, t := range tokens {
+		if t.Literal {
+			continue
+		}
+		switch t.Value {
+		case "{", "(", "[":
+			depth++
+		case "}", ")", "]":
+			depth--
+			if depth < catalog {
+				catalog = -1
+			}
+			if depth < management {
+				management = -1
+			}
+		case "dependencyResolutionManagement":
+			if depth == 0 && i+1 < len(tokens) && tokens[i+1].Value == "{" {
+				management = depth + 1
+			}
+		case "versionCatalogs":
+			if depth == management && i+1 < len(tokens) && tokens[i+1].Value == "{" {
+				catalog = depth + 1
+			}
+		case "from":
+			if catalog < 0 || depth < catalog || i+6 >= len(tokens) {
+				continue
+			}
+			a := tokens[i+1 : i+7]
+			if a[0].Value != "(" || a[1].Value != "files" || a[2].Value != "(" || !a[3].Literal || a[4].Value != ")" || a[5].Value != ")" || !safeGradleRelative(a[3].Value) {
+				continue
+			}
+			target := path.Join(root, a[3].Value)
+			if ValidPath(target) && strings.HasSuffix(target, ".toml") {
+				out = append(out, target)
+			}
+		}
+	}
+	return unique(out)
 }

@@ -12,7 +12,7 @@
 | Go | `go:github.com/org/module`, `go:github.com/org/*` | Exact path or slash-delimited descendants in Go requirements, remote replacement targets and tools |
 | Cargo | `cargo:example-core`, `cargo:example.*` | Exact crate or descendants, treating underscores and hyphens as equivalent separators |
 
-A wildcard excludes the bare prefix. Rules are bounded, sorted, deduplicated, and identified by stable hashes. The digest and IDs for existing Maven rules retain their original format. Evidence identifies the input manifest containing each observed declaration, including shared inputs. A `partial` status means declarations or membership could not be completely inspected; an `unsupported` status means no rule applies to that ecosystem. A missing match is not proof that no such dependency exists when coverage is partial. Cargo candidates currently have partial workspace coverage.
+A wildcard excludes the bare prefix. Rules are bounded, sorted, deduplicated, and identified by stable hashes. The digest and IDs for existing Maven rules retain their original format. Evidence identifies the input manifest containing each observed declaration, including shared inputs. A `partial` status means declarations or membership could not be completely inspected; an `unsupported` status means no rule applies to that ecosystem. A missing match is not proof that no such dependency exists when coverage is partial. Cargo membership follows the selected workspace inventory and retains uncertainty for unresolved members.
 
 ## How to read a match
 

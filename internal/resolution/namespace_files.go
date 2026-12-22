@@ -93,7 +93,7 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 					continue
 				}
 			case "gradle":
-				if !strings.HasSuffix(base, ".versions.toml") {
+				if !strings.HasSuffix(base, ".versions.toml") && !slices.Contains(in.Roles, "version-catalog") {
 					continue
 				}
 			case "pypi":

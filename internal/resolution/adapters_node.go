@@ -122,12 +122,15 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 		_, pnpm := a.files[path.Join(dir, "pnpm-workspace.yaml")]
 		_, pnpmLock := a.files[path.Join(dir, "pnpm-lock.yaml")]
 		_, yarn := a.files[path.Join(dir, "yarn.lock")]
+		_, bunText := a.files[path.Join(dir, "bun.lock")]
+		_, bunBinary := a.files[path.Join(dir, "bun.lockb")]
+		bun := bunText || bunBinary
 		_, npm := a.files[path.Join(dir, "package-lock.json")]
 		if !npm {
 			_, npm = a.files[path.Join(dir, "npm-shrinkwrap.json")]
 		}
 		count := 0
-		for _, yes := range []bool{pnpm || pnpmLock, yarn, npm} {
+		for _, yes := range []bool{pnpm || pnpmLock, yarn, npm, bun} {
 			if yes {
 				count++
 			}
@@ -152,6 +155,8 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			n.partial = n.partial || n.workspacePartial || len(config) > 1
 		} else if pnpmLock && !n.explicitManager {
 			n.manager = "pnpm"
+		} else if bun && !n.explicitManager {
+			n.manager = "bun"
 		} else if yarn && !n.explicitManager {
 			n.manager = "yarn"
 		}
@@ -159,9 +164,15 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			n.workspace = false
 			n.patterns = nil
 		}
-		if n.manager != "npm" && n.manager != "pnpm" && n.manager != "yarn" {
+		if n.manager != "npm" && n.manager != "pnpm" && n.manager != "yarn" && n.manager != "bun" {
 			n.partial = true
 			n.manager = "npm"
+		}
+		if n.manager == "bun" {
+			n.partial = true
+			if n.workspace {
+				n.workspacePartial = true
+			}
 		}
 		packages[name] = n
 	}
@@ -307,13 +318,19 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 		if !a.charge() {
 			return
 		}
-		for _, base := range []string{".npmrc", ".yarnrc", ".yarnrc.yml", "rush.json", "bun.lock", "bun.lockb"} {
+		for _, base := range []string{".npmrc", ".yarnrc", ".yarnrc.yml", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json", "bun.lock", "bun.lockb"} {
+			if (base == "bun.lock" || base == "bun.lockb") && d == p.unit.Root && p.unit.Ecosystem == "bun" {
+				continue
+			}
 			if base == ".yarnrc.yml" && d == p.unit.Root && p.unit.Ecosystem == "yarn" {
 				continue
 			}
 			target := path.Join(d, base)
 			if _, ok := a.files[target]; ok {
 				a.add(p, target, "manager-config")
+				if base == "rush.json" || base == "lerna.json" || base == "turbo.json" || base == "nx.json" || base == "project.json" {
+					p.unit.Coverage.LocalMembership = "partial"
+				}
 				if base != ".npmrc" || npmrcUnmodeled[target] {
 					a.partial(p, "unmodeled_manager_input")
 				}
@@ -329,6 +346,15 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 		return
 	}
 	switch n.manager {
+	case "bun":
+		a.optional(p, path.Join(dir, "bun.lock"), "lockfile")
+		a.optional(p, path.Join(dir, "bun.lockb"), "lockfile")
+		a.partial(p, "bun_lock_semantics_unmodeled")
+		if _, x := a.files[path.Join(dir, "bun.lock")]; x {
+			if _, y := a.files[path.Join(dir, "bun.lockb")]; y {
+				a.partial(p, "conflicting_bun_lockfiles")
+			}
+		}
 	case "npm":
 		a.optional(p, path.Join(dir, "npm-shrinkwrap.json"), "lockfile")
 		if _, ok := a.files[path.Join(dir, "npm-shrinkwrap.json")]; !ok {
@@ -341,7 +367,7 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 		a.optional(p, path.Join(dir, "yarn.lock"), "lockfile")
 		a.optional(p, path.Join(dir, ".yarnrc.yml"), "manager-config")
 	}
-	for _, other := range []struct{ manager, base string }{{"npm", "package-lock.json"}, {"npm", "npm-shrinkwrap.json"}, {"pnpm", "pnpm-lock.yaml"}, {"yarn", "yarn.lock"}} {
+	for _, other := range []struct{ manager, base string }{{"npm", "package-lock.json"}, {"npm", "npm-shrinkwrap.json"}, {"pnpm", "pnpm-lock.yaml"}, {"yarn", "yarn.lock"}, {"bun", "bun.lock"}, {"bun", "bun.lockb"}} {
 		if other.manager != n.manager {
 			if _, ok := a.files[path.Join(dir, other.base)]; ok {
 				a.add(p, path.Join(dir, other.base), "conflicting-lock")

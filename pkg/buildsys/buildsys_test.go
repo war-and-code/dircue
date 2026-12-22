@@ -1,0 +1,94 @@
+package buildsys
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func has(r Result, kind, name string) bool {
+	return slices.ContainsFunc(r.Facts, func(f Fact) bool { return f.Kind == kind && f.Name == name })
+}
+func TestKbuildAndKconfig(t *testing.T) {
+	r := Parse("Kbuild", []byte("# obj-y += bad.o\nobj-y += core.o drivers/\nobj-m += mod.o\nobj-$(CONFIG_NET) += net.o\n"))
+	for _, x := range []struct{ k, n string }{{"kbuild-object", "core.o"}, {"kbuild-object", "mod.o"}, {"kbuild-object", "net.o"}, {"kbuild-subdir", "drivers"}} {
+		if !has(r, x.k, x.n) {
+			t.Fatalf("missing %+v: %+v", x, r)
+		}
+	}
+	if !slices.ContainsFunc(r.Facts, func(f Fact) bool { return f.Name == "net.o" && f.Condition == "CONFIG_NET" }) {
+		t.Fatal(r)
+	}
+	k := Parse("Kconfig", []byte("# config BAD\nconfig GOOD\nmenuconfig OTHER\n"))
+	if !has(k, "kconfig-symbol", "GOOD") || !has(k, "kconfig-symbol", "OTHER") || has(k, "kconfig-symbol", "BAD") {
+		t.Fatal(k)
+	}
+}
+func TestCMakeLiteralAndUnresolved(t *testing.T) {
+	s := `project(demo)
+add_library(core STATIC x.cc)
+if(FLAG)
+add_executable(app main.cc)
+target_link_libraries(app PRIVATE core ${DEP} $<TARGET_FILE:core>)
+endif()
+include(${WHERE})
+add_library(${DYNAMIC} STATIC x.cc)`
+	r := Parse("CMakeLists.txt", []byte(s))
+	if !has(r, "cmake-library-static", "core") || !has(r, "cmake-executable", "app") || !has(r, "build-link", "app") || has(r, "cmake-library-static", "${DYNAMIC}") {
+		t.Fatal(r)
+	}
+	if !slices.Contains(r.Reasons, "computed_include") || !slices.Contains(r.Reasons, "computed_target") || !slices.Contains(r.Reasons, "computed_link") {
+		t.Fatal(r)
+	}
+	if !slices.ContainsFunc(r.Facts, func(f Fact) bool { return f.Name == "app" && f.Condition != "" }) {
+		t.Fatal(r)
+	}
+}
+func TestBazelMesonAutomakeAndMake(t *testing.T) {
+	cases := []struct{ file, source, kind, name string }{{"BUILD.bazel", `cc_library(name = "core", srcs = ["a.cc"], deps = [":local"])`, "bazel-cc_library", "core"}, {"meson.build", "project('demo', 'c')\nexecutable('app', 'main.c')", "meson-executable", "app"}, {"Makefile.am", "bin_PROGRAMS = app\nSUBDIRS = lib\n", "automake-executable", "app"}, {"configure.ac", "AC_INIT([sample], [1.0])", "project", "sample"}, {"Makefile", ".PHONY: clean\nclean:\n\ttrue\napp: a.o\n%.o: %.c\n", "make-target", "app"}}
+	for _, tc := range cases {
+		r := Parse(tc.file, []byte(tc.source))
+		if !has(r, tc.kind, tc.name) {
+			t.Errorf("%s: %+v", tc.file, r)
+		}
+		if has(r, "make-target", "clean") {
+			t.Fatal("phony retained")
+		}
+	}
+	r := Parse("BUILD", []byte("load(\"//x:defs.bzl\", \"cc_library\")\ncc_library(name=\"foo\",srcs=glob([\"*.c\"]))"))
+	if has(r, "bazel-cc_library", "foo") || !slices.Contains(r.Reasons, "unresolved_rule_origin") {
+		t.Fatal(r)
+	}
+}
+func TestBoundsAndDeterminism(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 5000; i++ {
+		fmt.Fprintf(&b, "config KEY_%d\n", i)
+	}
+	a := Parse("Kconfig", []byte(b.String()))
+	if len(a.Facts) != 5000 || !reflect.DeepEqual(a, Parse("Kconfig", []byte(b.String()))) {
+		t.Fatalf("facts %d", len(a.Facts))
+	}
+	if r := Parse("CMakeLists.txt", []byte{0xff}); len(r.Reasons) == 0 {
+		t.Fatal("invalid UTF-8 silently accepted")
+	}
+}
+func BenchmarkKbuild(b *testing.B) {
+	data := []byte(strings.Repeat("obj-y += core.o nested/\n", 3000))
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	for b.Loop() {
+		Parse("Kbuild", data)
+	}
+}
+
+// Labels were checked against Linux v6.10 fs/ext4/Makefile, independently of the parser.
+func TestLinuxExt4ObservedObjects(t *testing.T) {
+	source := "obj-$(CONFIG_EXT4_FS) += ext4.o\next4-y := balloc.o bitmap.o\nobj-$(CONFIG_EXT4_KUNIT_TESTS) += ext4-inode-test.o\n"
+	r := Parse("fs/ext4/Makefile", []byte(source))
+	if len(r.Facts) != 2 || !slices.ContainsFunc(r.Facts, func(f Fact) bool { return f.Name == "ext4.o" && f.Condition == "CONFIG_EXT4_FS" }) || !slices.ContainsFunc(r.Facts, func(f Fact) bool { return f.Name == "ext4-inode-test.o" && f.Condition == "CONFIG_EXT4_KUNIT_TESTS" }) {
+		t.Fatalf("unexpected ext4 labels: %+v", r)
+	}
+}

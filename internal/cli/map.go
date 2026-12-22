@@ -628,6 +628,7 @@ func writeMapSummary(out io.Writer, d mapdoc.Document) error {
 	}
 	writeMapNames("Interfaces", interfaces)
 	writeMapNames("Capabilities", capabilities)
+	writeNativeSummary(&b, d.Nodes)
 	suggestions := map[string]bool{}
 	for _, entry := range d.AnalyzerCoverage {
 		if entry.ExpectedApplicable && entry.NotCovered == "not_run" {

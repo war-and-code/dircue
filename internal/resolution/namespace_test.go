@@ -57,12 +57,12 @@ func TestNamespaceSharedInputs(t *testing.T) {
 	}
 }
 
-func TestCargoStandaloneIsBoundedAndPartial(t *testing.T) {
+func TestCargoStandaloneResolution(t *testing.T) {
 	content := []byte("[package]\nname='x'\nversion='1.0.0'\n")
 	sum := sha256.Sum256(content)
 	r := &Fragment{InventoryComplete: true}
-	AddCargo(r, []AdapterFile{{Path: "Cargo.toml", Data: content, Status: "complete", SHA256: hex.EncodeToString(sum[:])}}, AdapterLimits{})
-	if len(r.Units) != 1 || r.Units[0].Coverage.LocalMembership != "partial" || r.Units[0].Fingerprint.Status != "partial" {
+	Extend(r, []AdapterFile{{Path: "Cargo.toml", Data: content, Status: "complete", SHA256: hex.EncodeToString(sum[:])}}, nil, AdapterLimits{})
+	if len(r.Units) != 1 || r.Units[0].Coverage.LocalMembership != "complete" || r.Units[0].Fingerprint.Status != "complete" {
 		t.Fatalf("unexpected Cargo unit: %+v", r.Units)
 	}
 }
@@ -124,7 +124,7 @@ func TestNamespaceOmittedDiagnosticsQualifyCoverage(t *testing.T) {
 
 func TestCargoUnsetInputStatus(t *testing.T) {
 	r := &Fragment{InventoryComplete: true}
-	AddCargo(r, []AdapterFile{{Path: "Cargo.toml", SHA256: "ignored"}}, AdapterLimits{})
+	Extend(r, []AdapterFile{{Path: "Cargo.toml", SHA256: "ignored"}}, nil, AdapterLimits{})
 	in := r.Units[0].Inputs[0]
 	if in.Status != "uninspected" || in.SHA256 != "" {
 		t.Fatalf("unset observation: %+v", in)

@@ -204,11 +204,17 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 	}
 	d.Nodes = append(d.Nodes, components...)
 	d.Edges = append(d.Edges, relationships...)
+	nativeNodes, nativeEdges, nativeUnresolved := nativeBuildFacts(r.Declarations)
+	d.Nodes = append(d.Nodes, nativeNodes...)
+	d.Edges = append(d.Edges, nativeEdges...)
 	addArtifactReferenceEdges(&d, r.Declarations)
 	// The declaration parser covers a bounded set of ecosystems and forms. A
 	// successful pass is not proof that every project in the tree was found.
 	componentStatus := mapdoc.CoveragePartial
 	componentReasons := []string{"bounded_declaration_catalog"}
+	if nativeUnresolved {
+		componentReasons = append(componentReasons, "unrecognized_build_declarations")
+	}
 	if status(fragment.Coverage.Status) != mapdoc.CoverageComplete {
 		componentReasons = append(componentReasons, "declarations_incomplete_or_local_references_unresolved")
 	}

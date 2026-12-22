@@ -1355,6 +1355,7 @@ var manifestClasses = map[string][2]string{
 	"rebar.config":  {"erlang-rebar", "manifest"},
 	"build.sbt":     {"scala-sbt", "manifest"},
 	"stack.yaml":    {"haskell-stack", "manifest"}, "*.cabal": {"haskell-cabal", "manifest"},
+	"makefile": {"native-build", "manifest"}, "makefile.am": {"autoconf", "manifest"}, "build": {"bazel", "manifest"}, "build.bazel": {"bazel", "manifest"}, "buck": {"buck", "manifest"}, "buck.v2": {"buck", "manifest"},
 	"cmakelists.txt": {"cmake", "manifest"}, "meson.build": {"meson", "manifest"}, "configure.ac": {"autoconf", "manifest"},
 	"deno.json": {"deno", "manifest"}, "deno.jsonc": {"deno", "manifest"},
 	"module.bazel": {"bazel-module", "manifest"}, "workspace": {"bazel-workspace", "workspace"},

@@ -16,7 +16,6 @@ import (
 // Capture the exact bytes the declaration reader accepts. A second lookup
 // could bind a newly edited file to facts from the old one in directory mode.
 type resolutionInventory struct {
-	cargoNamespaces       bool
 	pythonFacts           map[string]declarations.PythonInputFacts
 	pools                 map[string]*adapterPool
 	adapterLimits         resolution.AdapterLimits

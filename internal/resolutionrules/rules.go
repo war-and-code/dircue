@@ -3,9 +3,10 @@
 package resolutionrules
 
 const (
-	Version = "1"
-	Legacy  = "maven-local-inputs-v1"
-	Current = "multi-ecosystem-local-inputs-v1"
+	Version  = "1"
+	Legacy   = "maven-local-inputs-v1"
+	Previous = "multi-ecosystem-local-inputs-v1"
+	Current  = "multi-ecosystem-local-inputs-v2"
 )
 
 func Supported(version, ruleSet, ecosystem, adapterVersion string) bool {
@@ -15,7 +16,17 @@ func Supported(version, ruleSet, ecosystem, adapterVersion string) bool {
 	if ruleSet == Legacy {
 		return ecosystem == "maven" && adapterVersion == ""
 	}
-	if ruleSet != Current || adapterVersion != ecosystem+"-local-inputs-v1" {
+	if ruleSet != Current && ruleSet != Previous {
+		return false
+	}
+	switch ecosystem {
+	case "flyway", "liquibase", "terraform", "helm", "dbt", "bun", "swift", "mix", "sbt", "composer":
+		return ruleSet == Current && adapterVersion == ecosystem+"-local-inputs-v1"
+	}
+	if ecosystem == "cargo" && ruleSet == Current {
+		return adapterVersion == "cargo-local-inputs-v2"
+	}
+	if adapterVersion != ecosystem+"-local-inputs-v1" {
 		return false
 	}
 	switch ecosystem {

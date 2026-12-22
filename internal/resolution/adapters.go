@@ -40,9 +40,28 @@ func AdapterGroup(p string) string {
 		return ""
 	}
 	b := path.Base(p)
+	if migrationCandidate(p) {
+		return "migration"
+	}
 	switch b {
-	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json":
+	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json":
 		return "node"
+	case ".terraform.lock.hcl":
+		return "terraform"
+	case "Chart.yaml", "Chart.lock":
+		return "helm"
+	case "dbt_project.yml", "packages.yml", "dependencies.yml", "package-lock.yml":
+		return "dbt"
+	case "Package.swift", "Package.resolved":
+		return "swift"
+	case "mix.exs", "mix.lock":
+		return "mix"
+	case "build.sbt":
+		return "sbt"
+	case "composer.json", "composer.lock":
+		return "composer"
+	case "Cargo.toml", "Cargo.lock":
+		return "cargo"
 	case "go.mod", "go.sum", "go.work", "go.work.sum":
 		return "go"
 	case "modules.txt":
@@ -56,6 +75,12 @@ func AdapterGroup(p string) string {
 	case "pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml":
 		return "pub"
 	}
+	if terraformManifest(p) {
+		return "terraform"
+	}
+	if path.Base(path.Dir(p)) == "project" && (b == "build.properties" || strings.HasSuffix(b, ".sbt") || strings.HasSuffix(b, ".scala")) {
+		return "sbt"
+	}
 	if text, _ := resolutionrules.RequirementsPath(p); text {
 		return "python"
 	}
@@ -66,7 +91,7 @@ func AdapterGroup(p string) string {
 		}
 	case ".gemspec":
 		return "ruby"
-	case ".csproj", ".fsproj", ".vbproj", ".props", ".targets":
+	case ".csproj", ".fsproj", ".vbproj", ".vcxproj", ".sln", ".slnx", ".slnf", ".props", ".targets":
 		return "nuget"
 	case ".user":
 		if nugetProject(b[:len(b)-len(".user")]) {
@@ -99,6 +124,8 @@ func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.Pyth
 	}
 	other, ou, ol := buildAdapters(files, facts, limits)
 	r.Units = append(append(r.Units, g...), other...)
+	r.SolutionGroups = buildSolutionGroups(files, r.Units, limits)
+	annotateMixedSolutionUnits(r.Units, r.SolutionGroups)
 	r.Unassigned = append(append(r.Unassigned, gu...), ou...)
 	slices.SortFunc(r.Units, func(x, y Unit) int { return strings.Compare(x.ID, y.ID) })
 	slices.SortFunc(r.Unassigned, func(x, y Unassigned) int { return strings.Compare(x.Path, y.Path) })
@@ -208,6 +235,16 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 		plans = a.nodePlans()
 	case "go":
 		plans = a.goPlans()
+	case "cargo":
+		plans = a.cargoPlans()
+	case "composer":
+		plans = a.composerPlans()
+	case "migration":
+		plans = a.migrationPlans()
+	case "terraform", "helm", "dbt":
+		plans = a.infrastructurePlans(group)
+	case "swift", "mix", "sbt":
+		plans = a.scriptedPlans(group)
 	case "nuget":
 		plans = a.nugetPlans()
 	case "python":
@@ -284,12 +321,12 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 func AdapterManifest(p string) bool {
 	b := path.Base(p)
 	switch b {
-	case "package.json", "pnpm-workspace.yaml", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "pubspec.yaml":
+	case "flyway.conf", "liquibase.properties", "Chart.yaml", "dbt_project.yml", "Package.swift", "mix.exs", "build.sbt", "composer.json", "Cargo.toml", "package.json", "pnpm-workspace.yaml", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "pubspec.yaml":
 		return true
 	}
 	ext := strings.ToLower(path.Ext(p))
 	_, requirements := resolutionrules.RequirementsPath(p)
-	return nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
+	return terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
 }
 func (a *adapterInventory) charge() bool { return a.spend(1) }
 func (a *adapterInventory) spend(steps int) bool {

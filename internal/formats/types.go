@@ -49,13 +49,24 @@ type Evidence struct {
 	Basis      string `json:"basis"`
 	Validation string `json:"validation,omitempty"`
 }
+
+// NotebookSignals count notebook structure without retaining source or outputs.
+type NotebookSignals struct {
+	Status            string `json:"status"`
+	CodeCells         int    `json:"code_cells"`
+	MarkdownCells     int    `json:"markdown_cells"`
+	OtherCells        int    `json:"other_cells"`
+	OutputItems       int    `json:"output_items"`
+	EmbeddedDataItems int    `json:"embedded_data_items"`
+}
 type Observation struct {
-	Path        string     `json:"path"`
-	Bytes       int64      `json:"bytes"`
-	BytesRead   int64      `json:"bytes_read"`
-	ReadScope   string     `json:"read_scope"`
-	Evidence    []Evidence `json:"evidence"`
-	Diagnostics []string   `json:"diagnostics"`
+	Notebook    *NotebookSignals `json:"notebook,omitempty"`
+	Path        string           `json:"path"`
+	Bytes       int64            `json:"bytes"`
+	BytesRead   int64            `json:"bytes_read"`
+	ReadScope   string           `json:"read_scope"`
+	Evidence    []Evidence       `json:"evidence"`
+	Diagnostics []string         `json:"diagnostics"`
 }
 type Report struct {
 	Provider        string           `json:"provider"`

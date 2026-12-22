@@ -191,6 +191,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "notebook": {"type":"object","additionalProperties":false,"required":["status","code_cells","markdown_cells","other_cells","output_items","embedded_data_items"],"properties":{"status":{"enum":["complete","partial"]},"code_cells":{"type":"integer","minimum":0},"markdown_cells":{"type":"integer","minimum":0},"other_cells":{"type":"integer","minimum":0},"output_items":{"type":"integer","minimum":0},"embedded_data_items":{"type":"integer","minimum":0}}},
           "path": {
             "type": "string",
             "minLength": 1,

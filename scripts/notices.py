@@ -55,4 +55,4 @@ for module, version, relative, license_names in embedded:
 sections.append("## github.com/santhosh-tekuri/jsonschema/v5 v5.3.1 (private maintained copy)\n\nThe private runtime in `internal/jsonschema` defers bundled metaschema compilation until first use. Its validation logic is unchanged. See `internal/jsonschema/PROVENANCE.json` for the pinned upstream source, retained file hashes and patch.\n\n```text\n" + (root / "internal/jsonschema/LICENSE").read_text() + "\n```\n")
 sections.append("## mini_mime 1.1.5 extension database\n\n```text\n" + (root / "internal/cli/mimedata/LICENSE.txt").read_text() + "\n```\n")
 sections.append("## Charlock Holmes 0.7.9 binary detection policy\n\nThe scanner's Go binary preflight follows the MIT-licensed raw-byte policy in `brianmario/charlock_holmes` v0.7.9, `ext/charlock_holmes/encoding_detector.c`. No Charlock or ICU runtime is linked.\n\n```text\n" + (root / "third_party/CHARLOCK_LICENSE").read_text() + "\n```\n")
-(root / "THIRD_PARTY_NOTICES.md").write_text("\n".join(sections))
+(root / "THIRD_PARTY_NOTICES.md").write_text("\n".join(line.rstrip() for line in "\n".join(sections).splitlines()) + "\n")

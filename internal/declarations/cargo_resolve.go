@@ -25,6 +25,11 @@ func (w *cargoWork) use(d *Document) bool {
 // ResolveCargo links Cargo declarations only to manifests in the selected source.
 // Workspace membership does not assert feature resolution or successful builds.
 func ResolveCargo(docs []*Document, files map[string]bool) {
+	ResolveCargoBounded(docs, files, cargoMaxResolutionWork)
+}
+
+// ResolveCargoBounded applies a caller-provided shared traversal limit.
+func ResolveCargoBounded(docs []*Document, files map[string]bool, maxWork int) int {
 	index := map[string]*Document{}
 	roots := []*Document{}
 	packages := []*Document{}
@@ -46,7 +51,7 @@ func ResolveCargo(docs []*Document, files map[string]bool) {
 	}
 	slices.SortFunc(roots, func(a, b *Document) int { return strings.Compare(a.Project.ID, b.Project.ID) })
 	slices.SortFunc(packages, func(a, b *Document) int { return strings.Compare(a.Project.ID, b.Project.ID) })
-	work := &cargoWork{remaining: cargoMaxResolutionWork}
+	work := &cargoWork{remaining: min(maxWork, cargoMaxResolutionWork)}
 	// Each manifest can be claimed by more than one root. Such claims remain
 	// ambiguous and cannot supply inherited declarations.
 	claims := map[string][]*Document{}
@@ -304,6 +309,7 @@ func ResolveCargo(docs []*Document, files map[string]bool) {
 		}
 	}
 	resolveMaturinBinaryNames(docs)
+	return work.remaining
 }
 
 // resolveMaturinBinaryNames links a maturin bin binding to its selected Cargo

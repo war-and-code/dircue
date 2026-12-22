@@ -126,7 +126,7 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	switch {
 	case a == nil || b == nil:
 		c.Reason = "missing_inventory"
-	case a.Version != b.Version || a.RuleSet != b.RuleSet || a.Version != resolutionrules.Version || a.RuleSet != resolutionrules.Legacy && a.RuleSet != resolutionrules.Current:
+	case a.Version != b.Version || a.RuleSet != b.RuleSet || a.Version != resolutionrules.Version || a.RuleSet != resolutionrules.Legacy && a.RuleSet != resolutionrules.Previous && a.RuleSet != resolutionrules.Current:
 		c.Reason = "incompatible_rules"
 	case !a.InventoryComplete || !b.InventoryComplete:
 		c.Reason = "incomplete_inventory"
@@ -158,7 +158,7 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 			(!has || next.Fingerprint.RuleSet == mapdoc.ResolutionFingerprintRuleSet)
 		change := UnitChange{ID: id, Inputs: []InputChange{}, Status: "unmappable"}
 		switch {
-		case c.Reason != "" && (c.Reason != "incomplete_inventory" || a.RuleSet != resolutionrules.Current || !had || !has):
+		case c.Reason != "" && (c.Reason != "incomplete_inventory" || (a.RuleSet != resolutionrules.Current && a.RuleSet != resolutionrules.Previous) || !had || !has):
 			change.Reason = c.Reason
 		case !supported:
 			change.Reason = "incompatible_rules"
