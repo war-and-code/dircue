@@ -38,3 +38,11 @@ func TestCacheMapColdWarmNoCacheParity(t *testing.T) {
 		t.Fatal("missing stats")
 	}
 }
+
+func TestHistoryAndCacheRejectInheritedAnalysisFlags(t *testing.T) {
+	for _, args := range [][]string{{"history", "--first-parent", "--source", "directory"}, {"cache", "stats", "--cache", t.TempDir(), "--source", "git"}, {"cache", "prune", "--cache", t.TempDir(), "--max-bytes", "0", "--workers", "1"}} {
+		if out, _, err := invoke(args...); err == nil || out != "" {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}

@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"github.com/war-and-code/dircue/v2/dircuemap"
 	"github.com/war-and-code/dircue/v2/internal/maphooks"
 	"github.com/war-and-code/dircue/v2/internal/profile"
@@ -29,14 +28,8 @@ func newHistoryCommand(opts *options) *cobra.Command {
 	var first, composition bool
 	var every, maxRevisions int
 	cmd := &cobra.Command{Use: "history [path]", Short: "Map selected local Git revisions as JSONL", Args: pathArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		var unsupported string
-		cmd.InheritedFlags().Visit(func(f *pflag.Flag) {
-			if f.Name != "json" && unsupported == "" {
-				unsupported = f.Name
-			}
-		})
-		if unsupported != "" {
-			return fmt.Errorf("--%s is not supported by history", unsupported)
+		if err := rejectScanControls(cmd, "history"); err != nil {
+			return err
 		}
 		if !cmd.Flags().Changed("cache") {
 			cacheDir = os.Getenv("DIRCUE_CACHE_DIR")
