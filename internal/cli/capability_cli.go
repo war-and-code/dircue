@@ -169,6 +169,7 @@ func describeCLI(root *cobra.Command) cliContract {
 		{"profile", "versioned aggregate profile", "profile", "whole output", "Version depends on selected modules. Module schemas below describe components, not the full standalone analyzer envelope."},
 		{"map", "portable node and edge map", "map", "whole output", "Question coverage distinguishes unknown and partial evidence; --summary selects a separate compact text view."},
 		{"map-summary", "compact text map", "", "unavailable", "Human summary omits detailed facts and evidence; use --json for the full map."},
+		{"map-scope", "scoped resolution inputs", "map-scope", "whole output", "Only the selected input associations are covered."},
 		{"map-routing", "inert analyzer plan array", "", "self-described", "Plans contain placeholders and prerequisites; no plan is executed and host tool availability is not checked."},
 		{"map-comparison", "saved map comparison", "", "self-described", "Stable IDs distinguish material, evidence, coverage, and indeterminate changes without opening either source."},
 		{"map-settings", "effective map settings", "", "self-described", "Typed execution and coverage controls with resolved values, categories, origins, and honest resource-limit qualifications."},
@@ -204,7 +205,7 @@ func flagAllowedValues(cmd *cobra.Command, name string) []string {
 	if name == "preset" && (canonical == "dircue map" || canonical == "dircue map settings") {
 		return slices.Clone(mapPresetNames)
 	}
-	scanCommand := cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
+	scanCommand := canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
 	if scanCommand {
 		switch name {
 		case "source":
@@ -258,6 +259,8 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 		return []string{"comparison"}
 	case "dircue map":
 		return []string{"map", "map-summary"}
+	case "dircue map scope":
+		return []string{"map-scope"}
 	case "dircue map route":
 		return []string{"map-routing"}
 	case "dircue map compare":
@@ -295,6 +298,8 @@ func commandRestrictions(cmd *cobra.Command) []string {
 		r = append(r, "Optional modules require explicit flags; --environments and --lockfiles reuse declarations, --npm-workspace-locks implies --lockfiles, --assessment implies discovery, declarations, and lockfiles with npm workspace semantics, --graph includes projects. --files and metrics options require --metrics unless --files is used with --structure. Structural options require --structure.")
 	case "map":
 		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question.")
+	case "scope":
+		r = append(r, "Select one root-relative subtree, solution, or Git base/head pair. Output covers the selection only.")
 	case "route":
 		r = append(r, "Exactly one saved map document; inherited source scan flags are rejected. Output plans are inert templates with placeholders and require caller validation before execution.")
 	case "locate":

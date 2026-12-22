@@ -226,7 +226,7 @@ func newMapCommand(opts *options) *cobra.Command {
 	cmd.Flags().StringVar(&cpuProfilePath, "cpuprofile", "", "Write a Go CPU profile to this path (off by default; for diagnostic use)")
 	cmd.Flags().StringVar(&memProfilePath, "memprofile", "", "Write a Go heap profile to this path after the scan completes (off by default; for diagnostic use)")
 	addMapSettingsFlags(cmd, &settingsFlags, opts.displayName)
-	cmd.AddCommand(newMapLocateCommand(opts), newMapRouteCommand(opts), newMapSettingsCommand(opts))
+	cmd.AddCommand(newMapScopeCommand(opts), newMapLocateCommand(opts), newMapRouteCommand(opts), newMapSettingsCommand(opts))
 	return cmd
 }
 

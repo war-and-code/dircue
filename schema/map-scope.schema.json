@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dircue.invalid/schema/map-scope.schema.json",
+  "title": "dircue scoped resolution inputs",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "scope", "status", "changed_paths", "after"],
+  "properties": {
+    "schema_version": {"const": "1.0.0"},
+    "kind": {"const": "map_scope"},
+    "status": {"enum": ["partial", "complete"]},
+    "scope": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "subtree": {"type": "string", "minLength": 1},
+        "solution": {"type": "string", "minLength": 1},
+        "base": {"type": "string", "minLength": 1},
+        "head": {"type": "string", "minLength": 1}
+      },
+      "dependentRequired": {"base": ["head"], "head": ["base"]},
+      "oneOf": [{"required": ["subtree"]}, {"required": ["solution"]}, {"required": ["base", "head"]}]
+    },
+    "changed_paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "before": {"$ref": "#/$defs/inventory"},
+    "after": {"$ref": "#/$defs/inventory"}
+  },
+  "if": {"properties": {"scope": {"required": ["base"]}}},
+  "then": {"required": ["before"]},
+  "else": {"not": {"required": ["before"]}, "properties": {"changed_paths": {"maxItems": 0}}},
+  "$defs": {
+    "inventory": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "rule_set", "inventory_complete", "units"],
+      "properties": {
+        "source": {"$ref": "map.schema.json#/$defs/source"},
+        "rule_set": {"type": "string", "minLength": 1},
+        "inventory_complete": {"type": "boolean"},
+        "units": {"type": "array", "items": {"$ref": "map.schema.json#/$defs/resolution_unit"}},
+        "solution_groups": {"type": "array", "items": {"$ref": "map.schema.json#/$defs/solution_group"}}
+      }
+    }
+  }
+}
