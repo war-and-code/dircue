@@ -13,6 +13,7 @@ import (
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/deployables"
 	"github.com/war-and-code/dircue/internal/detectors"
+	"github.com/war-and-code/dircue/internal/factcache"
 	"github.com/war-and-code/dircue/internal/intentmap"
 	"github.com/war-and-code/dircue/internal/mainframe"
 	"github.com/war-and-code/dircue/internal/mapbuild"
@@ -38,6 +39,8 @@ import (
 // NamespacePatterns is a list of up to 64 package namespace
 // expressions (for example maven:org.example.*). It implies ResolutionUnits.
 type Options struct {
+	// CacheDir enables the optional local language fact cache. Empty disables it.
+	CacheDir                                    string
 	RegistryMaxConfigurations                   int
 	DeclarationMaxDocuments                     int
 	DeclarationMaxInputBytes                    int64
@@ -192,8 +195,13 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	intent := intentmap.New(intentmap.Options{MaxObservations: opts.IntentObservations})
 	mainframeCollector := mainframe.New()
 	hooks := append(detectors.Default(), deploy, intent, mainframeCollector)
+	cacheDir, err := safeCacheDir(path, opts.CacheDir)
+	if err != nil {
+		return mapdoc.Document{}, err
+	}
 	scanOpts := scanner.Options{
-		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
+		FactCache: factcache.New(cacheDir),
+		Source:    opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
 		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
 		SummarizeTrees: !opts.DisableTreeSummary, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
 		Availability: true, Environments: true, Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,

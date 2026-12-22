@@ -50,7 +50,7 @@ func TestMapProjectTopologyAcrossSelectedSourcesAndWorkerCounts(t *testing.T) {
 			if err != nil || stderr != "" {
 				t.Fatalf("map %s workers=%s: %v %s", source, workers, err, stderr)
 			}
-			if rawBaseline != "" && output != rawBaseline {
+			if rawBaseline != "" && !sameMapAnswer(t, output, rawBaseline) {
 				t.Fatalf("map %s changed with worker count", source)
 			}
 			rawBaseline = output

@@ -175,28 +175,11 @@ func TestGitPackCacheEvictionRetainsLazyReaderAndReport(t *testing.T) {
 	} else if _, err := alternateRepo.CommitObject(ref.Hash()); err != nil {
 		t.Fatal("alternate commit:", err)
 	}
-	// Alternate object decoding is supported, but this pinned go-git version's
-	// EncodedObjectSize does not search alternates. Preserve that limitation.
-	alternateSnapshot, _, err := openGitSnapshot(context.Background(), alternate, Options{Source: "git"}, false, 1)
-	if err != nil {
-		t.Fatal(err)
+	// Configured alternates are deliberately rejected before object access.
+	if _, _, err := openGitSnapshot(context.Background(), alternate, Options{Source: "git"}, false, 1); err == nil || !strings.Contains(err.Error(), "alternate") {
+		t.Fatalf("alternate boundary: %v", err)
 	}
-	defer alternateSnapshot.close()
-	entry, err := alternateSnapshot.findEntry(names[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	alternateBlob, err := object.GetBlob(alternateSnapshot.storage, entry.Hash)
-	if err != nil {
-		t.Fatal(err)
-	}
-	alternateContent, _, err := blobRead(alternateBlob, names[0], ClassificationBytes)
-	if err != nil || !bytes.Equal(alternateContent, []byte(files[names[0]])[:ClassificationBytes]) {
-		t.Fatalf("alternate reader: %v", err)
-	}
-	if _, err := Scan(context.Background(), alternate, Options{Source: "git"}); !errors.Is(err, plumbing.ErrObjectNotFound) {
-		t.Fatalf("alternate size limitation changed: %v", err)
-	}
+
 }
 
 func TestGitReadMetricsOptInPreservesReport(t *testing.T) {

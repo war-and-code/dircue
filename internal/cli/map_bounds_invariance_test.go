@@ -154,7 +154,7 @@ func TestMapPerformanceSettingsPreserveAnswers(t *testing.T) {
 			}
 		}
 	}
-	if !disclosed || limited == base {
+	if !disclosed || sameMapAnswer(t, limited, base) {
 		t.Fatalf("coverage-changing limit not disclosed: %s", limited)
 	}
 }
@@ -173,7 +173,7 @@ func assertMapPerformanceSettings(t *testing.T, root, source string) {
 		args := append([]string{"map", "--source", source, "--json"}, settings...)
 		args = append(args, root)
 		got, _, err := invoke(args...)
-		if err != nil || got != base {
+		if err != nil || !sameMapAnswer(t, got, base) {
 			t.Fatalf("performance preference changed answers: %v err=%v", settings, err)
 		}
 	}

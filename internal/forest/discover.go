@@ -24,6 +24,8 @@ import (
 type RootKind string
 
 const (
+	RootMercurial    RootKind = "mercurial"
+	RootSVN          RootKind = "svn"
 	RootGitWorktree  RootKind = "git_worktree"
 	RootGitBare      RootKind = "git_bare"
 	RootGitSubmodule RootKind = "git_submodule"
@@ -187,6 +189,7 @@ type RootIdentity struct {
 
 // DiscoverOptions controls root discovery.
 type DiscoverOptions struct {
+	Extended bool
 	// RootCap is the maximum number of roots to return. Default 1000.
 	RootCap int
 	// IncludeRemotes controls whether remotes are read from .git/config.
@@ -199,6 +202,7 @@ type DiscoverOptions struct {
 
 // DiscoverResult holds the output of a forest discovery walk.
 type DiscoverResult struct {
+	Opaque []OpaqueBundle
 	// Roots are the discovered Git roots, sorted by path.
 	Roots []RootIdentity
 	// EnvTrees are the summarized environment trees.
@@ -240,7 +244,7 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 		name := path.Base(p)
 
 		// Never descend into .git directories.
-		if name == ".git" {
+		if name == ".git" || opts.Extended && (name == ".hg" || name == ".svn") {
 			return fs.SkipDir
 		}
 
@@ -249,6 +253,25 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 			return fs.SkipDir
 		}
 
+		if opts.Extended {
+			if kind := opaqueKind(root, p); kind != "" {
+				cap := opts.EnvTreeCap
+				if cap <= 0 {
+					cap = 1000000
+				}
+				result.Opaque = append(result.Opaque, summarizeOpaque(root, p, kind, cap))
+				return fs.SkipDir
+			}
+			if kind := nonGitKind(root, p); kind != "" {
+				if len(result.Roots) >= opts.RootCap {
+					result.Partial = true
+					result.PartialReason = "root_cap_reached"
+					return fs.SkipAll
+				}
+				result.Roots = append(result.Roots, RootIdentity{Path: p, Kind: kind, HEAD: "unknown", Remotes: []Remote{}, IdentityStatus: IdentityUnknown, IdentityReason: "vcs_not_git"})
+				rootSet[p] = true
+			}
+		}
 		// Check for env trees and skip them.
 		if opts.SummarizeTrees {
 			if match := CheckEnvTree(root, p); match != nil {
