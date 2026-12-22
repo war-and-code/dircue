@@ -332,8 +332,8 @@ class UnitRoutesExample(CandidateExample):
         self.assertIsInstance(builtins, list)
         self.assertNotIn("example-dependency-analyzer", json.dumps(builtins))
 
-        def route(*extra):
-            return json.loads(run(self.binary, "map", "route", "--descriptor", descriptor,
+        def route(*extra, descriptor_path=descriptor):
+            return json.loads(run(self.binary, "map", "route", "--descriptor", descriptor_path,
                                   *extra, "--json", saved, env={**os.environ, "PATH": ""}))
 
         result = route()
@@ -353,7 +353,11 @@ class UnitRoutesExample(CandidateExample):
             self.assertEqual(p["observed_coverage"], "unknown")
         self.assertEqual(proposals["maven:java/pom.xml"]["state"], "not_applicable")
         ambiguous = proposals["npm:ambiguous/package.json"]
-        self.assertEqual(ambiguous["state"], "unknown")
+        self.assertEqual(ambiguous["state"], "blocked")
+        self.assertIn("prerequisite_unmet", ambiguous["reasons"])
+        self.assertIn("input_fingerprint_incomplete_or_unsupported", ambiguous["reasons"])
+        self.assertTrue(any(item["status"] == "partial" and item["reason"] == "evidence_incomplete"
+                            for item in ambiguous["prerequisites"]))
         self.assertNotIn("input_digest", ambiguous)
         for unit_id in ("npm:web/package.json", "nuget:dotnet/App.csproj", "nuget:dotnet/Lib.csproj"):
             self.assertEqual(proposals[unit_id]["state"], "proposed")
@@ -364,6 +368,16 @@ class UnitRoutesExample(CandidateExample):
         stale = {p["unit_id"]: p for p in route("--expect-unit-input", f"{unit_id}={'0' * 64}")["proposals"]}
         self.assertEqual(stale[unit_id]["state"], "blocked")
         self.assertIn("expected_input_digest_mismatch", stale[unit_id]["reasons"])
+
+        # Availability cannot be inferred from a saved map or the caller's PATH.
+        custom = json.loads(descriptor.read_bytes())
+        custom["descriptors"][0]["prerequisites"] = ["tool_available"]
+        availability = self.base / "availability.json"
+        availability.write_text(json.dumps(custom), encoding="utf-8")
+        unavailable = {p["unit_id"]: p for p in route(descriptor_path=availability)["proposals"]}[unit_id]
+        self.assertEqual(unavailable["state"], "unknown")
+        self.assertIn("prerequisite_not_established", unavailable["reasons"])
+        self.assertFalse(unavailable["executable"])
 
         # A saved map with an unsupported adapter version must remain unknown.
         units[unit_id]["adapter_version"] = "999.0.0"
