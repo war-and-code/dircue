@@ -1,0 +1,893 @@
+package resolution
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/gradlelexer"
+	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
+)
+
+// IsGradleInput identifies selected Gradle source inputs; no host paths are opened.
+func IsGradleInput(p string) bool {
+	b := path.Base(p)
+	switch b {
+	case "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties", "gradle.lockfile":
+		return true
+	}
+	if b == "gradle-wrapper.properties" && path.Base(path.Dir(p)) == "wrapper" && path.Base(path.Dir(path.Dir(p))) == "gradle" {
+		return true
+	}
+	if strings.HasSuffix(b, ".versions.toml") && path.Base(path.Dir(p)) == "gradle" {
+		return true
+	}
+	return isLegacyGradleLock(p)
+}
+
+func isLegacyGradleLock(p string) bool {
+	return strings.HasSuffix(p, ".lockfile") && path.Base(path.Dir(p)) == "dependency-locks" && path.Base(path.Dir(path.Dir(p))) == "gradle"
+}
+func gradleSettings(p string) bool {
+	return resolutionrules.MemberRole("gradle", p) == "settings"
+}
+func gradleBuild(p string) bool {
+	return resolutionrules.MemberRole("gradle", p) == "build-script"
+}
+func gradleRole(p string) string {
+	b := path.Base(p)
+	switch {
+	case gradleSettings(p):
+		return "settings"
+	case gradleBuild(p):
+		return "build-script"
+	case b == "gradle.properties":
+		return "properties"
+	case b == "gradle-wrapper.properties":
+		return "wrapper-properties"
+	case strings.HasSuffix(b, ".versions.toml"):
+		return "version-catalog"
+	default:
+		return "dependency-lock"
+	}
+}
+
+var gradleAliasSeparators = strings.NewReplacer("-", ".", "_", ".")
+var gradleConfigName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+var gradleCoordinate = regexp.MustCompile(`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.+\-]+)?$`)
+
+// buildGradle builds bounded source-only candidates without evaluating Gradle.
+func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUnassigned, bool) {
+	limits = limits.Normalized()
+	maxWork := limits.Work
+	buildSrcRoots := map[string]bool{}
+	for _, f := range files {
+		if !strings.Contains(f.Path, "buildSrc") || !ValidPath(f.Path) {
+			continue
+		}
+		for dir := f.Path; dir != "."; dir = path.Dir(dir) {
+			if path.Base(dir) == "buildSrc" && (dir != f.Path || f.Status == "directory") {
+				buildSrcRoots[path.Dir(dir)] = true
+			}
+		}
+	}
+	selected := make([]AdapterFile, 0, min(len(files), limits.MaxFiles))
+	for _, f := range files {
+		if ValidPath(f.Path) && IsGradleInput(f.Path) {
+			selected = append(selected, f)
+		}
+	}
+	files = selected
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	byPath := map[string]AdapterFile{}
+	var settings, builds []string
+	truncated := len(files) > limits.MaxFiles
+	totalBytes := 0
+	if truncated {
+		files = files[:limits.MaxFiles]
+	}
+	for _, f := range files {
+		if IsAdapterLock(f.Path) {
+			if int64(len(f.Data)) > limits.LockfileBytes {
+				f.Status = "oversize"
+				f.Data = nil
+				f.SHA256 = ""
+			}
+		} else if int64(len(f.Data)+totalBytes) > limits.MaxBytes {
+			f.Data = nil
+			f.SHA256 = ""
+			f.Status = "adapter_limit"
+			truncated = true
+		} else {
+			totalBytes += len(f.Data)
+		}
+		if prev, ok := byPath[f.Path]; ok {
+			if prev.Status == "changed" || prev.SHA256 != f.SHA256 || prev.Status != f.Status || string(prev.Data) != string(f.Data) {
+				f.Status = "changed"
+				f.SHA256 = ""
+				f.Data = nil
+			}
+		} else {
+			if gradleSettings(f.Path) {
+				settings = append(settings, f.Path)
+			}
+			if gradleBuild(f.Path) {
+				builds = append(builds, f.Path)
+			}
+		}
+		if f.Status == "" {
+			f.Status = "uninspected"
+		}
+		if f.Status == "complete" && !f.compact {
+			digest := ""
+			if len(f.Data) <= 1<<20 || IsAdapterLock(f.Path) {
+				h := sha256.Sum256(f.Data)
+				digest = hex.EncodeToString(h[:])
+			}
+			if digest == "" || f.SHA256 != digest {
+				f.Status = "invalid_digest"
+				f.SHA256 = ""
+				f.Data = nil
+			}
+		}
+		byPath[f.Path] = f
+	}
+	type candidate struct {
+		key, root     string
+		members       []string
+		reasons       []string
+		relationships []Relationship
+	}
+	var candidates []*candidate
+	// Flat includes can refer to siblings outside the settings directory.
+	flatTargets, flatParents := map[string]bool{}, map[string]bool{}
+	buildsByRoot := map[string]int{}
+	for _, b := range builds {
+		buildsByRoot[path.Dir(b)]++
+	}
+	settingsByRoot := map[string]int{}
+	for _, s := range settings {
+		settingsByRoot[path.Dir(s)]++
+	}
+	work := 0
+	for _, s := range settings {
+		c := &candidate{key: s, root: path.Dir(s), members: []string{s}}
+		candidates = append(candidates, c)
+		if settingsByRoot[c.root] > 1 {
+			c.reasons = append(c.reasons, "competing_roots")
+		}
+		if buildsByRoot[c.root] > 1 {
+			c.reasons = append(c.reasons, "gradle_member_uninspected")
+		}
+		for _, b := range []string{path.Join(c.root, "build.gradle"), path.Join(c.root, "build.gradle.kts")} {
+			if _, ok := byPath[b]; ok && buildsByRoot[c.root] == 1 {
+				c.members = append(c.members, b)
+			}
+		}
+		f := byPath[s]
+		if f.Status != "complete" {
+			c.reasons = append(c.reasons, "settings_uninspected")
+			continue
+		}
+		tokens, ok := gradlelexer.Script(f.Data, strings.HasSuffix(s, ".kts"))
+		if !ok {
+			c.reasons = append(c.reasons, "settings_unsupported")
+			continue
+		}
+		doc := projects.ParseGradleTokens(s, tokens)
+		if len(doc.Diagnostics) > 0 {
+			c.reasons = append(c.reasons, "settings_unsupported")
+		}
+
+		depth, included := 0, 0
+		for i, t := range tokens {
+			if t.Literal {
+				continue
+			}
+			switch t.Value {
+			case "{", "(", "[":
+				depth++
+			case "}", ")", "]":
+				depth--
+			case "include":
+				args := gradleIncludeArgs(tokens, i)
+				if depth != 0 || i > 0 && tokens[i-1].Line == t.Line || len(args) == 0 {
+					c.reasons = append(c.reasons, "gradle_member_unresolved")
+				} else {
+					included += (len(args) + 1) / 2
+				}
+			case "includeFlat":
+				c.reasons = append(c.reasons, "gradle_member_unresolved")
+				if c.root == "." {
+					// Flat siblings of the selected root lie outside the inventory.
+					continue
+				}
+				parent := path.Dir(c.root)
+				args := gradleIncludeArgs(tokens, i)
+				if len(args) == 0 {
+					flatParents[parent] = true
+				}
+				for j := 0; j < len(args); j += 2 {
+					work++
+					if work > maxWork {
+						truncated = true
+						break
+					}
+					name := args[j].Value
+					if name == "." || name == ".." || strings.ContainsAny(name, "/\\:") {
+						flatParents[parent] = true
+						break
+					}
+					dir := path.Join(parent, name)
+					if buildsByRoot[dir] != 0 || settingsByRoot[dir] != 0 {
+						flatTargets[dir] = true
+					}
+				}
+			case "includeBuild", "apply", "plugins", "buildscript", "dependencyResolutionManagement", "versionCatalogs",
+				"buildFileName", "setBuildFileName", "allprojects", "subprojects", "beforeProject", "afterProject",
+				"projectsLoaded", "projectsEvaluated", "settingsEvaluated", "<dynamic>", "if", "when", "for", "while":
+				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
+			}
+		}
+		// Another valid call must not mask a declaration the project reader
+		// could not interpret as a complete top-level statement.
+		if included != len(doc.References) {
+			c.reasons = append(c.reasons, "gradle_member_unresolved")
+		}
+		for _, ref := range doc.References {
+			work++
+			if work > maxWork {
+				truncated = true
+				c.reasons = append(c.reasons, "resolution_limit")
+				break
+			}
+			if ref.Kind != "gradle-module" {
+				continue
+			}
+			if ref.Target == "" || ref.State == "unresolved" {
+				c.reasons = append(c.reasons, "gradle_member_unresolved")
+				continue
+			}
+			matches := []string{}
+			for _, suffix := range []string{"build.gradle", "build.gradle.kts"} {
+				b := path.Join(ref.Target, suffix)
+				if _, ok := byPath[b]; ok {
+					matches = append(matches, b)
+				}
+			}
+			if len(matches) != 1 {
+				c.reasons = append(c.reasons, "gradle_member_uninspected")
+				continue
+			}
+			c.members = append(c.members, matches[0])
+			c.relationships = append(c.relationships, Relationship{From: s, To: matches[0], Kind: "gradle-include", Evidence: s})
+		}
+	}
+	// Flat projects can already be claimed by another settings file.
+	// For computed names any immediate sibling is a possible target.
+	flatCandidate := func(dir string) bool {
+		return flatTargets[dir] || dir != "." && flatParents[path.Dir(dir)]
+	}
+	uncertainRoots := map[string]bool{}
+	claims := map[string][]*candidate{}
+	for _, c := range candidates {
+		if len(flatTargets) != 0 || len(flatParents) != 0 {
+			for _, member := range c.members {
+				if flatCandidate(path.Dir(member)) {
+					c.reasons = append(c.reasons, "gradle_member_unresolved")
+					break
+				}
+			}
+		}
+		if len(c.reasons) > 0 {
+			uncertainRoots[c.root] = true
+		}
+		c.members = unique(c.members)
+		c.reasons = unique(c.reasons)
+		for _, m := range c.members {
+			claims[m] = append(claims[m], c)
+		}
+	}
+	var unassigned []mapdoc.ResolutionUnassigned
+	for _, b := range builds {
+		if buildsByRoot[path.Dir(b)] > 1 {
+			unassigned = append(unassigned, Unassigned{Path: b, Reason: "gradle_membership_unresolved"})
+			continue
+		}
+		if len(claims[b]) == 0 {
+			uncertain := flatCandidate(path.Dir(b))
+			for dir := path.Dir(b); !uncertain && len(uncertainRoots) != 0; dir = path.Dir(dir) {
+				work++
+				if work > maxWork {
+					truncated = true
+					uncertain = true
+					break
+				}
+				if uncertainRoots[dir] {
+					uncertain = true
+					break
+				}
+				if dir == "." {
+					break
+				}
+			}
+			if uncertain {
+				unassigned = append(unassigned, Unassigned{Path: b, Reason: "gradle_membership_unresolved"})
+				continue
+			}
+			c := &candidate{key: b, root: path.Dir(b), members: []string{b}}
+			candidates = append(candidates, c)
+			claims[b] = []*candidate{c}
+		}
+	}
+	for p, owners := range claims {
+		if len(owners) > 1 {
+			unassigned = append(unassigned, Unassigned{Path: p, Reason: "competing_roots"})
+			for _, c := range owners {
+				c.reasons = append(c.reasons, "competing_roots")
+			}
+		}
+	}
+	shared := map[string][]string{}
+	for p := range byPath {
+		if gradleSettings(p) || gradleBuild(p) {
+			continue
+		}
+		dir := path.Dir(p)
+		base := path.Base(p)
+		// Project files stay local even in a directory named gradle. A
+		// gradle.lockfile can also match the legacy configuration layout.
+		if base == "gradle.properties" || base == "gradle.lockfile" {
+			shared[dir] = append(shared[dir], p)
+		}
+		switch {
+		case strings.HasSuffix(base, ".versions.toml"):
+			root := path.Dir(dir)
+			shared[root] = append(shared[root], p)
+		case base == "gradle-wrapper.properties" || isLegacyGradleLock(p):
+			root := path.Dir(path.Dir(dir))
+			shared[root] = append(shared[root], p)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].key < candidates[j].key })
+	units := []mapdoc.ResolutionUnit{}
+	outputBudget := gradleOutputBytes - (1 << 20)
+	omittedAt := len(candidates)
+	for candidateIndex, c := range candidates {
+		u := Unit{AdapterVersion: "gradle-local-inputs-v1", ID: "gradle:" + c.key, Ecosystem: "gradle", Root: c.root, Members: []string{}, Inputs: []Input{}, ExternalReferences: []ExternalReference{}, Relationships: []Relationship{}, ReasonCodes: []string{}, Coverage: Coverage{LocalMembership: "complete", LocalInputs: "complete", ExternalInputs: "unknown"}}
+		if buildSrcRoots[c.root] {
+			c.reasons = append(c.reasons, "gradle_buildsrc_uninspected")
+			u.Conditions = append(u.Conditions, condition(c.key, "gradle_buildsrc_uninspected"))
+		}
+		if gradleSettings(c.key) {
+			logic, syntax := false, false
+			for _, reason := range c.reasons {
+				switch reason {
+				case "settings_build_logic_unresolved", "gradle_member_unresolved":
+					logic = true
+				case "settings_unsupported":
+					syntax = true
+				}
+			}
+			if logic {
+				u.Conditions = append(u.Conditions, condition(c.key, "gradle_build_logic_unresolved"))
+			}
+			if syntax {
+				u.Conditions = append(u.Conditions, condition(c.key, "gradle_build_syntax_unsupported"))
+			}
+		}
+		roles := map[string]string{}
+		for _, m := range c.members {
+			if len(claims[m]) == 1 {
+				u.Members = append(u.Members, m)
+				roles[m] = gradleRole(m)
+			}
+		}
+		for _, edge := range c.relationships {
+			if len(claims[edge.From]) == 1 && len(claims[edge.To]) == 1 {
+				u.Relationships = append(u.Relationships, edge)
+			}
+		}
+		// Root-scoped shared inputs feed this build; nested independent settings cut
+		// off descendants. Member-specific lockfiles/properties are handled below.
+		for _, p := range shared[c.root] {
+			roles[p] = gradleRole(p)
+		}
+		for _, m := range u.Members {
+			if !gradleBuild(m) {
+				continue
+			}
+			for _, p := range shared[path.Dir(m)] {
+				if path.Base(path.Dir(p)) == "dependency-locks" {
+					roles[p] = gradleRole(p)
+				}
+			}
+			for _, name := range []string{"gradle.properties", "gradle.lockfile"} {
+				p := path.Join(path.Dir(m), name)
+				if _, ok := byPath[p]; ok {
+					roles[p] = gradleRole(p)
+				}
+			}
+		}
+		aliases := map[string]bool{}
+		catalog := path.Join(c.root, "gradle/libs.versions.toml")
+		if f, ok := byPath[catalog]; ok && f.Status == "complete" {
+			obj, err := declarations.ValidateTOML(f.Data)
+			libraries, validLibraries := obj["libraries"].(map[string]any)
+			versions, validVersions := obj["versions"].(map[string]any)
+			if err != nil || obj["libraries"] != nil && !validLibraries || obj["versions"] != nil && !validVersions {
+				c.reasons = append(c.reasons, "invalid_gradle_catalog")
+			} else {
+				for k, entry := range libraries {
+					alias := gradleAliasSeparators.Replace(k)
+					_, duplicate := aliases[alias]
+					aliases[alias] = !duplicate && validGradleCatalogLibrary(entry, versions)
+					if !aliases[alias] {
+						c.reasons = append(c.reasons, "invalid_gradle_catalog")
+					}
+				}
+			}
+		}
+		for _, m := range u.Members {
+			if gradleBuild(m) && byPath[m].Status == "complete" {
+				deps, reasons := gradleDependencies(m, byPath[m].Data, aliases, &outputBudget)
+				if outputBudget < 0 {
+					truncated = true
+				}
+				u.GradleDependencies = append(u.GradleDependencies, deps...)
+				reasons = unique(reasons)
+				for _, reason := range reasons {
+					u.Conditions = append(u.Conditions, condition(m, reason))
+				}
+				c.reasons = append(c.reasons, reasons...)
+			}
+		}
+		for p, role := range roles {
+			f := byPath[p]
+			in := Input{Path: p, Roles: []string{role}, Status: f.Status}
+			if f.Status == "complete" {
+				in.SHA256 = f.SHA256
+			} else {
+				c.reasons = append(c.reasons, "input_"+f.Status)
+			}
+			u.Inputs = append(u.Inputs, in)
+		}
+		if truncated {
+			c.reasons = append(c.reasons, "resolution_limit")
+		}
+		u.ReasonCodes = unique(append(u.ReasonCodes, c.reasons...))
+		if len(u.ReasonCodes) > 0 {
+			u.Coverage.LocalMembership = "partial"
+			u.Coverage.LocalInputs = "partial"
+		}
+		sort.Strings(u.Members)
+		sort.Slice(u.Inputs, func(i, j int) bool { return u.Inputs[i].Path < u.Inputs[j].Path })
+		sort.Slice(u.Relationships, func(i, j int) bool { return u.Relationships[i].To < u.Relationships[j].To })
+		sort.Slice(u.GradleDependencies, func(i, j int) bool {
+			a, b := u.GradleDependencies[i], u.GradleDependencies[j]
+			return cmp.Or(strings.Compare(a.Evidence, b.Evidence), strings.Compare(a.Configuration, b.Configuration), strings.Compare(a.Value, b.Value)) < 0
+		})
+		u.Fingerprint = Fingerprint{Algorithm: "sha256", RuleSet: FingerprintRuleSet, Status: "partial"}
+		if u.Coverage.LocalMembership == "complete" && u.Coverage.LocalInputs == "complete" && len(u.Members) > 0 {
+			u.Fingerprint.Status = "complete"
+			u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+		}
+		cost := len(u.ID) + len(u.Root) + 256
+		for _, m := range u.Members {
+			cost += len(m) + 8
+		}
+		for _, in := range u.Inputs {
+			cost += len(in.Path) + 160
+		}
+		for _, e := range u.Relationships {
+			cost += len(e.From) + len(e.To) + len(e.Evidence) + 96
+		}
+		for _, c := range u.Conditions {
+			cost += len(c.Path) + len(c.Code) + 96
+		}
+		if cost > outputBudget {
+			truncated = true
+			omittedAt = candidateIndex
+			break
+		}
+		outputBudget -= cost
+		units = append(units, u)
+	}
+	for _, c := range candidates[omittedAt:] {
+		for _, m := range c.members {
+			unassigned = append(unassigned, Unassigned{Path: m, Reason: "resolution_limit"})
+		}
+	}
+	sort.Slice(unassigned, func(i, j int) bool {
+		if unassigned[i].Path != unassigned[j].Path {
+			return unassigned[i].Path < unassigned[j].Path
+		}
+		return unassigned[i].Reason < unassigned[j].Reason
+	})
+	// One manifest has one assignment or one qualification, even when several
+	// omitted candidates made competing claims on it.
+	uniqueUnassigned := unassigned[:0]
+	for _, item := range unassigned {
+		if len(uniqueUnassigned) == 0 || uniqueUnassigned[len(uniqueUnassigned)-1].Path != item.Path {
+			uniqueUnassigned = append(uniqueUnassigned, item)
+		}
+	}
+	unassigned = uniqueUnassigned
+	// Reserve space for bounded evidence about units omitted by the output cap.
+	if outputBudget < 0 {
+		outputBudget = 0
+	}
+	outputBudget += 1 << 20
+	for i, item := range unassigned {
+		cost := len(item.Path) + len(item.Reason) + 32
+		if cost > outputBudget {
+			unassigned = unassigned[:i]
+			truncated = true
+			break
+		}
+		outputBudget -= cost
+	}
+	if truncated {
+		for i := range units {
+			u := &units[i]
+			u.ReasonCodes = unique(append(u.ReasonCodes, "resolution_limit"))
+			u.Coverage.LocalMembership, u.Coverage.LocalInputs = "partial", "partial"
+			u.Fingerprint.Status, u.Fingerprint.Digest = "partial", ""
+		}
+	}
+	return units, unassigned, truncated
+}
+
+// Only confirm library aliases whose declarations have a supported shape.
+// TOML decoding alone accepts values that Gradle cannot use as libraries.
+func validGradleCatalogLibrary(value any, versions map[string]any) bool {
+	if s, ok := value.(string); ok {
+		return strings.Count(s, ":") == 2 && gradleCoordinate.MatchString(s)
+	}
+	m, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	for k := range m {
+		if k != "module" && k != "group" && k != "name" && k != "version" {
+			return false
+		}
+	}
+	module, hasModule := m["module"]
+	group, hasGroup := m["group"]
+	name, hasName := m["name"]
+	if hasModule {
+		s, ok := module.(string)
+		if !ok || hasGroup || hasName || strings.Count(s, ":") != 1 || !gradleCoordinate.MatchString(s) {
+			return false
+		}
+	} else {
+		g, gok := group.(string)
+		n, nok := name.(string)
+		if !hasGroup || !hasName || !gok || !nok || strings.Contains(g, ":") || strings.Contains(n, ":") || !gradleCoordinate.MatchString(g+":"+n) {
+			return false
+		}
+	}
+	if version, exists := m["version"]; exists {
+		switch v := version.(type) {
+		case string:
+			return v != "" && strings.TrimSpace(v) == v
+		case map[string]any:
+			if _, hasRef := v["ref"]; hasRef {
+				if len(v) != 1 {
+					return false
+				}
+				ref, ok := v["ref"].(string)
+				version, found := versions[ref]
+				return ok && ref != "" && found && validGradleVersion(version)
+			}
+			return validGradleVersion(v)
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validGradleVersion accepts Gradle's literal rich-version constraints.
+func validGradleVersion(v any) bool {
+	switch value := v.(type) {
+	case string:
+		return value != "" && strings.TrimSpace(value) == value
+	case map[string]any:
+		if len(value) == 0 {
+			return false
+		}
+		for key, item := range value {
+			switch key {
+			case "strictly", "require", "prefer":
+				text, ok := item.(string)
+				if !ok || text == "" || strings.TrimSpace(text) != text {
+					return false
+				}
+			case "reject":
+				rejected, ok := item.([]any)
+				if !ok || len(rejected) == 0 {
+					return false
+				}
+				for _, x := range rejected {
+					text, ok := x.(string)
+					if !ok || text == "" || strings.TrimSpace(text) != text {
+						return false
+					}
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// Return the validated alternating literals and commas, without parentheses.
+// A trailing comma is allowed in a parenthesized call.
+func gradleIncludeArgs(tokens []gradlelexer.ScriptToken, i int) []gradlelexer.ScriptToken {
+	j := i + 1
+	wrapped := j < len(tokens) && !tokens[j].Literal && tokens[j].Value == "("
+	if wrapped {
+		j++
+	}
+	start := j
+	expectValue := true
+	for j < len(tokens) {
+		t := tokens[j]
+		if wrapped && !t.Literal && t.Value == ")" {
+			if j == start {
+				return nil
+			}
+			if j+1 < len(tokens) {
+				next := tokens[j+1]
+				if next.Line == t.Line && (next.Literal || (next.Value != ";" && next.Value != "}")) {
+					return nil
+				}
+				if !next.Literal && strings.Contains("+-*/%?.[<>=!&|", next.Value) && len(next.Value) == 1 {
+					return nil
+				}
+			}
+			return tokens[start:j]
+		}
+		if !wrapped && (t.Line != tokens[i].Line || (!t.Literal && t.Value == ";")) {
+			break
+		}
+		if expectValue {
+			if !t.Literal || t.Value == "" {
+				return nil
+			}
+			expectValue = false
+		} else {
+			if t.Literal || t.Value != "," {
+				return nil
+			}
+			expectValue = true
+		}
+		j++
+	}
+	if wrapped || expectValue {
+		return nil
+	}
+	return tokens[start:j]
+}
+
+// An unbraced condition can precede a dependencies block on another
+// line. Match the controlling parentheses, including nested calls.
+func standaloneGradleBlock(tokens []gradlelexer.ScriptToken, name int) bool {
+	if name == 0 {
+		return true
+	}
+	prev := tokens[name-1]
+	if prev.Line == tokens[name].Line {
+		return !prev.Literal && (prev.Value == ";" || prev.Value == "}")
+	}
+	if prev.Literal {
+		return true
+	}
+	if prev.Value != ")" {
+		return !slices.Contains([]string{"else", ".", "do"}, prev.Value)
+	}
+	depth := 1
+	for i := name - 2; i >= 0; i-- {
+		if tokens[i].Literal {
+			continue
+		}
+		switch tokens[i].Value {
+		case ")":
+			depth++
+		case "(":
+			depth--
+			if depth == 0 {
+				return i == 0 || tokens[i-1].Literal || !slices.Contains([]string{"if", "when", "for", "while"}, tokens[i-1].Value)
+			}
+		}
+	}
+	return false
+}
+
+// gradleDependencies recognizes only literal calls in a dependencies block.
+// Any expression outside that small subset is preserved as unresolved evidence.
+func gradleDependencies(filename string, data []byte, aliases map[string]bool, budget *int) ([]mapdoc.GradleDependency, []string) {
+	tokens, ok := gradlelexer.Script(data, strings.HasSuffix(filename, ".kts"))
+	if !ok {
+		return nil, []string{"gradle_build_syntax_unsupported"}
+	}
+	var stack []string
+	conditionalStatement := false
+	var out []mapdoc.GradleDependency
+	var reasons []string
+	emit := func(d mapdoc.GradleDependency) bool {
+		cost := len(d.Evidence) + len(d.Configuration) + len(d.Value) + len(d.Kind) + 96
+		if cost > *budget {
+			*budget = -1
+			reasons = append(reasons, "resolution_limit")
+			return false
+		}
+		*budget -= cost
+		out = append(out, d)
+		return true
+	}
+	for i, t := range tokens {
+		if !t.Literal && (t.Value == "plugins" || t.Value == "apply" || t.Value == "buildscript" || t.Value == "subprojects" || t.Value == "allprojects") {
+			reasons = append(reasons, "gradle_build_logic_unresolved")
+		}
+		// Calls such as dependencies.add(...) bypass the block grammar.
+		if !t.Literal && t.Value == "dependencies" && i+1 < len(tokens) && !tokens[i+1].Literal && tokens[i+1].Value == "." {
+			reasons = append(reasons, "gradle_build_logic_unresolved")
+		}
+	}
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		if !t.Literal && t.Value == "{" {
+			conditionalStatement = false
+			name := ""
+			if i > 0 && !tokens[i-1].Literal {
+				name = tokens[i-1].Value
+			}
+			if name == "dependencies" && (len(stack) != 0 || !standaloneGradleBlock(tokens, i-1)) {
+				reasons = append(reasons, "gradle_build_logic_unresolved")
+				name = ""
+			}
+			stack = append(stack, name)
+			continue
+		}
+		if !t.Literal && t.Value == "}" {
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			} else {
+				reasons = append(reasons, "gradle_build_syntax_unsupported")
+			}
+			continue
+		}
+		inDependencies := (len(stack) == 1 && stack[0] == "dependencies") || (len(stack) == 2 && stack[0] == "dependencies" && stack[1] == "constraints")
+		if !inDependencies {
+			continue
+		}
+		statementStart := i == 0 || tokens[i-1].Line != t.Line || slices.Contains([]string{"{", "}", ";", ")"}, tokens[i-1].Value)
+		if t.Literal {
+			// Kotlin supports invoking a literal configuration name directly.
+			// Other string expressions at statement start remain uninspected.
+			if !statementStart {
+				continue
+			}
+			if !strings.HasSuffix(filename, ".kts") || !gradleConfigName.MatchString(t.Value) || i+1 >= len(tokens) || tokens[i+1].Literal || tokens[i+1].Value != "(" {
+				reasons = append(reasons, "gradle_dependency_unresolved")
+				continue
+			}
+		} else if statementStart && (t.Value == "<dynamic>" || t.Value == "(") {
+			reasons = append(reasons, "gradle_dependency_unresolved")
+			continue
+		}
+		if !t.Literal && (t.Value == "if" || t.Value == "else" || t.Value == "when" || t.Value == "for" || t.Value == "while") {
+			conditionalStatement = true
+			reasons = append(reasons, "gradle_build_logic_unresolved")
+			continue
+		}
+		if !gradleConfigName.MatchString(t.Value) || (!t.Literal && t.Value == "constraints") {
+			continue
+		}
+		// Only the first token on a source line is a declaration, except for an
+		// immediately opened dependencies/constraints block on the same line.
+		if !statementStart {
+			continue
+		}
+		d := mapdoc.GradleDependency{Configuration: t.Value, Kind: "dependency", Value: "<unresolved>", Evidence: filename, State: "unresolved"}
+		if stack[len(stack)-1] == "constraints" {
+			d.Kind = "constraint"
+		}
+		j := i + 1
+		wrapped := false
+		if j < len(tokens) && tokens[j].Value == "(" && !tokens[j].Literal {
+			wrapped = true
+			j++
+		}
+		platform := false
+		if j < len(tokens) && !tokens[j].Literal && (tokens[j].Value == "platform" || tokens[j].Value == "enforcedPlatform") {
+			platform = true
+			j++
+			if j >= len(tokens) || tokens[j].Value != "(" {
+				if !emit(d) {
+					break
+				}
+				reasons = append(reasons, "gradle_dependency_unresolved")
+				continue
+			}
+			j++
+		}
+		value := ""
+		alias := false
+		if j < len(tokens) && tokens[j].Literal && gradleCoordinate.MatchString(tokens[j].Value) {
+			value = tokens[j].Value
+			j++
+		} else if j < len(tokens) && !tokens[j].Literal && tokens[j].Value == "libs" {
+			j++
+			var parts []string
+			for j+1 < len(tokens) && tokens[j].Value == "." && !tokens[j].Literal && gradleConfigName.MatchString(tokens[j+1].Value) && !tokens[j+1].Literal {
+				parts = append(parts, tokens[j+1].Value)
+				j += 2
+			}
+			if len(parts) > 0 {
+				value = "libs." + strings.Join(parts, ".")
+				alias = true
+			}
+		}
+		if platform {
+			if j >= len(tokens) || tokens[j].Value != ")" {
+				value = ""
+			} else {
+				j++
+			}
+			if d.Kind == "constraint" {
+				d.Kind = "constraint_platform"
+			} else {
+				d.Kind = "platform"
+			}
+		}
+		if wrapped {
+			if j >= len(tokens) || tokens[j].Value != ")" {
+				value = ""
+			} else {
+				j++
+			}
+		}
+		if j < len(tokens) && tokens[j].Line == tokens[j-1].Line && (tokens[j].Literal || (tokens[j].Value != "}" && tokens[j].Value != ";")) {
+			value = ""
+		}
+		if conditionalStatement {
+			value = ""
+			conditionalStatement = false
+		}
+		if value != "" {
+			// A multiline call can put an accessor at the start of a line.
+			// Resume after its arguments, so it cannot become a second call.
+			i = j - 1
+			d.Value = value
+			d.State = "declared"
+			if alias && !aliases[strings.TrimPrefix(value, "libs.")] {
+				d.State = "unresolved"
+				reasons = append(reasons, "gradle_catalog_alias_unresolved")
+			}
+		} else {
+			reasons = append(reasons, "gradle_dependency_unresolved")
+		}
+		if !emit(d) {
+			break
+		}
+	}
+	if len(stack) != 0 {
+		reasons = append(reasons, "gradle_build_syntax_unsupported")
+	}
+	return out, reasons
+}

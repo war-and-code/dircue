@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 )
 
 // ResolutionFingerprintRuleSet identifies the path and content hashing format used by ResolutionDigest.
@@ -58,6 +60,9 @@ type ResolutionFingerprint struct {
 
 // ResolutionUnit groups related local manifests, inputs, relationships, and their coverage.
 type ResolutionUnit struct {
+	AdapterVersion     string             `json:"adapter_version,omitempty"`
+	GradleDependencies []GradleDependency `json:"gradle_dependencies,omitempty"`
+
 	Conditions         []ResolutionCondition         `json:"conditions,omitempty"`
 	NamespaceEvidence  *NamespaceEvidence            `json:"namespace_evidence,omitempty"`
 	PackageSources     []PackageSource               `json:"package_sources,omitempty"`
@@ -81,7 +86,7 @@ type ResolutionUnassigned struct {
 
 // ResolutionReport groups the observed manifests for one versioned rule set.
 // InventoryComplete describes discovery. Individual units may still be partial.
-// OmittedManifests counts known Maven paths that could not be retained. It
+// OmittedManifests counts known manifest paths that could not be retained. It
 // excludes retained but unassigned paths and cannot count unseen subtrees.
 type ResolutionReport struct {
 	OmittedManifests  int                    `json:"omitted_manifests,omitempty"`
@@ -135,6 +140,10 @@ func normalizeResolution(r *ResolutionReport) {
 		u.Members = slices.Compact(u.Members)
 		slices.Sort(u.ReasonCodes)
 		u.ReasonCodes = slices.Compact(u.ReasonCodes)
+		slices.SortFunc(u.GradleDependencies, func(a, b GradleDependency) int {
+			return cmp.Or(strings.Compare(a.Evidence, b.Evidence), strings.Compare(a.Configuration, b.Configuration), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Value, b.Value), strings.Compare(a.State, b.State))
+		})
+		u.GradleDependencies = slices.Compact(u.GradleDependencies)
 		slices.SortFunc(u.Conditions, func(a, b ResolutionCondition) int {
 			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State))
 		})
@@ -194,20 +203,22 @@ func validateResolution(r *ResolutionReport) error {
 	ids := map[string]bool{}
 	owners := map[string]bool{}
 	digests := map[string]string{}
-	mavenV1 := r.Version == "1" && r.RuleSet == "maven-local-inputs-v1"
+	legacy := r.Version == resolutionrules.Version && r.RuleSet == resolutionrules.Legacy
 	for _, u := range r.Units {
 		if u.ID == "" || ids[u.ID] || u.Ecosystem == "" || validatePath(u.Root) != nil || u.Members == nil || u.Inputs == nil || u.ReasonCodes == nil || u.Relationships == nil || u.ExternalReferences == nil {
 			return fmt.Errorf("invalid or duplicate unit")
 		}
 		ids[u.ID] = true
-		if mavenV1 && (u.Ecosystem != "maven" || u.Coverage.ExternalInputs != "unknown") {
-			return fmt.Errorf("invalid Maven inventory ecosystem or external coverage")
+		known := resolutionrules.Supported(r.Version, r.RuleSet, u.Ecosystem, u.AdapterVersion)
+		if legacy && !known {
+			return fmt.Errorf("invalid Maven inventory adapter")
 		}
-		if u.Ecosystem == "maven" {
-			manifest := strings.TrimPrefix(u.ID, "maven:")
-			if manifest == u.ID || !resolutionFilePath(manifest) || path.Base(manifest) != "pom.xml" || path.Dir(manifest) != u.Root {
-				return fmt.Errorf("invalid maven unit identity")
-			}
+		manifest, hasPrefix := strings.CutPrefix(u.ID, u.Ecosystem+":")
+		if known && (!hasPrefix || !resolutionFilePath(manifest) || path.Dir(manifest) != u.Root || resolutionrules.MemberRole(u.Ecosystem, manifest) == "" || u.Coverage.ExternalInputs != "unknown") {
+			return fmt.Errorf("invalid unit identity or external coverage")
+		}
+		if !known && u.Ecosystem == "maven" && (!hasPrefix || !resolutionFilePath(manifest) || path.Base(manifest) != "pom.xml" || path.Dir(manifest) != u.Root) {
+			return fmt.Errorf("invalid maven unit identity")
 		}
 		for _, reason := range u.ReasonCodes {
 			if strings.TrimSpace(reason) == "" {
@@ -260,6 +271,11 @@ func validateResolution(r *ResolutionReport) error {
 				return fmt.Errorf("invalid external reference")
 			}
 		}
+		for _, d := range u.GradleDependencies {
+			if u.Ecosystem != "gradle" || rolesByPath[d.Evidence] == nil || d.Configuration == "" || d.Value == "" || !slices.Contains([]string{"dependency", "platform", "constraint", "constraint_platform"}, d.Kind) || !slices.Contains([]string{"declared", "unresolved"}, d.State) {
+				return fmt.Errorf("invalid Gradle dependency")
+			}
+		}
 		var settings map[string]bool
 		for _, c := range u.Conditions {
 			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) {
@@ -283,11 +299,12 @@ func validateResolution(r *ResolutionReport) error {
 				return fmt.Errorf("invalid package source evidence")
 			}
 		}
+		localComplete := (r.InventoryComplete || known && !legacy) && u.Coverage.LocalInputs == "complete" && u.Coverage.LocalMembership == "complete"
 		if ns := u.NamespaceEvidence; ns != nil {
 			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
 				return fmt.Errorf("invalid namespace evidence")
 			}
-			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && (!r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete") {
+			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && !localComplete {
 				return fmt.Errorf("inconsistent namespace coverage")
 			}
 			for _, m := range ns.Matches {
@@ -302,21 +319,33 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		switch fp.Status {
 		case "complete":
-			if !r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
+			if !localComplete || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
 				return fmt.Errorf("unqualified fingerprint")
 			}
 			for _, member := range u.Members {
 				if rolesByPath[member] == nil {
 					return fmt.Errorf("complete unit member missing input")
 				}
-				if u.Ecosystem == "maven" && !slices.Contains(rolesByPath[member], "manifest") {
-					return fmt.Errorf("maven member missing manifest role")
+				if known && !slices.Contains(rolesByPath[member], resolutionrules.MemberRole(u.Ecosystem, member)) {
+					return fmt.Errorf("unit member missing its manifest role")
 				}
 			}
-			if u.Ecosystem == "maven" && !slices.Contains(u.Members, strings.TrimPrefix(u.ID, "maven:")) {
-				return fmt.Errorf("maven unit missing root member")
+			if known {
+				if !slices.Contains(u.Members, manifest) || len(u.ReasonCodes) > 0 {
+					return fmt.Errorf("complete unit has no root member or has qualification reasons")
+				}
+				for _, ref := range u.ExternalReferences {
+					if rolesByPath[ref.From] == nil {
+						return fmt.Errorf("complete unit external reference missing input")
+					}
+				}
+				for _, edge := range u.Relationships {
+					if edge.Evidence != edge.From || rolesByPath[edge.From] == nil || edge.Kind != "workspace-excluded" && rolesByPath[edge.To] == nil {
+						return fmt.Errorf("complete unit relationship missing input evidence")
+					}
+				}
 			}
-			if mavenV1 {
+			if known && u.Ecosystem == "maven" {
 				if err := validateMavenEvidence(u, rolesByPath); err != nil {
 					return err
 				}
@@ -344,14 +373,6 @@ func validateResolution(r *ResolutionReport) error {
 // Module aggregation and input consumption are separate graphs. A child can
 // inherit from its aggregator without creating a cycle in either graph.
 func validateMavenEvidence(u ResolutionUnit, roles map[string][]string) error {
-	if len(u.ReasonCodes) > 0 {
-		return fmt.Errorf("complete unit has qualification reasons")
-	}
-	for _, ref := range u.ExternalReferences {
-		if roles[ref.From] == nil {
-			return fmt.Errorf("complete unit external reference missing input")
-		}
-	}
 	root := strings.TrimPrefix(u.ID, "maven:")
 	members := make(map[string]bool, len(u.Members))
 	for _, p := range u.Members {
@@ -361,9 +382,6 @@ func validateMavenEvidence(u ResolutionUnit, roles map[string][]string) error {
 	type targetRole struct{ path, role string }
 	supported := map[targetRole]bool{}
 	for _, edge := range u.Relationships {
-		if edge.Evidence != edge.From || roles[edge.From] == nil || roles[edge.To] == nil {
-			return fmt.Errorf("complete unit relationship missing input evidence")
-		}
 		switch edge.Kind {
 		case "module":
 			if !members[edge.From] || !members[edge.To] || edge.To == root {

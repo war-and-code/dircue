@@ -33,6 +33,7 @@ func TestBuildOptions(t *testing.T) {
 		{GitCacheBytes: 1}, {GitCacheBytes: 2<<30 + 1}, {IntentObservations: -1}, {IntentObservations: 1_000_001},
 		{DigestBytes: -2}, {DigestBytes: 1024}, {DigestFormat: "unknown"}, {DigestScope: "unknown"},
 		{ResolutionWork: -1}, {ResolutionWork: 1_000_001},
+		{ResolutionMaxFiles: -1}, {ResolutionMaxFiles: 16385}, {ResolutionMaxBytes: -1}, {ResolutionMaxBytes: 64<<20 + 1}, {ResolutionLockfileBytes: -1}, {ResolutionLockfileBytes: 32<<20 + 1},
 		{Source: "unknown"}, {ErrorPolicy: "ignore"}, {Source: "directory", Revision: "HEAD"}, {Revision: "HEAD", Tree: "abc"}, {Revision: "HEAD:path"},
 	} {
 		if _, err := dircuemap.Build(t.Context(), root, opts); err == nil {
@@ -130,7 +131,7 @@ func TestMavenInputQualifications(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := doc.ResolutionUnits
-		if !r.InventoryComplete || len(r.Units) != 2 || r.Units[0].ID != "maven:app/pom.xml" {
+		if !r.InventoryComplete || len(r.Units) < 2 || r.Units[0].ID != "maven:app/pom.xml" || r.Units[1].ID != "maven:platform/pom.xml" {
 			t.Fatalf("inventory: %+v", r)
 		}
 		return r.Units[0]

@@ -94,7 +94,7 @@ func associateNuGetStatic(rec declarations.ProjectRecord, e *nugetEval, claims *
 // that NuGet's default naming could select for this project.
 func nugetConventionalCandidates(rec declarations.ProjectRecord, index *nugetFileIndex) []string {
 	var out []string
-	for _, name := range []string{nugetDefaultName(rec.Project.ID), "packages.lock.json"} {
+	for _, name := range []string{NuGetProjectLockName(rec.Project.ID), "packages.lock.json"} {
 		candidate := path.Join(rec.Project.Root, name)
 		if index.regular(candidate) {
 			out = append(out, candidate)
@@ -115,7 +115,7 @@ func associateNuGetDefault(rec declarations.ProjectRecord, e *nugetEval, claims 
 		return unknown("project-declarations-incomplete", "")
 	}
 	root := rec.Project.Root
-	specific := path.Join(root, nugetDefaultName(rec.Project.ID))
+	specific := path.Join(root, NuGetProjectLockName(rec.Project.ID))
 	generic := path.Join(root, "packages.lock.json")
 	for _, candidate := range []string{specific, generic} {
 		if index.regular(candidate) {
@@ -135,11 +135,11 @@ func associateNuGetDefault(rec declarations.ProjectRecord, e *nugetEval, claims 
 	// a sibling project's default project-specific name.
 	for _, candidate := range index.byDir[root] {
 		base := path.Base(candidate)
-		if !isNuGetLockCandidateName(base) || strings.EqualFold(base, "packages.lock.json") {
+		if !IsNuGetLockCandidateName(base) || strings.EqualFold(base, "packages.lock.json") {
 			continue
 		}
 		if !slices.ContainsFunc(claims.projects[root], func(m string) bool {
-			return m != rec.Project.ID && strings.EqualFold(base, nugetDefaultName(m))
+			return m != rec.Project.ID && strings.EqualFold(base, NuGetProjectLockName(m))
 		}) {
 			return unknown("nuget-lockfile-owner-unresolved", candidate)
 		}
@@ -194,37 +194,31 @@ func (c *nugetClaims) check(rec declarations.ProjectRecord, a association) assoc
 }
 
 // compareNuGet checks that every PackageReference identity the static
-// evaluation keeps occurs as a Direct entry in the lockfile.
-func compareNuGet(rec declarations.ProjectRecord, e *nugetEval, lock parsedLock, maxNames int) (Check, int, string, []NuGetCause) {
+// evaluation keeps occurs as a Direct entry in the lockfile. An observed
+// association already requires a parsed, complete project and evaluation.
+func compareNuGet(e *nugetEval, lock parsedLock, maxNames int) (Check, []string, []NuGetCause) {
 	c := Check{Name: "nuget-observed-direct-package-presence", Status: "match", Explanation: "Checks that the PackageReference identities kept by a static evaluation of the project and its selected MSBuild imports occur as Direct entries in the lockfile target groups; it does not compare requested/resolved versions, run MSBuild, or establish restore consistency."}
-	if maxNames <= 0 {
-		c.Status, c.Explanation = "indeterminate", "The package-name comparison budget was exhausted."
-		return c, 0, "package-name-limit", nil
-	}
-	if e == nil {
-		c.Status = "indeterminate"
-		return c, 0, "nuget-project-config-unresolved", nil
-	}
 	causes := e.packageCauses()
-	refs := e.presentIDs()
-	if len(refs) == 0 && len(causes) == 0 {
+	var refs, reasons []string
+	if maxNames > 0 {
+		refs = e.presentIDs()
+	}
+	switch {
+	case !e.mayHavePackages():
 		c.Status = "not_applicable"
 		c.Explanation = "The static evaluation kept no PackageReference identities for this project."
-		return c, 0, "", nil
+	case maxNames <= 0 || len(refs) > maxNames:
+		c.Status = "indeterminate"
+		c.Explanation += " The package-name comparison budget was exhausted."
+		reasons = append(reasons, "package-name-limit")
+		refs = refs[:max(0, maxNames)]
+	case len(causes) > 0 || lock.nugetTarget > 1:
+		c.Status = "indeterminate"
 	}
 	if len(causes) > 0 {
 		c.Explanation += " Some PackageReference items are conditional, computed, or come from MSBuild input outside the static model; check_reasons names them."
 	}
-	if !rec.Parsed || !rec.Complete || len(causes) > 0 || lock.nugetTarget != 1 {
-		c.Status = "indeterminate"
-	}
-	count := 0
 	for _, name := range refs {
-		count++
-		if count > maxNames {
-			c.Status = "indeterminate"
-			return c, maxNames, "package-name-limit", causes
-		}
 		c.Compared++
 		if !lock.nugetDirect[name] {
 			c.Missing = append(c.Missing, name)
@@ -233,32 +227,21 @@ func compareNuGet(rec declarations.ProjectRecord, e *nugetEval, lock parsedLock,
 	if len(c.Missing) > 0 && c.Status != "indeterminate" {
 		c.Status = "different"
 	}
-	slices.Sort(c.Missing)
-	if len(lock.nugetExtendedKinds) > 0 {
+	if lock.nugetHasExtendedKinds {
 		c.Explanation += " Project/CentralTransitive entries are present but not compared."
-		return c, count, "nuget-project-or-central-transitive-unexamined", causes
+		reasons = append(reasons, "nuget-project-or-central-transitive-unexamined")
 	}
 	if lock.nugetTarget > 1 {
-		return c, count, "multiple-target-frameworks", causes
+		reasons = append(reasons, "multiple-target-frameworks")
 	}
-	if !rec.Parsed || !rec.Complete {
-		return c, count, "project-declarations-incomplete", causes
-	}
-	return c, count, "", causes
+	return c, reasons, causes
 }
 
-// nugetCheckReasons lists why a completed check is indeterminate, or the
-// qualifications attached to a definite result.
-func nugetCheckReasons(rec declarations.ProjectRecord, check Check, reason string, causes []NuGetCause) []string {
-	out := []string{}
-	if reason != "" {
-		out = append(out, reason)
-	}
+// Keep the original order of lockfile boundaries for OutcomeReason.
+func nugetCheckReasons(lockReasons []string, causes []NuGetCause) []string {
+	out := slices.Clone(lockReasons)
 	for _, cause := range causes {
 		out = append(out, cause.Reason)
-	}
-	if check.Status == "indeterminate" && (!rec.Parsed || !rec.Complete) {
-		out = append(out, "project-declarations-incomplete")
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
@@ -283,7 +266,7 @@ func makeNuGetEvidence(rec declarations.ProjectRecord, e *nugetEval, index *nuge
 		switch v.kind {
 		case nugetLockDefault, nugetLockUnmodeled, nugetLockOpen:
 			for _, candidate := range index.byDir[rec.Project.Root] {
-				if isNuGetLockCandidateName(path.Base(candidate)) {
+				if IsNuGetLockCandidateName(path.Base(candidate)) {
 					if index.files[candidate].NonRegular {
 						ev.PresenceReasons = append(ev.PresenceReasons, "nuget-candidate-not-regular")
 						continue

@@ -39,6 +39,16 @@ func TestMapLibraryCLIParity(t *testing.T) {
 			"pom.xml":     "<project><modules><module>app</module></modules></project>",
 			"app/pom.xml": "<project><artifactId>app</artifactId></project>",
 		}, args: []string{"--resolution-units", "--set", "resolution.work=1"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true; o.ResolutionWork = 1 }},
+		{name: "resolution_manifest_bytes", files: map[string]string{"package.json": `{"name":"demo"}`}, args: []string{"--resolution-units", "--set", "resolution.max_bytes=1"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true; o.ResolutionMaxBytes = 1 }},
+		{name: "resolution_lockfile_bytes", files: map[string]string{"package.json": `{"name":"demo"}`, "package-lock.json": `{"name":"demo","lockfileVersion":3,"packages":{}}`}, args: []string{"--resolution-units", "--set", "resolution.lockfile_bytes=1"}, options: func(o *dircuemap.Options) { o.ResolutionUnits = true; o.ResolutionLockfileBytes = 1 }},
+		{name: "resolution_adapter_limits", files: map[string]string{
+			"package.json": `{"name":"demo"}`, "package-lock.json": `{"name":"demo","lockfileVersion":3,"packages":{}}`, "nested/package.json": `{"name":"nested"}`,
+		}, args: []string{"--resolution-units", "--set", "resolution.max_files=1", "--set", "resolution.max_bytes=64KiB", "--set", "resolution.lockfile_bytes=1KiB"}, options: func(o *dircuemap.Options) {
+			o.ResolutionUnits = true
+			o.ResolutionMaxFiles = 1
+			o.ResolutionMaxBytes = 64 << 10
+			o.ResolutionLockfileBytes = 1 << 10
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

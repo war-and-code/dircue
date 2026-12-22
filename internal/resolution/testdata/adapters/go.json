@@ -1,0 +1,15 @@
+{
+  "files": {
+    "go.work": "go 1.23\nuse (\n ./a\n ./b\n)\n",
+    "go.work.sum": "example.test/other v1.0.0 h1:abc\n",
+    "a/go.mod": "module example.test/a\ngo 1.23\nreplace example.test/shared => ../shared\n",
+    "b/go.mod": "module example.test/b\ngo 1.23\nreplace example.test/shared => ../shared\n",
+    "a/go.sum": "example.test/other v1.0.0 h1:abc\n",
+    "shared/go.mod": "module example.test/shared\ngo 1.23\n"
+  },
+  "roots": [
+    "go:go.work",
+    "go:shared/go.mod"
+  ],
+  "shared": "shared/go.mod"
+}

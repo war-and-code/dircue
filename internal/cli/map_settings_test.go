@@ -111,6 +111,9 @@ func TestMapSettingsPresetValuesAndValidation(t *testing.T) {
 		{"map", "settings", "--set", "runtime.memory_bytes=-1"},
 		{"map", "settings", "--set", "resolution.work=0"},
 		{"map", "settings", "--set", "resolution.work=1000001"},
+		{"map", "settings", "--set", "resolution.max_files=0"}, {"map", "settings", "--set", "resolution.max_files=16385"},
+		{"map", "settings", "--set", "resolution.max_bytes=0"}, {"map", "settings", "--set", "resolution.max_bytes=65MiB"},
+		{"map", "settings", "--set", "resolution.lockfile_bytes=0"}, {"map", "settings", "--set", "resolution.lockfile_bytes=33MiB"},
 		{"map", "settings", "--set", "content.file_bytes=9223372036854775807"},
 		{"map", "--max-file-bytes", "9223372036854775807"},
 		{"map", "settings", "--source", "directory"},
@@ -266,6 +269,39 @@ func TestMapSettingsValidatesDigestOverrides(t *testing.T) {
 		}
 		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Fatalf("%s: error %v does not mention %q", tc.set, err, tc.want)
+		}
+	}
+}
+
+func TestMapResolutionLimitsSettings(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		want   map[string]string
+		origin string
+	}{
+		{nil, map[string]string{"resolution.max_files": "4096", "resolution.max_bytes": "16777216", "resolution.lockfile_bytes": "16777216"}, "default"},
+		{[]string{"--set", "resolution.max_files=8", "--set", "resolution.max_bytes=1KiB", "--set", "resolution.lockfile_bytes=1"}, map[string]string{"resolution.max_files": "8", "resolution.max_bytes": "1024", "resolution.lockfile_bytes": "1"}, "--set"},
+	} {
+		args := append([]string{"map", "settings", "--json"}, tc.args...)
+		out, _, err := invoke(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report mapSettingsReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]bool{}
+		for _, setting := range report.Settings {
+			if want, ok := tc.want[setting.Name]; ok {
+				found[setting.Name] = true
+				if setting.Value != want || setting.Origin != tc.origin || setting.Category != "coverage-affecting" || setting.Minimum != "1" {
+					t.Errorf("unexpected setting: %+v", setting)
+				}
+			}
+		}
+		if len(found) != len(tc.want) {
+			t.Fatalf("missing settings: %+v", found)
 		}
 	}
 }

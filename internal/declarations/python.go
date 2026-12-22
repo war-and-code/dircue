@@ -386,9 +386,9 @@ func parsePythonRequirements(name string, content []byte) *Document {
 			continue
 		}
 		// -r FILE / --requirement FILE: record as an unresolved reference for later resolution.
-		if strings.HasPrefix(text, "-r ") || strings.HasPrefix(text, "--requirement ") {
+		if strings.HasPrefix(text, "-r ") || strings.HasPrefix(text, "-r=") || strings.HasPrefix(text, "--requirement ") {
 			var raw string
-			if strings.HasPrefix(text, "-r ") {
+			if strings.HasPrefix(text, "-r ") || strings.HasPrefix(text, "-r=") {
 				raw = strings.TrimSpace(text[3:])
 			} else {
 				raw = strings.TrimSpace(text[len("--requirement "):])
@@ -408,7 +408,7 @@ func parsePythonRequirements(name string, content []byte) *Document {
 			continue
 		}
 		// -c FILE / --constraint FILE: constraints are not dependencies; emit a diagnostic only.
-		if strings.HasPrefix(text, "-c ") || strings.HasPrefix(text, "--constraint ") {
+		if strings.HasPrefix(text, "-c ") || strings.HasPrefix(text, "-c=") || strings.HasPrefix(text, "--constraint ") {
 			AddDiagnostic(d, "python-requirements-constraint", "A constraint file reference is not followed; constraint files do not declare dependencies.")
 			continue
 		}

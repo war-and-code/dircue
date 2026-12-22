@@ -1,0 +1,77 @@
+{
+  "units": [
+    {
+      "adapter_version": "yarn-local-inputs-v1",
+      "id": "yarn:package.json",
+      "ecosystem": "yarn",
+      "root": ".",
+      "members": [
+        "package.json",
+        "packages/a/package.json",
+        "packages/b/package.json"
+      ],
+      "inputs": [
+        {
+          "path": "package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "886c1a07ac71a8fc7188e676b50eb575bbf3e3a3e8fba9be5ee45c0dab6c0e77",
+          "status": "complete"
+        },
+        {
+          "path": "packages/a/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "d9d719b27480b55cd4918020e7473e716ed3569c8adafe926cf9b10b4f8ef064",
+          "status": "complete"
+        },
+        {
+          "path": "packages/b/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "4990ff99be213c83fdc8397bfca008af54807ffa699ce10bb132bada6347fbf3",
+          "status": "complete"
+        },
+        {
+          "path": "yarn.lock",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "ae013de1436500c3ba8f43eacdcfe7f4b4318d64ad9ae1863d01097177794fa3",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "package.json",
+          "to": "packages/a/package.json",
+          "kind": "workspace-member",
+          "evidence": "package.json"
+        },
+        {
+          "from": "package.json",
+          "to": "packages/b/package.json",
+          "kind": "workspace-member",
+          "evidence": "package.json"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "a0635ff3fec79637539bf5e782cc364c6698d8d1dfe7ade7059766c8f210c2e5",
+        "status": "complete"
+      }
+    }
+  ],
+  "unassigned": []
+}

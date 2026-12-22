@@ -153,7 +153,7 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 		if IsAlternativeNPMMarker(base) {
 			markersByDir[path.Dir(p)] = append(markersByDir[path.Dir(p)], p)
 		}
-		if base == "package-lock.json" || base == "npm-shrinkwrap.json" || isNuGetLockCandidateName(base) {
+		if base == "package-lock.json" || base == "npm-shrinkwrap.json" || IsNuGetLockCandidateName(base) {
 			r.Coverage.LockCandidates++
 			locksByDir[path.Dir(p)] = append(locksByDir[path.Dir(p)], p)
 			if r.Coverage.LockCandidates <= limits.Lockfiles {
@@ -295,7 +295,7 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 			// The inventory pass counted only conventional lock names; a
 			// custom path is counted once, when a project first owns it.
 			_, inventoried := files[a.lockPath]
-			counted := inventoried && isNuGetLockCandidateName(path.Base(a.lockPath))
+			counted := inventoried && IsNuGetLockCandidateName(path.Base(a.lockPath))
 			if !counted && !customLockCounted[a.lockPath] {
 				customLockCounted[a.lockPath] = true
 				r.Coverage.LockCandidates++
@@ -419,12 +419,17 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 		}
 		var check Check
 		var count int
-		var checkReason string
+		var lockReasons []string
 		var checkCauses []NuGetCause
 		if ecosystem == "nuget" {
-			check, count, checkReason, checkCauses = compareNuGet(rec, nugetE, comparisonLock, limits.PackageNames-r.Coverage.PackageNames)
+			check, lockReasons, checkCauses = compareNuGet(nugetE, comparisonLock, limits.PackageNames-r.Coverage.PackageNames)
+			count = check.Compared
 		} else {
-			check, count, checkReason = compare(ecosystem, rec, comparisonLock, limits.PackageNames-r.Coverage.PackageNames)
+			var reason string
+			check, count, reason = compare(ecosystem, rec, comparisonLock, limits.PackageNames-r.Coverage.PackageNames)
+			if reason != "" {
+				lockReasons = append(lockReasons, reason)
+			}
 		}
 		if workspaceRoot != "" {
 			check.Explanation = strings.Replace(check.Explanation, "the root package entry's direct tables", "the selected workspace member package entry's direct tables", 1)
@@ -456,11 +461,11 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 			}
 		}
 		if ecosystem == "nuget" {
-			checkReasons = nugetCheckReasons(rec, check, checkReason, checkCauses)
+			checkReasons = nugetCheckReasons(lockReasons, checkCauses)
 		}
 		r.Coverage.PackageNames += count
-		if checkReason != "" {
-			ctxResult.Boundaries = append(ctxResult.Boundaries, Boundary{Path: lockPath, Reason: checkReason})
+		for _, reason := range lockReasons {
+			ctxResult.Boundaries = append(ctxResult.Boundaries, Boundary{Path: lockPath, Reason: reason})
 			r.Status = "partial"
 		}
 		if check.Status == "indeterminate" {
@@ -507,18 +512,22 @@ var npmComparisonDiagnostics = []string{"invalid-npm-manifest", "invalid-npm-fie
 var npmMembershipDiagnostics = []string{"unsupported-npm-workspaces", "unsupported-npm-workspace-pattern", "npm-workspace-match-limit", "unsupported-npm-workspace-identity", "duplicate-npm-workspace-name", "npm-resolution-limit"}
 
 type parsedLock struct {
-	state              string
-	reason             string
-	version            string
-	npmRoot            map[string]map[string]string
-	npmPackages        map[string]any
-	nugetTarget        int
-	nugetDirect        map[string]bool
-	nugetExtendedKinds []string
+	state                 string
+	reason                string
+	version               string
+	npmRoot               map[string]map[string]string
+	npmPackages           map[string]any
+	nugetTarget           int
+	nugetDirect           map[string]bool
+	nugetHasExtendedKinds bool
 }
 
 func parseLock(ecosystem string, data []byte) parsedLock {
 	root, err := declarations.ValidateJSON(data)
+	return inspectLockRoot(ecosystem, root, err)
+}
+
+func inspectLockRoot(ecosystem string, root map[string]any, err error) parsedLock {
 	if err != nil {
 		return parsedLock{state: "unsupported", reason: "invalid-lockfile-json"}
 	}
@@ -551,7 +560,7 @@ func parseLock(ecosystem string, data []byte) parsedLock {
 			return parsedLock{state: "unsupported", reason: "nuget-targets-missing", version: strconv.Itoa(v)}
 		}
 		direct := map[string]bool{}
-		extendedKinds := map[string]bool{}
+		hasExtendedKinds := false
 		for _, rawTarget := range groups {
 			target, ok := rawTarget.(map[string]any)
 			if !ok {
@@ -575,7 +584,7 @@ func parseLock(ecosystem string, data []byte) parsedLock {
 				switch strings.ToLower(kind) {
 				case "direct", "transitive":
 				case "project", "centraltransitive":
-					extendedKinds[strings.ToLower(kind)] = true
+					hasExtendedKinds = true
 				default:
 					return parsedLock{state: "unsupported", reason: "unsupported-nuget-package-type", version: strconv.Itoa(v)}
 				}
@@ -584,12 +593,7 @@ func parseLock(ecosystem string, data []byte) parsedLock {
 				}
 			}
 		}
-		var unexamined []string
-		for kind := range extendedKinds {
-			unexamined = append(unexamined, kind)
-		}
-		slices.Sort(unexamined)
-		return parsedLock{state: "supported", version: strconv.Itoa(v), nugetTarget: len(groups), nugetDirect: direct, nugetExtendedKinds: unexamined}
+		return parsedLock{state: "supported", version: strconv.Itoa(v), nugetTarget: len(groups), nugetDirect: direct, nugetHasExtendedKinds: hasExtendedKinds}
 	default:
 		return parsedLock{state: "unsupported", reason: "unsupported-ecosystem"}
 	}
@@ -642,7 +646,7 @@ func (p parsedLock) npmMember(location string) (map[string]map[string]string, st
 // case-insensitive filesystems. Preserve case-variant candidates so they do
 // not turn into a false "missing" result; association decides whether the
 // spelling is strong enough to claim ownership.
-func isNuGetLockCandidateName(base string) bool {
+func IsNuGetLockCandidateName(base string) bool {
 	if strings.EqualFold(base, "packages.lock.json") {
 		return true
 	}

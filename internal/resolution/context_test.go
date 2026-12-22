@@ -180,3 +180,42 @@ func TestSettingsSourceBudgetAndEnumeration(t *testing.T) {
 		})
 	}
 }
+
+func TestNamespaceCoverageRequiresKnownIndependentInventory(t *testing.T) {
+	rules, err := ParseNamespaces([]string{"maven:org.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pom := project("pom.xml", "app")
+	decl := &declarations.Report{Status: "complete", Projects: []declarations.Project{pom}}
+	for _, tc := range []struct {
+		name, ruleset, adapter string
+		incompleteMaven        bool
+	}{
+		{"legacy", "maven-local-inputs-v1", "", false},
+		{"unknown", RuleSet, "maven-local-inputs-v2", false},
+		{"incomplete Maven", RuleSet, "maven-local-inputs-v1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Build(decl, []InputObservation{observation(pom.ID, "app")}, !tc.incompleteMaven, 0)
+			r.InventoryComplete = false
+			r.RuleSet = tc.ruleset
+			u := &r.Units[0]
+			u.AdapterVersion = tc.adapter
+			u.Fingerprint.Status = "partial"
+			u.Fingerprint.Digest = ""
+			rules.Apply(r, decl)
+			if u.NamespaceEvidence.Status != "partial" {
+				t.Fatal(u.NamespaceEvidence)
+			}
+			doc := mapdoc.Document{Kind: "map", SchemaVersion: mapdoc.SchemaVersion, Status: mapdoc.CoveragePartial, Source: mapdoc.Source{Mode: "git", Revision: "HEAD", Tree: strings.Repeat("a", 40)}, ResolutionUnits: r}
+			if _, err := mapdoc.Normalize(doc); err != nil {
+				t.Fatal(err)
+			}
+			u.NamespaceEvidence.Status = "complete"
+			if _, err := mapdoc.Normalize(doc); err == nil || !strings.Contains(err.Error(), "inconsistent namespace coverage") {
+				t.Fatalf("accepted unsupported namespace evidence: %v", err)
+			}
+		})
+	}
+}

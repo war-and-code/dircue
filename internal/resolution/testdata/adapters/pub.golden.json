@@ -1,0 +1,150 @@
+{
+  "units": [
+    {
+      "adapter_version": "pub-local-inputs-v1",
+      "id": "pub:a/pubspec.yaml",
+      "ecosystem": "pub",
+      "root": "a",
+      "members": [
+        "a/pubspec.yaml"
+      ],
+      "inputs": [
+        {
+          "path": "a/pubspec.lock",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "cb7c304646ccb61b1ff33055769dd29d2c14800ce66423613fee513f3f93f50c",
+          "status": "complete"
+        },
+        {
+          "path": "a/pubspec.yaml",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "b4a9201c55531765fcd9d8a58f3bfb6ad7ad4cc0a5d4e40b8eec680d50ddf4a8",
+          "status": "complete"
+        },
+        {
+          "path": "shared/pubspec.yaml",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "e7fb3336f6a70f5b1bda5f6f2090b7e7b591130fb3793a24c567082bcb97a2f5",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "a/pubspec.yaml",
+          "to": "shared/pubspec.yaml",
+          "kind": "pub-path-dependency",
+          "evidence": "a/pubspec.yaml"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "8569231c03ad6c8b8249a73789c21ca95b192efdf2ba7a4ac98e4c33633a8c1a",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "pub-local-inputs-v1",
+      "id": "pub:b/pubspec.yaml",
+      "ecosystem": "pub",
+      "root": "b",
+      "members": [
+        "b/pubspec.yaml"
+      ],
+      "inputs": [
+        {
+          "path": "b/pubspec.lock",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "cb7c304646ccb61b1ff33055769dd29d2c14800ce66423613fee513f3f93f50c",
+          "status": "complete"
+        },
+        {
+          "path": "b/pubspec.yaml",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "e412955e7b3ca5608fa4ee93ba1d2ad1fad9e9a21124c2a5c07075b7c151b3b1",
+          "status": "complete"
+        },
+        {
+          "path": "shared/pubspec.yaml",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "e7fb3336f6a70f5b1bda5f6f2090b7e7b591130fb3793a24c567082bcb97a2f5",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "b/pubspec.yaml",
+          "to": "shared/pubspec.yaml",
+          "kind": "pub-path-dependency",
+          "evidence": "b/pubspec.yaml"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "85f5dd504f760a1fad28a2a7df95071c879e5a3c7caba949b4f44516b9ff16be",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "pub-local-inputs-v1",
+      "id": "pub:shared/pubspec.yaml",
+      "ecosystem": "pub",
+      "root": "shared",
+      "members": [
+        "shared/pubspec.yaml"
+      ],
+      "inputs": [
+        {
+          "path": "shared/pubspec.yaml",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "e7fb3336f6a70f5b1bda5f6f2090b7e7b591130fb3793a24c567082bcb97a2f5",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "2ae1250031076a125880a90bd9188871cfe502fa7ae8a91bbbea801b6b094ca1",
+        "status": "complete"
+      }
+    }
+  ],
+  "unassigned": []
+}

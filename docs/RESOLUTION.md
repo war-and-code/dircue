@@ -1,6 +1,6 @@
 # Dependency inputs
 
-Use two saved maps to see which local Maven inputs changed. Save the output outside the inspected tree.
+Use two saved maps to see which local dependency inputs changed. Save the output outside the inspected tree.
 
 ```sh
 dircue map --resolution-units --json --rev HEAD~1 . > /tmp/before.json
@@ -12,7 +12,9 @@ The Go equivalent sets `ResolutionUnits` on [the map options](GO_API.md). The de
 
 ## Reading the inventory
 
-Version 1 of `resolution_units` starts with Maven. Each root has an ID derived from its manifest path. A reactor owns unconditional module members. A local parent or matching BOM may contribute to several units without merging those roots. A local coordinate match describes a candidate in the selected inventory. It cannot establish which bytes a build would load from a registry. The module list, dependency management and dependency declarations describe different relationships.
+Inventory completeness and comparison results cover only the supported adapter rules for Maven, Gradle, npm, pnpm, Yarn, NuGet, Go, Python, Ruby and Pub. For example, a Cargo-only repository can have `inventory_complete: true` with no units. A change to its `Cargo.lock` will then produce no unit changes. Check that the expected projects appear as members before relying on a comparison.
+
+For Maven, the inventory uses the following ownership rules. Each root has an ID derived from its manifest path. A reactor owns unconditional module members. A local parent or matching BOM may contribute to several units without merging those roots. A local coordinate match describes a candidate in the selected inventory. It cannot establish which bytes a build would load from a registry. The module list, dependency management and dependency declarations describe different relationships.
 
 For example, if A and B share a local parent POM, editing that parent changes both fingerprints. Editing a README leaves them alone. A BOM imported by coordinate alone stays visible even if its contents are unavailable. External input coverage remains unknown. Only selected `pom.xml` files contribute bytes to `maven-local-inputs-v1`. Registry state, settings, profile activation, plugin behavior and resolver versions are outside the digest. A match establishes equality of the observed local inputs under the stated rules.
 
@@ -28,21 +30,50 @@ Read `inventory_complete`, `unassigned`, unit coverage and reason codes before u
 
 ## Resource limits
 
-The declaration reader accepts up to 1 MiB per manifest and 64 MiB in total across ecosystems. It retains the first 4,096 supported manifests in path order. The resolution inventory also retains up to 4,096 Maven candidate paths. The optional `omitted_manifests` count covers additional Maven paths and those the inventory cannot represent. A retained candidate without a usable read appears under `unassigned`. A lower `content.file_bytes` setting also limits manifest reads. If `--budget-files` stops the scan, the inventory is incomplete. A directory preflight can stop before any files are observed. Git may retain names already encountered. Neither case establishes absence.
+The declaration reader accepts up to 1 MiB per manifest, 64 MiB in total and 4,096 manifests in path order. Resolution tracks up to 4,096 Maven candidates separately. The other adapters reuse declaration reads. When the declaration reader skips a candidate entirely, the adapter can still read its original selected source. A failed or changed read is never retried.
 
-By default, grouping and collecting evidence share 100,000 traversal steps. Visits, relationships and repeated evidence from shared inputs consume steps. The path and relationship text budget is 16 MiB. Exceeding either budget marks the inventory incomplete and withholds fingerprints. To allow more graph work, use a value from 1 to 1,000,000.
+Gradle, Node, NuGet, Go, Python, Ruby and Pub each have an independent allowance. npm, pnpm and Yarn share the Node allowance because they can claim the same packages. The following settings apply only when the inventory is enabled.
+
+| CLI setting | Go option | Default | Maximum | Applies to |
+| --- | --- | ---: | ---: | --- |
+| `resolution.work` | `ResolutionWork` | 100,000 | 1,000,000 | Traversal steps for the Maven graph and each additional family |
+| `resolution.max_files` | `ResolutionMaxFiles` | 4,096 | 16,384 | Selected files per additional family |
+| `resolution.max_bytes` | `ResolutionMaxBytes` | 16 MiB | 64 MiB | Retained manifest and configuration bytes per additional family |
+| `resolution.lockfile_bytes` | `ResolutionLockfileBytes` | 16 MiB | 32 MiB | Individual lockfiles and Go checksum files in these families |
+
+The CLI accepts positive limits. Go uses zero for the default. Byte overrides accept integers or binary units such as `MiB`. A smaller `content.file_bytes` limit takes precedence. Inspect the effective values with `dircue map settings --json`.
 
 ```sh
-dircue map --resolution-units --set resolution.work=250000 --json .
+dircue map --resolution-units --set resolution.work=250000 \
+  --set resolution.max_files=8192 --set resolution.max_bytes=32MiB \
+  --set resolution.lockfile_bytes=24MiB --json .
 ```
 
-The Go option is `ResolutionWork`. Zero selects the default. Adjusting the graph budget leaves the file and byte limits unchanged. Use `dircue map settings --json` to inspect effective settings.
+Non-lockfile inputs retain their 1 MiB per-file bound. Large locks contribute a digest and any syntax qualification. Directory scans stream the digest and only buffer locks that need a syntax check. Git scans use the selected blob. Neither retains raw lockfile bytes after inspection. A separate total lock read allowance per family is the larger of four times `resolution.max_bytes` and one `resolution.lockfile_bytes`. These limits bound the selected data. They do not predict peak process memory or serialized output size.
+
+The adapters prioritize primary files over potential requirements includes and choose paths in byte order. For example, with a ten-file Python limit and eight primary files, the first two auxiliary text paths remain eligible regardless of worker count. Only referenced includes are read. The optional `omitted_manifests` count records omitted manifest candidates. References beyond a selection cutoff have status `adapter_limit` when absence cannot be established. Unrelated text files alone do not invalidate an inventory.
+
+A family that exhausts its selection, traversal or retention allowance makes the inventory incomplete. Other families can still have complete fingerprints. A source-wide omission such as a skipped subtree affects every family. A directory preflight can stop before observing any files. Git may retain paths already encountered.
 
 ## Fingerprints and comparison
 
 The `path-content-sha256-v1` preimage begins with the ASCII bytes `dircue-resolution-inputs`, NUL, `path-content-sha256-v1`, NUL. For each unique input path in ascending byte order append its unsigned 64-bit big-endian UTF-8 byte length, its root-relative slash-separated UTF-8 bytes and the 32 raw bytes of SHA-256 of the file. Hash that stream with SHA-256. An input named `pom.xml` containing exactly `<project/>` yields `51aa03e5c04bc0c75acb6269f5794888d58e4657786a51a5d2d02e1f5e28c799`. Compare the adapter rule set as well as the fingerprint rule.
 
-`map compare` reports changes under `resolution_units.units` and includes paths and roles from both sides, including deleted files. A stable ID can be unchanged or changed. A root move normally appears as a removal and addition. An old map lacking an inventory, incompatible rules or incomplete evidence can make a comparison unmappable. In that case the comparison retains observed paths and roles from both sides. An unobserved path alone does not establish a deletion. With `--exit-code`, uncertainty takes precedence unless the caller selects `--on-uncertain allow`. Both maps may omit the new section for the original comparison behavior.
+`map compare` reports changes under `resolution_units.units` and includes paths and roles from both sides, including deleted files. A stable ID can be unchanged or changed. A root move normally appears as a removal and addition. An old map lacking an inventory, incompatible rules or incomplete evidence can make a comparison unmappable. In that case the comparison retains observed paths and roles from both sides. With the current inventory rules, a complete unit present in both maps can still compare as changed or unchanged when another family is incomplete. The comparison remains uncertain overall. Missing units cannot establish additions or removals in that case. With `--exit-code`, uncertainty takes precedence unless the caller selects `--on-uncertain allow`. Both maps may omit the new section for the original comparison behavior.
+
+## Comparing adapters
+
+Version 1.8 uses `multi-ecosystem-local-inputs-v1` and records an `adapter_version` on each unit. Earlier Maven-only maps remain readable. Comparing one with a new inventory yields `incompatible_rules` even for unchanged POMs. To compare two revisions, generate both maps with the same rules. See [compatibility](COMPATIBILITY.md#18-dependency-adapters-and-routing).
+
+Conditions are observations. A nonempty string under an npm install or prepare lifecycle key yields `npm_lifecycle_script`, and a selected `setup.py` yields `python_setup_script`. Neither establishes that a build uses the script. Uninterpreted Gradle logic is attributed to its script, and selected wrapper properties record presence alone. Script text and wrapper URLs are omitted.
+
+## Gradle inputs and declarations
+
+A selected `settings.gradle` or `settings.gradle.kts` creates a unit, even without a root build script. The reader recognizes literal `include` calls across balanced lines, including a trailing comma, and supported `projectDir` overrides. An unclaimed `build.gradle` or `build.gradle.kts` can form its own unit. Nested settings are independent unless explicit claims overlap. Competing owners, both build-script variants in one directory or uncertain settings can leave a build unassigned. If both settings variants exist in one directory, both units stay partial. Nested `include` calls, `includeFlat`, build script name overrides and settings lifecycle hooks prevent a complete fingerprint. A literal flat include also qualifies the named sibling. For a computed name, any immediate sibling could be involved. Unclaimed builds with uncertain ownership remain unassigned. Conditional settings, settings plugins and calls such as `dependencies.add(...)` also prevent complete fingerprints.
+
+The `gradle-local-inputs-v1` adapter selects settings, member build scripts, root and member `gradle.properties`, `gradle.lockfile` and `gradle/dependency-locks/*.lockfile`. Root `gradle/wrapper/gradle-wrapper.properties` and `gradle/*.versions.toml` also contribute. A change to the default `gradle/libs.versions.toml` catalog therefore reaches the whole owning unit. A selected path under a root’s `buildSrc/` qualifies that build even when the convention code has no build script. Custom catalog wiring, included builds, applied scripts, settings `buildscript` or `dependencyResolutionManagement` blocks, plugins and computed build logic remain qualified. The reader never runs Gradle or reads user settings outside the selected source.
+
+`gradle_dependencies` retains the configuration name, literal coordinate or `libs.*` accessor, declaration kind, evidence path and state. For example, `testImplementation(platform("org.example:base:3"))` retains the literal configuration and platform kind. Constraints are distinct from direct dependencies. The adapter does not infer Maven scopes or optionality. Kotlin literal calls such as `"implementation"("org.example:base:3")` preserve the configuration. The default catalog supports literal versions, `version.ref` and rich constraints using `strictly`, `require`, `prefer` and `reject`. Missing versions, colliding accessors, unknown aliases and computed or conditional calls cannot establish unconditional declarations.
 
 ## Context for a unit
 
@@ -60,6 +91,57 @@ dircue map --json --namespace 'maven:org.example.*' .
 
 This repeatable flag implies resolution units. Supply one expression per flag or per element of the Go `NamespacePatterns` slice. Commas are invalid. Up to 64 patterns of at most 256 bytes each are accepted. Matching is case sensitive. The example matches `org.example.lib`, and excludes both `org.example` and `org.examples.lib`. Supply the exact group as a separate rule to include it. The only wildcard is a final whole segment. Pattern IDs are the first 16 bytes of SHA-256 over each literal expression, in hexadecimal. The rule-set digest covers the sorted, deduplicated expressions joined by NUL after the prefix `namespace-v1` and NUL.
 
-The inventory associates direct, managed, parent and BOM coordinates with the manifest that supplied them, including shared inputs. Matches are deduplicated and sorted by manifest, declaration kind, coordinate and rule ID. A namespace match cannot establish a registry requirement. Unsupported units and incomplete evidence have explicit statuses. Unknown group IDs cannot establish a negative answer. The comparison is capped at 100,000 combined requirement visits and retained matches, with at most 1,024 matches per unit.
+The inventory associates direct, managed, parent and BOM coordinates with the manifest that supplied them, including shared inputs. Matches are deduplicated and sorted by manifest, declaration kind, coordinate and rule ID. Under the current rules, a limit in another adapter family leaves complete Maven namespace evidence intact. Incomplete Maven membership or local inputs still make that evidence partial. A namespace match cannot establish a registry requirement. Unsupported units and incomplete evidence have explicit statuses. Unknown group IDs cannot establish a negative answer. The comparison is capped at 100,000 combined requirement visits and retained matches, with at most 1,024 matches per unit.
 
 See [package evidence comparisons](DEPENDENCY_RECONCILIATION.md) for source-bound report matching.
+
+## Additional local-input adapters
+
+Unit IDs combine the ecosystem and the selected root manifest path. A file can contribute to several units without merging their roots. Compare the recorded adapter version as well as the fingerprint rule.
+
+| Adapter version | Ownership and selected inputs | When evidence is limited |
+| --- | --- | --- |
+| `npm-local-inputs-v1` | A standalone `package.json` or a workspace root and explicitly listed members. Exclusions take precedence. Shrinkwrap takes precedence over package-lock. Root `.npmrc` and literal `file:` directory manifests contribute. | Lifecycle hooks, conflicting managers, nested member locks, overrides, repeated workspace names and unsupported patterns qualify the result. |
+| `pnpm-local-inputs-v1` | `pnpm-workspace.yaml` supplies membership and exclusions even without a root package manifest. A manager declaration or pnpm lock can identify a standalone project. The root owns `pnpm-lock.yaml`. Root `.npmrc`, workspace configuration and literal `file:` or `link:` manifests contribute. | Membership never comes from the npm workspace field. Configuration beyond the supported package list, hooks and competing roots or locks stay qualified. |
+| `yarn-local-inputs-v1` | Explicit package workspaces and exclusions belong to the root's `yarn.lock`. Root `.yarnrc.yml`, `.npmrc` and literal `file:`, `link:` or `portal:` manifests contribute. | The reader recognizes classic and modern lock headers. Nonempty configuration (including `yarnPath`), plugins, unsupported patterns and nested locks remain qualified. |
+| `nuget-local-inputs-v1` | Each C#, F# or VB project retains a separate restore unit. Literal project references bring their own applicable inputs. The reader follows selected `.props` and `.targets` imports, nearest automatic files, ancestor NuGet configs and conventional locks. | Conditions, redirects, dynamic imports, imported project references, competing lock owners and case ambiguity can leave a unit partial. Target frameworks remain in project bytes. The inventory does not predict a restore result for each framework. |
+| `go-local-inputs-v1` | A standalone `go.mod` or literal `go.work` use members supply the applicable `go.sum` and `go.work.sum`. A local replacement contributes its target `go.mod`. | Replacement-only modules do not supply their own checksums or further replacement rules. Missing or out-of-tree targets, duplicate module identities and competing workspaces limit coverage. |
+| `python-local-inputs-v1` | Requirements environments follow literal includes and constraints. Explicit uv workspace members and exclusions group selected pyprojects. Local source packages contribute selected build metadata. Pipfile owns its own Pipfile.lock. | Markers and extras remain in hashed declarations. Unevaluated `setup.py`, `setup.cfg`, Pipfile and unmodeled configuration stay partial. Conditional sources and overlapping environments cannot establish a single resolved environment. |
+| `ruby-local-inputs-v1` | Gemfiles and standalone gemspecs remain separately attributable. A Gemfile includes its lock and can reference local gemspecs or a literal `eval_gemfile` target. | The reader follows only a small whole-file grammar of simple calls and comments. Ruby remains unevaluated, so the inventory exposes individual input hashes and withholds a complete unit fingerprint. |
+| `pub-local-inputs-v1` | A standalone pubspec or a literal workspace with `resolution: workspace` members owns its lock. Local path dependency manifests and selected override files contribute. | Glob patterns, repeated package names, missing member resolution, invalid lock structure, nested locks and unevaluated overrides stay partial. |
+
+Uncertain ancestor membership in a Node, Go or uv workspace prevents unclaimed descendants from establishing independent complete fingerprints. For Node packages the reader also checks member and ancestor `.npmrc` files. Unmodeled configuration redirects, classic `.yarnrc`, Bun locks and `rush.json` qualify the affected unit. The Go adapter includes selected `vendor/modules.txt` files for the workspace and its main modules.
+
+### NuGet restore boundaries
+
+The nearest `Directory.Packages.props`, `Directory.Build.props`, `Directory.Build.targets` and `global.json` are selected independently. A closer file shadows the ancestor of the same name unless a literal import brings it back. The reader handles relative Windows separators and a leading `$(MSBuildThisFileDirectory)` in supported imports. It considers selected NuGet configuration files from the project directory through the inventory root. Each project also contributes its selected `.csproj.user`, `.fsproj.user` or `.vbproj.user` file and supported imports, including those of referenced projects. A `RestoreConfigFile` redirect leaves the input set partial.
+
+The reader includes co-located legacy `packages.config` and project-specific `packages.<project name>.config` files. It checks both literal spaces and their underscore replacements. A project reference brings the referenced project’s configuration, even within a shared directory. Case or ownership ambiguity in a project-specific configuration keeps the unit partial. Custom or versioned project SDKs and `ProjectReference` updates or removals stay partial. A shared MSBuild file is parsed once. Each consumer pays for the events it replays. The adapter caches directory searches and records repeated qualifications once per file.
+
+The project-specific `packages.<project>.lock.json` takes precedence over `packages.lock.json`. Spaces in the project name become underscores. If only a case variant exists, both the specific candidate and a possible generic fallback remain visible. Two projects can legitimately share a central props file. Competing claims to one lock cannot establish unique lock ownership.
+
+### Python environments
+
+A file with a `.txt` or `.in` suffix is a standalone candidate if its basename starts with `requirements` or `constraints`, or if its immediate directory is `requirements`. Other selected text files are read by this adapter only through reachable `-r` or `-c` links, including transitive links. The reader also recognizes the corresponding long options. Short options can use equals signs, as in `-r=base.txt` and `-c=constraints.txt`.
+
+A pyproject can own adjacent `uv.toml`, `uv.lock`, `poetry.lock`, `setup.cfg` and `setup.py`. The reader retains `pdm.lock` and `pylock.toml` as evidence with unmodeled lock semantics. A referenced local source can contribute its pyproject and adjacent setup files to several environments. Its own package lock does not govern the importer. Nested uv workspace roots retain their separate claims. Setting `tool.uv.managed` to false prevents automatic uv ownership.
+
+### Limits and cost
+
+The adapters use selected source-relative observations and skip `node_modules`. They never follow a symlink, fetch a reference or run a resolver. Recursive input traversal stops at depth 64. Workspace lists are bounded at 128 patterns and a unit retains up to 4,096 input paths. YAML requires a single mapping document without aliases or merge keys, depth at most 64 and up to 8,192 nodes for configuration or 250,000 for locks. pnpm and Pub inspect the validated YAML mapping directly for a non-null `lockfileVersion` or a `packages` mapping, respectively. npm and NuGet reuse the bounded lockfile readers. The other adapters inspect the documented local evidence without checking whether a lock describes the effective package graph.
+
+The following local measurements use the macOS ARM64 CLI on an Apple M1 Max. Each cell gives median elapsed time and median peak RSS over 27 warm directory runs, with `GOMAXPROCS=2`, `--workers 2` and output discarded. The plain and opt-in maps both used `--json`. The second tree adds eight copies of the adapter fixtures and small Maven and Gradle projects to the first tree. Timing ranges overlap, so small differences on one machine should not be treated as a speedup or a regression. Filesystem caches and repository layout affect other runs.
+
+| Tree | Default language scan | Plain map | Map with `--resolution-units` |
+| --- | ---: | ---: | ---: |
+| 1,200 source and text files, no units | 117 ms / 25.6 MiB | 294 ms / 28.8 MiB | 292 ms / 28.9 MiB |
+| 1,528 files, 160 units across ten ecosystems | 173 ms / 25.9 MiB | 504 ms / 33.1 MiB | 520 ms / 34.7 MiB |
+
+`BenchmarkAdapterSelection` isolates additional reader calls. It performs zero content reads for 2,000 unrelated source files or 2,000 unrelated text files. With a requirements file pointing to one other text file, it reads exactly those two files (32 bytes in the fixture). Run the selection and shared-input benchmarks locally with the following commands.
+
+```sh
+go test ./internal/scanner -run '^$' -bench '^BenchmarkAdapterSelection$' -benchmem
+go test ./internal/resolution -run '^$' -bench '^Benchmark(NuGetSharedImports|PythonSharedSource)$' -benchmem
+```
+
+Independent [fixtures and expected inventories](../internal/resolution/testdata/adapters/) exercise shared and unrelated edits, deletions, incomplete reads and unsupported syntax. Integration tests compare selected Git and directory bytes and different worker counts.

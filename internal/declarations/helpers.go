@@ -143,13 +143,22 @@ var errInvalidDocument = errors.New("manifest is invalid or exceeds parser limit
 
 // ValidateJSON rejects ambiguous duplicate keys before an adapter reads fields.
 func ValidateJSON(content []byte) (map[string]any, error) {
-	if int64(len(content)) > MaxManifestBytes || !jsontext.ValidUnicode(content) {
+	return validateJSON(content, MaxManifestBytes, 100000)
+}
+
+// ValidateLockJSON keeps duplicate, Unicode, nesting and string checks for
+// larger selected lockfiles. Its higher node ceiling never applies to manifests.
+func ValidateLockJSON(content []byte) (map[string]any, error) {
+	return validateJSON(content, 32<<20, 500000)
+}
+
+func validateJSON(content []byte, maxBytes int64, remaining int) (map[string]any, error) {
+	if int64(len(content)) > maxBytes || !jsontext.ValidUnicode(content) {
 		return nil, errInvalidDocument
 	}
 	d := json.NewDecoder(bytes.NewReader(content))
 	d.UseNumber()
-	nodes := 0
-	value, err := readJSONValue(d, 0, &nodes)
+	value, err := readJSONValue(d, 0, &remaining)
 	if err != nil {
 		return nil, errInvalidDocument
 	}
@@ -163,9 +172,9 @@ func ValidateJSON(content []byte) (map[string]any, error) {
 	return object, nil
 }
 
-func readJSONValue(d *json.Decoder, depth int, nodes *int) (any, error) {
-	*nodes++
-	if depth > 64 || *nodes > 100000 {
+func readJSONValue(d *json.Decoder, depth int, remaining *int) (any, error) {
+	*remaining--
+	if depth > 64 || *remaining < 0 {
 		return nil, errInvalidDocument
 	}
 	t, err := d.Token()
@@ -194,7 +203,7 @@ func readJSONValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 			if _, exists := m[k]; exists {
 				return nil, errInvalidDocument
 			}
-			v, err := readJSONValue(d, depth+1, nodes)
+			v, err := readJSONValue(d, depth+1, remaining)
 			if err != nil {
 				return nil, err
 			}
@@ -207,7 +216,7 @@ func readJSONValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 	case '[':
 		a := []any{}
 		for d.More() {
-			v, err := readJSONValue(d, depth+1, nodes)
+			v, err := readJSONValue(d, depth+1, remaining)
 			if err != nil {
 				return nil, err
 			}
@@ -222,7 +231,17 @@ func readJSONValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 }
 
 func ValidateTOML(content []byte) (map[string]any, error) {
-	if int64(len(content)) > MaxManifestBytes || !utf8.Valid(content) {
+	return validateTOML(content, MaxManifestBytes, 100000)
+}
+
+// ValidateLockTOML validates the whole lock without returning its expanded tree.
+func ValidateLockTOML(content []byte) error {
+	_, err := validateTOML(content, 32<<20, 500000)
+	return err
+}
+
+func validateTOML(content []byte, maxBytes int64, maxNodes int) (map[string]any, error) {
+	if int64(len(content)) > maxBytes || !utf8.Valid(content) {
 		return nil, errInvalidDocument
 	}
 	// Inspect the upstream expression AST before map decoding expands dotted
@@ -234,7 +253,7 @@ func ValidateTOML(content []byte) (map[string]any, error) {
 	var inspect func(*unstable.Node, int) bool
 	inspect = func(node *unstable.Node, depth int) bool {
 		nodeCount++
-		if depth > 64 || nodeCount > 100000 {
+		if depth > 64 || nodeCount > maxNodes {
 			return false
 		}
 		switch node.Kind {
@@ -244,7 +263,7 @@ func ValidateTOML(content []byte) (map[string]any, error) {
 			for keys.Next() {
 				count++
 				nodeCount++
-				if count+depth > 64 || nodeCount > 100000 || len(keys.Node().Data) > MaxStringBytes {
+				if count+depth > 64 || nodeCount > maxNodes || len(keys.Node().Data) > MaxStringBytes {
 					return false
 				}
 			}
@@ -271,7 +290,7 @@ func ValidateTOML(content []byte) (map[string]any, error) {
 			for keys.Next() {
 				tableDepth++
 				nodeCount++
-				if tableDepth > 64 || nodeCount > 100000 || len(keys.Node().Data) > MaxStringBytes {
+				if tableDepth > 64 || nodeCount > maxNodes || len(keys.Node().Data) > MaxStringBytes {
 					return nil, errInvalidDocument
 				}
 			}
@@ -292,7 +311,7 @@ func ValidateTOML(content []byte) (map[string]any, error) {
 	var check func(any, int) bool
 	check = func(v any, depth int) bool {
 		nodes++
-		if depth > 64 || nodes > 100000 {
+		if depth > 64 || nodes > maxNodes {
 			return false
 		}
 		switch x := v.(type) {
