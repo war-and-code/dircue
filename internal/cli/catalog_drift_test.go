@@ -21,6 +21,7 @@ var enumFlagsBySemantics = map[string]struct{}{
 	"input":         {},
 	"preset":        {},
 	"digest":        {},
+	"progress":      {},
 }
 
 // TestCatalogCoversAllCommandsAndFlags asserts three invariants that stop a

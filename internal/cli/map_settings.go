@@ -21,10 +21,13 @@ import (
 var mapPresetNames = []string{"balanced", "low-memory", "thorough"}
 
 type mapSettingsFlags struct {
-	Preset      string
-	Overrides   []string
-	CPULimit    int
-	MemoryLimit string
+	Preset        string
+	Overrides     []string
+	CPULimit      float64
+	MemoryLimit   string
+	EnforceLimits bool
+	StrictLimits  bool
+	CgroupParent  string
 }
 
 type mapEffectiveSetting struct {
@@ -58,6 +61,7 @@ type resolvedMapSettings struct {
 	DigestFormat                                string
 	DigestBytes                                 int64
 	CPULimit                                    int
+	CPUQuota                                    float64
 	MemoryLimit                                 int64
 	SummarizeTrees                              bool
 	AttachmentRecordLimit                       int
@@ -71,7 +75,10 @@ type resolvedMapSettings struct {
 func addMapSettingsFlags(command *cobra.Command, flags *mapSettingsFlags, name string) {
 	command.Flags().StringVar(&flags.Preset, "preset", "balanced", "Resource preset: balanced, low-memory, or thorough")
 	command.Flags().StringArrayVar(&flags.Overrides, "set", nil, "Override a map setting as NAME=VALUE (repeatable; see: "+name+" map settings --json)")
-	command.Flags().IntVar(&flags.CPULimit, "cpu-limit", 0, "Cooperative Go scheduler limit in logical CPUs; 0 inherits the process setting")
+	command.Flags().Float64Var(&flags.CPULimit, "cpu-limit", 0, "CPU budget in logical CPUs; 0 inherits the process setting")
+	command.Flags().BoolVar(&flags.EnforceLimits, "enforce-limits", false, "Request OS-enforced limits in an explicitly delegated cgroup v2")
+	command.Flags().BoolVar(&flags.StrictLimits, "strict-limits", false, "Fail if OS-enforced limits cannot be established")
+	command.Flags().StringVar(&flags.CgroupParent, "cgroup-parent", "", "Current delegated cgroup v2 directory for OS enforcement")
 	command.Flags().StringVar(&flags.MemoryLimit, "memory-limit", "0", "Cooperative Go memory limit in bytes or KiB/MiB/GiB; 0 inherits the process setting")
 }
 
@@ -248,7 +255,10 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		maxFileBytes, origins["content.file_bytes"] = opts.maxFileBytes, "--max-file-bytes"
 	}
 	if cmd.Flags().Changed("cpu-limit") {
-		cpuLimit, origins["runtime.cpu"] = flags.CPULimit, "--cpu-limit"
+		if math.IsNaN(flags.CPULimit) || math.IsInf(flags.CPULimit, 0) || flags.CPULimit < 0 || flags.CPULimit > 1024 {
+			return resolvedMapSettings{}, fmt.Errorf("CPU limit must be between 0 and 1024")
+		}
+		cpuLimit, origins["runtime.cpu"] = int(math.Ceil(flags.CPULimit)), "--cpu-limit"
 	}
 	if cmd.Flags().Changed("memory-limit") {
 		parsed, err := parseMemoryLimit(flags.MemoryLimit)
@@ -269,12 +279,16 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	if cpuLimit < 0 || cpuLimit > 1024 {
 		return resolvedMapSettings{}, fmt.Errorf("CPU limit must be between 0 and 1024")
 	}
+	cpuQuota := float64(cpuLimit)
+	if cmd.Flags().Changed("cpu-limit") {
+		cpuQuota = flags.CPULimit
+	}
 	settings := []mapEffectiveSetting{
 		{Name: "workers", Value: strconv.Itoa(workers), Unit: "workers", Category: "performance-only", Origin: origins["workers"], Description: "Concurrent file workers; 0 selects min(GOMAXPROCS, 16).", Minimum: "0", Maximum: "1024"},
 		{Name: "git.object_cache_bytes", Value: strconv.FormatInt(gitCacheBytes, 10), Unit: "bytes", Category: "performance-only", Origin: origins["git.object_cache_bytes"], Description: "Retained decoded Git object cache; lower values may save memory and cost extra object reads.", Minimum: "1048576", Maximum: "2147483648"},
 		{Name: "inventory.files", Value: strconv.Itoa(maxFiles), Unit: "entries", Category: "coverage-affecting", Origin: origins["inventory.files"], Description: "Maximum selected-source entries inventoried before partial coverage.", Minimum: "1", Maximum: "10000000"},
 		{Name: "content.file_bytes", Value: strconv.FormatInt(maxFileBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["content.file_bytes"], Description: "Skip larger files with explicit partial coverage; 0 disables this optional limit.", Minimum: "0", Maximum: strconv.FormatInt(math.MaxInt64-1, 10)},
-		{Name: "runtime.cpu", Value: strconv.Itoa(cpuLimit), Unit: "logical CPUs", Category: "performance-only", Origin: origins["runtime.cpu"], Description: "Cooperative GOMAXPROCS setting scoped to this command; 0 inherits the process setting.", Minimum: "0", Maximum: "1024"},
+		{Name: "runtime.cpu", Value: strconv.FormatFloat(cpuQuota, 'f', -1, 64), Unit: "logical CPUs", Category: "performance-only", Origin: origins["runtime.cpu"], Description: "Cooperative GOMAXPROCS setting scoped to this command; 0 inherits the process setting.", Minimum: "0", Maximum: "1024"},
 		{Name: "runtime.memory_bytes", Value: strconv.FormatInt(memoryLimit, 10), Unit: "bytes", Category: "performance-only", Origin: origins["runtime.memory_bytes"], Description: "Cooperative Go-managed memory target scoped to this command; 0 inherits the process setting and nonzero values must be at least 1048576.", Minimum: "0", Maximum: "9223372036854775807"},
 		{Name: "source.digest", Value: digestMode, Unit: "mode", Category: "coverage-affecting", Origin: origins["source.digest"], Description: "Directory content identity: git computes the Git-compatible tree ID (ignore rules and line-ending normalization applied), raw hashes every entry byte for byte, off skips it and leaves source binding unknown. Git sources always use their selected tree."},
 		{Name: "source.digest_format", Value: digestFormat, Unit: "object format", Category: "coverage-affecting", Origin: origins["source.digest_format"], Description: "Git object format for the directory tree ID: sha1 or sha256."},
@@ -306,7 +320,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		mapEffectiveSetting{Name: "declarations.documents", Value: strconv.Itoa(declarationMaxDocuments), Unit: "files per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.documents"], Description: "Set a per-ecosystem manifest limit; zero for both declaration limits retains the historical shared budget.", Minimum: "0", Maximum: strconv.Itoa(declarations.MaxConfigurableDocuments)},
 		mapEffectiveSetting{Name: "declarations.input_bytes", Value: strconv.FormatInt(declarationMaxInputBytes, 10), Unit: "bytes per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.input_bytes"], Description: "Set a per-ecosystem manifest input limit; zero for both declaration limits retains the historical shared budget.", Minimum: "0", Maximum: strconv.FormatInt(declarations.MaxConfigurableInputBytes, 10)})
 	settings = append(settings, fixedMapSettings()...)
-	return resolvedMapSettings{DeclarationMaxDocuments: declarationMaxDocuments, DeclarationMaxInputBytes: declarationMaxInputBytes, RegistryMaxConfigurations: registryMaxConfigurations, Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, ResolutionMaxFiles: resolutionMaxFiles, ResolutionMaxBytes: resolutionMaxBytes, ResolutionLockfileBytes: resolutionLockfileBytes, Report: mapSettingsReport{
+	return resolvedMapSettings{DeclarationMaxDocuments: declarationMaxDocuments, DeclarationMaxInputBytes: declarationMaxInputBytes, RegistryMaxConfigurations: registryMaxConfigurations, Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, CPUQuota: cpuQuota, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, ResolutionMaxFiles: resolutionMaxFiles, ResolutionMaxBytes: resolutionMaxBytes, ResolutionLockfileBytes: resolutionLockfileBytes, Report: mapSettingsReport{
 		SchemaVersion: "1.0.0", Kind: "map_settings", Preset: flags.Preset, Settings: settings,
 		Notes: []string{
 			"balanced is the default preset; it suits most repositories and serves as the reference for answer-stability guarantees",

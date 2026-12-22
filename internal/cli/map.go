@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/dircuemap"
 	"github.com/war-and-code/dircue/internal/maphooks"
+	"github.com/war-and-code/dircue/internal/osbudget"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/scanner"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -36,6 +38,8 @@ func newMapCommand(opts *options) *cobra.Command {
 	var statsJSONPath string
 	var cpuProfilePath string
 	var memProfilePath string
+	var blockProfilePath, mutexProfilePath, tracePath, progressFormat string
+	var statsText bool
 	cmd := &cobra.Command{
 		Use:     "map [path]",
 		Short:   "Map directory content and evidence-backed relationships in one pass",
@@ -108,6 +112,54 @@ func newMapCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--attach-identity requires a separate Syft or CycloneDX attachment for each assertion")
 				}
 			}
+			if settingsFlags.StrictLimits {
+				settingsFlags.EnforceLimits = true
+			}
+			if settingsFlags.CgroupParent != "" && !settingsFlags.EnforceLimits {
+				return fmt.Errorf("--cgroup-parent requires --enforce-limits")
+			}
+			if forestMode && settingsFlags.EnforceLimits {
+				return fmt.Errorf("OS enforcement is not supported for --forest")
+			}
+			var budgetSession osbudget.Session
+			budgetBackend := ""
+			if settingsFlags.EnforceLimits {
+				if settings.MemoryLimit == 0 && settings.CPUQuota == 0 {
+					return fmt.Errorf("--enforce-limits requires a nonzero CPU or memory limit")
+				}
+				var e error
+				budgetSession, e = osbudget.Setup(osbudget.Limits{Parent: settingsFlags.CgroupParent, MemoryBytes: settings.MemoryLimit, CPUs: settings.CPUQuota})
+				if e != nil {
+					if settingsFlags.StrictLimits {
+						return fmt.Errorf("strict resource limits: %w", e)
+					}
+					if _, werr := fmt.Fprintf(cmd.ErrOrStderr(), "warning: OS resource enforcement unavailable; using cooperative runtime limits: %v\n", e); werr != nil {
+						return werr
+					}
+					if settings.MemoryLimit > 0 {
+						budgetBackend = "gomemlimit"
+					} else {
+						budgetBackend = "gomaxprocs"
+					}
+				} else {
+					budgetBackend = budgetSession.Backend()
+				}
+			}
+			defer func() {
+				if budgetSession != nil {
+					_, _ = budgetSession.Close()
+				}
+			}()
+			if progressFormat != "" && progressFormat != "text" && progressFormat != "json" {
+				return fmt.Errorf("--progress supports text or json")
+			}
+			stopTrace, e := startTrace(tracePath)
+			if e != nil {
+				return e
+			}
+			defer func() { _ = stopTrace() }()
+			stopContention := startContentionProfiles(blockProfilePath, mutexProfilePath)
+			defer func() { _ = stopContention() }()
 			// Start CPU profiling before the scan, if requested. The stop
 			// function is always safe to defer; it is a no-op when disabled.
 			stopCPU, err := startCPUProfile(cpuProfilePath)
@@ -118,10 +170,18 @@ func newMapCommand(opts *options) *cobra.Command {
 			// Stats recording and run counters are only allocated when needed.
 			var rec *statsRecorder
 			var counters *scanner.RunCounters
-			if statsJSONPath != "" {
-				rec = newStatsRecorder()
+			if statsJSONPath != "" || statsText || progressFormat != "" {
 				counters = &scanner.RunCounters{}
 			}
+			if statsJSONPath != "" || statsText {
+				rec = newStatsRecorder()
+			}
+			var gitMetrics *scanner.GitReadMetrics
+			if rec != nil {
+				gitMetrics = &scanner.GitReadMetrics{}
+			}
+			stopProgress := startProgress(cmd.ErrOrStderr(), progressFormat, counters)
+			defer stopProgress()
 			restoreRuntime := applyMapRuntimeSettings(settings)
 			defer restoreRuntime()
 			root := "."
@@ -155,7 +215,8 @@ func newMapCommand(opts *options) *cobra.Command {
 				revision = opts.revision
 			}
 			var report *profile.Report
-			buildCtx := maphooks.With(cmd.Context(), &maphooks.Hooks{Counters: counters, AfterScan: func(scanned *profile.Report) error {
+			buildCtx := maphooks.With(cmd.Context(), &maphooks.Hooks{Counters: counters, GitMetrics: gitMetrics, AfterScan: func(scanned *profile.Report) error {
+				stopProgress()
 				if rec != nil {
 					rec.endScan()
 				}
@@ -187,17 +248,69 @@ func newMapCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if budgetBackend != "" {
+				r := &mapdoc.ResourceEnforcement{Backend: budgetBackend, MemoryBytes: settings.MemoryLimit, CPUs: settings.CPUQuota}
+				if budgetSession != nil {
+					m, e := budgetSession.Close()
+					budgetSession = nil
+					if e != nil {
+						return fmt.Errorf("resource limit cleanup: %w", e)
+					}
+					r.MemoryPeakBytes = m.MemoryPeak
+					r.OOMEvents = m.OOMEvents
+					r.OOMKillEvents = m.OOMKillEvents
+					r.MeasurementsIncomplete = m.ReadIncomplete
+					if m.OOMEvents > 0 || m.OOMKillEvents > 0 || m.ReadIncomplete {
+						reasons := []string{}
+						if m.OOMEvents > 0 || m.OOMKillEvents > 0 {
+							reasons = append(reasons, "cgroup_oom_events")
+						}
+						if m.ReadIncomplete {
+							reasons = append(reasons, "cgroup_measurements_unavailable")
+						}
+						doc.Coverage = append(doc.Coverage, mapdoc.QuestionCoverage{Question: "resource_enforcement", Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: reasons}})
+						doc.Status = mapdoc.CoveragePartial
+					}
+				}
+				doc.ResourceEnforcement = r
+				doc, err = mapdoc.Normalize(doc)
+				if err != nil {
+					return err
+				}
+			}
 			if rec != nil {
 				rec.endBuild()
 				// Stats failures are non-fatal. The map is still written.
 				sourceMode := report.Discovery.Source.Mode
 				statsDoc := buildStatsDoc("map", sourceMode, report, counters, rec)
-				if statsErr := writeStatsJSON(statsJSONPath, statsDoc); statsErr != nil {
-					if _, ferr := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", statsErr); ferr != nil {
-						return ferr
+				if gitMetrics != nil {
+					snapshot := gitMetrics.Snapshot()
+					statsDoc.Measurements.Git = &snapshot
+				}
+				if counters != nil {
+					statsDoc.Measurements.Workers = &workerMeasurements{TasksStarted: counters.TasksStarted.Load(), IdleNanos: counters.WorkerIdleNanos.Load(), MaxQueueDepth: counters.MaxQueueDepth.Load()}
+				}
+				if statsText {
+					if _, e := fmt.Fprintf(cmd.ErrOrStderr(), "stats: wall=%s peak_rss=%d bytes files=%d\n", time.Duration(statsDoc.Measurements.WallTimeNs), statsDoc.Measurements.PeakRSSBytes, statsDoc.DeterministicCosts.FilesEnumerated); e != nil {
+						return e
+					}
+				}
+				if statsJSONPath != "" {
+					if statsErr := writeStatsJSON(statsJSONPath, statsDoc); statsErr != nil {
+						if _, ferr := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", statsErr); ferr != nil {
+							return ferr
+						}
 					}
 				}
 			}
+			if e := stopTrace(); e != nil {
+				return e
+			}
+			stopTrace = func() error { return nil }
+			if e := stopContention(); e != nil {
+				return e
+			}
+			stopContention = func() error { return nil }
 			// Write heap profile after the scan and build are complete.
 			if memProfilePath != "" {
 				if profErr := writeHeapProfile(memProfilePath); profErr != nil {
@@ -239,6 +352,12 @@ func newMapCommand(opts *options) *cobra.Command {
 	cmd.Flags().StringArrayVar(&attachIdentities, "attach-identity", nil, "Bind a report by SHA256=GIT_TREE (repeatable; caller supplied)")
 	cmd.Flags().StringArrayVar(&attachCoverage, "attach-coverage", nil, "Assert package scope and member coverage as SHA256=JSON (repeatable)")
 	cmd.Flags().StringVar(&attachBinding, "attach-binding", "", "Assert saved reports belong to this fully digested plain directory: caller-asserted (never verified)")
+	cmd.Flags().BoolVar(&statsText, "stats", false, "Print run statistics to stderr")
+	cmd.Flags().StringVar(&progressFormat, "progress", "", "Print live progress to stderr (text or json)")
+	cmd.Flags().Lookup("progress").NoOptDefVal = "text"
+	cmd.Flags().StringVar(&tracePath, "trace", "", "Write a Go runtime trace")
+	cmd.Flags().StringVar(&blockProfilePath, "blockprofile", "", "Write a Go blocking profile")
+	cmd.Flags().StringVar(&mutexProfilePath, "mutexprofile", "", "Write a Go mutex profile")
 	cmd.Flags().StringVar(&statsJSONPath, "stats-json", "", "Write a run-statistics document (deterministic cost counters and timing) to this path; never enters the map payload")
 	cmd.Flags().StringVar(&cpuProfilePath, "cpuprofile", "", "Write a Go CPU profile to this path (off by default; for diagnostic use)")
 	cmd.Flags().StringVar(&memProfilePath, "memprofile", "", "Write a Go heap profile to this path after the scan completes (off by default; for diagnostic use)")

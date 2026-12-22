@@ -89,6 +89,9 @@
             }
           }
         },
+        "peak_rss_bytes": {"type":"integer","minimum":0},
+        "workers": {"type":"object","additionalProperties":false,"required":["tasks_started","idle_ns","max_queue_depth"],"properties":{"tasks_started":{"type":"integer","minimum":0},"idle_ns":{"type":"integer","minimum":0},"max_queue_depth":{"type":"integer","minimum":0}}},
+        "git": {"type":"object","additionalProperties":false,"required":["inflaters_started","inflated_bytes","delta_resolutions","delta_base_bytes_read","pack_bytes_read","loose_bytes_read","index_bytes_read","object_cache_hits","object_cache_misses","object_cache_puts","active_delta_readers"],"properties":{"inflaters_started":{"type":"integer","minimum":0},"inflated_bytes":{"type":"integer","minimum":0},"delta_resolutions":{"type":"integer","minimum":0},"delta_base_bytes_read":{"type":"integer","minimum":0},"pack_bytes_read":{"type":"integer","minimum":0},"loose_bytes_read":{"type":"integer","minimum":0},"index_bytes_read":{"type":"integer","minimum":0},"object_cache_hits":{"type":"integer","minimum":0},"object_cache_misses":{"type":"integer","minimum":0},"object_cache_puts":{"type":"integer","minimum":0},"active_delta_readers":{"type":"integer","minimum":0}}},
         "peak_heap_inuse_bytes": {
           "type": "integer",
           "minimum": 0,

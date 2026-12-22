@@ -11,6 +11,7 @@ import (
 type Hooks struct {
 	CountLines bool
 	Counters   *scanner.RunCounters
+	GitMetrics *scanner.GitReadMetrics
 	AfterScan  func(*profile.Report) error
 }
 type key struct{}

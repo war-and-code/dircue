@@ -42,10 +42,19 @@ type statsLimitHits struct {
 // Values vary with OS scheduler, CPU load, memory pressure, and hardware.
 // Do not gate CI on these values.
 type statsMeasurements struct {
-	WallTimeNs         int64       `json:"wall_time_ns"`
-	Phases             statsPhases `json:"phases,omitempty"`
-	PeakHeapInuseBytes uint64      `json:"peak_heap_inuse_bytes"`
-	GCCount            uint32      `json:"gc_count"`
+	WallTimeNs         int64                           `json:"wall_time_ns"`
+	Phases             statsPhases                     `json:"phases,omitempty"`
+	PeakHeapInuseBytes uint64                          `json:"peak_heap_inuse_bytes"`
+	GCCount            uint32                          `json:"gc_count"`
+	PeakRSSBytes       int64                           `json:"peak_rss_bytes,omitempty"`
+	Git                *scanner.GitReadMetricsSnapshot `json:"git,omitempty"`
+	Workers            *workerMeasurements             `json:"workers,omitempty"`
+}
+
+type workerMeasurements struct {
+	TasksStarted  int64 `json:"tasks_started"`
+	IdleNanos     int64 `json:"idle_ns"`
+	MaxQueueDepth int64 `json:"max_queue_depth"`
 }
 
 type statsPhases struct {
@@ -150,6 +159,7 @@ func buildStatsDoc(
 				BuildNs: buildNs,
 			},
 			PeakHeapInuseBytes: peakHeap,
+			PeakRSSBytes:       peakRSSBytes(),
 			GCCount:            ms.NumGC,
 		},
 	}

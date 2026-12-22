@@ -69,8 +69,19 @@ const (
 	SourceDocumentation EvidenceSource = "documentation"
 )
 
+// ResourceEnforcement is an opt-in report of the active resource backend.
+type ResourceEnforcement struct {
+	Backend                string  `json:"enforcement_backend"`
+	MemoryBytes            int64   `json:"memory_bytes,omitempty"`
+	CPUs                   float64 `json:"cpus,omitempty"`
+	MemoryPeakBytes        uint64  `json:"memory_peak_bytes,omitempty"`
+	OOMEvents              uint64  `json:"oom_events,omitempty"`
+	OOMKillEvents          uint64  `json:"oom_kill_events,omitempty"`
+	MeasurementsIncomplete bool    `json:"measurements_incomplete,omitempty"`
+}
 type Document struct {
 	EffectiveSettings        []EffectiveSetting        `json:"effective_settings,omitempty"`
+	ResourceEnforcement      *ResourceEnforcement      `json:"resource_enforcement,omitempty"`
 	DependencyReconciliation *DependencyReconciliation `json:"dependency_reconciliation,omitempty"`
 	ResolutionUnits          *ResolutionReport         `json:"resolution_units,omitempty"`
 	SchemaVersion            string                    `json:"schema_version"`

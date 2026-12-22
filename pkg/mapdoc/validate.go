@@ -2,6 +2,7 @@ package mapdoc
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -12,6 +13,11 @@ var drivePath = regexp.MustCompile(`^[A-Za-z]:[/\\]`)
 var fullObjectID = regexp.MustCompile(`^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$`)
 
 func Validate(d Document) error {
+	if b := d.ResourceEnforcement; b != nil {
+		if !slices.Contains([]string{"cgroup_v2", "gomemlimit", "gomaxprocs"}, b.Backend) || b.MemoryBytes < 0 || b.CPUs < 0 || b.CPUs > 1024 || math.IsNaN(b.CPUs) || math.IsInf(b.CPUs, 0) || b.Backend != "cgroup_v2" && (b.MemoryPeakBytes != 0 || b.OOMEvents != 0 || b.OOMKillEvents != 0) {
+			return fmt.Errorf("invalid resource enforcement")
+		}
+	}
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 	}

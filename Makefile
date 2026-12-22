@@ -346,3 +346,8 @@ assessment-check:
 # for controlled property/item oracle queries, but is not required.
 assessment-structure-check:
 	python3 tests/assessment_v150/run.py --candidate "$(ASSESSMENT_BINARY)" --output ".cache/assessment150/receipt.json"
+
+# Explicitly writes to a delegated cgroup. Never runs in the default test target.
+test-cgroup:
+	@test -n "$(DIRCUE_CGROUP_TEST_PARENT)" || (echo "set DIRCUE_CGROUP_TEST_PARENT to the current delegated cgroup" >&2; exit 1)
+	DIRCUE_CGROUP_TEST_PARENT="$(DIRCUE_CGROUP_TEST_PARENT)" go test ./internal/osbudget -run '^TestDelegatedCgroup$$' -count=1

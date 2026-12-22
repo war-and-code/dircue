@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/war-and-code/dircue/internal/assessment"
 	"github.com/war-and-code/dircue/internal/availability"
@@ -636,7 +637,28 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for item := range jobs {
+			for {
+				var idleStart time.Time
+				if opts.RunCounters != nil {
+					idleStart = time.Now()
+				}
+				item, ok := <-jobs
+				if opts.RunCounters != nil {
+					opts.RunCounters.WorkerIdleNanos.Add(time.Since(idleStart).Nanoseconds())
+					if ok {
+						opts.RunCounters.TasksStarted.Add(1)
+						depth := int64(len(jobs))
+						for {
+							old := opts.RunCounters.MaxQueueDepth.Load()
+							if depth <= old || opts.RunCounters.MaxQueueDepth.CompareAndSwap(old, depth) {
+								break
+							}
+						}
+					}
+				}
+				if !ok {
+					break
+				}
 				if ctx.Err() != nil {
 					return
 				}

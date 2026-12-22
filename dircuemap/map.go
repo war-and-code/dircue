@@ -221,6 +221,7 @@ func build(ctx context.Context, path string, opts Options, request *snapshotRequ
 		if instrumentation.CountLines {
 			scanOpts.Metrics = &scanner.MetricsOptions{}
 		}
+		scanOpts.GitReadMetrics = instrumentation.GitMetrics
 	}
 	report, err := scanner.Scan(ctx, path, scanOpts)
 	if err != nil {
