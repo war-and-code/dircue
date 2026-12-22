@@ -48,14 +48,6 @@ func TestFanoutReadsMetricsOnce(t *testing.T) {
 	}
 }
 
-type fanoutDetector struct{ bytes int }
-
-func (*fanoutDetector) Name() string { return "fanout-test" }
-func (d *fanoutDetector) Detect(_ context.Context, f profile.File) ([]profile.Finding, error) {
-	d.bytes = len(f.Content)
-	return nil, nil
-}
-func (*fanoutDetector) Finish(context.Context) (*profile.Report, error) { return nil, nil }
 func TestFanoutWorkerCountsDeterministic(t *testing.T) {
 	root := t.TempDir()
 	for i := 0; i < 100; i++ {

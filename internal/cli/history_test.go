@@ -73,6 +73,10 @@ func TestHistoryTagsColdWarmAndDirectMaps(t *testing.T) {
 			t.Fatalf("revision %s differs", rec.Revision)
 		}
 	}
+	series, _, err := invoke("history", "--composition", "--first-parent", "--revs", "v1..v2", root)
+	if err != nil || strings.Count(series, "history_composition") != 1 || !strings.Contains(series, `"language":"Go"`) || !strings.Contains(series, `"revisions":1`) {
+		t.Fatalf("series %v %s", err, series)
+	}
 	limited, _, err := invoke("history", "--tags", "v*", "--max-revisions", "1", root)
 	if err != nil || !strings.Contains(limited, `"reason":"revision_limit"`) {
 		t.Fatalf("limit: %v %s", err, limited)

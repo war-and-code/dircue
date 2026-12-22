@@ -2,8 +2,8 @@
 """Measure map resource use on an already-materialized pinned public corpus.
 
 This on-demand harness does not fetch repositories and defines no release
-thresholds. It also checks that execution-only presets produce byte-identical
-map documents for each pinned source.
+thresholds. It records factual and raw equality separately. Coverage limits
+may change the selected evidence.
 """
 import argparse
 import hashlib
@@ -15,6 +15,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+from map_facts import map_facts
 
 HERE = Path(__file__).resolve().parent
 
@@ -32,8 +34,8 @@ def digest_file(path):
 
 
 def semantic_digest(document):
-    """Hash the complete map answer in canonical key order."""
-    encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
+    """Hash the profiling facts in canonical key order."""
+    encoded = json.dumps(map_facts(document), sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -78,7 +80,7 @@ def main():
     parser.add_argument("--candidate-commit", required=True,
                         help="Exact Git commit used to build --binary")
     parser.add_argument("--preset", action="append", choices=["balanced", "low-memory"],
-                        help="Execution-only preset to measure; defaults to both")
+                        help="Coverage and execution preset to measure; defaults to both")
     parser.add_argument("--max-output-bytes", type=int, default=256 * 1024 * 1024)
     args = parser.parse_args()
     binary = args.binary.resolve()
@@ -97,6 +99,7 @@ def main():
             if commit != expected["commit"]:
                 raise SystemExit(f"{expected['id']}: commit {commit}, expected {expected['commit']}")
             runs = []
+            by_coverage = {}
             for preset in presets:
                 output = temporary / f"{expected['id']}-{preset}.json"
                 diagnostics = temporary / f"{expected['id']}-{preset}.time"
@@ -106,27 +109,31 @@ def main():
                     raise SystemExit(f"{expected['id']}/{preset}: {size} output bytes exceeds limit {args.max_output_bytes}")
                 user, system, rss = parse_usage(raw_usage)
                 document = json.loads(output.read_bytes())
+                policy = tuple(sorted(
+                    (item["name"], item["value"])
+                    for item in document.get("effective_settings", [])
+                    if item["category"] != "performance-only"
+                ))
+                facts = semantic_digest(document)
+                if by_coverage.setdefault(policy, facts) != facts:
+                    raise SystemExit(f"{expected['id']}: performance settings changed map facts")
                 runs.append({
                     "preset": preset, "wall_seconds": round(wall, 6),
                     "user_cpu_seconds": user, "system_cpu_seconds": system,
                     "peak_rss_bytes": rss, "output_bytes": size,
                     "raw_output_sha256": digest_file(output),
-                    "semantic_output_sha256": semantic_digest(document),
+                    "semantic_output_sha256": facts,
                     "map_status": document.get("status"),
                     "nodes": len(document.get("nodes", [])), "edges": len(document.get("edges", [])),
                 })
             semantic_hashes = {run["semantic_output_sha256"] for run in runs}
-            if len(semantic_hashes) != 1:
-                raise SystemExit(f"{expected['id']}: execution-only presets changed map answers")
             raw_hashes = {run["raw_output_sha256"] for run in runs}
-            if len(raw_hashes) != 1:
-                raise SystemExit(f"{expected['id']}: execution-only presets changed map bytes")
             results.append({
                 "id": expected["id"], "commit": commit,
-                "preset_answers_equal": True, "raw_outputs_equal": len(raw_hashes) == 1,
+                "preset_answers_equal": len(semantic_hashes) == 1, "raw_outputs_equal": len(raw_hashes) == 1,
                 "semantic_hash_exclusion": [], "runs": runs,
             })
-            print(f"{expected['id']}: {len(runs)} presets, identical answers", file=sys.stderr)
+            print(f"{expected['id']}: {len(runs)} presets, factual outputs={len(semantic_hashes)}", file=sys.stderr)
     report = {
         "schema": "dircue-public-map-benchmark-0.1", "platform": platform.platform(),
         "python": platform.python_version(), "presets": presets,

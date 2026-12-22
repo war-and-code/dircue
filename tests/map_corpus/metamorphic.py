@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from map_facts import map_facts
+
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "fixtures" / "polyglot-deployable"
 
@@ -96,7 +98,7 @@ def main():
         # Invariant 1: worker count does not change output.
         baseline = invoke(binary, "map", "--source", "directory", "--workers", "1", "--json", ordinary)
         parallel = invoke(binary, "map", "--source", "directory", "--workers", "4", "--json", ordinary)
-        if baseline != parallel:
+        if map_facts(baseline) != map_facts(parallel):
             raise AssertionError("worker count changed map semantics")
 
         # Invariant 2: absolute location and creation order do not change portable output.
@@ -111,7 +113,7 @@ def main():
         for controls in (("--preset", "low-memory"), ("--set", "workers=3"),
                          ("--set", "workers=16", "--set", "git.object_cache_bytes=128MiB")):
             tuned = invoke(binary, "map", "--source", "directory", *controls, "--json", reversed_tree)
-            if baseline != tuned:
+            if map_facts(baseline) != map_facts(tuned):
                 raise AssertionError(f"answer-preserving control changed the map: {controls}")
 
         # Invariant 7: documentation-only mutation does not change non-documentation facts.

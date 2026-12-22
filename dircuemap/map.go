@@ -209,6 +209,9 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {
 		scanOpts.RunCounters = instrumentation.Counters
+		if instrumentation.CountLines {
+			scanOpts.Metrics = &scanner.MetricsOptions{}
+		}
 	}
 	report, err := scanner.Scan(ctx, path, scanOpts)
 	if err != nil {

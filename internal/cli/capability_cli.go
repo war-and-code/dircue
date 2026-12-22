@@ -156,16 +156,17 @@ func describeCLI(root *cobra.Command) cliContract {
 		Scope  string `json:"scope"`
 		Effect string `json:"effect"`
 	}{
+		{"DIRCUE_CACHE_DIR", "map, history and cache", "Optional user-owned language fact cache outside the analyzed source. An explicit --cache flag takes precedence."},
 		{"GOMAXPROCS", "Go runtime", "Automatic file workers use min(GOMAXPROCS, 16); map --cpu-limit temporarily sets GOMAXPROCS, while --workers explicitly selects worker count."},
 		{"GOMEMLIMIT", "Go runtime", "map --memory-limit temporarily sets the cooperative Go-managed memory target. Neither setting is a hard CPU, RSS, subprocess, or operating-system ceiling."},
 		{"SystemRoot", "Windows worker cancellation", "Locates System32/taskkill.exe for worker-tree cancellation; falls back to C:\\Windows."},
 	}
-	d.Behavior = []string{"No dircue-specific environment configuration, telemetry, or scan-time downloads.", "Output is unstyled and noninteractive, including when NO_COLOR, CI, or TERM=dumb is set. These variables do not activate a separate rendering mode.", "Reports contain no wall-clock timestamps; SOURCE_DATE_EPOCH does not change them.", "Core inspection does not execute inspected code. Structural analysis executes only the explicitly supplied trusted worker; the worker is not a sandbox.", "Saved-report planning, comparison, and capabilities never open the report's declared source root. Planned argv is inert and requires caller revalidation.", "Metadata describes supported command syntax and explicit semantic restrictions; it is not a host tool-availability probe."}
+	d.Behavior = []string{"No telemetry or scan-time downloads. DIRCUE_CACHE_DIR opts into local fact storage.", "Output is unstyled and noninteractive, including when NO_COLOR, CI, or TERM=dumb is set. These variables do not activate a separate rendering mode.", "Reports contain no wall-clock timestamps; SOURCE_DATE_EPOCH does not change them.", "Core inspection does not execute inspected code. Structural analysis executes only the explicitly supplied trusted worker; the worker is not a sandbox.", "Saved-report planning, comparison, and capabilities never open the report's declared source root. Planned argv is inert and requires caller revalidation.", "Metadata describes supported command syntax and explicit semantic restrictions; it is not a host tool-availability probe."}
 	d.OutputContracts = []cliOutputContract{
 		{"languages-directory", "language-keyed object", "languages", "whole output", "Legacy directory JSON; percentages are strings, including documented NaN for attributed empty files."},
 		{"languages-file", "single-file inspection object", "", "unavailable", "Distinct legacy single-file layout; no bundled schema currently covers this variant."},
 		{"findings", "finding array", "findings", "whole output", "Standalone ecosystem/framework results."},
-		{"history-jsonl", "bounded history records", "", "self-described", "One map per selected revision and a final coverage record."},
+		{"history-jsonl", "bounded history records", "", "self-described", "One map or composition row per selected revision and a final coverage record."},
 		{"cache-stats", "local cache storage statistics", "", "self-described", "Bounded recognized-entry counts; prune reports resulting statistics."},
 		{"content", "streaming content inventory", "content", "whole output", "Optional artifact and shape readers have independent limits."},
 		{"profile", "versioned aggregate profile", "profile", "whole output", "Version depends on selected modules. Module schemas below describe components, not the full standalone analyzer envelope."},
