@@ -107,6 +107,39 @@ class PyPIUvxReadinessTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(sleeps, [ready.RETRY_DELAY])
 
+    def test_tool_resolver_propagation(self):
+        error = ('× No solution found when resolving tool dependencies:\n'
+                 '╰─▶ Because there is no version of dircue==1.5.0 and you require\n'
+                 '    dircue==1.5.0, we can conclude that your requirements are unsatisfiable.\n').encode()
+        with self.assertRaises(ready.RetryableUvFailure):
+            ready.classify_uv_failure('1.5.0', 1, b'', error)
+        for diagnostic in (error.replace(b'1.5.0', b'1.5.01', 1),
+                           error.replace(b'1.5.0,', b'1.4.0,'),
+                           error + b'wheel hash mismatch', error + b'dircue failed',
+                           b'error: connection refused https://pypi.org/simple/dircue/'):
+            self.assertIsNone(ready.classify_uv_failure('1.5.0', 1, b'', diagnostic))
+        self.assertIsNone(ready.classify_uv_failure('1.5.0', 1, b'dircue 1.5.0', error))
+        self.assertIsNone(ready.classify_uv_failure('1.5.0', 2, b'', error))
+        calls, sleeps = [], []
+        error = error.replace(b'1.5.0', VERSION.encode())
+
+        def run(command, **options):
+            calls.append(command)
+            self.assertIn('--no-cache', command)
+            if len(calls) == 1:
+                return subprocess.CompletedProcess(command, 1, b'', error)
+            return success(command)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'results'
+            ready.smoke(VERSION, EXPECTED, out, fetch=lambda url: catalog(url.endswith('/simple/dircue/')),
+                        run=run, sleep=sleeps.append)
+            self.assertEqual((out / 'attempt-1/stderr.txt').read_bytes(), error)
+            self.assertIn('retryable', (out / 'attempt-1/result.txt').read_text())
+            self.assertEqual((out / 'attempt-2/result.txt').read_text(), 'success\n')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sleeps, [ready.RETRY_DELAY])
+
     def test_only_exact_missing_pinned_version_is_retryable(self):
         retry = (b'error: No solution found when resolving dependencies:\n'
                  b'Because there is no version of dircue==1.3.0 and you require it.')

@@ -1,0 +1,7 @@
+# Local Maven management observations
+
+Resolution units may include `maven_management` version `1`. Older maps lack this observation; its absence says nothing about management. It records direct dependency declarations and local candidate management declarations reachable through inspected, uniquely linked parent and imported BOM POMs. Each candidate includes its source path, literal version, declaration state and condition, and the ordered parent/BOM relationship chain from the direct declaration. The empty chain denotes the same POM.
+
+Matching uses case-sensitive group, artifact, type and classifier. An omitted type defaults to `jar` and an omitted classifier to the empty string. An explicit direct version prevents candidate linking. Plugins, managed-only declarations and BOM imports are not direct dependencies. Properties and profile conditions are not evaluated by this observation. Unsafe or oversized literal versions are withheld. Multiple candidates, possible overrides, cycles, inaccessible inputs and limits are reported as uncertainty; absence of a candidate does not prove that no management applies. Shared inputs can appear in separate resolution units.
+
+This is bounded offline evidence, not Maven's effective model. It never establishes an effective version, a supported package match, or package absence. It does not invoke Maven, read settings, access repositories, or resolve profiles. `partial` means the evidence was truncated or qualified; a complete observation only describes the retained local evidence, not Maven's external inputs.

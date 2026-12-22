@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0 (candidate)
+
+- Show same-path byte differences in partial saved inventories while retaining uncertainty and exit behavior.
+- Link Maven declarations to local management candidates and NuGet references to central declarations and per-target lock requests.
+- Extend caller-selected package namespaces to Gradle, NuGet, npm, Python, Go and Cargo. Preserve existing Maven pattern IDs.
+- Retry the verified pinned-version tool resolver failure during fresh-cache release verification.
+
 ## 1.8.0 (2026-12-20)
 
 - Extend the optional dependency input inventory to Gradle, npm, pnpm, Yarn, NuGet, Go, Python, Ruby and Pub. Track local ownership, shared files, observed conditions and uncertainty by adapter. Comparing inventories with incompatible rules reports uncertainty.

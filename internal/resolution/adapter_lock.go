@@ -56,6 +56,9 @@ func ReadLock(name string, r io.Reader, size int64) (AdapterFile, error) {
 	f := AdapterFile{Path: name, Status: "complete", SHA256: hex.EncodeToString(h.Sum(nil)), compact: true}
 	if check != nil {
 		f.lockReason = check(buf.Bytes())
+		if lockfiles.IsNuGetLockCandidateName(path.Base(name)) {
+			f.nugetLock = readNuGetLock(buf.Bytes(), f.lockReason)
+		}
 	}
 	return f, nil
 }
@@ -65,6 +68,9 @@ func (f *AdapterFile) compactLock(data []byte) {
 	f.compact = true
 	if check := lockSyntax(f.Path); check != nil {
 		f.lockReason = check(data)
+		if lockfiles.IsNuGetLockCandidateName(path.Base(f.Path)) {
+			f.nugetLock = readNuGetLock(data, f.lockReason)
+		}
 	}
 }
 

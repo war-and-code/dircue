@@ -371,6 +371,10 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 	}
 	// Charge shared parent and BOM evidence to each consumer.
 	textBudget := declarations.MaxOutputBytes
+	managementBudget := remaining
+	managementText := declarations.MaxOutputBytes
+	managementIndex, managementIndexCost := indexMavenManagement(ps)
+	managementBudget -= managementIndexCost
 	for _, root := range roots {
 		if limited {
 			break
@@ -486,6 +490,7 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			u.Fingerprint.Status = "complete"
 			u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
 		}
+		addMavenManagement(&u, ps, managementIndex, &managementBudget, &managementText)
 		f.Units = append(f.Units, u)
 	}
 	for p := range obs {
@@ -513,6 +518,10 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			u.ReasonCodes = unique(append(u.ReasonCodes, "resolution_limit"))
 			u.Fingerprint.Digest = ""
 			u.Fingerprint.Status = "partial"
+			if u.MavenManagement != nil {
+				u.MavenManagement.Status = "partial"
+				u.MavenManagement.Reasons = unique(append(u.MavenManagement.Reasons, "resolution_limit"))
+			}
 		}
 		for _, id := range ids {
 			if !accounted[id] {

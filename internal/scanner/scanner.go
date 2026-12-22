@@ -42,6 +42,7 @@ const ClassificationBytes int64 = 128 * 1024
 type Options struct {
 	ResolutionUnits                             bool
 	ResolutionWork                              int
+	NamespaceRules                              resolution.NamespaceRules
 	ResolutionMaxFiles                          int
 	ResolutionMaxBytes, ResolutionLockfileBytes int64
 	// Assessment aggregates factual repository measurements without external tools.
@@ -329,7 +330,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	defer root.Close()
 	environmentCollector := newEnvironmentAccumulator(opts)
 	lockfileCollector := newLockfileAccumulator(opts)
-	unitFiles := resolutionInventory{work: opts.ResolutionWork, adapterLimits: resolution.AdapterLimits{
+	unitFiles := resolutionInventory{cargoNamespaces: opts.NamespaceRules.Has("cargo"), work: opts.ResolutionWork, adapterLimits: resolution.AdapterLimits{
 		Work: opts.ResolutionWork, MaxFiles: opts.ResolutionMaxFiles, MaxBytes: opts.ResolutionMaxBytes, LockfileBytes: opts.ResolutionLockfileBytes,
 	}.Normalized()}
 	availabilityCollector := newAvailabilityAccumulator(opts, snapshot)
@@ -1112,6 +1113,12 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	})
 	if opts.ResolutionUnits {
 		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
+		for i := range report.ResolutionUnits.Units {
+			u := &report.ResolutionUnits.Units[i]
+			if ns := u.NamespaceEvidence; ns != nil && ns.Status == "complete" && (u.Coverage.LocalMembership != "complete" || u.Coverage.LocalInputs != "complete") {
+				ns.Status = "partial"
+			}
+		}
 	}
 	return report, nil
 }

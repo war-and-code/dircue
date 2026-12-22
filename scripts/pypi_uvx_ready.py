@@ -52,10 +52,21 @@ def classify_uv_failure(version, returncode, stdout, stderr):
     """Recognize retryable-looking uv stderr; merged output cannot prove pre-execution."""
     # stdout means the command may have started the package executable. Never
     # retry it, even when stderr also contains a uv-looking diagnostic.
-    if returncode != 2 or stdout:
+    if returncode not in (1, 2) or stdout:
         return
     output = stderr.decode('utf-8', errors='replace')
     lowered = output.lower()
+    if returncode == 1:
+        # Only the tool resolver's pinned-version diagnostic is known to
+        # use exit 1. Do not extend transport retries to application errors.
+        pin = re.escape(version)
+        if re.fullmatch(
+                r'\s*×\s*No solution found when resolving tool dependencies:\s*'
+                rf'╰─▶\s*Because there is no version of dircue=={pin} and you require\s+'
+                rf'dircue=={pin}, we can conclude that your requirements are unsatisfiable\.\s*',
+                output):
+            raise RetryableUvFailure('uv could not resolve the pinned dircue tool version')
+        return
     resolver_header = re.search(
         r'(?im)^\s*(?:×\s*)?(?:error:\s*)?no solution found when resolving dependencies\s*:',
         output)

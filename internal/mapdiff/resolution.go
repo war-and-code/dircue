@@ -23,10 +23,11 @@ type UnitChange struct {
 	Reason string        `json:"reason,omitempty"`
 }
 type InputChange struct {
-	Path      string   `json:"path"`
-	Status    string   `json:"status"`
-	BaseRoles []string `json:"base_roles,omitempty"`
-	HeadRoles []string `json:"head_roles,omitempty"`
+	ObservedBytes string   `json:"observed_bytes,omitempty"`
+	Path          string   `json:"path"`
+	Status        string   `json:"status"`
+	BaseRoles     []string `json:"base_roles,omitempty"`
+	HeadRoles     []string `json:"head_roles,omitempty"`
 }
 
 func indexUnits(r *mapdoc.ResolutionReport) map[string]mapdoc.ResolutionUnit {
@@ -46,11 +47,18 @@ func roleLabel(roles []string) string {
 	return strings.Join(roles, ", ")
 }
 
+func (c InputChange) ByteLabel() string {
+	if c.ObservedBytes == "" {
+		return ""
+	}
+	return ", observed bytes " + c.ObservedBytes
+}
+
 func (c InputChange) BaseLabel() string { return roleLabel(c.BaseRoles) }
 func (c InputChange) HeadLabel() string { return roleLabel(c.HeadRoles) }
 
 // Both input lists are already sorted and unique after map normalization.
-func inputChanges(a, b mapdoc.ResolutionUnit, uncertain bool) []InputChange {
+func inputChanges(a, b mapdoc.ResolutionUnit, uncertain, compatible bool) []InputChange {
 	left, right := a.Inputs, b.Inputs
 	changes := []InputChange{}
 	for len(left) > 0 || len(right) > 0 {
@@ -69,9 +77,18 @@ func inputChanges(a, b mapdoc.ResolutionUnit, uncertain bool) []InputChange {
 				continue
 			}
 			change = InputChange{Path: x.Path, Status: "changed", BaseRoles: x.Roles, HeadRoles: y.Roles}
+			if compatible && x.Status == "complete" && y.Status == "complete" && x.SHA256 != "" && y.SHA256 != "" {
+				change.ObservedBytes = "different"
+				if x.SHA256 == y.SHA256 {
+					change.ObservedBytes = "equal"
+				}
+			}
 		}
 		if uncertain {
 			change.Status = "unmappable"
+			if change.ObservedBytes == "" {
+				change.ObservedBytes = "unavailable"
+			}
 		}
 		changes = append(changes, change)
 	}
@@ -166,7 +183,10 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 				change.Status = "changed"
 			}
 		}
-		change.Inputs = inputChanges(old, next, change.Status == "unmappable")
+		// Compare bytes only within the same unit under compatible rules.
+		// A one-sided path or a moved owner never supplies a second digest.
+		compatible := had && has && (change.Reason == "" || change.Reason == "incomplete_inputs")
+		change.Inputs = inputChanges(old, next, change.Status == "unmappable", compatible)
 		if change.Status == "unchanged" && len(change.Inputs) > 0 {
 			change.Status = "changed"
 		}

@@ -21,6 +21,7 @@ type AdapterFile struct {
 	Data                 []byte
 	PythonFacts          *declarations.PythonInputFacts
 	lockReason           string
+	nugetLock            *nugetLockObservation
 	compact              bool
 }
 

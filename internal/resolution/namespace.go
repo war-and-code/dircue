@@ -1,0 +1,250 @@
+package resolution
+
+import (
+	"path"
+	"regexp"
+	"strings"
+
+	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
+)
+
+var namespaceID = regexp.MustCompile(`^[A-Za-z0-9]+(?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$`)
+var npmName = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$`)
+var npmScope = regexp.MustCompile(`^@[a-z0-9][a-z0-9._~-]*$`)
+var goName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~+/-]*[A-Za-z0-9]$`)
+var pythonSep = regexp.MustCompile(`[-_.]+`)
+var pythonName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*`)
+
+func normalizeNamespace(eco, name string) string {
+	switch eco {
+	case "nuget":
+		return strings.ToLower(name)
+	case "pypi":
+		return pythonSep.ReplaceAllString(strings.ToLower(name), "-")
+	}
+	return name
+}
+func namespaceFamily(eco string) string {
+	switch eco {
+	case "npm", "pnpm", "yarn":
+		return "npm"
+	case "python":
+		return "pypi"
+	}
+	return eco
+}
+func (r Rule) matches(name string) bool {
+	name = normalizeNamespace(r.Ecosystem, name)
+	if !r.Descendants {
+		return name == r.Group
+	}
+	switch r.Ecosystem {
+	case "maven", "gradle", "nuget":
+		return strings.HasPrefix(name, r.Group+".")
+	case "npm", "go":
+		return strings.HasPrefix(name, r.Group+"/")
+	default:
+		return strings.HasPrefix(name, r.Group+"-")
+	}
+}
+
+// Apply attaches bounded declarative matches to units and preserves uncertainty.
+func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declarations.Report) {
+	if report == nil || len(rules.rules) == 0 {
+		return
+	}
+	projects := map[string]declarations.Project{}
+	diagnostics := map[string]bool{}
+	if decl != nil {
+		for _, p := range decl.Projects {
+			projects[p.ID] = p
+		}
+		for _, d := range decl.Diagnostics {
+			diagnostics[d.Path] = true
+		}
+	}
+	budget, textBudget := 100000, declarations.MaxOutputBytes
+	for i := range report.Units {
+		u := &report.Units[i]
+		family := namespaceFamily(u.Ecosystem)
+		ns := &mapdoc.NamespaceEvidence{RulesSHA256: rules.digest, Status: "complete", Matches: []mapdoc.NamespaceMatch{}}
+		u.NamespaceEvidence = ns
+		if !rules.Has(family) {
+			ns.Status = "unsupported"
+			continue
+		}
+		isolated := report.RuleSet == RuleSet && resolutionrules.Supported(report.Version, report.RuleSet, u.Ecosystem, u.AdapterVersion)
+		if (!report.InventoryComplete && !isolated) || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" {
+			ns.Status = "partial"
+		}
+		seen := map[mapdoc.NamespaceMatch]bool{}
+		add := func(manifest, kind, value, name string, uncertain bool) {
+			if budget <= 0 {
+				ns.Status = "partial"
+				return
+			}
+			budget--
+			if uncertain || name == "" {
+				ns.Status = "partial"
+				return
+			}
+			for _, rule := range rules.rules {
+				if rule.Ecosystem != family || !rule.matches(name) {
+					continue
+				}
+				m := mapdoc.NamespaceMatch{RuleID: rule.ID, Manifest: manifest, Kind: kind, Coordinate: value}
+				if seen[m] {
+					continue
+				}
+				cost := len(m.RuleID) + len(m.Manifest) + len(m.Kind) + len(m.Coordinate)
+				if len(ns.Matches) >= 1024 || budget <= 0 || cost > textBudget {
+					ns.Status = "partial"
+					return
+				}
+				seen[m] = true
+				ns.Matches = append(ns.Matches, m)
+				budget--
+				textBudget -= cost
+			}
+		}
+		inputs := make(map[string]bool, len(u.Inputs))
+		for _, in := range u.Inputs {
+			inputs[in.Path] = true
+		}
+		for _, in := range u.Inputs {
+			if budget <= 0 {
+				ns.Status = "partial"
+				break
+			}
+			p, ok := projects[in.Path]
+			if !ok {
+				if namespaceDeclarationInput(family, in.Path) {
+					ns.Status = "partial"
+				}
+				continue
+			}
+			if in.Status != "complete" || diagnostics[in.Path] {
+				ns.Status = "partial"
+				continue
+			}
+			for _, d := range p.Requirements {
+				if budget <= 0 {
+					ns.Status = "partial"
+					break
+				}
+				budget--
+				name := ""
+				selected := true
+				uncertain := false
+				switch family {
+				case "maven":
+					switch d.Kind {
+					case "maven-parent", "maven-dependency", "maven-managed-dependency", "maven-bom-import":
+						var rest string
+						var found bool
+						name, rest, found = strings.Cut(d.Value, ":")
+						uncertain = !found || d.MavenGroupUncertain || strings.Count(rest, ":") > 1 || !groupPattern.MatchString(name)
+					default:
+						selected = false
+					}
+				case "nuget":
+					if d.Kind == "package-reference" || d.Kind == "package-version" {
+						name, _, _ = strings.Cut(d.Value, "@")
+						uncertain = !namespaceID.MatchString(name)
+					} else {
+						selected = false
+					}
+				case "pypi":
+					if d.Kind == "python-dependency" || d.Kind == "python-build-requirement" {
+						name = pythonName.FindString(d.Value)
+						uncertain = name == ""
+					} else {
+						selected = false
+					}
+				case "cargo":
+					if d.Kind == "cargo-dependency" || d.Kind == "cargo-workspace-dependency" {
+						name, _, _ = strings.Cut(d.Value, " ")
+						uncertain = d.State == "unresolved" || !namespaceID.MatchString(name)
+					} else {
+						selected = false
+					}
+				default:
+					selected = false
+				}
+				if selected {
+					manifest := in.Path
+					if inputs[d.Evidence] {
+						manifest = d.Evidence
+					}
+					add(manifest, d.Kind, d.Value, name, uncertain)
+				}
+			}
+			for _, d := range p.References {
+				if budget <= 0 {
+					ns.Status = "partial"
+					break
+				}
+				budget--
+				name := ""
+				selected := false
+				switch family {
+				case "npm":
+					if strings.HasPrefix(d.Kind, "npm-") && strings.Contains(d.Kind, "dependency") {
+						selected = true
+						name = d.Value
+						if strings.HasPrefix(name, "@") {
+							if j := strings.Index(name[1:], "@"); j >= 0 {
+								name = name[:j+1]
+							}
+						} else if j := strings.IndexAny(name, "@ "); j >= 0 {
+							name = name[:j]
+						}
+					}
+				case "go":
+					if d.Kind == "go-require" {
+						selected = true
+						name, _, _ = strings.Cut(d.Value, "@")
+					}
+				}
+				if selected {
+					add(in.Path, d.Kind, d.Value, name, name == "")
+				}
+			}
+		}
+		if family == "gradle" {
+			for _, d := range u.GradleDependencies {
+				if strings.HasPrefix(d.Value, "libs.") && d.State == "declared" {
+					continue
+				}
+				group, _, ok := strings.Cut(d.Value, ":")
+				add(d.Evidence, "gradle-"+d.Kind, d.Value, group, !ok || !groupPattern.MatchString(group))
+			}
+			for _, c := range u.Conditions {
+				if strings.HasPrefix(c.Code, "gradle_") && c.State != "observed" {
+					ns.Status = "partial"
+				}
+			}
+		}
+	}
+}
+
+func namespaceDeclarationInput(family, name string) bool {
+	b := path.Base(name)
+	switch family {
+	case "maven":
+		return true
+	case "npm":
+		return b == "package.json"
+	case "go":
+		return b == "go.mod"
+	case "pypi":
+		return b == "pyproject.toml" || b == "Pipfile" || b == "setup.cfg" || strings.HasSuffix(b, ".txt")
+	case "cargo":
+		return b == "Cargo.toml"
+	case "nuget":
+		return strings.HasSuffix(strings.ToLower(b), "proj") || strings.EqualFold(b, "packages.config")
+	}
+	return false
+}

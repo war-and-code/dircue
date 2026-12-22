@@ -12,7 +12,7 @@ import (
 )
 
 func TestNamespaceBounds(t *testing.T) {
-	for _, s := range []string{"maven:.*", "maven:org.*.pkg", "maven:foo..bar", "maven:", "npm:org", "maven:org.example/secret", "maven:" + strings.Repeat("a", 260)} {
+	for _, s := range []string{"maven:.*", "maven:org.*.pkg", "maven:foo..bar", "maven:", "maven:org.example/secret", "maven:" + strings.Repeat("a", 260)} {
 		if _, err := ParseNamespaces([]string{s}); err == nil {
 			t.Errorf("accepted %q", s)
 		}

@@ -202,7 +202,7 @@ func writeMapComparison(out io.Writer, report mapdiff.Report) error {
 				return err
 			}
 			for _, input := range u.Inputs {
-				if _, err := fmt.Fprintf(out, "  %s %s (base roles %s, head roles %s)\n", input.Status, terminalValue(input.Path), terminalValue(input.BaseLabel()), terminalValue(input.HeadLabel())); err != nil {
+				if _, err := fmt.Fprintf(out, "  %s %s (base roles %s, head roles %s%s)\n", input.Status, terminalValue(input.Path), terminalValue(input.BaseLabel()), terminalValue(input.HeadLabel()), terminalValue(input.ByteLabel())); err != nil {
 					return err
 				}
 			}

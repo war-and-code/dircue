@@ -23,7 +23,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	if len(projects) == 0 {
 		return nil
 	}
-	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}, directories: map[string][]nugetConfig{}}
+	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}, directories: map[string][]nugetConfig{}, links: map[string]nugetSource{}}
 	for _, name := range a.paths {
 		key := strings.ToLower(name)
 		index.paths[key] = append(index.paths[key], name)
@@ -46,6 +46,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	for _, name := range projects {
 		p := a.newPlan("nuget", name)
 		a.nugetProjectInputs(p, name, map[string]bool{}, 0, &index)
+		a.observeNuGetLinks(p, name, &index)
 		plans = append(plans, p)
 	}
 	return plans
@@ -57,6 +58,7 @@ type nugetIndex struct {
 	owners            map[string]int
 	parsed            map[string]msbuildFile
 	directories       map[string][]nugetConfig
+	links             map[string]nugetSource
 }
 
 // Keep the generic fallback when only a case variant of a specific lock

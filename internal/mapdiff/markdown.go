@@ -168,7 +168,7 @@ func WriteMarkdown(out io.Writer, report Report) error {
 					return err
 				}
 				for _, input := range unit.Inputs {
-					if _, err := fmt.Fprintf(out, "  - %s `%s` (base roles `%s`, head roles `%s`)\n", input.Status, markdownLabel(input.Path), markdownLabel(input.BaseLabel()), markdownLabel(input.HeadLabel())); err != nil {
+					if _, err := fmt.Fprintf(out, "  - %s `%s` (base roles `%s`, head roles `%s`%s)\n", input.Status, markdownLabel(input.Path), markdownLabel(input.BaseLabel()), markdownLabel(input.HeadLabel()), markdownLabel(input.ByteLabel())); err != nil {
 						return err
 					}
 				}

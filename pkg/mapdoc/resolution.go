@@ -60,8 +60,10 @@ type ResolutionFingerprint struct {
 
 // ResolutionUnit groups related local manifests, inputs, relationships, and their coverage.
 type ResolutionUnit struct {
-	AdapterVersion     string             `json:"adapter_version,omitempty"`
-	GradleDependencies []GradleDependency `json:"gradle_dependencies,omitempty"`
+	MavenManagement    *MavenManagementObservation `json:"maven_management,omitempty"`
+	NuGetLinks         *NuGetLinks                 `json:"nuget_links,omitempty"`
+	AdapterVersion     string                      `json:"adapter_version,omitempty"`
+	GradleDependencies []GradleDependency          `json:"gradle_dependencies,omitempty"`
 
 	Conditions         []ResolutionCondition         `json:"conditions,omitempty"`
 	NamespaceEvidence  *NamespaceEvidence            `json:"namespace_evidence,omitempty"`
@@ -136,6 +138,8 @@ func compareInputPath(a, b ResolutionInput) int { return strings.Compare(a.Path,
 func normalizeResolution(r *ResolutionReport) {
 	for i := range r.Units {
 		u := &r.Units[i]
+		normalizeMavenManagement(u.MavenManagement)
+		normalizeNuGetLinks(u.NuGetLinks)
 		slices.Sort(u.Members)
 		u.Members = slices.Compact(u.Members)
 		slices.Sort(u.ReasonCodes)
@@ -299,12 +303,18 @@ func validateResolution(r *ResolutionReport) error {
 				return fmt.Errorf("invalid package source evidence")
 			}
 		}
+		if err := validateMavenManagement(u, rolesByPath); err != nil {
+			return err
+		}
+		if err := validateNuGetLinks(u, rolesByPath); err != nil {
+			return err
+		}
 		localComplete := (r.InventoryComplete || known && !legacy) && u.Coverage.LocalInputs == "complete" && u.Coverage.LocalMembership == "complete"
 		if ns := u.NamespaceEvidence; ns != nil {
 			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
 				return fmt.Errorf("invalid namespace evidence")
 			}
-			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && !localComplete {
+			if ns.Status != "unsupported" && !slices.Contains([]string{"maven", "nuget", "gradle", "npm", "pnpm", "yarn", "python", "go", "cargo"}, u.Ecosystem) || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && !localComplete {
 				return fmt.Errorf("inconsistent namespace coverage")
 			}
 			for _, m := range ns.Matches {

@@ -89,6 +89,9 @@ func (a *resolutionInventory) observeAdapter(v result) {
 		}
 	}
 	group := resolution.AdapterGroup(v.path)
+	if a.cargoNamespaces && path.Base(v.path) == "Cargo.toml" {
+		group = "cargo"
+	}
 	if group == "" {
 		if !resolution.IsGradleInput(v.path) {
 			return
@@ -345,6 +348,10 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 	a.adapterLimits.SourceIncomplete = a.incomplete
 	report.ResolutionUnits.OmittedManifests += a.adapterOmitted
 	resolution.Extend(report.ResolutionUnits, files, a.pythonFacts, a.adapterLimits)
+	if a.cargoNamespaces {
+		resolution.AddCargo(report.ResolutionUnits, files, a.adapterLimits)
+	}
+	opts.NamespaceRules.ApplyFiles(report.ResolutionUnits, report.Declarations, files)
 	a.pools = nil
 	return ctx.Err()
 }

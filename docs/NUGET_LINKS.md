@@ -1,0 +1,7 @@
+# NuGet direct link observations
+
+The `nuget-direct-links-v1` observation connects literal project `PackageReference` items to the nearest observed `Directory.Packages.props` and a conventional, uniquely owned NuGet v2 lockfile. Each record names the project, reference, central and lock paths, and the lock target group. Central declarations without project references do not create links. IDs are matched case-insensitively. Distinct target groups remain distinct, including a `missing` record when a group lacks the direct entry.
+
+This is a bounded static observation, not an MSBuild evaluation. The supported subset uses unconditional literal Include items, an unconditional literal central-management setting, literal Version attributes or child elements, and no custom imports or redirected automatic imports. Computed or conditional references, overrides, ambiguous ownership, unsupported inputs, absent or unreadable locks, and unsupported request syntax are indeterminate. Output and parsing are bounded; a partial status means evidence may be omitted or uncertain. The existing identity-only lock check is independent.
+
+A three-component numeric declaration such as `2.0.0` can be compared to a lock request of `[2.0.0, )`, its lower-bound form. Other ranges, prerelease versions and calculated values are indeterminate. Requested and resolved strings are retained separately: a matching request does not imply that a particular resolved version satisfies any policy, or that restore succeeded. No SDK, network, restore or MSBuild execution is used.
