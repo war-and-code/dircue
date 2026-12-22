@@ -47,7 +47,14 @@ type ScopeReport struct {
 func Scope(ctx context.Context, root string, opts Options, q ScopeRequest) (ScopeReport, error) {
 	var zero ScopeReport
 	pair := q.Base != "" || q.Head != ""
-	if pair && (opts.Source != "" && opts.Source != "auto" && opts.Source != "git" || q.Base == "" || q.Head == "" || q.Subtree != "" || q.Solution != "" || opts.Revision != "" || opts.Tree != "") || !pair && (q.Subtree == "") == (q.Solution == "") {
+	if pair {
+		if q.Base == "" || q.Head == "" || q.Subtree != "" || q.Solution != "" || opts.Revision != "" || opts.Tree != "" {
+			return zero, errors.New("Git range requires both base and head with no other selection")
+		}
+		if opts.Source != "" && opts.Source != "auto" && opts.Source != "git" {
+			return zero, errors.New("Git range requires a Git source")
+		}
+	} else if (q.Subtree == "") == (q.Solution == "") {
 		return zero, errors.New("choose one subtree, solution, or Git base/head pair")
 	}
 	for _, p := range []string{q.Subtree, q.Solution} {

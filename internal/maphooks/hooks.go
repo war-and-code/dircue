@@ -9,8 +9,9 @@ import (
 )
 
 type Hooks struct {
-	Counters  *scanner.RunCounters
-	AfterScan func(*profile.Report) error
+	CountLines bool
+	Counters   *scanner.RunCounters
+	AfterScan  func(*profile.Report) error
 }
 type key struct{}
 

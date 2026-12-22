@@ -3,10 +3,11 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/war-and-code/dircue/internal/factcache"
-	"os"
 )
 
 func newCacheCommand() *cobra.Command {
