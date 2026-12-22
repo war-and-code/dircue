@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
 	gogitcache "github.com/war-and-code/dircue/third_party/go-git/plumbing/cache"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
@@ -214,6 +213,7 @@ type DiscoverResult struct {
 }
 
 const defaultRootCap = 1000
+const discoveryEntryCap = 1_000_000
 
 // DiscoverRoots walks the input directory (given by an *os.Root) and finds
 // all nested Git roots. It is metadata-only and never executes anything.
@@ -230,8 +230,21 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 
 	// Perform a metadata-only walk.
 	dirFS := root.FS()
+	visited := 0
 	_ = fs.WalkDir(dirFS, ".", func(p string, d fs.DirEntry, err error) error {
+		visited++
+		if visited > discoveryEntryCap {
+			result.Partial = true
+			if result.PartialReason == "" {
+				result.PartialReason = "discovery_entry_limit"
+			}
+			return fs.SkipAll
+		}
 		if err != nil {
+			result.Partial = true
+			if result.PartialReason == "" {
+				result.PartialReason = "discovery_read_error"
+			}
 			return nil
 		}
 		if !d.IsDir() {
@@ -259,17 +272,30 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 				if cap <= 0 {
 					cap = 1000000
 				}
-				result.Opaque = append(result.Opaque, summarizeOpaque(root, p, kind, cap))
+				summary := summarizeOpaque(root, p, kind, cap)
+				result.Opaque = append(result.Opaque, summary)
+				if summary.Status != "complete" {
+					result.Partial = true
+					if result.PartialReason == "" {
+						result.PartialReason = "opaque_bundle_incomplete"
+					}
+				}
 				return fs.SkipDir
 			}
 			if kind := nonGitKind(root, p); kind != "" {
-				if len(result.Roots) >= opts.RootCap {
-					result.Partial = true
-					result.PartialReason = "root_cap_reached"
-					return fs.SkipAll
+				if _, isGit := gitDirForDiscover(root, p); isGit {
+					kind = ""
 				}
-				result.Roots = append(result.Roots, RootIdentity{Path: p, Kind: kind, HEAD: "unknown", Remotes: []Remote{}, IdentityStatus: IdentityUnknown, IdentityReason: "vcs_not_git"})
-				rootSet[p] = true
+				if kind != "" {
+					if len(result.Roots) >= opts.RootCap {
+						result.Partial = true
+						result.PartialReason = "root_cap_reached"
+						return fs.SkipAll
+					}
+					result.Roots = append(result.Roots, RootIdentity{Path: p, Kind: kind, HEAD: "unknown", Remotes: []Remote{}, IdentityStatus: IdentityUnknown, IdentityReason: "vcs_not_git"})
+					rootSet[p] = true
+					return nil
+				}
 			}
 		}
 		// Check for env trees and skip them.
@@ -359,7 +385,7 @@ func gitDirForDiscover(root *os.Root, dir string) (string, bool) {
 		return "", false
 	}
 	// Confirm the gitdir target exists inside root.
-	if _, err := root.Lstat(resolved); err != nil {
+	if info, err := root.Lstat(resolved); err != nil || !info.IsDir() {
 		return "", false
 	}
 	return resolved, true
@@ -425,33 +451,30 @@ func resolveRootIdentity(root *os.Root, dirPath, gitDir string, kind RootKind, s
 	// Read the commit object to get tree hash and committer time.
 	// Use the common dir (follows worktree commondir pointer) as the storage root.
 	commonRelDir := commonDir(root, gitDir)
-	absCommonDir := filepath.Join(root.Name(), filepath.FromSlash(commonRelDir))
-	treeHash, committerTime, detailErr := readCommitDetails(absCommonDir, commitHash)
-	if detailErr == nil {
-		ident.Tree = treeHash
-		ident.CommitterTime = committerTime
+	treeHash, committerTime, detailErr := readCommitDetails(root, commonRelDir, commitHash)
+	if detailErr != nil {
+		ident.IdentityStatus = IdentityUnknown
+		ident.IdentityReason = "commit_object_uninspected"
+		return ident
 	}
-	// A missing tree/committer time does not invalidate the identity; the
-	// commit hash itself is still resolved.
+	ident.Tree = treeHash
+	ident.CommitterTime = committerTime
 	ident.IdentityStatus = IdentityResolved
 	return ident
 }
 
-// readCommitDetails opens a minimal go-git storage at absGitDir and reads the
+// readCommitDetails opens confined read-only Git storage and reads the
 // commit object to extract the tree hash and committer Unix timestamp.
 // It never executes git and uses no network access.
-func readCommitDetails(absGitDir string, commitHex string) (treeHex string, unixTime int64, err error) {
-	// Resolve symlinks so go-git's pack-file index can locate objects.
-	// On macOS, /var/folders is a symlink to /private/var/folders and
-	// some osfs implementations do not follow symlinks for directory opens.
-	realDir, symlinkErr := filepath.EvalSymlinks(absGitDir)
-	if symlinkErr == nil {
-		absGitDir = realDir
-	}
-	repoFS := osfs.New(absGitDir)
-	storage := gogitfs.NewStorageWithOptions(repoFS, gogitcache.NewObjectLRUDefault(), gogitfs.Options{})
+func readCommitDetails(root *os.Root, gitDir, commitHex string) (treeHex string, unixTime int64, err error) {
+	repoFS := &forestReadFS{root: root, base: gitDir}
+	storage := gogitfs.NewStorageWithOptions(repoFS, gogitcache.NewObjectLRUDefault(), gogitfs.Options{LargeObjectThreshold: 1})
 	defer storage.Close()
 	hash := plumbing.NewHash(commitHex)
+	size, sizeErr := storage.EncodedObjectSize(hash)
+	if sizeErr != nil || size < 1 || size > 1<<20 {
+		return "", 0, fs.ErrInvalid
+	}
 	commit, err := object.GetCommit(storage, hash)
 	if err != nil {
 		return "", 0, err
@@ -461,7 +484,14 @@ func readCommitDetails(absGitDir string, commitHex string) (treeHex string, unix
 
 // readSmallFile reads a file from root, bounded to maxBytes.
 func readSmallFile(root *os.Root, name string, maxBytes int64) ([]byte, error) {
-	f, err := root.Open(name)
+	before, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fs.ErrInvalid
+	}
+	f, err := openForestFile(root, name)
 	if err != nil {
 		return nil, err
 	}
@@ -470,13 +500,20 @@ func readSmallFile(root *os.Root, name string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() || !os.SameFile(before, info) {
 		return nil, fs.ErrInvalid
 	}
 	if info.Size() > maxBytes {
 		return nil, fs.ErrInvalid
 	}
-	return io.ReadAll(io.LimitReader(f, maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes || int64(len(data)) != info.Size() {
+		return nil, fs.ErrInvalid
+	}
+	return data, nil
 }
 
 // resolveHeadFromGitDir resolves the HEAD commit hash from a gitDir.
