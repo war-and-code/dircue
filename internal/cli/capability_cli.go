@@ -221,7 +221,7 @@ func flagAllowedValues(cmd *cobra.Command, name string) []string {
 			return []string{"fail", "continue"}
 		}
 	}
-	if slices.Contains([]string{"dircue analyze all", "dircue analyze focus", "dircue analyze metrics"}, canonical) && name == "metrics-scope" {
+	if slices.Contains([]string{"dircue snapshot", "dircue analyze all", "dircue analyze focus", "dircue analyze metrics"}, canonical) && name == "metrics-scope" {
 		return []string{"source", "text"}
 	}
 	if canonical == "dircue capabilities" && name == "schema" {

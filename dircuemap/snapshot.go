@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/war-and-code/dircue/internal/lockfiles"
+
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/scanner"
 	"github.com/war-and-code/dircue/internal/structure"
@@ -14,6 +16,11 @@ import (
 // SnapshotOptions composes one selected inventory. Source and resolution
 // options live in Map. A zero digest scope skips the optional directory walk.
 type SnapshotOptions struct {
+	MetricsScope                              string
+	MetricsMaxFileBytes                       int64
+	IncludeFiles, NPMWorkspaceLocks           bool
+	LockfilesPerEcosystem                     int
+	LockfileBytes, LockfileInputBytes         int64
 	Map                                       Options
 	Projects, Metrics, Lockfiles, Assessment  bool
 	Content, Shapes, Artifacts, SuppressNames bool
@@ -51,9 +58,25 @@ func (r *snapshotRequest) configure(o *scanner.Options) error {
 	q := r.options
 	o.Projects = q.Projects
 	o.Lockfiles = q.Lockfiles
+	o.NPMWorkspaceLocks = q.NPMWorkspaceLocks
+	if q.LockfilesPerEcosystem != 0 || q.LockfileBytes != 0 || q.LockfileInputBytes != 0 {
+		if !q.Lockfiles && !q.NPMWorkspaceLocks && !q.Assessment {
+			return errors.New("lockfile limits require lockfile inspection")
+		}
+		if q.LockfilesPerEcosystem < 0 || q.LockfilesPerEcosystem > lockfiles.MaxLockfiles || q.LockfileBytes < 0 || q.LockfileBytes > lockfiles.MaxFileBytes || q.LockfileInputBytes < 0 || q.LockfileInputBytes > lockfiles.MaxInputBytes {
+			return errors.New("invalid snapshot lockfile limits")
+		}
+		o.LockfileLimits = lockfiles.Limits{EcosystemPools: true, Lockfiles: q.LockfilesPerEcosystem, FileBytes: q.LockfileBytes, InputBytes: q.LockfileInputBytes}
+	}
+	if q.IncludeFiles && !q.Metrics && q.Structure == nil {
+		return errors.New("per-file observations require metrics or structure")
+	}
+	if !q.Metrics && (q.MetricsScope != "" || q.MetricsMaxFileBytes != 0) {
+		return errors.New("metrics controls require metrics")
+	}
 	o.Assessment = q.Assessment
 	if q.Metrics {
-		o.Metrics = &scanner.MetricsOptions{}
+		o.Metrics = &scanner.MetricsOptions{Scope: q.MetricsScope, MaxFileBytes: q.MetricsMaxFileBytes, IncludeFiles: q.IncludeFiles}
 	}
 	if q.Structure != nil {
 		worker, err := structure.New(structure.Options(*q.Structure))
@@ -61,6 +84,7 @@ func (r *snapshotRequest) configure(o *scanner.Options) error {
 			return err
 		}
 		o.Structure = worker
+		o.StructureFiles = q.IncludeFiles
 	}
 	if q.SuppressNames && !q.Shapes {
 		return errors.New("suppressing field names requires shapes")

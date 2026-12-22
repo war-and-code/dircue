@@ -459,7 +459,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 				report.ResolutionUnits = unitFiles.finish(nil)
 			}
 			if opts.Content != nil {
-				if err := opts.Content.finish(ctx, root, snapshot, opts, report); err != nil {
+				if err := opts.Content.finish(ctx, root, snapshot, opts, report, gitFallbackWarning); err != nil {
 					return nil, err
 				}
 			}
@@ -1142,7 +1142,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		}
 	}
 	if opts.Content != nil {
-		if err := opts.Content.finish(ctx, root, snapshot, opts, report); err != nil {
+		if err := opts.Content.finish(ctx, root, snapshot, opts, report, gitFallbackWarning); err != nil {
 			return nil, err
 		}
 	}

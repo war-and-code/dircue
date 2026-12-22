@@ -35,11 +35,14 @@ func (s *SnapshotContent) add(j *job) {
 	s.files = append(s.files, j)
 }
 
-func (s *SnapshotContent) finish(ctx context.Context, root *os.Root, snap *gitSnapshot, opts Options, p *profile.Report) error {
+func (s *SnapshotContent) finish(ctx context.Context, root *os.Root, snap *gitSnapshot, opts Options, p *profile.Report, fallback *profile.Warning) error {
 	c := newContentCollector(ContentOptions{Top: 10, TreeSize: opts.MaxTreeSize, MaxFileBytes: opts.MaxFileBytes, ErrorPolicy: opts.ErrorPolicy, Shapes: s.Shapes, Artifacts: s.Artifacts, SuppressNames: s.SuppressNames})
 	if snap != nil {
 		c.report.Source = "git"
 		c.report.Tree = snap.tree.Hash.String()
+	}
+	if fallback != nil {
+		c.omit(fallback.Code, 1)
 	}
 	if s.overflow {
 		c.omit("snapshot_inventory_limit", 1)
@@ -47,7 +50,11 @@ func (s *SnapshotContent) finish(ctx context.Context, root *os.Root, snap *gitSn
 	c.omit("summarized_tree", int64(len(p.SummarizedTrees)))
 	for _, w := range p.Warnings {
 		switch w.Code {
-		case "tree_size_limit", "missing_git_object", "read_error", "file_read_error", "directory_read_error":
+		case "permission_denied", "walk_error":
+			c.omit("directory_unreadable", 1)
+		case "missing_git_object":
+			c.omit("git_object_unreadable", 1)
+		case "tree_size_limit", "file_read_error":
 			c.omit(w.Code, 1)
 		}
 	}
