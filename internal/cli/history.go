@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -16,8 +15,8 @@ import (
 	"github.com/war-and-code/dircue/v2/dircuemap"
 	"github.com/war-and-code/dircue/v2/internal/maphooks"
 	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
-	git "github.com/war-and-code/dircue/v2/third_party/go-git"
 	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
@@ -61,13 +60,11 @@ func newHistoryCommand(opts *options) *cobra.Command {
 		if err := validateHistoryGitDir(root); err != nil {
 			return err
 		}
-		repo, err := git.PlainOpen(root)
+		repo, err := scanner.OpenLocalHistory(root)
 		if err != nil {
 			return fmt.Errorf("open local Git repository: %w", err)
 		}
-		if closer, ok := repo.Storer.(io.Closer); ok {
-			defer closer.Close()
-		}
+		defer repo.Close()
 		var selected []historyRevision
 		partial := false
 		reason := ""
@@ -75,7 +72,7 @@ func newHistoryCommand(opts *options) *cobra.Command {
 			if _, err := path.Match(tags, ""); err != nil {
 				return fmt.Errorf("invalid tag pattern")
 			}
-			refs, err := repo.Tags()
+			refs, err := repo.References()
 			if err != nil {
 				return err
 			}
@@ -90,7 +87,10 @@ func newHistoryCommand(opts *options) *cobra.Command {
 				if seen > 200000 {
 					return limit
 				}
-				name := ref.Name().Short()
+				if !ref.Name().IsTag() {
+					return nil
+				}
+				name := strings.TrimPrefix(ref.Name().String(), "refs/tags/")
 				match, _ := path.Match(tags, name)
 				if match {
 					i := sort.SearchStrings(names, name)
@@ -118,7 +118,7 @@ func newHistoryCommand(opts *options) *cobra.Command {
 			}
 
 			for _, name := range names {
-				h, err := repo.ResolveRevision(plumbing.Revision("refs/tags/" + name))
+				h, err := repo.Resolve("refs/tags/" + name)
 				if err != nil {
 					partial = true
 					reason = "history_unavailable"
@@ -135,19 +135,19 @@ func newHistoryCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--revs requires A..B")
 				}
 			}
-			endHash, err := repo.ResolveRevision(plumbing.Revision(end))
+			endHash, err := repo.Resolve(end)
 			if err != nil {
 				return fmt.Errorf("resolve ending revision: %w", err)
 			}
 			var startHash string
 			if start != "" {
-				h, e := repo.ResolveRevision(plumbing.Revision(start))
+				h, e := repo.Resolve(start)
 				if e != nil {
 					return fmt.Errorf("resolve starting revision: %w", e)
 				}
 				startHash = h.String()
 			}
-			c, err := repo.CommitObject(*endHash)
+			c, err := repo.Commit(endHash)
 			if err != nil {
 				return err
 			}
@@ -272,7 +272,7 @@ func newHistoryCommand(opts *options) *cobra.Command {
 	return cmd
 }
 
-// PlainOpen is used only after a bounded no-symlink audit of a conventional
+// Reference selection starts only after a bounded no-symlink audit of a conventional
 // self-contained .git directory. Linked worktrees and alternates are refused.
 func validateHistoryGitDir(root string) error {
 	gitdir := filepath.Join(root, ".git")
