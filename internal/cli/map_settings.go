@@ -180,14 +180,14 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 			}
 			intentObservations = parsed
 		case "declarations.documents":
-			parsed, err := parseMapSettingInt(name, value, 1, declarations.MaxConfigurableDocuments)
+			parsed, err := parseMapSettingInt(name, value, 0, declarations.MaxConfigurableDocuments)
 			if err != nil {
 				return resolvedMapSettings{}, err
 			}
 			declarationMaxDocuments = parsed
 		case "declarations.input_bytes":
 			parsed, err := parseByteSize(value)
-			if err != nil || parsed < 1 || parsed > declarations.MaxConfigurableInputBytes {
+			if err != nil || parsed < 0 || parsed > declarations.MaxConfigurableInputBytes {
 				return resolvedMapSettings{}, fmt.Errorf("invalid declaration input budget")
 			}
 			declarationMaxInputBytes = parsed
@@ -293,10 +293,18 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		{Name: "resolution.lockfile_bytes", Value: strconv.FormatInt(resolutionLockfileBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["resolution.lockfile_bytes"], Description: "Maximum size of each selected non-Maven lockfile.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxLockfileBytes)},
 		{Name: "resolution.work", Value: strconv.Itoa(resolutionWork), Unit: "traversal steps", Category: "coverage-affecting", Origin: origins["resolution.work"], Description: "Maximum dependency input traversal steps when --resolution-units is enabled; reaching the limit qualifies incomplete results.", Minimum: "1", Maximum: strconv.Itoa(resolution.MaxWork)},
 	}
+	if declarationMaxDocuments != 0 || declarationMaxInputBytes != 0 {
+		if declarationMaxDocuments == 0 {
+			declarationMaxDocuments = declarations.MaxDocuments
+		}
+		if declarationMaxInputBytes == 0 {
+			declarationMaxInputBytes = declarations.MaxInputBytes
+		}
+	}
 	settings = append(settings, mapEffectiveSetting{Name: "registries.max_configurations", Value: strconv.Itoa(registryMaxConfigurations), Unit: "files per ecosystem", Category: "coverage-affecting", Origin: origins["registries.max_configurations"], Description: "Maximum selected registry configuration files per ecosystem.", Minimum: "1", Maximum: strconv.Itoa(registries.MaxConfigurableConfigurations)})
 	settings = append(settings,
-		mapEffectiveSetting{Name: "declarations.documents", Value: strconv.Itoa(declarationMaxDocuments), Unit: "files per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.documents"], Description: "Set a per-ecosystem manifest limit; 0 retains the historical shared budget.", Minimum: "0", Maximum: strconv.Itoa(declarations.MaxConfigurableDocuments)},
-		mapEffectiveSetting{Name: "declarations.input_bytes", Value: strconv.FormatInt(declarationMaxInputBytes, 10), Unit: "bytes per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.input_bytes"], Description: "Set a per-ecosystem manifest input limit; 0 retains the historical shared budget.", Minimum: "0", Maximum: strconv.FormatInt(declarations.MaxConfigurableInputBytes, 10)})
+		mapEffectiveSetting{Name: "declarations.documents", Value: strconv.Itoa(declarationMaxDocuments), Unit: "files per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.documents"], Description: "Set a per-ecosystem manifest limit; zero for both declaration limits retains the historical shared budget.", Minimum: "0", Maximum: strconv.Itoa(declarations.MaxConfigurableDocuments)},
+		mapEffectiveSetting{Name: "declarations.input_bytes", Value: strconv.FormatInt(declarationMaxInputBytes, 10), Unit: "bytes per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.input_bytes"], Description: "Set a per-ecosystem manifest input limit; zero for both declaration limits retains the historical shared budget.", Minimum: "0", Maximum: strconv.FormatInt(declarations.MaxConfigurableInputBytes, 10)})
 	settings = append(settings, fixedMapSettings()...)
 	return resolvedMapSettings{DeclarationMaxDocuments: declarationMaxDocuments, DeclarationMaxInputBytes: declarationMaxInputBytes, RegistryMaxConfigurations: registryMaxConfigurations, Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, ResolutionMaxFiles: resolutionMaxFiles, ResolutionMaxBytes: resolutionMaxBytes, ResolutionLockfileBytes: resolutionLockfileBytes, Report: mapSettingsReport{
 		SchemaVersion: "1.0.0", Kind: "map_settings", Preset: flags.Preset, Settings: settings,

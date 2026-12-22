@@ -342,6 +342,9 @@ func (c *contentCollector) directory(ctx context.Context, root *os.Root, dir str
 					continue
 				}
 				if !utf8.ValidString(e.Name()) {
+					if probe {
+						continue
+					}
 					c.omit("invalid_path", 1)
 					continue
 				}
@@ -392,7 +395,7 @@ func (c *contentCollector) git(ctx context.Context, s *gitSnapshot) error {
 		present := len(attached) > 0 && attached[len(attached)-1]
 		if !present {
 			for _, e := range w.stack[len(w.stack)-1].tree.Entries {
-				if (e.Mode == filemode.Regular || e.Mode == filemode.Executable || e.Mode == filemode.Deprecated) && manifestCandidate(e.Name) {
+				if (e.Mode == filemode.Regular || e.Mode == filemode.Executable || e.Mode == filemode.Deprecated) && manifestCandidate(path.Join(w.stack[len(w.stack)-1].base, e.Name)) {
 					present = true
 					break
 				}

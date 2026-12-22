@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/internal/scanner"
@@ -38,6 +40,17 @@ func newContentCommand(o *options) *cobra.Command {
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Content inventory (%s, %s)\n%d files, %d bytes, largest file %d bytes\n", report.Source, report.Status, report.Total.Files, report.Total.Bytes, report.Largest)
 		if err != nil {
 			return err
+		}
+		for _, category := range slices.Sorted(maps.Keys(report.Categories)) {
+			pop := report.Categories[category]
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s  %d files  %d bytes\n", category, pop.Files, pop.Bytes); err != nil {
+				return err
+			}
+		}
+		for _, reason := range slices.Sorted(maps.Keys(report.Omissions)) {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Omitted or limited %s  %d\n", reason, report.Omissions[reason]); err != nil {
+				return err
+			}
 		}
 		for _, p := range report.Prefixes {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%q  %d files  %d bytes  %s\n", p.Path, p.Files, p.Bytes, p.Category); err != nil {
