@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -57,5 +58,33 @@ func TestMissingCommitObjectIsUnknown(t *testing.T) {
 	d := DiscoverRoots(r, DiscoverOptions{})
 	if len(d.Roots) != 1 || d.Roots[0].IdentityStatus != IdentityUnknown || d.Roots[0].IdentityReason != "commit_object_uninspected" {
 		t.Fatalf("%+v", d)
+	}
+}
+
+func TestConfinedPackedCommitMetadata(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	os.Mkdir(repo, 0700)
+	run := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = repo
+		if out, e := c.CombinedOutput(); e != nil {
+			t.Fatalf("git %v: %v %s", args, e, out)
+		}
+	}
+	run("init", "-q")
+	os.WriteFile(filepath.Join(repo, "file"), []byte("content"), 0600)
+	run("add", ".")
+	run("-c", "user.name=x", "-c", "user.email=x@invalid", "commit", "-qm", "fixture")
+	run("gc", "--prune=now")
+	root, _ := os.OpenRoot(dir)
+	defer root.Close()
+	result := DiscoverRoots(root, DiscoverOptions{})
+	if len(result.Roots) != 1 || result.Roots[0].IdentityStatus != IdentityResolved || result.Roots[0].Tree == "" {
+		t.Fatalf("packed commit not resolved: %+v", result.Roots)
 	}
 }
