@@ -57,12 +57,22 @@ func summarizeOpaque(root *os.Root, p, kind string, limit int64) OpaqueBundle {
 			o.Reason = "entry_limit"
 			return fs.SkipAll
 		}
+		if d.Type()&fs.ModeSymlink != 0 || (!d.IsDir() && !d.Type().IsRegular()) {
+			o.Status = "partial"
+			o.Reason = "nonregular_entries_unaccounted"
+			return nil
+		}
 		if d.Type().IsRegular() {
 			i, e := d.Info()
 			if e != nil {
 				o.Status = "partial"
 				o.Reason = "read_error"
 			} else {
+				if i.Size() < 0 || i.Size() > int64(^uint64(0)>>1)-o.Bytes {
+					o.Status = "partial"
+					o.Reason = "size_overflow"
+					return fs.SkipAll
+				}
 				o.Bytes += i.Size()
 			}
 		}

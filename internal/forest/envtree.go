@@ -200,7 +200,7 @@ func isPythonVenv(root *os.Root, dirPath string) bool {
 // first line starts with the standard signature.
 func hasCachedirTag(root *os.Root, dirPath string) bool {
 	tagPath := path.Join(dirPath, "CACHEDIR.TAG")
-	f, err := root.Open(tagPath)
+	f, err := openForestFile(root, tagPath)
 	if err != nil {
 		return false
 	}

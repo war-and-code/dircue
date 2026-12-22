@@ -97,3 +97,139 @@ func TestDirtyIndexSummary(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestArchiveRejectsUnsafeDirectoryAndDrivePaths(t *testing.T) {
+	for _, name := range []string{"../escape/", "C:/escape.txt", "bad\nname.txt", "./"} {
+		var b bytes.Buffer
+		z := zip.NewWriter(&b)
+		_, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		a := Archive{Format: "zip", Members: []ArchiveMember{}}
+		inspectArchive(b.Bytes(), &a)
+		if a.Status == "complete" || a.Reason != "unsafe_member_path" {
+			t.Errorf("%q accepted: %+v", name, a)
+		}
+	}
+}
+func TestOpaqueNonregularSizeIsPartial(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "a.app"), 0700)
+	os.WriteFile(filepath.Join(dir, "a.app", "Info.plist"), []byte("x"), 0600)
+	if err := os.Symlink("Info.plist", filepath.Join(dir, "a.app", "link")); err != nil {
+		t.Skip(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	a := summarizeOpaque(root, "a.app", "macos_app", 100)
+	if a.Status != "partial" || a.Reason != "nonregular_entries_unaccounted" {
+		t.Fatalf("%+v", a)
+	}
+}
+func TestDirtySeparatesIndexFromWorkingTree(t *testing.T) {
+	if _, e := exec.LookPath("git"); e != nil {
+		t.Skip(e)
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		if out, e := c.CombinedOutput(); e != nil {
+			t.Fatalf("git %v: %v %s", args, e, out)
+		}
+	}
+	run("init", "-q")
+	file := filepath.Join(dir, "a.txt")
+	os.WriteFile(file, []byte("original"), 0600)
+	run("add", ".")
+	run("-c", "user.name=x", "-c", "user.email=x@invalid", "commit", "-qm", "fixture")
+	os.WriteFile(file, []byte("staged"), 0600)
+	run("add", "a.txt")
+	root, _ := os.OpenRoot(dir)
+	defer root.Close()
+	s := DirtyWorktree(root, ".")
+	if s.Modified != 0 || !strings.Contains(strings.Join(s.Reasons, ","), "staged_changes") {
+		t.Fatalf("staged change misclassified: %+v", s)
+	}
+	os.WriteFile(file, []byte("unstaged"), 0600)
+	s = DirtyWorktree(root, ".")
+	if s.Modified != 1 {
+		t.Fatalf("unstaged change missed: %+v", s)
+	}
+}
+
+func TestPartialOpaqueQualifiesDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "a.app"), 0700)
+	os.WriteFile(filepath.Join(dir, "a.app", "Info.plist"), []byte("x"), 0600)
+	os.WriteFile(filepath.Join(dir, "a.app", "other"), []byte("x"), 0600)
+	r, _ := os.OpenRoot(dir)
+	defer r.Close()
+	d := DiscoverRoots(r, DiscoverOptions{Extended: true, EnvTreeCap: 1})
+	if !d.Partial || d.PartialReason != "opaque_bundle_incomplete" || len(d.Opaque) != 1 || d.Opaque[0].Status != "partial" {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestDirtyRejectsSymlinkEscapeFromWorktree(t *testing.T) {
+	if _, e := exec.LookPath("git"); e != nil {
+		t.Skip(e)
+	}
+	outer := t.TempDir()
+	repo := filepath.Join(outer, "repo")
+	os.MkdirAll(filepath.Join(repo, "sub"), 0700)
+	run := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = repo
+		if out, e := c.CombinedOutput(); e != nil {
+			t.Fatalf("git: %v %s", e, out)
+		}
+	}
+	run("init", "-q")
+	os.WriteFile(filepath.Join(repo, "sub", "a"), []byte("tracked"), 0600)
+	run("add", ".")
+	run("-c", "user.name=x", "-c", "user.email=x@invalid", "commit", "-qm", "fixture")
+	os.Remove(filepath.Join(repo, "sub", "a"))
+	os.Remove(filepath.Join(repo, "sub"))
+	os.Mkdir(filepath.Join(outer, "other"), 0700)
+	os.WriteFile(filepath.Join(outer, "other", "a"), []byte("foreign"), 0600)
+	if e := os.Symlink("../other", filepath.Join(repo, "sub")); e != nil {
+		t.Skip(e)
+	}
+	root, _ := os.OpenRoot(outer)
+	defer root.Close()
+	s := DirtyWorktree(root, "repo")
+	if s.Modified != 0 || !strings.Contains(strings.Join(s.Reasons, ","), "worktree_unreadable") {
+		t.Fatalf("escaped worktree or hid omission: %+v", s)
+	}
+}
+
+func TestOverlappingVCSMarkersYieldOneRoot(t *testing.T) {
+	if _, e := exec.LookPath("git"); e != nil {
+		t.Skip(e)
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	os.Mkdir(repo, 0700)
+	c := exec.Command("git", "init", "-q")
+	c.Dir = repo
+	if out, e := c.CombinedOutput(); e != nil {
+		t.Fatalf("git: %v %s", e, out)
+	}
+	os.Mkdir(filepath.Join(repo, ".hg"), 0700)
+	r, _ := os.OpenRoot(dir)
+	defer r.Close()
+	d := DiscoverRoots(r, DiscoverOptions{Extended: true})
+	if len(d.Roots) != 1 || d.Roots[0].Kind != RootGitWorktree {
+		t.Fatalf("duplicate or wrong root: %+v", d.Roots)
+	}
+}

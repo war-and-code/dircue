@@ -14,6 +14,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const archiveFileBytes = 16 << 20
@@ -60,7 +62,7 @@ func archiveFormat(p string) string {
 	return ""
 }
 func memberPath(p string) bool {
-	return p != "" && len(p) <= 2048 && !strings.ContainsAny(p, "\\\x00") && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../")
+	return p != "" && p != "." && utf8.ValidString(p) && strings.IndexFunc(p, unicode.IsControl) < 0 && len(p) <= 2048 && !(len(p) >= 2 && p[1] == ':') && !strings.ContainsAny(p, "\\\x00") && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../")
 }
 func memberLanguage(p string) string {
 	switch strings.ToLower(path.Ext(p)) {
@@ -129,6 +131,7 @@ func CollectArchives(ctx context.Context, root *os.Root, excluded map[string]boo
 		if err != nil || !info.Mode().IsRegular() {
 			a.Reason = "unreadable"
 			out = append(out, a)
+			partial = true
 			continue
 		}
 		a.Bytes = info.Size()
@@ -139,9 +142,17 @@ func CollectArchives(ctx context.Context, root *os.Root, excluded map[string]boo
 			continue
 		}
 		total += a.Bytes
-		f, err := root.Open(p)
+		f, err := openForestFile(root, p)
 		if err != nil {
 			a.Reason = "unreadable"
+			out = append(out, a)
+			partial = true
+			continue
+		}
+		opened, statErr := f.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+			f.Close()
+			a.Reason = "source_changed_or_unreadable"
 			out = append(out, a)
 			partial = true
 			continue
@@ -180,19 +191,20 @@ func inspectArchive(data []byte, a *Archive) {
 		}
 		sum := uint64(0)
 		for _, f := range z.File {
-			if f.FileInfo().IsDir() {
-				continue
-			}
-			if !memberPath(f.Name) {
+			name := strings.TrimSuffix(f.Name, "/")
+			if !memberPath(name) {
 				a.Reason = "unsafe_member_path"
 				return
+			}
+			if f.FileInfo().IsDir() {
+				continue
 			}
 			if f.UncompressedSize64 > archiveExpandedBytes {
 				a.Reason = "bomb_limit"
 				return
 			}
 			sum += f.UncompressedSize64
-			if sum > archiveExpandedBytes || f.CompressedSize64 == 0 && f.UncompressedSize64 > 0 || f.CompressedSize64 > 0 && f.UncompressedSize64/f.CompressedSize64 > 100 {
+			if sum > archiveExpandedBytes || f.CompressedSize64 == 0 && f.UncompressedSize64 > 0 || f.CompressedSize64 > 0 && f.UncompressedSize64 > f.CompressedSize64*100 {
 				a.Reason = "bomb_limit"
 				return
 			}
@@ -223,6 +235,10 @@ func inspectArchive(data []byte, a *Archive) {
 	for {
 		h, e := tr.Next()
 		if e == io.EOF {
+			if limited.N <= 0 {
+				a.Reason = "bomb_limit"
+				return
+			}
 			a.Status = "complete"
 			return
 		}
@@ -244,7 +260,7 @@ func inspectArchive(data []byte, a *Archive) {
 			a.Reason = "unsafe_member_path"
 			return
 		}
-		if h.Typeflag == tar.TypeReg || h.Typeflag == tar.TypeRegA {
+		if h.Typeflag == tar.TypeReg || h.Typeflag == 0 {
 			a.Members = append(a.Members, ArchiveMember{name, h.Size, memberLanguage(name)})
 		}
 	}

@@ -6,11 +6,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"sort"
-	"strings"
 
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/third_party/go-git/plumbing/filemode"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/index"
 )
 
@@ -29,20 +28,32 @@ type DirtySummary struct {
 // HEAD, filters and ignore rules are deliberately not modeled, so it is partial.
 func DirtyWorktree(root *os.Root, dir string) DirtySummary {
 	out := DirtySummary{Status: "partial", Reasons: []string{"staged_changes_and_ignore_rules_uninspected"}, ModifiedPaths: []string{}, DeletedPaths: []string{}, UntrackedPaths: []string{}}
-	idxPath := path.Join(dir, ".git/index")
-	st, e := root.Lstat(idxPath)
+	worktree, e := root.OpenRoot(dir)
+	if e != nil {
+		out.Reasons = append(out.Reasons, "worktree_unreadable")
+		return out
+	}
+	defer worktree.Close()
+	idxPath := ".git/index"
+	st, e := worktree.Lstat(idxPath)
 	if e != nil || !st.Mode().IsRegular() || st.Size() > 8<<20 {
 		out.Reasons = append(out.Reasons, "index_unreadable_or_limit")
 		return out
 	}
-	f, e := root.Open(idxPath)
+	f, e := openForestFile(worktree, idxPath)
 	if e != nil {
+		out.Reasons = append(out.Reasons, "index_unreadable_or_limit")
+		return out
+	}
+	opened, statErr := f.Stat()
+	if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
+		f.Close()
 		out.Reasons = append(out.Reasons, "index_unreadable_or_limit")
 		return out
 	}
 	data, e := io.ReadAll(io.LimitReader(f, (8<<20)+1))
 	f.Close()
-	if e != nil || len(data) < 12 || binary.BigEndian.Uint32(data[8:12]) > 10000 {
+	if e != nil || len(data) > 8<<20 || int64(len(data)) != st.Size() || len(data) < 12 || binary.BigEndian.Uint32(data[8:12]) > 10000 {
 		out.Reasons = append(out.Reasons, "index_unreadable_or_limit")
 		return out
 	}
@@ -52,6 +63,7 @@ func DirtyWorktree(root *os.Root, dir string) DirtySummary {
 		return out
 	}
 	tracked := map[string]bool{}
+	gitlinks := map[string]bool{}
 	var modified, deleted, untracked []string
 	remaining := int64(64 << 20)
 	for _, v := range idx.Entries {
@@ -60,12 +72,17 @@ func DirtyWorktree(root *os.Root, dir string) DirtySummary {
 			continue
 		}
 		tracked[v.Name] = true
-		if v.SkipWorktree || v.IntentToAdd {
+		if v.Mode == filemode.Submodule {
+			gitlinks[v.Name] = true
 			out.Reasons = append(out.Reasons, "index_entry_unsupported")
 			continue
 		}
-		p := path.Join(dir, v.Name)
-		st, e := root.Lstat(p)
+		if v.Stage != 0 || v.SkipWorktree || v.IntentToAdd {
+			out.Reasons = append(out.Reasons, "index_entry_unsupported")
+			continue
+		}
+		p := v.Name
+		st, e := worktree.Lstat(p)
 		if e != nil {
 			if os.IsNotExist(e) {
 				deleted = append(deleted, v.Name)
@@ -78,12 +95,18 @@ func DirtyWorktree(root *os.Root, dir string) DirtySummary {
 			out.Reasons = append(out.Reasons, "worktree_content_uninspected")
 			continue
 		}
-		f, e := root.Open(p)
+		f, e := openForestFile(worktree, p)
 		if e != nil {
 			out.Reasons = append(out.Reasons, "worktree_unreadable")
 			continue
 		}
-		b, e := io.ReadAll(io.LimitReader(f, (8<<20)+1))
+		opened, statErr := f.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
+			f.Close()
+			out.Reasons = append(out.Reasons, "worktree_unreadable")
+			continue
+		}
+		b, e := io.ReadAll(io.LimitReader(f, min(int64(8<<20), remaining)+1))
 		f.Close()
 		remaining -= int64(len(b))
 		if e != nil || int64(len(b)) != st.Size() {
@@ -95,7 +118,7 @@ func DirtyWorktree(root *os.Root, dir string) DirtySummary {
 		}
 	}
 	visited := 0
-	_ = fs.WalkDir(root.FS(), dir, func(p string, d fs.DirEntry, err error) error {
+	_ = fs.WalkDir(worktree.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		visited++
 		if visited > 10000 {
 			out.Reasons = append(out.Reasons, "worktree_entry_limit")
@@ -105,17 +128,14 @@ func DirtyWorktree(root *os.Root, dir string) DirtySummary {
 			out.Reasons = append(out.Reasons, "worktree_unreadable")
 			return nil
 		}
-		if p == dir {
+		if p == "." {
 			return nil
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == ".hg" || d.Name() == ".svn") {
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == ".hg" || d.Name() == ".svn" || gitlinks[p]) {
 			return fs.SkipDir
 		}
 		if d.Type().IsRegular() {
-			rel := strings.TrimPrefix(p, strings.TrimSuffix(dir, "/")+"/")
-			if dir == "." {
-				rel = strings.TrimPrefix(p, "./")
-			}
+			rel := p
 			if !tracked[rel] {
 				untracked = append(untracked, rel)
 			}

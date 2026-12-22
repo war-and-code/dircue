@@ -1,6 +1,7 @@
 package forest_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/forest"
@@ -80,5 +81,14 @@ func TestStripCredentials(t *testing.T) {
 				t.Errorf("StripCredentials(%q) = %q; want %q", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestStripCredentialsFailsClosed(t *testing.T) {
+	for _, s := range []string{"https://user:secret@[bad/repo", "user:secret@host", "example/path?token=secret"} {
+		got := forest.StripCredentials(s)
+		if strings.Contains(got, "secret") {
+			t.Errorf("leaked malformed URL %q", got)
+		}
 	}
 }
