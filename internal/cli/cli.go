@@ -15,11 +15,14 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/deployables"
 	"github.com/war-and-code/dircue/internal/detectors"
 	"github.com/war-and-code/dircue/internal/focus"
+	"github.com/war-and-code/dircue/internal/lockfiles"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/internal/registries"
 	"github.com/war-and-code/dircue/internal/scanner"
 	"github.com/war-and-code/dircue/internal/structure"
 )
@@ -40,6 +43,12 @@ func contextName(ctx context.Context) string {
 var Version = defaultVersion
 
 type options struct {
+	declarationDocuments   int
+	declarationInputBytes  int64
+	registryConfigurations int
+	lockfileCount          int
+	lockfileBytes          int64
+	lockfileInputBytes     int64
 	// displayName is the human-facing program name, either "dircue" or "dirq".
 	// It is set once per Execute/ExecuteAs call and must not be mutated after
 	// the cobra tree is built.
@@ -248,6 +257,18 @@ func newRootCommand(name string, out, errOut io.Writer) *cobra.Command {
 		if mode == "focus" {
 			addFocusFlags(command, opts)
 		}
+		if mode == "registries" || mode == "all" {
+			command.Flags().IntVar(&opts.registryConfigurations, "registry-configurations-per-ecosystem", 0, "Maximum registry configuration files per ecosystem")
+		}
+		if mode == "declarations" || mode == "lockfiles" || mode == "environments" || mode == "assessment" || mode == "all" {
+			command.Flags().IntVar(&opts.declarationDocuments, "declarations-per-ecosystem", 0, "Maximum manifest files per ecosystem; enables isolated budgets")
+			command.Flags().Int64Var(&opts.declarationInputBytes, "declaration-input-bytes", 0, "Maximum manifest input bytes per ecosystem; enables isolated budgets")
+		}
+		if mode == "lockfiles" || mode == "assessment" || mode == "all" {
+			command.Flags().IntVar(&opts.lockfileCount, "lockfiles-per-ecosystem", 0, "Maximum lockfiles per ecosystem; enables isolated budgets")
+			command.Flags().Int64Var(&opts.lockfileBytes, "lockfile-bytes", 0, "Maximum bytes per lockfile; enables isolated budgets")
+			command.Flags().Int64Var(&opts.lockfileInputBytes, "lockfile-input-bytes", 0, "Maximum input bytes per ecosystem; enables isolated budgets")
+		}
 		if mode == "lockfiles" || mode == "all" {
 			command.Flags().BoolVar(&opts.npmWorkspaceLocks, "npm-workspace-locks", false, "Compare npm workspace members with the lockfile of the nearest workspace root that lists them; implies --lockfiles")
 		}
@@ -272,7 +293,7 @@ func newRootCommand(name string, out, errOut io.Writer) *cobra.Command {
 		}
 		analyze.AddCommand(command)
 	}
-	analyze.AddCommand(newExplainCommand(opts))
+	analyze.AddCommand(newExplainCommand(opts), newContentCommand(opts))
 	root.AddCommand(analyze)
 	root.AddCommand(newCompareCommand(opts))
 	root.AddCommand(newPlanCommand(opts))
@@ -398,10 +419,26 @@ func run(cmd *cobra.Command, args []string, opts *options, mode string) error {
 		assessmentDeployables = deployables.NewCollector(deployables.Options{})
 		hooks = append(hooks, assessmentDeployables)
 	}
+	if mode == "all" {
+		if opts.registryConfigurations != 0 && !opts.registries {
+			return fmt.Errorf("registry configuration limit requires --registries")
+		}
+		if (opts.lockfileCount != 0 || opts.lockfileBytes != 0 || opts.lockfileInputBytes != 0) && !opts.lockfiles && !opts.assessment && !opts.npmWorkspaceLocks {
+			return fmt.Errorf("lockfile limits require --lockfiles or --assessment")
+		}
+		if (opts.declarationDocuments != 0 || opts.declarationInputBytes != 0) && !opts.declarations && !opts.lockfiles && !opts.assessment && !opts.npmWorkspaceLocks && !opts.environments {
+			return fmt.Errorf("declaration limits require --declarations or a dependent module")
+		}
+	}
+	if opts.declarationDocuments < 0 || opts.declarationDocuments > declarations.MaxConfigurableDocuments || opts.declarationInputBytes < 0 || opts.declarationInputBytes > declarations.MaxConfigurableInputBytes || opts.registryConfigurations < 0 || opts.registryConfigurations > registries.MaxConfigurableConfigurations || opts.lockfileCount < 0 || opts.lockfileCount > lockfiles.MaxLockfiles || opts.lockfileBytes < 0 || opts.lockfileBytes > lockfiles.MaxFileBytes || opts.lockfileInputBytes < 0 || opts.lockfileInputBytes > lockfiles.MaxInputBytes {
+		return fmt.Errorf("invalid ecosystem budget")
+	}
 	report, err := scanner.Scan(cmd.Context(), path, scanner.Options{
+		DeclarationMaxDocuments: opts.declarationDocuments, DeclarationMaxInputBytes: opts.declarationInputBytes, RegistryMaxConfigurations: opts.registryConfigurations,
 		Environments:      mode == "environments" || (mode == "all" && opts.environments),
 		Assessment:        mode == "assessment" || (mode == "all" && opts.assessment),
 		Lockfiles:         mode == "lockfiles" || (mode == "all" && opts.lockfiles),
+		LockfileLimits:    lockfiles.Limits{EcosystemPools: opts.lockfileCount != 0 || opts.lockfileBytes != 0 || opts.lockfileInputBytes != 0, Lockfiles: opts.lockfileCount, FileBytes: opts.lockfileBytes, InputBytes: opts.lockfileInputBytes},
 		NPMWorkspaceLocks: (mode == "lockfiles" || mode == "all") && opts.npmWorkspaceLocks,
 		Focus:             focusRequest,
 		Availability:      mode == "availability" || (mode == "all" && opts.availability),

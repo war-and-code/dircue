@@ -1,0 +1,410 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Selected content inventory",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "source",
+    "status",
+    "tree_size",
+    "overflow",
+    "total",
+    "categories",
+    "extensions",
+    "manifest_roles",
+    "project_source_roles",
+    "above_bytes",
+    "largest_file_bytes",
+    "prefixes",
+    "omissions"
+  ],
+  "properties": {
+    "version": {
+      "const": "content-v1"
+    },
+    "source": {
+      "enum": [
+        "directory",
+        "git"
+      ]
+    },
+    "tree": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "complete",
+        "partial"
+      ]
+    },
+    "tree_size": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "overflow": {
+      "type": "boolean"
+    },
+    "total": {
+      "$ref": "#/$defs/population"
+    },
+    "categories": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/population"
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/population"
+      }
+    },
+    "manifest_roles": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/population"
+      }
+    },
+    "project_source_roles": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/population"
+      }
+    },
+    "above_bytes": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/population"
+      }
+    },
+    "largest_file_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "prefixes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/prefix"
+      },
+      "maxItems": 100
+    },
+    "omissions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "shapes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/shape"
+      },
+      "maxItems": 32
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/artifact"
+      },
+      "maxItems": 32
+    }
+  },
+  "$defs": {
+    "population": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files",
+        "bytes"
+      ],
+      "properties": {
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "prefix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "files",
+        "bytes",
+        "dominant_category",
+        "dominant_extension"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dominant_category": {
+          "type": "string"
+        },
+        "dominant_extension": {
+          "type": "string"
+        }
+      }
+    },
+    "shapePathCount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "kind",
+        "count"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "kind": {
+          "enum": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean",
+            "null",
+            "element",
+            "attribute",
+            "text"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        }
+      }
+    },
+    "shape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "adapter",
+        "version",
+        "sampling",
+        "names",
+        "file_bytes",
+        "admitted_bytes",
+        "consumed_bytes",
+        "status",
+        "records",
+        "events",
+        "paths",
+        "groups"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "adapter": {
+          "enum": [
+            "jsonl",
+            "xml",
+            "unsupported"
+          ]
+        },
+        "version": {
+          "const": "shape-v1"
+        },
+        "sampling": {
+          "const": "prefix"
+        },
+        "names": {
+          "enum": [
+            "retained",
+            "suppressed"
+          ]
+        },
+        "file_bytes": {
+          "type": "integer"
+        },
+        "admitted_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "consumed_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "uninspected",
+            "unsupported"
+          ]
+        },
+        "stop_reason": {
+          "enum": [
+            "unknown_size",
+            "unsupported_format",
+            "inconsistent_size",
+            "cancelled",
+            "prefix_limit",
+            "partial_record",
+            "partial_subtree",
+            "invalid_syntax",
+            "unsupported_syntax",
+            "record_limit",
+            "depth_limit",
+            "attribute_limit",
+            "name_limit",
+            "path_limit",
+            "group_limit"
+          ]
+        },
+        "records": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "events": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "paths": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/shapePathCount"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "paths",
+              "count"
+            ],
+            "properties": {
+              "paths": {
+                "type": "array",
+                "maxItems": 1024,
+                "items": {
+                  "$ref": "#/$defs/shapePathCount"
+                }
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4096
+              }
+            }
+          }
+        }
+      }
+    },
+    "fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "size",
+        "bytes_read",
+        "read_scope",
+        "status",
+        "facts",
+        "withheld_fields",
+        "diagnostics"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_scope": {
+          "enum": [
+            "prefix",
+            "complete"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "uninspected",
+            "unsupported"
+          ]
+        },
+        "format": {
+          "type": "string"
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          },
+          "maxItems": 1024
+        },
+        "withheld_fields": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1024
+        }
+      }
+    }
+  }
+}

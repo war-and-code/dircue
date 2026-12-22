@@ -15,6 +15,7 @@
     "diagnostics"
   ],
   "properties": {
+    "budget_omissions": {"type":"object", "additionalProperties":{"type":"object", "additionalProperties":{"type":"integer", "minimum":1}}},
     "provider": {
       "const": "dircue"
     },
@@ -71,6 +72,7 @@
         "output_bytes"
       ],
       "properties": {
+        "ecosystem_pools": {"type":"boolean"},
         "inventory_paths": {
           "type": "integer",
           "minimum": 1,
@@ -79,17 +81,17 @@
         "lockfiles": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 256
+          "maximum": 4096
         },
         "file_bytes": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 1048576
+          "maximum": 33554432
         },
         "input_bytes": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 16777216
+          "maximum": 134217728
         },
         "package_names": {
           "type": "integer",

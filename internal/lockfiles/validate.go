@@ -30,16 +30,29 @@ func ValidateReport(r *Report) error {
 		return errors.New("lockfile report semantics are invalid")
 	}
 	l := r.Limits
-	if l.InventoryPaths < 1 || l.InventoryPaths > DefaultMaxInventoryPaths || l.Lockfiles < 1 || l.Lockfiles > DefaultMaxLockfiles ||
-		l.FileBytes < 1 || l.FileBytes > DefaultMaxFileBytes || l.InputBytes < 1 || l.InputBytes > DefaultMaxInputBytes ||
+	if !l.EcosystemPools && (l.Lockfiles > DefaultMaxLockfiles || l.FileBytes > DefaultMaxFileBytes || l.InputBytes > DefaultMaxInputBytes) {
+		return errors.New("lockfile report limits are invalid")
+	}
+	if l.InventoryPaths < 1 || l.InventoryPaths > DefaultMaxInventoryPaths || l.Lockfiles < 1 || l.Lockfiles > MaxLockfiles ||
+		l.FileBytes < 1 || l.FileBytes > MaxFileBytes || l.InputBytes < 1 || l.InputBytes > MaxInputBytes ||
 		l.PackageNames < 1 || l.PackageNames > DefaultMaxPackageNames || l.Contexts < 1 || l.Contexts > DefaultMaxContexts ||
 		l.OutputBytes < 1 || l.OutputBytes > DefaultMaxOutputBytes {
 		return errors.New("lockfile report limits are invalid")
 	}
 	c := r.Coverage
 	if c.InventoryPaths < 0 || c.InventoryPaths > l.InventoryPaths || c.ProjectRecords < 0 || c.ProjectRecords > DefaultMaxInventoryPaths ||
-		c.LockCandidates < 0 || c.LockCandidates > c.InventoryPaths || c.LockfilesRead < 0 || c.LockfilesRead > c.LockCandidates || c.LockfilesRead > l.Lockfiles ||
-		c.InputBytes < 0 || c.InputBytes > l.InputBytes || c.PackageNames < 0 || c.PackageNames > l.PackageNames ||
+		c.LockCandidates < 0 || c.LockCandidates > c.InventoryPaths || c.LockfilesRead < 0 || c.LockfilesRead > c.LockCandidates || c.LockfilesRead > l.Lockfiles*func() int {
+		if l.EcosystemPools {
+			return 2
+		}
+		return 1
+	}() ||
+		c.InputBytes < 0 || c.InputBytes > l.InputBytes*int64(func() int {
+		if l.EcosystemPools {
+			return 2
+		}
+		return 1
+	}()) || c.PackageNames < 0 || c.PackageNames > l.PackageNames ||
 		c.OmittedFiles < 0 || c.OmittedContexts < 0 || len(r.Contexts) > l.Contexts || c.OmittedContexts > c.ProjectRecords-len(r.Contexts) {
 		return errors.New("lockfile report coverage is inconsistent")
 	}

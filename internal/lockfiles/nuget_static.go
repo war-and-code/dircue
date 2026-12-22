@@ -309,8 +309,9 @@ func stripNuGetJSONComments(data []byte) ([]byte, bool) {
 }
 
 type selectedFileRead struct {
-	data   []byte
-	reason string
+	data                    []byte
+	reason                  string
+	fileBudget, inputBudget bool
 }
 
 func readNuGetSelected(ctx context.Context, in Input, selected map[string]File, name string, limits Limits, inputBytes *int64, cache map[string]selectedFileRead) ([]byte, string, error) {
@@ -319,7 +320,7 @@ func readNuGetSelected(ctx context.Context, in Input, selected map[string]File, 
 	}
 	f, ok := selected[name]
 	if !ok || f.NonRegular || f.Size < 0 || f.Size > limits.FileBytes || f.Size > limits.InputBytes-*inputBytes || in.ReadSelected == nil {
-		cache[name] = selectedFileRead{reason: "nuget-selected-input-unavailable"}
+		cache[name] = selectedFileRead{reason: "nuget-selected-input-unavailable", fileBudget: ok && !f.NonRegular && f.Size > limits.FileBytes, inputBudget: ok && !f.NonRegular && f.Size > limits.InputBytes-*inputBytes}
 		return nil, "nuget-selected-input-unavailable", nil
 	}
 	data, size, err := in.ReadSelected(ctx, name, limits.FileBytes+1)
