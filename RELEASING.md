@@ -16,7 +16,7 @@ This document describes how a maintainer cuts a versioned release.
 The version string is injected at build time via Go ldflags:
 
 ```
--X github.com/war-and-code/dircue/internal/cli.Version=<version>
+-X github.com/war-and-code/dircue/v2/internal/cli.Version=<version>
 ```
 
 The variable is `Version` in `internal/cli/cli.go`. `scripts/release.py` applies this flag for every platform binary it builds.

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func TestScopeEnclosingInputsAndGitRange(t *testing.T) {

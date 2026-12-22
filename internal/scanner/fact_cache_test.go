@@ -3,7 +3,7 @@ package scanner
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/war-and-code/dircue/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
 	"os"
 	"path/filepath"
 	"runtime"

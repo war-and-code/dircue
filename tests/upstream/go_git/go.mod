@@ -6,7 +6,7 @@ require (
 	github.com/go-enry/go-enry/v2 v2.9.6
 	github.com/go-git/go-billy/v5 v5.9.2
 	github.com/go-git/go-git/v5 v5.19.5
-	github.com/war-and-code/dircue v0.0.0
+	github.com/war-and-code/dircue/v2 v2.0.0
 )
 
 require (
@@ -20,4 +20,4 @@ require (
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 )
 
-replace github.com/war-and-code/dircue => ../../..
+replace github.com/war-and-code/dircue/v2 => ../../..

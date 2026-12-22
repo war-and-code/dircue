@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/internal/cli"
+	"github.com/war-and-code/dircue/v2/internal/cli"
 	"os"
 	"path/filepath"
 	"testing"

@@ -2,8 +2,8 @@ package cli
 
 import (
 	"fmt"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/projects"
 	"io"
 	"slices"
 	"text/tabwriter"

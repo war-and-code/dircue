@@ -10,11 +10,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/gradlelexer"
-	"github.com/war-and-code/dircue/internal/projects"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
+	"github.com/war-and-code/dircue/v2/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // IsGradleInput identifies selected Gradle source inputs; no host paths are opened.

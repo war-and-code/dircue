@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/forest"
+	"github.com/war-and-code/dircue/v2/internal/forest"
 )
 
 // gitAvailable returns true when git is in PATH.

@@ -3,7 +3,7 @@ package git
 import (
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 // signableObject is an object which can be signed.

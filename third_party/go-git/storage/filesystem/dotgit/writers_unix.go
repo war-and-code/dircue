@@ -4,7 +4,7 @@ package dotgit
 
 import (
 	"github.com/go-git/go-billy/v5"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/trace"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/trace"
 )
 
 func fixPermissions(fs billy.Filesystem, path string) {

@@ -134,7 +134,7 @@ jobs:
           GOBIN="$RUNNER_TEMP/staticcheck" CGO_ENABLED=0 go install honnef.co/go/tools/cmd/staticcheck@v0.6.0
           # Exclude embedded upstream code: the jsonschema snapshot, third_party
           # forks and the vendored scc processor.
-          go list ./... | grep -v -E 'dircue/internal/jsonschema|/third_party/|/internal/sccprocessor' | xargs "$RUNNER_TEMP/staticcheck/staticcheck"
+          go list ./... | grep -v -E '/internal/jsonschema|/third_party/|/internal/sccprocessor' | xargs "$RUNNER_TEMP/staticcheck/staticcheck"
       - name: Coverage summary (Linux only)
         if: runner.os == 'Linux'
         run: |

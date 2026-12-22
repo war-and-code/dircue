@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 type progressEvent struct {

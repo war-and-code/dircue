@@ -4,8 +4,8 @@ package maphooks
 import (
 	"context"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 type Hooks struct {

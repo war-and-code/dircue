@@ -5,7 +5,7 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/rules"
+	"github.com/war-and-code/dircue/v2/internal/rules"
 )
 
 func loadRules(cmd *cobra.Command, opts *options, mode string) (*rules.Program, error) {

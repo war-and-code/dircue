@@ -5,12 +5,12 @@ import (
 	"errors"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/internal/structure"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/structure"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // SnapshotOptions composes one selected inventory. Source and resolution

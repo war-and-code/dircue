@@ -106,8 +106,8 @@ uvx dircue@1.0.1 map --summary /path/to/checkout
 
 ```sh
 # Go toolchain (1.26.6 or later): installs the module at the release tag
-go install github.com/war-and-code/dircue@v1.0.0           # dircue
-go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # dirq, the same program
+go install github.com/war-and-code/dircue/v2@v2.0.0           # dircue
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # dirq, the same program
 
 # Release archive + checksum verification (Linux amd64 shown; substitute your platform)
 curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/dircue_1.0.0_linux_amd64.tar.gz

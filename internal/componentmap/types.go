@@ -3,7 +3,7 @@
 // build tools.
 package componentmap
 
-import "github.com/war-and-code/dircue/internal/projects"
+import "github.com/war-and-code/dircue/v2/internal/projects"
 
 // Component is a buildable, installable, or aggregating unit identified by
 // its root-relative manifest path.

@@ -3,7 +3,7 @@ package componentmap
 import (
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 // A parent found by directory position is a local edge only when the child's

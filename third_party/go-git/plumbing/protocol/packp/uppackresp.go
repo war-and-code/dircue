@@ -6,8 +6,8 @@ import (
 
 	"bufio"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/protocol/packp/capability"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/protocol/packp/capability"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
 )
 
 // ErrUploadPackResponseNotDecoded is returned if Read is called without

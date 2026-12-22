@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
 )
 
 func TestDircueDescriptorIsSmallDeterministicRegistry(t *testing.T) {

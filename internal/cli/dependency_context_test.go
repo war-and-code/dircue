@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/environments"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/environments"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 func TestEnvironmentToolchainDeclarationsCLIHelpJSONAndText(t *testing.T) {

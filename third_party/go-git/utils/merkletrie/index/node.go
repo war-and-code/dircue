@@ -4,8 +4,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/index"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie/noder"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/index"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie/noder"
 )
 
 // The node represents a index.Entry or a directory inferred from the path

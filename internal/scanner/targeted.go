@@ -3,8 +3,8 @@ package scanner
 import (
 	"context"
 	"errors"
-	"github.com/war-and-code/dircue/internal/explain"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/explain"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 	"os"
 	"path"
 	"strings"

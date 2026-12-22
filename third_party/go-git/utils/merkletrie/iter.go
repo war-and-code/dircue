@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie/internal/frame"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie/noder"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie/internal/frame"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie/noder"
 )
 
 // Iter is an iterator for merkletries (only the trie part of the

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/third_party/go-git"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
 )
 
 func TestImportPackagesCLI(t *testing.T) {

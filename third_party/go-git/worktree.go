@@ -12,16 +12,16 @@ import (
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-billy/v5/util"
 
-	"github.com/war-and-code/dircue/third_party/go-git/config"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/filemode"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/gitignore"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/index"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/sync"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/config"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/filemode"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/gitignore"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/index"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/sync"
 )
 
 var (

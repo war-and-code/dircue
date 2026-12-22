@@ -1,7 +1,7 @@
 package commitgraph
 
 import (
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 
 	"github.com/emirpasic/gods/trees/binaryheap"
 )

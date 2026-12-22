@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/registries"
 )
 
 func TestRegistrySourceTextWithholdsCredentials(t *testing.T) {

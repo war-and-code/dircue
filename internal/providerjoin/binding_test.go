@@ -3,7 +3,7 @@ package providerjoin
 import (
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func TestBindingRequiresEverySuppliedIdentityToBeComparable(t *testing.T) {

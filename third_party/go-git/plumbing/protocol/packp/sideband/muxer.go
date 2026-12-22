@@ -3,7 +3,7 @@ package sideband
 import (
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/pktline"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/pktline"
 )
 
 // Muxer multiplex the packfile along with the progress messages and the error

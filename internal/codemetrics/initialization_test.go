@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/codemetrics/internal/sccprocessor"
+	"github.com/war-and-code/dircue/v2/internal/codemetrics/internal/sccprocessor"
 )
 
 // Independent processes keep upstream globals isolated: eager construction and

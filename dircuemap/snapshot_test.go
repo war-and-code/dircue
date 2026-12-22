@@ -9,8 +9,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 func TestSnapshotSharesSelectedTree(t *testing.T) {

@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-enry/data"
-	"github.com/war-and-code/dircue/third_party/go-enry/regex"
+	"github.com/war-and-code/dircue/v2/third_party/go-enry/data"
+	"github.com/war-and-code/dircue/v2/third_party/go-enry/regex"
 )
 
 // OtherLanguage is used as a zero value when a function can not return a specific language.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func writeInventoryFiles(t *testing.T, root string, files map[string]string) {

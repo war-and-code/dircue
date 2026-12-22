@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 // SnapshotContent consumes the selected jobs of one Scan. The scanner owns

@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/sync"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/sync"
 )
 
 const (

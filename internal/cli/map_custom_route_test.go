@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/customroute"
+	"github.com/war-and-code/dircue/v2/internal/customroute"
 )
 
 func TestCustomUnitRouteCLI(t *testing.T) {

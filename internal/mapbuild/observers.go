@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/deployables"
-	"github.com/war-and-code/dircue/internal/intentmap"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/deployables"
+	"github.com/war-and-code/dircue/v2/internal/intentmap"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func setQuestion(d *mapdoc.Document, name string, coverage mapdoc.Coverage) {

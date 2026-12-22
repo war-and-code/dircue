@@ -2,7 +2,7 @@ package cli
 
 import (
 	"encoding/json"
-	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/v2/dircuemap"
 	"os"
 	"path/filepath"
 	"testing"

@@ -2,7 +2,7 @@ package upstreamaudit
 
 import (
 	upstream "github.com/go-enry/go-enry/v2"
-	local "github.com/war-and-code/dircue/third_party/go-enry"
+	local "github.com/war-and-code/dircue/v2/third_party/go-enry"
 	"os"
 	"testing"
 )

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/war-and-code/dircue/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
 )
 
 func writeLockfiles(out io.Writer, report *lockfiles.Report) error {

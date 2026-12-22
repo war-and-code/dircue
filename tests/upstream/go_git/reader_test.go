@@ -9,8 +9,8 @@ import (
 
 	upstream "github.com/go-git/go-git/v5/plumbing"
 	upreader "github.com/go-git/go-git/v5/plumbing/format/packfile"
-	local "github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	localreader "github.com/war-and-code/dircue/third_party/go-git/plumbing/format/packfile"
+	local "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	localreader "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/packfile"
 )
 
 func upstreamBase() *upstream.MemoryObject {

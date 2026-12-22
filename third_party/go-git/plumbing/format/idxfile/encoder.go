@@ -3,8 +3,8 @@ package idxfile
 import (
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/hash"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/binary"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/hash"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/binary"
 )
 
 // Encoder writes MemoryIndex structs to an output stream.

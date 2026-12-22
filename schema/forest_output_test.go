@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/cli"
+	"github.com/war-and-code/dircue/v2/internal/cli"
 )
 
 // TestForestOutputValidatesAgainstSchema validates a real forest document,

@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/v2/dircuemap"
 )
 
 func newSnapshotCommand(opts *options) *cobra.Command {

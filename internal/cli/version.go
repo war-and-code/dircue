@@ -5,10 +5,10 @@ import (
 	"strings"
 )
 
-const defaultVersion = "1.12.0"
+const defaultVersion = "2.0.0"
 
 // effectiveVersion reports the ldflags-injected release version. A binary
-// built by `go install github.com/war-and-code/dircue@vX.Y.Z` carries no
+// built by `go install github.com/war-and-code/dircue/v2@vX.Y.Z` carries no
 // injected version, so it falls back to the module version Go recorded.
 func effectiveVersion() string {
 	if Version != defaultVersion {

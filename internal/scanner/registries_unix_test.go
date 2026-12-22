@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/registries"
 )
 
 func TestRegistriesSpecialFilesAreNeverOpened(t *testing.T) {

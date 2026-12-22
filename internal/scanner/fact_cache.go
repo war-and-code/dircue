@@ -5,10 +5,10 @@ import (
 	"encoding/hex"
 	"path"
 
-	"github.com/war-and-code/dircue/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
 )
 
-const languageFactVersion = "dircue-enry-fact-v1:4da250c42d5ba3a31f121881b54ee1fe75d53e669fdaf019be657a0084ccd363"
+const languageFactVersion = "dircue-enry-fact-v1:dcd5e219f4e5e189001c72b7fe02665199098bf3a8a4f28ae5e92109f3416621"
 
 // detectCached covers only DetectLanguage. Its complete inputs are the base
 // filename and classified prefix; all attributes and other observers run as

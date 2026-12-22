@@ -3,7 +3,7 @@ package scanner
 import (
 	"context"
 	"encoding/json"
-	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/projects"
 	"os"
 	"path/filepath"
 	"reflect"

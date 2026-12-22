@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/explain"
-	"github.com/war-and-code/dircue/internal/profile"
-	enry "github.com/war-and-code/dircue/third_party/go-enry"
+	"github.com/war-and-code/dircue/v2/internal/explain"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
 )
 
 const maxAttributesBytes int64 = 1 << 20

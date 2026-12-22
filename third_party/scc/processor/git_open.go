@@ -2,7 +2,7 @@
 
 package processor
 
-import "github.com/war-and-code/dircue/third_party/go-git"
+import "github.com/war-and-code/dircue/v2/third_party/go-git"
 
 // openRepository opens the git repository at, or above, path. It is the only
 // place scc opens a repository, because both options below have to be set

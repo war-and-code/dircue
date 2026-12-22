@@ -3,7 +3,7 @@ package reference
 import (
 	"sort"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 // Sort sorts the references by name to ensure a consistent order.

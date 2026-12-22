@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/xmlencoding"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func (rules NamespaceRules) Has(family string) bool {

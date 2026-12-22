@@ -14,13 +14,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/artifacts"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/pathrole"
-	"github.com/war-and-code/dircue/internal/projects"
-	"github.com/war-and-code/dircue/internal/shapes"
-	enry "github.com/war-and-code/dircue/third_party/go-enry"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/filemode"
+	"github.com/war-and-code/dircue/v2/internal/artifacts"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/pathrole"
+	"github.com/war-and-code/dircue/v2/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/shapes"
+	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/filemode"
 )
 
 // ContentOptions selects optional readers independently of the metadata inventory.

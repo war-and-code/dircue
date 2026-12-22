@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/forest"
+	"github.com/war-and-code/dircue/v2/internal/forest"
 )
 
 func TestStripCredentials(t *testing.T) {

@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/jsonorder"
-	"github.com/war-and-code/dircue/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/jsonorder"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
 )
 
 var ErrInvalid = errors.New("invalid map document")

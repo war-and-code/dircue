@@ -6,8 +6,8 @@
 package data
 
 import (
-	"github.com/war-and-code/dircue/third_party/go-enry/data/rule"
-	"github.com/war-and-code/dircue/third_party/go-enry/regex"
+	"github.com/war-and-code/dircue/v2/third_party/go-enry/data/rule"
+	"github.com/war-and-code/dircue/v2/third_party/go-enry/regex"
 )
 
 var ContentHeuristics = map[string]*Heuristics{

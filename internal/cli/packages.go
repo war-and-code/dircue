@@ -9,8 +9,8 @@ import (
 	"slices"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/packageevidence"
-	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/packageevidence"
+	"github.com/war-and-code/dircue/v2/internal/projects"
 )
 
 func addPackageFlags(cmd *cobra.Command, opts *options) {

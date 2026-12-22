@@ -12,9 +12,9 @@ import (
 	"strconv"
 
 	"github.com/go-git/go-billy/v5/osfs"
-	"github.com/war-and-code/dircue/third_party/go-git/internal/url"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	format "github.com/war-and-code/dircue/third_party/go-git/plumbing/format/config"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/internal/url"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	format "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/config"
 )
 
 const (

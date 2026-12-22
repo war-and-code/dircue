@@ -6,11 +6,11 @@ import (
 	"os"
 	"sync/atomic"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/idxfile"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/objfile"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/packfile"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/hash"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/idxfile"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/objfile"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/packfile"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/hash"
 
 	"github.com/go-git/go-billy/v5"
 )

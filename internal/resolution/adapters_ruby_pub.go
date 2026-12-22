@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 var pubPackageName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)

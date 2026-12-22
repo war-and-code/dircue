@@ -8,7 +8,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/codemetrics/internal/sccprocessor"
+	"github.com/war-and-code/dircue/v2/internal/codemetrics/internal/sccprocessor"
 )
 
 const EngineVersion = "4.1.0"

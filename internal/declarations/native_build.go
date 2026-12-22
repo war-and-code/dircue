@@ -1,6 +1,6 @@
 package declarations
 
-import "github.com/war-and-code/dircue/pkg/buildsys"
+import "github.com/war-and-code/dircue/v2/pkg/buildsys"
 
 // ParseNativeBuild keeps syntax-only facts separate from project identities.
 func ParseNativeBuild(name string, content []byte) *Document {

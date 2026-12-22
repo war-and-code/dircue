@@ -217,7 +217,7 @@ jobs:
           GOENV: 'off'
           GOWORK: 'off'
         run: |
-          go build -trimpath -buildvcs=false -ldflags "-X github.com/war-and-code/dircue/internal/cli.Version=$RELEASE_VERSION" -o "$RUNNER_TEMP/benchmark-baseline" .
+          go build -trimpath -buildvcs=false -ldflags "-X github.com/war-and-code/dircue/v2/internal/cli.Version=$RELEASE_VERSION" -o "$RUNNER_TEMP/benchmark-baseline" .
           python3 tests/bench/run.py --baseline "$RUNNER_TEMP/benchmark-baseline" --candidate "$RUNNER_TEMP/release-sbom/core/dircue" --manifest tests/bench/scenarios.json --corpus-root "$GITHUB_WORKSPACE" --runs 3 --warmup 1 --output .cache/draft-release/evidence/benchmark.json
       - name: Verify and attach SBOM, rebuild and quality evidence
         run: python scripts/release_evidence.py finalize --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" --assets .cache/draft-release/assets --evidence .cache/draft-release/evidence

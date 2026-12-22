@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/third_party/go-enry/internal/tokenizer"
+	"github.com/war-and-code/dircue/v2/third_party/go-enry/internal/tokenizer"
 )
 
 type wireTestEntry struct {

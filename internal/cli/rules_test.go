@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/rules"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/rules"
 )
 
 func TestRulesCLIExplicitAndAdditive(t *testing.T) {

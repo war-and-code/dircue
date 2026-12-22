@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/mod/semver"
 
-	"github.com/war-and-code/dircue/internal/jsontext"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const (

@@ -1,6 +1,6 @@
 package transactional
 
-import "github.com/war-and-code/dircue/third_party/go-git/config"
+import "github.com/war-and-code/dircue/v2/third_party/go-git/config"
 
 // ConfigStorage implements the storer.ConfigStorage for the transactional package.
 type ConfigStorage struct {
