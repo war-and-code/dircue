@@ -1,0 +1,97 @@
+package dircuemap_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/internal/scanner"
+)
+
+func TestSnapshotSharesSelectedTree(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"app/pom.xml":       "<project><artifactId>app</artifactId></project>",
+		"app/src/Main.java": "class Main {}\n",
+		"other/data.jsonl":  "{\"privateField\":42}\n",
+		"go.mod":            "module example.org/app\ngo 1.24\n",
+		"main.go":           "package main\nfunc main(){}\n",
+	})
+	check := func(source string) {
+		t.Helper()
+		o := dircuemap.SnapshotOptions{Map: dircuemap.Options{Source: source, ResolutionUnits: true, Workers: 1}, Shapes: true, SuppressNames: true, Artifacts: true, Metrics: true, Assessment: true, Projects: true}
+		r, err := dircuemap.Snapshot(t.Context(), root, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Kind != "snapshot" || r.SchemaVersion != "2.0.0" || r.Profile.Root != "." || r.Profile.Metrics == nil || r.Profile.Assessment == nil || r.Profile.Lockfiles == nil || r.Map.ResolutionUnits == nil || r.Profile.Projects == nil || r.Content == nil || r.Content.Total.Files != 5 {
+			t.Fatalf("incomplete %s snapshot", source)
+		}
+		if r.Map.Source.Tree != r.Profile.Discovery.Source.Tree || r.Map.Source.Tree != r.Content.Tree || r.Content.Source != source {
+			t.Fatal("section source mismatch")
+		}
+		content, err := scanner.Content(t.Context(), root, scanner.ContentOptions{Source: source, Shapes: true, SuppressNames: true, Artifacts: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(content, r.Content) {
+			t.Fatalf("standalone content differs: %+v vs %+v", content, r.Content)
+		}
+		encode := func(v any) []byte {
+			b, e := json.Marshal(v)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return b
+		}
+		b := encode(r)
+		if bytes.Contains(b, []byte("privateField")) || bytes.Contains(b, []byte(root)) {
+			t.Fatal("suppressed name or host path exposed")
+		}
+		o.Map.Workers = 8
+		other, err := dircuemap.Snapshot(t.Context(), root, o)
+		if err != nil || !bytes.Equal(b, encode(other)) {
+			t.Fatalf("worker parity %v", err)
+		}
+	}
+	check("directory")
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git oracle unavailable")
+	}
+	for _, a := range [][]string{{"init", "-q"}, {"add", "."}, {"commit", "-qm", "fixture"}} {
+		c := exec.Command("git", append([]string{"-C", root, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=Fixture", "-c", "user.email=t@example.invalid"}, a...)...)
+		c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		if b, e := c.CombinedOutput(); e != nil {
+			t.Fatalf("%v: %s", e, b)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "other", "data.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	writeInventoryFiles(t, root, map[string]string{"dirty.csproj": "<Project/>", "dirty.py": "print(1)"})
+	check("git")
+}
+
+func TestSnapshotOptInAndLimits(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{"main.go": "package main", "other.go": "package main"})
+	r, err := dircuemap.Snapshot(t.Context(), root, dircuemap.SnapshotOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Content != nil || r.Profile.Metrics != nil || r.Profile.Lockfiles != nil || r.Map.ResolutionUnits != nil || r.Map.Source.Digest != nil {
+		t.Fatal("unexpected optional section")
+	}
+	r, err = dircuemap.Snapshot(t.Context(), root, dircuemap.SnapshotOptions{Content: true, Map: dircuemap.Options{MaxFiles: 1}})
+	if err != nil || r.Content == nil || r.Content.Status != "partial" || r.Content.Omissions["tree_size_limit"] != 1 {
+		t.Fatalf("limit: %+v %v", r.Content, err)
+	}
+	if _, err = dircuemap.Snapshot(t.Context(), root, dircuemap.SnapshotOptions{SuppressNames: true}); err == nil {
+		t.Fatal("ignored field suppression")
+	}
+}

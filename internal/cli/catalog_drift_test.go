@@ -20,6 +20,7 @@ var enumFlagsBySemantics = map[string]struct{}{
 	"question":      {},
 	"input":         {},
 	"preset":        {},
+	"digest":        {},
 }
 
 // TestCatalogCoversAllCommandsAndFlags asserts three invariants that stop a

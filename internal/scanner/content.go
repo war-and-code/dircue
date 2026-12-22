@@ -476,8 +476,8 @@ func Content(ctx context.Context, dir string, opts ContentOptions) (out *Content
 			err = closeErr
 		}
 	}()
-	r := &ContentReport{Version: "content-v1", Source: "directory", Status: "complete", TreeSize: opts.TreeSize, ManifestRoles: map[string]Population{}, ProjectSourceRoles: map[string]Population{}, Above: map[string]Population{"1048576": {}, "10485760": {}, "104857600": {}}, Prefixes: []HotPrefix{}, Omissions: map[string]int64{}}
-	c := contentCollector{opts: opts, report: r, all: contentSummary{categories: map[string]Population{}, extensions: map[string]Population{}}}
+	c := newContentCollector(opts)
+	r := c.report
 	if warning != nil {
 		c.omit(warning.Code, 1)
 	}
@@ -497,6 +497,16 @@ func Content(ctx context.Context, dir string, opts ContentOptions) (out *Content
 	if err != nil {
 		return nil, err
 	}
+	return c.finish(ctx, root)
+}
+
+func newContentCollector(opts ContentOptions) *contentCollector {
+	r := &ContentReport{Version: "content-v1", Source: "directory", Status: "complete", TreeSize: opts.TreeSize, ManifestRoles: map[string]Population{}, ProjectSourceRoles: map[string]Population{}, Above: map[string]Population{"1048576": {}, "10485760": {}, "104857600": {}}, Prefixes: []HotPrefix{}, Omissions: map[string]int64{}}
+	return &contentCollector{opts: opts, report: r, all: contentSummary{categories: map[string]Population{}, extensions: map[string]Population{}}}
+}
+
+func (c *contentCollector) finish(ctx context.Context, root *os.Root) (*ContentReport, error) {
+	opts, r := c.opts, c.report
 	c.finishPrefix()
 	r.Total = c.all.Population
 	r.Categories = c.all.categories

@@ -71,6 +71,10 @@ func DefaultOptions() Options {
 // cancellation; errors wrap underlying scan or filesystem errors where possible.
 // No inspected content is executed. Provider attachments are a CLI-only feature.
 func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, error) {
+	return build(ctx, path, opts, nil)
+}
+
+func build(ctx context.Context, path string, opts Options, request *snapshotRequest) (mapdoc.Document, error) {
 	if err := ctx.Err(); err != nil {
 		return mapdoc.Document{}, err
 	}
@@ -206,6 +210,11 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		SummarizeTrees: !opts.DisableTreeSummary, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
 		Availability: true, Environments: true, Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
 	}
+	if request != nil {
+		if err := request.configure(&scanOpts); err != nil {
+			return mapdoc.Document{}, err
+		}
+	}
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {
 		scanOpts.RunCounters = instrumentation.Counters
@@ -216,6 +225,9 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	report, err := scanner.Scan(ctx, path, scanOpts)
 	if err != nil {
 		return mapdoc.Document{}, err
+	}
+	if request != nil {
+		request.report.Profile = report
 	}
 	if instrumentation != nil && instrumentation.AfterScan != nil {
 		if hookErr := instrumentation.AfterScan(report); hookErr != nil {

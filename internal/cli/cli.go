@@ -296,6 +296,7 @@ func newRootCommand(name string, out, errOut io.Writer) *cobra.Command {
 	analyze.AddCommand(newExplainCommand(opts), newContentCommand(opts))
 	root.AddCommand(analyze)
 	root.AddCommand(newHistoryCommand(opts), newCacheCommand())
+	root.AddCommand(newSnapshotCommand(opts))
 	root.AddCommand(newCompareCommand(opts))
 	root.AddCommand(newPlanCommand(opts))
 	root.AddCommand(newCapabilitiesCommand(opts))

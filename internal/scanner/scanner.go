@@ -42,6 +42,7 @@ const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
 	FactCache                                   *factcache.Store
+	Content                                     *SnapshotContent
 	LockfileLimits                              lockfiles.Limits
 	RegistryMaxConfigurations                   int
 	DeclarationMaxDocuments                     int
@@ -154,6 +155,7 @@ func isRecoverableFileError(err error) bool {
 }
 
 type job struct {
+	executable     bool
 	gitlink        *availability.Gitlink
 	path           string
 	size           int64
@@ -456,6 +458,11 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 				unitFiles.incomplete = true
 				report.ResolutionUnits = unitFiles.finish(nil)
 			}
+			if opts.Content != nil {
+				if err := opts.Content.finish(ctx, root, snapshot, opts, report); err != nil {
+					return nil, err
+				}
+			}
 			return report, nil
 		}
 	}
@@ -615,7 +622,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 				return err
 			}
 			select {
-			case jobs <- job{path: filename, size: info.Size(), attrs: attrs, traceOverrides: traceOverrides}:
+			case jobs <- job{path: filename, size: info.Size(), executable: info.Mode()&0111 != 0, attrs: attrs, traceOverrides: traceOverrides}:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -736,6 +743,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	var targetTrace *explain.LanguageTrace
 	targetNonRegular := false
 	for value := range results {
+		if opts.Content != nil && value.selectedJob != nil && value.selectedJob.size >= 0 {
+			opts.Content.add(value.selectedJob)
+		}
 		if opts.ResolutionUnits {
 			unitFiles.observe(value, opts.MaxFileBytes)
 		}
@@ -1129,6 +1139,11 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			if ns := u.NamespaceEvidence; ns != nil && ns.Status == "complete" && (u.Coverage.LocalMembership != "complete" || u.Coverage.LocalInputs != "complete") {
 				ns.Status = "partial"
 			}
+		}
+	}
+	if opts.Content != nil {
+		if err := opts.Content.finish(ctx, root, snapshot, opts, report); err != nil {
+			return nil, err
 		}
 	}
 	return report, nil
