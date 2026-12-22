@@ -20,6 +20,7 @@ func ParseKernelMarker(name string, content []byte) *Document {
 		d.Parsed = false
 		AddDiagnostic(d, "invalid-kbuild-marker", "A Kbuild/Kconfig marker exceeds the byte limit or is not valid UTF-8.")
 	}
+	addNativeBuildFacts(d, name, content)
 	return d
 }
 
@@ -35,7 +36,11 @@ func ResolveKernelProjects(docs []*Document, files map[string]bool) {
 			continue
 		}
 		root, base := d.Project.Root, path.Base(d.Project.ID)
-		d.Project = nil
+		if len(d.Project.Requirements) == 0 {
+			d.Project = nil
+		} else {
+			d.Project.Kind = "native-build"
+		}
 		if !d.Parsed {
 			continue
 		}
@@ -56,6 +61,9 @@ func ResolveKernelProjects(docs []*Document, files map[string]bool) {
 		project := NewDocument(kbuildPath, "kbuild-kconfig")
 		AddRequirement(project, Requirement{Kind: "kbuild-marker", Value: "present", State: "declared", Evidence: kbuildPath})
 		AddRequirement(project, Requirement{Kind: "kconfig-marker", Value: "present", State: "declared", Evidence: kconfigPath})
+		if marker.Project != nil {
+			project.Project.Requirements = append(project.Project.Requirements, marker.Project.Requirements...)
+		}
 		marker.Project = project.Project
 	}
 }

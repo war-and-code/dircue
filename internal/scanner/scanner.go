@@ -334,7 +334,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	defer root.Close()
 	environmentCollector := newEnvironmentAccumulator(opts)
 	lockfileCollector := newLockfileAccumulator(opts)
-	unitFiles := resolutionInventory{cargoNamespaces: opts.NamespaceRules.Has("cargo"), work: opts.ResolutionWork, adapterLimits: resolution.AdapterLimits{
+	unitFiles := resolutionInventory{work: opts.ResolutionWork, adapterLimits: resolution.AdapterLimits{
 		Work: opts.ResolutionWork, MaxFiles: opts.ResolutionMaxFiles, MaxBytes: opts.ResolutionMaxBytes, LockfileBytes: opts.ResolutionLockfileBytes,
 	}.Normalized()}
 	availabilityCollector := newAvailabilityAccumulator(opts, snapshot)

@@ -1,0 +1,34 @@
+package resolution
+
+import "testing"
+
+func TestScriptedPackageInputsRemainQualified(t *testing.T) {
+	for _, tc := range []struct{ eco, manifest, aux, body string }{
+		{"swift", "Package.swift", "Package.resolved", `import PackageDescription`},
+		{"mix", "mix.exs", "mix.lock", `defmodule X do end`},
+		{"sbt", "build.sbt", "project/build.properties", `name := "example"`},
+	} {
+		t.Run(tc.eco, func(t *testing.T) {
+			files := map[string]string{tc.manifest: tc.body, tc.aux: "input"}
+			u := adapterUnit(t, files, tc.eco+":"+tc.manifest)
+			if !hasAdapterInput(u, tc.aux) || u.Coverage.LocalInputs != "partial" || u.Coverage.LocalMembership != "partial" || u.Fingerprint.Status != "partial" {
+				t.Fatalf("%+v", u)
+			}
+		})
+	}
+}
+
+func TestScriptedLiteralPathReferences(t *testing.T) {
+	for _, tc := range []struct{ eco, root, line, target string }{{"swift", "app/Package.swift", `.package(path: "../lib"),`, "lib/Package.swift"}, {"mix", "app/mix.exs", `{:lib, path: "../lib"},`, "lib/mix.exs"}, {"sbt", "app/build.sbt", `lazy val lib = RootProject(file("../lib"))`, "lib/build.sbt"}} {
+		t.Run(tc.eco, func(t *testing.T) {
+			u := adapterUnit(t, map[string]string{tc.root: tc.line, tc.target: ""}, tc.eco+":"+tc.root)
+			if !hasAdapterInput(u, tc.target) || len(u.Relationships) != 1 || u.Coverage.LocalInputs != "partial" {
+				t.Fatalf("%+v", u)
+			}
+			u = adapterUnit(t, map[string]string{tc.root: "/*\n" + tc.line + "\n*/", tc.target: ""}, tc.eco+":"+tc.root)
+			if hasAdapterInput(u, tc.target) {
+				t.Fatalf("comment inferred: %+v", u)
+			}
+		})
+	}
+}

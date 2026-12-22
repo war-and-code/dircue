@@ -14,11 +14,17 @@ func ParseCMake(name string, content []byte) *Document {
 	base := baseName(name)
 	switch base {
 	case "CMakeLists.txt":
-		return parseCMakeLists(name, content)
+		d := parseCMakeLists(name, content)
+		addNativeBuildFacts(d, name, content)
+		return d
 	case "meson.build":
-		return parseMesonBuild(name, content)
+		d := parseMesonBuild(name, content)
+		addNativeBuildFacts(d, name, content)
+		return d
 	case "configure.ac":
-		return parseConfigureAC(name, content)
+		d := parseConfigureAC(name, content)
+		addNativeBuildFacts(d, name, content)
+		return d
 	}
 	return nil
 }

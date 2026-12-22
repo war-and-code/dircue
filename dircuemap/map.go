@@ -14,6 +14,7 @@ import (
 	"github.com/war-and-code/dircue/internal/deployables"
 	"github.com/war-and-code/dircue/internal/detectors"
 	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/mainframe"
 	"github.com/war-and-code/dircue/internal/mapbuild"
 	"github.com/war-and-code/dircue/internal/maphooks"
 	"github.com/war-and-code/dircue/internal/registries"
@@ -189,7 +190,8 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	}
 	deploy := deployables.NewCollector(deployables.Options{})
 	intent := intentmap.New(intentmap.Options{MaxObservations: opts.IntentObservations})
-	hooks := append(detectors.Default(), deploy, intent)
+	mainframeCollector := mainframe.New()
+	hooks := append(detectors.Default(), deploy, intent, mainframeCollector)
 	scanOpts := scanner.Options{
 		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
 		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
@@ -221,6 +223,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		revision = "tree:" + opts.Tree
 	}
 	buildOpts := mapbuild.Options{Revision: revision, Commit: report.Discovery.Source.Commit, Deployables: deploy.Finish(), Intent: intentReport}
+	buildOpts.ExtraNodes, buildOpts.ExtraEdges = mainframeCollector.Finish(report.Discovery.Status != "complete" || report.Summary.SkippedFiles > 0)
 	if report.Discovery.Source.Mode == "directory" {
 		if parallel {
 			walk.Wait()

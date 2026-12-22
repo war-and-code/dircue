@@ -56,7 +56,7 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 		}
 		for _, in := range u.Inputs {
 			base := path.Base(in.Path)
-			relevant := family == "nuget" && (strings.EqualFold(path.Ext(base), ".props") || strings.EqualFold(path.Ext(base), ".targets") || strings.EqualFold(base, "packages.config")) || family == "gradle" && strings.HasSuffix(base, ".versions.toml")
+			relevant := family == "nuget" && (strings.EqualFold(path.Ext(base), ".props") || strings.EqualFold(path.Ext(base), ".targets") || strings.EqualFold(base, "packages.config")) || family == "gradle" && (strings.HasSuffix(base, ".versions.toml") || slices.Contains(in.Roles, "version-catalog"))
 			if !relevant {
 				continue
 			}

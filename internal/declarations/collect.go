@@ -104,7 +104,7 @@ func New(source, tree string, maxFileBytes int64) *Collector {
 	return &Collector{report: Report{Provider: "dircue", ProviderVersion: "1.0.0", Status: "complete", SupportedEcosystems: []string{
 		"autoconf", "bazel-module", "bazel-workspace", "cargo", "clojure-deps", "clojure-leiningen", "cmake",
 		"dart-pub", "deno", "dotnet", "elixir-mix", "erlang-rebar", "go", "gradle", "haskell-cabal", "haskell-stack",
-		"julia-project", "kbuild-kconfig", "maven", "meson", "npm", "perl-cpanfile", "perl-extutils",
+		"julia-project", "kbuild-kconfig", "maven", "meson", "native-build", "npm", "perl-cpanfile", "perl-extutils",
 		"php-composer", "python", "python-uv", "r-package", "ruby-bundler", "ruby-gem",
 		"scala-sbt", "swift-package", "zig-build",
 	}, Selection: "selected-regular-files-excluding-node-modules", Source: source, Tree: tree, Limits: Limits{ManifestBytes: limit, Documents: MaxDocuments, ObservationsPerManifest: MaxObservationsPerManifest, TotalObservations: MaxTotalObservations, StringBytes: MaxStringBytes, Patterns: MaxPatterns, InventoryPaths: MaxInventoryPaths, InputBytes: MaxInputBytes, OutputBytes: MaxOutputBytes, ResolutionWork: map[string]int{"npm": 1 << 20, "python-uv": pythonMatchBudget, "cargo": cargoMaxResolutionWork}}, Projects: []Project{}, Diagnostics: []Diagnostic{}}, files: map[string]bool{}, readLimit: limit}
@@ -182,7 +182,7 @@ func IsManifest(name string) bool {
 	case "stack.yaml":
 		return true
 	// CMake
-	case "CMakeLists.txt", "meson.build", "configure.ac":
+	case "CMakeLists.txt", "meson.build", "configure.ac", "Makefile", "Makefile.am", "BUILD", "BUILD.bazel", "BUCK", "BUCK.v2":
 		return true
 	// Deno
 	case "deno.json", "deno.jsonc":
@@ -654,6 +654,8 @@ func Parse(name string, content []byte) *Document {
 		return ParseCargo(name, content)
 	case "Kbuild", "Kconfig":
 		return ParseKernelMarker(name, content)
+	case "Makefile", "Makefile.am", "BUILD", "BUILD.bazel", "BUCK", "BUCK.v2":
+		return ParseNativeBuild(name, content)
 	// Ruby
 	case "Gemfile":
 		return ParseRuby(name, content)

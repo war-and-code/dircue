@@ -1,0 +1,7 @@
+# Gradle and .NET solution observations
+
+Gradle resolution inventories retain selected `buildSrc` settings, build scripts, properties, and version catalogs as shared inputs of the owning build. They also record literal `includeBuild` targets and literal `versionCatalogs` `from(files(...))` TOML files when those paths are selected locally. These observations are conservative: build logic, substitutions, plugins, and source code are not evaluated, so affected units remain partial. Dynamic or missing targets are not assumed absent. Included builds retain their own units and may also contribute inputs to the consumer.
+
+`solution_groups` version 1 records solution files separately from NuGet restore units. Each group retains its selected-file digest, local member paths, member kinds and any matching per-project unit IDs. Solution filters also retain their base solution and are qualified if the base or a filtered member cannot be confirmed. C++ project members are labeled `mixed` and qualify the group; presence does not prove C++/CLI or a complete restore graph. Associated managed units carry a mixed-solution condition. Custom or versioned MSBuild SDKs continue to qualify per-project restore coverage as `unsupported_msbuild_sdk`.
+
+No Gradle, MSBuild, NuGet, or project code is executed. Source omissions, malformed files, ambiguous or missing references and traversal limits qualify observations. Solution membership is a declared association, not proof that a build configuration selects or builds every member.

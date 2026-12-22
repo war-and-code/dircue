@@ -1,0 +1,86 @@
+package dircuemap
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/war-and-code/dircue/pkg/mapdoc"
+)
+
+func TestMainframeMapFromSelectedDirectory(t *testing.T) {
+	root := t.TempDir()
+	for p, s := range map[string]string{"A.cbl": "       PROGRAM-ID. A.\n       COPY BOOK.\n", "BOOK.cpy": "       01 NAME PIC X.\n", "RUN.jcl": "//JOB1 JOB (ACCT)\n//STEP1 EXEC PGM=A\n"} {
+		if err := os.WriteFile(filepath.Join(root, p), []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := DefaultOptions()
+	opts.Source = "directory"
+	opts.DigestScope = "off"
+	d, err := Build(context.Background(), root, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var programs, links int
+	for _, n := range d.Nodes {
+		if n.Properties["role"] == "mainframe_program" {
+			programs++
+		}
+	}
+	for _, e := range d.Edges {
+		if e.Type == mapdoc.EdgeDependsOnLocal {
+			links++
+		}
+	}
+	if programs != 1 || links != 2 {
+		t.Fatalf("programs=%d links=%d", programs, links)
+	}
+}
+
+func TestMainframeGitDirectoryParity(t *testing.T) {
+	root := t.TempDir()
+	for p, s := range map[string]string{"A.cbl": "       PROGRAM-ID. A.\n       COPY BOOK.\n", "BOOK.cpy": "       01 NAME PIC X.\n", "RUN.jcl": "//JOB1 JOB (ACCT)\n//STEP1 EXEC PGM=A\n"} {
+		if err := os.WriteFile(filepath.Join(root, p), []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	var all [][]string
+	for _, source := range []string{"directory", "git"} {
+		opts := DefaultOptions()
+		opts.Source = source
+		opts.DigestScope = "off"
+		d, err := Build(context.Background(), root, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := []string{}
+		for _, n := range d.Nodes {
+			if strings.HasPrefix(n.Properties["role"], "mainframe_") {
+				ids = append(ids, n.ID)
+			}
+		}
+		for _, e := range d.Edges {
+			if strings.HasPrefix(e.Discriminator, "mainframe:") {
+				ids = append(ids, e.ID)
+			}
+		}
+		sort.Strings(ids)
+		all = append(all, ids)
+	}
+	if !reflect.DeepEqual(all[0], all[1]) {
+		t.Fatalf("directory=%v git=%v", all[0], all[1])
+	}
+}

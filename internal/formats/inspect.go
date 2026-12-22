@@ -62,6 +62,9 @@ func extension(name string) string {
 // inspect emits fixed detector labels only; payload values, XML names and parser errors are never included.
 func inspect(name string, data []byte, complete bool) Observation {
 	out := Observation{Path: name, Evidence: []Evidence{}, Diagnostics: []string{}}
+	if strings.EqualFold(path.Ext(name), ".ipynb") {
+		out.Notebook = inspectNotebook(data, complete)
+	}
 	add := func(format, basis, validation string) {
 		out.Evidence = append(out.Evidence, Evidence{format, basis, validation})
 	}

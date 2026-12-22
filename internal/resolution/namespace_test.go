@@ -46,13 +46,3 @@ func TestNamespaceSharedInputs(t *testing.T) {
 		}
 	}
 }
-
-func TestCargoStandaloneIsBoundedAndPartial(t *testing.T) {
-	content := []byte("[package]\nname='x'\nversion='1.0.0'\n")
-	sum := sha256.Sum256(content)
-	r := &Fragment{InventoryComplete: true}
-	AddCargo(r, []AdapterFile{{Path: "Cargo.toml", Data: content, Status: "complete", SHA256: hex.EncodeToString(sum[:])}}, AdapterLimits{})
-	if len(r.Units) != 1 || r.Units[0].Coverage.LocalMembership != "partial" || r.Units[0].Fingerprint.Status != "partial" {
-		t.Fatalf("unexpected Cargo unit: %+v", r.Units)
-	}
-}

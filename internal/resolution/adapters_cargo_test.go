@@ -1,0 +1,146 @@
+package resolution
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func cargoFiles() map[string]string {
+	return map[string]string{
+		"Cargo.toml":               "[workspace]\nmembers=['crates/*']\nexclude=['crates/skip']\n[workspace.dependencies]\nserde='1'\n",
+		"Cargo.lock":               "version = 3\n",
+		"crates/app/Cargo.toml":    "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nserde.workspace=true\n",
+		"crates/skip/Cargo.toml":   "[package]\nname='skip'\nversion='1.0.0'\n",
+		"nested/Cargo.toml":        "[workspace]\nmembers=['member']\n",
+		"nested/member/Cargo.toml": "[package]\nname='member'\nversion='1.0.0'\n",
+	}
+}
+func TestCargoWorkspaceInputsAndFingerprints(t *testing.T) {
+	files := cargoFiles()
+	root := adapterUnit(t, files, "cargo:Cargo.toml")
+	if root.Coverage.LocalMembership != "complete" || root.Fingerprint.Status != "complete" || !slices.Contains(root.Members, "crates/app/Cargo.toml") || slices.Contains(root.Members, "crates/skip/Cargo.toml") {
+		t.Fatalf("root: %+v", root)
+	}
+	for _, want := range []string{"Cargo.toml", "Cargo.lock", "crates/app/Cargo.toml"} {
+		found := false
+		for _, in := range root.Inputs {
+			if in.Path == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s: %+v", want, root.Inputs)
+		}
+	}
+	independent := adapterUnit(t, files, "cargo:nested/Cargo.toml")
+	edit := cargoFiles()
+	edit["Cargo.toml"] = strings.Replace(edit["Cargo.toml"], "serde='1'", "serde='2'", 1)
+	if next := adapterUnit(t, edit, "cargo:Cargo.toml"); next.Fingerprint.Digest == root.Fingerprint.Digest {
+		t.Fatal("shared dependency change ignored")
+	}
+	if next := adapterUnit(t, edit, "cargo:nested/Cargo.toml"); next.Fingerprint.Digest != independent.Fingerprint.Digest {
+		t.Fatal("independent workspace changed")
+	}
+	edit = cargoFiles()
+	edit["Cargo.lock"] = "version = 4\n"
+	if adapterUnit(t, edit, "cargo:Cargo.toml").Fingerprint.Digest == root.Fingerprint.Digest {
+		t.Fatal("lock edit ignored")
+	}
+	delete(edit, "Cargo.lock")
+	if adapterUnit(t, edit, "cargo:Cargo.toml").Fingerprint.Digest == root.Fingerprint.Digest {
+		t.Fatal("lock deletion ignored")
+	}
+	edit = cargoFiles()
+	edit["README.md"] = "different"
+	if adapterUnit(t, edit, "cargo:Cargo.toml").Fingerprint.Digest != root.Fingerprint.Digest {
+		t.Fatal("README changed fingerprint")
+	}
+	edit = cargoFiles()
+	edit["crates/new/Cargo.toml"] = edit["crates/app/Cargo.toml"]
+	delete(edit, "crates/app/Cargo.toml")
+	if adapterUnit(t, edit, "cargo:Cargo.toml").Fingerprint.Digest == root.Fingerprint.Digest {
+		t.Fatal("member move ignored")
+	}
+}
+func TestCargoDeterministicAndPathEvidence(t *testing.T) {
+	files := cargoFiles()
+	files["Cargo.toml"] = strings.Replace(files["Cargo.toml"], "'crates/skip'", "'crates/skip','external'", 1)
+	files["crates/app/Cargo.toml"] += "[target.'cfg(unix)'.dependencies]\nlocal={path='../../external',optional=true}\n"
+	files["external/Cargo.toml"] = "[package]\nname='local'\nversion='1.0.0'\n"
+	ordered := adapterFiles(files)
+	u, ua := Adapters(ordered, nil)
+	slices.Reverse(ordered)
+	v, va := Adapters(ordered, nil)
+	if !reflect.DeepEqual(u, v) || !reflect.DeepEqual(ua, va) {
+		t.Fatal("input order changes output")
+	}
+	root := adapterUnit(t, files, "cargo:Cargo.toml")
+	if slices.Contains(root.Members, "external/Cargo.toml") {
+		t.Fatal("external path dependency merged into workspace")
+	}
+	found := false
+	for _, r := range root.Relationships {
+		if r.Kind == "local-path-dependency" && r.To == "external/Cargo.toml" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing local path evidence: %+v", root)
+	}
+}
+func BenchmarkCargoWorkspace(b *testing.B) {
+	files := cargoFiles()
+	for i := 0; i < b.N; i++ {
+		Adapters(adapterFiles(files), nil)
+	}
+}
+
+func TestCargoExplicitWorkspacePointerAndIncompleteInputs(t *testing.T) {
+	files := map[string]string{"Cargo.toml": "[workspace]\nmembers=['pkg']\n", "pkg/Cargo.toml": "[package]\nname='app'\nversion='1.0.0'\nworkspace='..'\n"}
+	u := adapterUnit(t, files, "cargo:Cargo.toml")
+	if u.Fingerprint.Status != "complete" || !slices.Contains(u.Members, "pkg/Cargo.toml") {
+		t.Fatalf("explicit pointer: %+v", u)
+	}
+	list := adapterFiles(files)
+	for i := range list {
+		if list[i].Path == "pkg/Cargo.toml" {
+			list[i].Status = "unreadable"
+			list[i].Data = nil
+			list[i].SHA256 = ""
+		}
+	}
+	units, _ := Adapters(list, nil)
+	for _, u := range units {
+		if u.Ecosystem == "cargo" && u.Fingerprint.Status == "complete" {
+			t.Fatalf("unreadable manifest accepted: %+v", u)
+		}
+	}
+	files["Cargo.toml"] = "[workspace]\nmembers=['../../outside']\n"
+	u = adapterUnit(t, files, "cargo:Cargo.toml")
+	if u.Coverage.LocalMembership != "partial" || u.Fingerprint.Digest != "" {
+		t.Fatalf("outside member accepted: %+v", u)
+	}
+}
+
+func TestCargoOwnershipAndWorkLimits(t *testing.T) {
+	files := map[string]string{"Cargo.toml": "[workspace]\nmembers=['pkg']\n", "other/Cargo.toml": "[workspace]\nmembers=['../pkg']\n", "pkg/Cargo.toml": "[package]\nname='pkg'\nversion='1.0.0'\n"}
+	units, _ := Adapters(adapterFiles(files), nil)
+	for _, u := range units {
+		if u.Ecosystem == "cargo" && u.Fingerprint.Status == "complete" {
+			t.Fatalf("competing roots accepted: %+v", u)
+		}
+	}
+	files = cargoFiles()
+	f := &Fragment{Version: Version, RuleSet: RuleSet, InventoryComplete: true, Units: []Unit{}, Unassigned: []Unassigned{}}
+	Extend(f, adapterFiles(files), nil, AdapterLimits{Work: 1})
+	if f.InventoryComplete {
+		t.Fatal("work exhaustion omitted without qualifying inventory")
+	}
+	for _, u := range f.Units {
+		if u.Ecosystem == "cargo" && u.Fingerprint.Status == "complete" {
+			t.Fatal("bounded work accepted complete fingerprint")
+		}
+	}
+}

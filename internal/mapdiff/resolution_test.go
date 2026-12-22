@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -244,5 +245,16 @@ func BenchmarkObservedBytesSharedProps(b *testing.B) {
 		if len(compareUnits(left, right).Units) != 1000 {
 			b.Fatal("lost a consumer")
 		}
+	}
+}
+
+func TestCargoInventoryVersionCompatibility(t *testing.T) {
+	old := &mapdoc.ResolutionReport{Version: "1", RuleSet: resolutionrules.Previous, InventoryComplete: true, Units: []mapdoc.ResolutionUnit{}}
+	current := &mapdoc.ResolutionReport{Version: "1", RuleSet: resolutionrules.Current, InventoryComplete: true, Units: []mapdoc.ResolutionUnit{{ID: "cargo:Cargo.toml", Ecosystem: "cargo", AdapterVersion: "cargo-local-inputs-v2", Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: "digest"}}}}
+	if got := compareUnits(old, current); got.Reason != "incompatible_rules" || !got.Uncertain || got.Units[0].Status != "unmappable" {
+		t.Fatalf("old inventory claims Cargo absence: %+v", got)
+	}
+	if got := compareUnits(old, old); got.Reason != "" || got.Uncertain {
+		t.Fatalf("previous rules no longer comparable: %+v", got)
 	}
 }

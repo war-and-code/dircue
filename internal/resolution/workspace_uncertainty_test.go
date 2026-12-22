@@ -33,8 +33,8 @@ func TestUnmodeledAdjacentInputsQualifyOrChangeDigest(t *testing.T) {
 	}{
 		{"npm:app/package.json", ".npmrc", map[string]string{"app/package.json": `{}`, ".npmrc": "registry=x"}},
 		{"npm:app/package.json", ".yarnrc", map[string]string{"app/package.json": `{}`, ".yarnrc": "x y"}},
-		{"npm:package.json", "bun.lock", map[string]string{"package.json": `{}`, "bun.lock": "{}"}},
-		{"npm:package.json", "bun.lockb", map[string]string{"package.json": `{}`, "bun.lockb": "binary"}},
+		{"bun:package.json", "bun.lock", map[string]string{"package.json": `{}`, "bun.lock": "{}"}},
+		{"bun:package.json", "bun.lockb", map[string]string{"package.json": `{}`, "bun.lockb": "binary"}},
 		{"npm:package.json", "packages/app/.npmrc", map[string]string{"package.json": `{"workspaces":["packages/*"]}`, "packages/app/package.json": `{}`, "packages/app/.npmrc": "registry=x"}},
 		{"npm:package.json", "rush.json", map[string]string{"package.json": `{}`, "rush.json": "{}"}},
 		{"python:pyproject.toml", "pdm.lock", map[string]string{"pyproject.toml": "[project]\nname='x'\n", "pdm.lock": ""}},

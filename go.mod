@@ -6,6 +6,7 @@ require (
 	dario.cat/mergo v1.0.2
 	github.com/ProtonMail/go-crypto v1.4.1
 	github.com/agnivade/levenshtein v1.2.2-0.20250519083737-420867539855
+	github.com/bazel-contrib/buildtools/v10 v10.2.0
 	github.com/boyter/gocodewalker v1.5.2-0.20260905064325-27ad42ef7a81
 	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/emirpasic/gods v1.18.1
