@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/internal/xmlencoding"
 )
 
@@ -1656,14 +1657,6 @@ func nugetPatternFromExpressions(raw, definedIn, manifest string) string {
 	return pattern
 }
 
-// NuGetProjectLockName returns NuGet's project-specific lock file name. NuGet
-// replaces spaces in the project name with underscores (SDK 10.0.401 restore
-// check).
-func NuGetProjectLockName(manifest string) string {
-	name := strings.TrimSuffix(path.Base(manifest), path.Ext(manifest))
-	return "packages." + strings.ReplaceAll(name, " ", "_") + ".lock.json"
-}
-
 // nugetClaims indexes every MSBuild project's possible lock paths so one
 // project's ownership can be checked against the others without rescanning.
 type nugetClaims struct {
@@ -1736,9 +1729,9 @@ func (c *nugetClaims) others(self, lockPath string) []string {
 	}
 	dir, base := path.Dir(lockPath), path.Base(lockPath)
 	for _, m := range c.byDir[dir] {
-		specific := path.Join(dir, NuGetProjectLockName(m))
+		specific := path.Join(dir, resolutionrules.NuGetProjectLockName(m))
 		switch {
-		case strings.EqualFold(base, NuGetProjectLockName(m)):
+		case strings.EqualFold(base, resolutionrules.NuGetProjectLockName(m)):
 			add(m)
 		case strings.EqualFold(base, "packages.lock.json") && !c.index.regular(specific) && len(c.index.caseVariants(specific)) == 0:
 			// NuGet prefers an existing project-specific file over

@@ -33,6 +33,10 @@ func MemberRole(ecosystem, file string) string {
 		case ".csproj", ".fsproj", ".vbproj":
 			return "manifest-or-import"
 		}
+	case "cargo":
+		if b == "Cargo.toml" {
+			return "manifest"
+		}
 	case "go":
 		if b == "go.work" || b == "go.mod" {
 			return "manifest"

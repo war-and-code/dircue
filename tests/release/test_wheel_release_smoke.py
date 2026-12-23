@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
@@ -10,7 +11,9 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-STRUCTURAL_WORKER_TEST_VERSION = '1.8.0-rc.1'
+STRUCTURAL_WORKER_TEST_VERSION = re.search(
+    r'^RELEASE_SMOKE_VERSION \?= (\S+)$', (ROOT / 'Makefile').read_text(), re.M
+)[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import wheel_release_smoke as smoke
 

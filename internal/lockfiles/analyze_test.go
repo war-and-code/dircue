@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 )
 
 func npmRecord(root string, refs ...declarations.Reference) declarations.ProjectRecord {
@@ -1507,7 +1508,7 @@ func TestNuGetMSBuildReservedPathAnchors(t *testing.T) {
 			}
 		}
 	}
-	if got := NuGetProjectLockName("src/My App/My App.csproj"); got != "packages.My_App.lock.json" {
+	if got := resolutionrules.NuGetProjectLockName("src/My App/My App.csproj"); got != "packages.My_App.lock.json" {
 		t.Errorf("default name with spaces = %q", got)
 	}
 }

@@ -1,6 +1,7 @@
 package mapdiff
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -190,4 +191,58 @@ func TestIncompleteInventoryStillComparesPresentCompleteUnits(t *testing.T) {
 	a.Units = nil
 	check(a, b, "unmappable")
 	check(b, a, "unmappable")
+}
+
+func partialConsumers(count int, digest string) *mapdoc.ResolutionReport {
+	r := &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v1", InventoryComplete: true}
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("app%04d/App.csproj", i)
+		r.Units = append(r.Units, mapdoc.ResolutionUnit{ID: "nuget:" + id, Ecosystem: "nuget", AdapterVersion: "nuget-local-inputs-v1", Members: []string{id}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "partial", RuleSet: mapdoc.ResolutionFingerprintRuleSet}, Inputs: []mapdoc.ResolutionInput{{Path: "Directory.Packages.props", Roles: []string{"manifest-or-import"}, SHA256: digest, Status: "complete"}}})
+	}
+	return r
+}
+
+func TestPartialInputComparisonBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*mapdoc.ResolutionReport)
+	}{
+		{"role-only", "equal", func(r *mapdoc.ResolutionReport) { r.Units[0].Inputs[0].Roles = []string{"other"} }},
+		{"incompatible", "unavailable", func(r *mapdoc.ResolutionReport) { r.Units[0].AdapterVersion = "future" }},
+		{"inaccessible", "unavailable", func(r *mapdoc.ResolutionReport) { r.Units[0].Inputs[0].Status = "unreadable" }},
+		{"truncated", "unavailable", func(r *mapdoc.ResolutionReport) { r.Units[0].Inputs[0].Status = "oversize" }},
+		{"one-sided", "unavailable", func(r *mapdoc.ResolutionReport) { r.Units[0].Inputs = nil }},
+		{"competing", "unavailable", func(r *mapdoc.ResolutionReport) {
+			r.Unassigned = []mapdoc.ResolutionUnassigned{{Path: r.Units[0].Members[0], Reason: "competing_roots"}}
+			r.Units = nil
+		}},
+		{"transfer", "unavailable", func(r *mapdoc.ResolutionReport) {
+			r.Units[0].ID = "nuget:other/App.csproj"
+			r.Units[0].Members = []string{"other/App.csproj"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := partialConsumers(1, "x"), partialConsumers(1, "x")
+			tc.mutate(b)
+			got := compareUnits(a, b)
+			if !got.Uncertain || len(got.Units) == 0 {
+				t.Fatal(got)
+			}
+			for _, u := range got.Units {
+				if u.Status != "unmappable" || len(u.Inputs) != 1 || u.Inputs[0].ObservedBytes != tc.want || u.Inputs[0].Status != "unmappable" {
+					t.Fatalf("%+v", u)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkObservedBytesSharedProps(b *testing.B) {
+	left, right := partialConsumers(1000, "old"), partialConsumers(1000, "new")
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(compareUnits(left, right).Units) != 1000 {
+			b.Fatal("lost a consumer")
+		}
+	}
 }
