@@ -233,6 +233,12 @@ func parseNuGetSource(data []byte, index *nugetIndex) nugetSource {
 			if n == "import" || n == "choose" || n == "target" || n == "sdk" || strings.HasPrefix(n, "custombefore") || strings.HasPrefix(n, "customafter") || n == "directorypackagespropspath" || n == "importdirectorypackagesprops" || n == "nugetlockfilepath" || n == "directorybuildpropspath" || n == "directorybuildtargetspath" {
 				out.uncertain = true
 			}
+			if n == "globalpackagereference" || n == "packagedownload" {
+				out.uncertain = true
+			}
+			if current != nil && parent == kind && n != "version" {
+				current.uncertain = true
+			}
 			if n == "managepackageversionscentrally" && (depth != 3 || parent != "propertygroup") {
 				out.uncertain = true
 			}
@@ -322,17 +328,18 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 		return
 	}
 	src := a.nugetLinkSource(index, project)
-	if len(src.refs) == 0 && !src.uncertain {
-		return
-	}
-	p.unit.NuGetLinks = result
-	if len(src.refs) == 0 {
-		result.Status = "partial"
-		return
-	}
 	// All observed automatic imports other than the applicable central props are
 	// potential sources of changes to items or management settings.
-	centralPath := ""
+	centralPath := resolutionrules.NuGetCentralInput(project, func(candidate string) bool {
+		if !p.inputs[candidate]["manifest-or-import"] {
+			return false
+		}
+		f, ok := a.files[candidate]
+		if !ok {
+			return a.limits.missingStatus(candidate) != "missing"
+		}
+		return f.Status != "missing"
+	})
 	uncertain := index.unknownLockRedirect || src.uncertain || src.central != "" || len(src.versions) > 0 || len(index.paths[strings.ToLower(project+".user")]) > 0 || p.unit.Coverage.LocalInputs != "complete"
 	for _, cfg := range index.directories[path.Dir(project)] {
 		if cfg.role != "manifest-or-import" {
@@ -341,13 +348,7 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 			}
 			continue
 		}
-		if path.Base(cfg.name) == "Directory.Packages.props" && centralPath == "" {
-			if p.inputs[cfg.name] == nil {
-				result.Status = "partial"
-				return
-			}
-			centralPath = cfg.name
-		} else {
+		if cfg.name != centralPath {
 			uncertain = true
 		}
 	}
@@ -361,6 +362,16 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 			uncertain = uncertain || central.uncertain || len(central.refs) > 0
 		}
 	}
+	if len(src.refs) == 0 {
+		// Unsupported global items can be the only package declarations.
+		// Never invent project references for them.
+		if src.uncertain || central.uncertain || len(central.refs) > 0 {
+			result.Status = "partial"
+			p.unit.NuGetLinks = result
+		}
+		return
+	}
+	p.unit.NuGetLinks = result
 	locks := index.locks(project)
 	lockPath := ""
 	var lock *nugetLockObservation

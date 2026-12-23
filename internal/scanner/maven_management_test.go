@@ -54,3 +54,12 @@ func TestMavenManagementRangeAndMalformedCoordinate(t *testing.T) {
 		}
 	}
 }
+
+func TestMavenManagementWithheldDirectVersion(t *testing.T) {
+	root, _, _ := gitFixture(t, map[string]string{"pom.xml": `<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1.0 2.0</version></dependency></dependencies></project>`})
+	m := scanMavenUnits(t, root, "directory", 1).Units[0].MavenManagement
+	d := m.Declarations[0]
+	if m.Status != "partial" || d.Version != "[value-withheld]" || !slices.Contains(d.Reasons, "explicit_version") || !slices.Contains(d.Reasons, "unresolved_or_conditional_declaration") || len(d.Candidates) != 0 {
+		t.Fatalf("withheld version not qualified: %+v", m)
+	}
+}

@@ -20,6 +20,8 @@ func normalizeNamespace(eco, name string) string {
 	switch eco {
 	case "nuget":
 		return strings.ToLower(name)
+	case "cargo":
+		return strings.ReplaceAll(name, "_", "-")
 	case "pypi":
 		return pythonSep.ReplaceAllString(strings.ToLower(name), "-")
 	}
@@ -118,8 +120,15 @@ func (rules NamespaceRules) applyDeclarations(report *mapdoc.ResolutionReport, d
 			inputs[in.Path] = true
 		}
 		for _, in := range u.Inputs {
-			if family == "pypi" && (path.Base(in.Path) == "setup.cfg" || path.Base(in.Path) == "setup.py") {
-				ns.Status = "partial"
+			if family == "pypi" {
+				// Requirements and constraints share an input role. The file pass
+				// follows only dependency includes and keeps their source paths.
+				if text, _ := resolutionrules.RequirementsPath(in.Path); text {
+					continue
+				}
+				if path.Base(in.Path) == "setup.cfg" || path.Base(in.Path) == "setup.py" {
+					ns.Status = "partial"
+				}
 			}
 			if budget <= 0 {
 				ns.Status = "partial"
@@ -160,6 +169,9 @@ func (rules NamespaceRules) applyDeclarations(report *mapdoc.ResolutionReport, d
 						selected = false
 					}
 				case "pypi":
+					if d.Kind == "python-dynamic-field" && (d.Value == "dependencies" || d.Value == "optional-dependencies") {
+						ns.Status = "partial"
+					}
 					if d.Kind == "python-dependency" || d.Kind == "python-build-requirement" {
 						name = pythonName.FindString(d.Value)
 						uncertain = name == ""
@@ -201,7 +213,15 @@ func (rules NamespaceRules) applyDeclarations(report *mapdoc.ResolutionReport, d
 				selected := false
 				switch family {
 				case "npm":
-					if strings.HasPrefix(d.Kind, "npm-") && strings.Contains(d.Kind, "dependency") {
+					if d.Kind == "npm-dependency" || d.Kind == "npm-local-dependency" || d.Kind == "npm-workspace-dependency" {
+						// Unknown resolution does not erase a literal dependency key.
+						if d.State == "unresolved" {
+							ns.Status = "partial"
+						}
+						if d.NPMAlias {
+							ns.Status = "partial"
+							continue
+						}
 						selected = true
 						name, _, _ = strings.Cut(d.Value, " ")
 						if strings.HasPrefix(name, "@") {
@@ -213,13 +233,30 @@ func (rules NamespaceRules) applyDeclarations(report *mapdoc.ResolutionReport, d
 						}
 					}
 				case "go":
-					if d.Kind == "go-require" {
+					switch d.Kind {
+					case "go-require":
 						selected = true
 						name, _, _ = strings.Cut(d.Value, "@")
+					case "go-remote-replacement":
+						selected = true
+						_, target, _ := strings.Cut(d.Value, " => ")
+						name, _, _ = strings.Cut(target, "@")
 					}
 				}
 				if selected {
-					add(in.Path, d.Kind, d.Value, name, name == "" || (family == "npm" && d.State == "unresolved"))
+					add(in.Path, d.Kind, d.Value, name, name == "")
+				}
+			}
+			if family == "go" {
+				for _, tool := range p.Interfaces {
+					if budget <= 0 {
+						ns.Status = "partial"
+						break
+					}
+					budget--
+					if tool.Kind == "tool" {
+						add(in.Path, tool.Kind, tool.Name, tool.Name, tool.State != "declared")
+					}
 				}
 			}
 		}
@@ -248,9 +285,9 @@ func namespaceDeclarationInput(family, name string) bool {
 	case "npm":
 		return b == "package.json"
 	case "go":
-		return b == "go.mod"
+		return b == "go.mod" || b == "go.work"
 	case "pypi":
-		return b == "pyproject.toml" || b == "Pipfile" || b == "setup.cfg" || b == "setup.py" || strings.HasSuffix(b, ".txt") || strings.HasSuffix(b, ".in")
+		return b == "pyproject.toml" || b == "Pipfile" || b == "setup.cfg" || b == "setup.py"
 	case "cargo":
 		return b == "Cargo.toml"
 	}

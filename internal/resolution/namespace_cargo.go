@@ -32,7 +32,9 @@ func AddCargo(r *Fragment, files []AdapterFile, limits AdapterLimits) {
 		count++
 		bytes += len(f.Data)
 		status := f.Status
-		if status == "complete" {
+		if status == "" {
+			status = "uninspected"
+		} else if status == "complete" {
 			sum := sha256.Sum256(f.Data)
 			if hex.EncodeToString(sum[:]) != f.SHA256 {
 				status = "invalid_digest"

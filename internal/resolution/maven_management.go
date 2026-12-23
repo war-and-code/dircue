@@ -94,7 +94,7 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 				d.Reasons = append(d.Reasons, "unresolved_or_conditional_declaration")
 			}
 			if v != "" || r.MavenVersionPresent {
-				if v == "" {
+				if v == "" || v == "[value-withheld]" {
 					d.Reasons = append(d.Reasons, "unresolved_or_conditional_declaration")
 				}
 				d.Reasons = append(d.Reasons, "explicit_version")

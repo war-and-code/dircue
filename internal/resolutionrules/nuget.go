@@ -69,3 +69,17 @@ func NuGetRequestComparison(version, request string) string {
 	}
 	return "different"
 }
+
+// NuGetCentralInput chooses the nearest retained central input. A known-missing
+// import cannot shadow an existing ancestor; unavailable inputs can.
+func NuGetCentralInput(project string, present func(string) bool) string {
+	for dir := path.Dir(project); ; dir = path.Dir(dir) {
+		candidate := path.Join(dir, "Directory.Packages.props")
+		if present(candidate) {
+			return candidate
+		}
+		if dir == "." {
+			return ""
+		}
+	}
+}

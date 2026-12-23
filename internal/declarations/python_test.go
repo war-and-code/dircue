@@ -1292,3 +1292,15 @@ dev = ["pytest"]
 		})
 	}
 }
+
+func TestPythonRequirementsLongEquals(t *testing.T) {
+	d := ParsePython("requirements.txt", []byte("--requirement=base.in\n--constraint=limits.txt\n"))
+	if d == nil || len(d.Project.References) != 1 || d.Project.References[0].Target != "base.in" {
+		t.Fatalf("include: %+v", d)
+	}
+	for _, diag := range d.Diagnostics {
+		if diag.Code != "python-requirements-constraint" {
+			t.Fatalf("unexpected diagnostic: %+v", diag)
+		}
+	}
+}

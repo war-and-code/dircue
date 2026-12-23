@@ -199,6 +199,44 @@ class PyPIUvxReadinessTests(unittest.TestCase):
         for diagnostic in (missing, transport):
             self.assertIsNone(ready.classify_uv_failure(VERSION, 2, b'application output', diagnostic))
 
+    def test_native_multiline_transport_failure(self):
+        url = b'https://pypi.org/simple/dircue/'
+        chain = (b'WARN Retry attempt #0. Sleeping 1.5s before the next attempt\n'
+                 b'error: Request failed after 3 retries in 8.4s\n'
+                 b'  Caused by: Failed to fetch: `' + url + b'`\n'
+                 b'  Caused by: error sending request for url (' + url + b')\n'
+                 b'  Caused by: client error (Connect)\n'
+                 b'  Caused by: tunnel error: failed to create underlying connection\n'
+                 b'  Caused by: tcp connect error\n'
+                 b'  Caused by: Connection refused (os error 61)\n')
+        with self.assertRaises(ready.RetryableUvFailure):
+            ready.classify_uv_failure(VERSION, 2, b'', chain)
+        alternate = (b'error: Failed to fetch: `' + url + b'`\n'
+                     b'  Caused by: Request failed after 3 retries\n'
+                     b'  Caused by: dns lookup failed\n')
+        with self.assertRaises(ready.RetryableUvFailure):
+            ready.classify_uv_failure(VERSION, 2, b'', alternate)
+        for label in (b'Failed to fetch: `' + url + b'`', b'Failed to fetch ' + url,
+                      b'Failed to fetch: ' + url):
+            with self.subTest(label=label), self.assertRaises(ready.RetryableUvFailure):
+                ready.classify_uv_failure(
+                    VERSION, 2, b'', b'error: ' + label + b'\n  Caused by: Request failed after 3 retries')
+        for failure in (
+                chain + b'error: application failed\n',
+                chain + b'  Caused by: hash mismatch\n',
+                chain.replace(url, b'https://pypi.org.attacker.invalid/simple'),
+                chain.replace(url, b'https://user:pass@pypi.org/simple'),
+                chain.replace(url, b'https://pypi.org:444/simple'),
+                chain.replace(url, b'http://pypi.org/simple'),
+                chain.replace(url, b'https://files.pythonhosted.org/other', 1),
+                chain.replace(b'Connection refused (os error 61)', b'application timeout'),
+                chain.replace(b'error: Request failed', b'error: application Request failed'),
+                chain.replace(b'  Caused by: client error (Connect)\n', b'  Caused by: executable failed\n')):
+            with self.subTest(failure=failure):
+                self.assertIsNone(ready.classify_uv_failure(VERSION, 2, b'', failure))
+        self.assertIsNone(ready.classify_uv_failure(VERSION, 2, b'application output', chain))
+        self.assertIsNone(ready.classify_uv_failure(VERSION, 1, b'', chain))
+
     def test_wrong_catalog_hash_or_malformed_catalog_fails_without_retry(self):
         for simple, change in ((False, 'hash'), (True, 'hash'), (False, 'malformed')):
             calls, sleeps = [], []

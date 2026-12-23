@@ -53,22 +53,14 @@ func validateNuGetLinks(u ResolutionUnit, roles map[string][]string) error {
 	if !slices.Contains(u.Members, project) || !slices.Contains(roles[project], "manifest-or-import") {
 		return fmt.Errorf("invalid NuGet link project")
 	}
-	complete := map[string]bool{}
-	for _, in := range u.Inputs {
-		complete[in.Path] = in.Status == "complete"
-	}
 	dir := path.Dir(project)
-	central := ""
-	for d := dir; ; d = path.Dir(d) {
-		candidate := path.Join(d, "Directory.Packages.props")
-		if slices.Contains(roles[candidate], "manifest-or-import") {
-			central = candidate
-			break
-		}
-		if d == "." {
-			break
-		}
+	status := make(map[string]string, len(u.Inputs))
+	for _, in := range u.Inputs {
+		status[in.Path] = in.Status
 	}
+	central := resolutionrules.NuGetCentralInput(project, func(candidate string) bool {
+		return status[candidate] != "missing" && slices.Contains(roles[candidate], "manifest-or-import")
+	})
 	specific := path.Join(dir, resolutionrules.NuGetProjectLockName(project))
 	fallback := path.Join(dir, "packages.lock.json")
 	type identity struct{ id, group string }
@@ -98,7 +90,7 @@ func validateNuGetLinks(u ResolutionUnit, roles map[string][]string) error {
 			}
 			continue
 		}
-		if !complete[project] || !complete[x.LockPath] || central != "" && !complete[central] || x.TargetGroup == "" ||
+		if status[project] != "complete" || status[x.LockPath] != "complete" || central != "" && status[central] != "complete" || x.TargetGroup == "" ||
 			!resolutionrules.LiteralNuGetID(x.PackageID) || (x.ReferenceVersion == "") == (x.CentralVersion == "") {
 			return fmt.Errorf("incomplete NuGet link")
 		}

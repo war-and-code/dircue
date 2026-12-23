@@ -181,6 +181,7 @@ func npmRange(value string) bool {
 
 func npmDependency(d *Document, name, value, section string) {
 	ref := Reference{Kind: "npm-dependency", Value: name, State: "declared", TargetStatus: "external", Evidence: d.Project.ID, Condition: section}
+	ref.NPMAlias = strings.HasPrefix(value, "npm:") || strings.HasPrefix(value, "workspace:") && strings.Contains(value, "@")
 	if strings.HasPrefix(value, "file:") || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") {
 		raw := strings.TrimPrefix(value, "file:")
 		ref.Kind = "npm-local-dependency"

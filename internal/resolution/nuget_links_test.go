@@ -298,3 +298,82 @@ func TestEmptyNuGetVersionsDoNotInherit(t *testing.T) {
 		}
 	}
 }
+
+func TestNuGetLinksUnsupportedPackageItemsAndMetadata(t *testing.T) {
+	for _, body := range []string{
+		`<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0" PrivateAssets="all"/></ItemGroup></Project>`,
+		`<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"/><GlobalPackageReference Include="Example.Global" Version="1.0.0"/></ItemGroup></Project>`,
+		`<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"/><PackageDownload Include="Example.Tool" Version="[1.0.0]"/></ItemGroup></Project>`,
+		`<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"><PrivateAssets>all</PrivateAssets></PackageReference></ItemGroup></Project>`,
+		`<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"><ExcludeAssets>all</ExcludeAssets></PackageReference></ItemGroup></Project>`,
+	} {
+		u := adapterUnit(t, map[string]string{"A.csproj": body, "packages.lock.json": nugetLock}, "nuget:A.csproj")
+		if u.NuGetLinks == nil || u.NuGetLinks.Status != "partial" {
+			t.Fatalf("%s: %+v", body, u.NuGetLinks)
+		}
+		for _, l := range u.NuGetLinks.Links {
+			if l.State != "indeterminate" {
+				t.Fatalf("%s: %+v", body, l)
+			}
+		}
+	}
+}
+
+func TestNuGetLinksUnavailableCentralInput(t *testing.T) {
+	files := adapterFiles(map[string]string{"Directory.Packages.props": nugetProps, "sub/A.csproj": `<Project><Import Project="Directory.Packages.props"/><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"/></ItemGroup></Project>`, "sub/Directory.Packages.props": `<Project/>`, "sub/packages.lock.json": nugetLock})
+	for i := range files {
+		if files[i].Path == "sub/Directory.Packages.props" {
+			files[i].Status = "unreadable"
+			files[i].Data = nil
+			files[i].SHA256 = ""
+		}
+	}
+	units, _, _ := buildAdapters(files, nil, AdapterLimits{})
+	if len(units) != 1 || units[0].NuGetLinks == nil || len(units[0].NuGetLinks.Links) == 0 {
+		t.Fatalf("%+v", units)
+	}
+	for _, l := range units[0].NuGetLinks.Links {
+		if l.CentralPath != "sub/Directory.Packages.props" || l.State != "indeterminate" {
+			t.Fatalf("%+v", l)
+		}
+	}
+}
+
+func TestNuGetLinksGlobalReferenceInCentralProps(t *testing.T) {
+	props := `<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Example.Core" Version="2.0.0"/><GlobalPackageReference Include="Example.Global" Version="1.0.0"/></ItemGroup></Project>`
+	u := adapterUnit(t, map[string]string{"A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core"/></ItemGroup></Project>`, "Directory.Packages.props": props, "packages.lock.json": nugetLock}, "nuget:A.csproj")
+	if u.NuGetLinks == nil || u.NuGetLinks.Status != "partial" || len(u.NuGetLinks.Links) == 0 {
+		t.Fatalf("%+v", u.NuGetLinks)
+	}
+	for _, l := range u.NuGetLinks.Links {
+		if l.State != "indeterminate" {
+			t.Fatalf("%+v", l)
+		}
+	}
+}
+
+func TestNuGetLinksOnlyGlobalReferences(t *testing.T) {
+	props := `<Project><ItemGroup><GlobalPackageReference Include="Example.Core" Version="1.0.0"/></ItemGroup></Project>`
+	u := adapterUnit(t, map[string]string{"A.csproj": "<Project/>", "Directory.Packages.props": props, "packages.lock.json": nugetLock}, "nuget:A.csproj")
+	if u.NuGetLinks == nil || u.NuGetLinks.Status != "partial" || len(u.NuGetLinks.Links) != 0 {
+		t.Fatalf("global items are not project references: %+v", u.NuGetLinks)
+	}
+}
+
+func TestNuGetCentralVersionMetadataParity(t *testing.T) {
+	for _, item := range []string{
+		`<PackageVersion Include="Example.Core" Version="2.0.0" ExcludeAssets="all"/>`,
+		`<PackageVersion Include="Example.Core" Version="2.0.0"><ExcludeAssets>all</ExcludeAssets></PackageVersion>`,
+	} {
+		props := strings.Replace(nugetProps, `<PackageVersion Include="Example.Core" Version="2.0.0"/>`, item, 1)
+		u := adapterUnit(t, map[string]string{"A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core"/></ItemGroup></Project>`, "Directory.Packages.props": props, "packages.lock.json": nugetLock}, "nuget:A.csproj")
+		if u.NuGetLinks == nil || u.NuGetLinks.Status != "partial" || len(u.NuGetLinks.Links) != 3 {
+			t.Fatal(u.NuGetLinks)
+		}
+		for _, l := range u.NuGetLinks.Links {
+			if l.State != "indeterminate" {
+				t.Fatalf("%s: %+v", item, l)
+			}
+		}
+	}
+}

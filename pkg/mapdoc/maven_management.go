@@ -98,7 +98,7 @@ func validateMavenManagement(u ResolutionUnit, roles map[string][]string) error 
 		}
 		explicit := slices.Contains(d.Reasons, "explicit_version")
 		uncertain := slices.Contains(d.Reasons, "unresolved_or_conditional_declaration")
-		if (d.State != "declared" || d.Condition != "" || d.Group == "" || d.Artifact == "" || d.Type == "" || explicit && d.Version == "") && !uncertain {
+		if (d.State != "declared" || d.Condition != "" || d.Group == "" || d.Artifact == "" || d.Type == "" || (explicit && d.Version == "") || d.Version == "[value-withheld]") && !uncertain {
 			return fmt.Errorf("unqualified Maven declaration")
 		}
 		if (len(d.Candidates) > 1) != slices.Contains(d.Reasons, "multiple_candidates_or_override") {

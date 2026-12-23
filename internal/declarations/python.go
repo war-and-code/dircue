@@ -56,11 +56,11 @@ func ParsePython(name string, content []byte) *Document {
 		return parsePythonSetup(name, content)
 	}
 	if strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt") {
-		return parsePythonRequirements(name, content)
+		return ParsePythonRequirements(name, content)
 	}
 	// Any .txt file inside a requirements/ directory (e.g. requirements/prod.txt).
 	if strings.HasSuffix(base, ".txt") && path.Base(path.Dir(name)) == "requirements" {
-		return parsePythonRequirements(name, content)
+		return ParsePythonRequirements(name, content)
 	}
 	if base != "pyproject.toml" {
 		return nil
@@ -365,7 +365,31 @@ func newPythonAuxDocument(name, semantics string) *Document {
 	return d
 }
 
-func parsePythonRequirements(name string, content []byte) *Document {
+// PythonRequirementsDirective recognizes include and constraint options for
+// both declaration parsing and selection of resolution inputs.
+func PythonRequirementsDirective(line string) (string, string) {
+	for _, opt := range []struct{ short, long, kind string }{
+		{"-r", "--requirement", "python-requirements-include"},
+		{"-c", "--constraint", "python-constraint"},
+	} {
+		if raw, ok := strings.CutPrefix(line, opt.short); ok {
+			return opt.kind, strings.TrimPrefix(raw, "=")
+		}
+		if raw, ok := strings.CutPrefix(line, opt.long); ok {
+			if raw == "" {
+				return opt.kind, ""
+			}
+			if raw[0] == ' ' || raw[0] == '\t' || raw[0] == '=' {
+				return opt.kind, raw[1:]
+			}
+		}
+	}
+	return "", ""
+}
+
+// ParsePythonRequirements parses selected requirements bytes, including files
+// whose names only identify them as requirements through a local include.
+func ParsePythonRequirements(name string, content []byte) *Document {
 	d := newPythonAuxDocument(name, "requirements-txt-static-v1")
 	data := d.Data.(*pythonData)
 	// Files inside a requirements/ directory (e.g. requirements/prod.txt) are
@@ -385,19 +409,15 @@ func parsePythonRequirements(name string, content []byte) *Document {
 		if text == "" || strings.HasPrefix(text, "#") {
 			continue
 		}
-		// -r FILE / --requirement FILE: record as an unresolved reference for later resolution.
-		if strings.HasPrefix(text, "-r ") || strings.HasPrefix(text, "-r=") || strings.HasPrefix(text, "--requirement ") {
-			var raw string
-			if strings.HasPrefix(text, "-r ") || strings.HasPrefix(text, "-r=") {
-				raw = strings.TrimSpace(text[3:])
-			} else {
-				raw = strings.TrimSpace(text[len("--requirement "):])
-			}
+		kind, raw := PythonRequirementsDirective(text)
+		switch kind {
+		case "python-requirements-include":
+			raw = strings.TrimSpace(raw)
 			// Strip inline comment
 			if i := strings.IndexByte(raw, '#'); i >= 0 {
 				raw = strings.TrimSpace(raw[:i])
 			}
-			ref := Reference{Kind: "python-requirements-include", Value: "include", State: "unresolved", TargetStatus: "missing", Evidence: name}
+			ref := Reference{Kind: kind, Value: "include", State: "unresolved", TargetStatus: "missing", Evidence: name}
 			if target, ok := LocalTarget(name, raw, ""); ok {
 				ref.Target = target
 				ref.State = "declared"
@@ -406,9 +426,7 @@ func parsePythonRequirements(name string, content []byte) *Document {
 			}
 			AddReference(d, ref)
 			continue
-		}
-		// -c FILE / --constraint FILE: constraints are not dependencies; emit a diagnostic only.
-		if strings.HasPrefix(text, "-c ") || strings.HasPrefix(text, "-c=") || strings.HasPrefix(text, "--constraint ") {
+		case "python-constraint":
 			AddDiagnostic(d, "python-requirements-constraint", "A constraint file reference is not followed; constraint files do not declare dependencies.")
 			continue
 		}

@@ -30,10 +30,22 @@ type namespaceFacts struct {
 	partial bool
 }
 
+func (out *namespaceFacts) add(kind, value, name string, budget, textBudget *int) bool {
+	cost := len(kind) + len(value) + len(name)
+	if *budget <= 0 || cost > *textBudget || len(out.facts) >= declarations.MaxObservationsPerManifest {
+		out.partial = true
+		return false
+	}
+	*budget--
+	*textBudget -= cost
+	out.facts = append(out.facts, namespaceFact{kind, value, name})
+	return true
+}
+
 // ApplyFiles uses only selected, bounded input bytes; shared files are parsed once.
 func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *declarations.Report, files []AdapterFile) {
 	rules.applyDeclarations(report, decl)
-	if report == nil || len(rules.rules) == 0 {
+	if report == nil || !rules.Has("pypi") && !rules.Has("nuget") && !rules.Has("gradle") {
 		return
 	}
 	byPath := make(map[string]AdapterFile, len(files))
@@ -52,8 +64,17 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 			continue
 		}
 		family := namespaceFamily(u.Ecosystem)
-		if family != "nuget" && family != "gradle" {
+		if family != "nuget" && family != "gradle" && family != "pypi" {
 			continue
+		}
+		var requirements map[string]bool
+		if family == "pypi" {
+			if len(u.Relationships) > budget {
+				ns.Status = "partial"
+				continue
+			}
+			budget -= len(u.Relationships)
+			requirements = pythonRequirementPaths(u)
 		}
 		seen := map[mapdoc.NamespaceMatch]bool{}
 		for _, m := range ns.Matches {
@@ -66,9 +87,19 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 			}
 			budget--
 			base := path.Base(in.Path)
-			relevant := family == "nuget" && (nugetXMLInput(base) || isNuGetProjectConfig(base) || strings.EqualFold(base, "packages.config")) || family == "gradle" && strings.HasSuffix(base, ".versions.toml")
-			if !relevant {
-				continue
+			switch family {
+			case "nuget":
+				if !nugetXMLInput(base) && !isNuGetProjectConfig(base) && !strings.EqualFold(base, "packages.config") {
+					continue
+				}
+			case "gradle":
+				if !strings.HasSuffix(base, ".versions.toml") {
+					continue
+				}
+			case "pypi":
+				if base != "pyproject.toml" && !requirements[in.Path] {
+					continue
+				}
 			}
 			f, ok := byPath[in.Path]
 			if !ok || f.Status != "complete" || in.Status != "complete" || f.SHA256 != in.SHA256 {
@@ -119,18 +150,10 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 }
 
 func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) namespaceFacts {
-	out := namespaceFacts{}
-	add := func(kind, value, name string) bool {
-		cost := len(kind) + len(value) + len(name)
-		if *budget <= 0 || cost > *textBudget || len(out.facts) >= declarations.MaxObservationsPerManifest {
-			out.partial = true
-			return false
-		}
-		*budget--
-		*textBudget -= cost
-		out.facts = append(out.facts, namespaceFact{kind, value, name})
-		return true
+	if family == "pypi" {
+		return readPythonNamespaceFacts(f, budget, textBudget)
 	}
+	out := namespaceFacts{}
 	if family == "gradle" {
 		obj, err := declarations.ValidateTOML(f.Data)
 		if err != nil {
@@ -173,7 +196,7 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 				}
 			}
 			group, _, _ := strings.Cut(coord, ":")
-			if !add("gradle-catalog-library", coord, group) {
+			if !out.add("gradle-catalog-library", coord, group, budget, textBudget) {
 				break
 			}
 		}
@@ -214,18 +237,38 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 					return out
 				}
 				rootSeen = true
-				if (config && (x.Name.Local != "packages" || x.Name.Space != "")) || (!config && (x.Name.Local != "Project" || (x.Name.Space != "" && x.Name.Space != "http://schemas.microsoft.com/developer/msbuild/2003"))) {
+				if (config && (!strings.EqualFold(x.Name.Local, "packages") || x.Name.Space != "")) || (!config && (!strings.EqualFold(x.Name.Local, "Project") || (x.Name.Space != "" && x.Name.Space != "http://schemas.microsoft.com/developer/msbuild/2003"))) {
 					out.partial = true
 					return out
 				}
 				continue
 			}
-			isConfig := config && len(stack) == 2 && x.Name.Local == "package" && x.Name.Space == ""
-			isItem := !config && len(stack) == 3 && stack[len(stack)-2].Local == "ItemGroup" && stack[len(stack)-2].Space == stack[0].Space && x.Name.Space == stack[0].Space && (x.Name.Local == "PackageVersion" || x.Name.Local == "PackageReference")
-			if !isConfig && !isItem {
-				if x.Name.Local == "PackageReference" || x.Name.Local == "PackageVersion" || (config && x.Name.Local == "package") {
-					out.partial = true
+			kind := ""
+			attr := "Include"
+			switch strings.ToLower(x.Name.Local) {
+			case "package":
+				if !config {
+					continue
 				}
+				kind, attr = "package-reference", "id"
+			case "packagereference":
+				kind = "package-reference"
+			case "packageversion":
+				kind = "package-version"
+			case "globalpackagereference":
+				kind = "global-package-reference"
+			case "packagedownload":
+				kind = "package-download"
+			default:
+				continue
+			}
+			if config {
+				if attr != "id" || len(stack) != 2 || x.Name.Space != "" {
+					out.partial = true
+					continue
+				}
+			} else if len(stack) != 3 || !strings.EqualFold(stack[1].Local, "ItemGroup") || stack[1].Space != stack[0].Space || x.Name.Space != stack[0].Space {
+				out.partial = true
 				continue
 			}
 			id, count, mutating := "", 0, false
@@ -233,11 +276,11 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 				if a.Name.Space != "" {
 					continue
 				}
-				if (isConfig && a.Name.Local == "id") || (isItem && a.Name.Local == "Include") {
+				if strings.EqualFold(a.Name.Local, attr) {
 					id = a.Value
 					count++
 				}
-				if isItem && (a.Name.Local == "Update" || a.Name.Local == "Remove" || a.Name.Local == "Exclude") {
+				if !config && (strings.EqualFold(a.Name.Local, "Update") || strings.EqualFold(a.Name.Local, "Remove") || strings.EqualFold(a.Name.Local, "Exclude")) {
 					mutating = true
 				}
 			}
@@ -245,11 +288,7 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 				out.partial = true
 				continue
 			}
-			kind := "package-version"
-			if x.Name.Local != "PackageVersion" {
-				kind = "package-reference"
-			}
-			if !add(kind, id, id) {
+			if !out.add(kind, id, id, budget, textBudget) {
 				return out
 			}
 		case xml.EndElement:

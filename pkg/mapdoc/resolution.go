@@ -487,13 +487,13 @@ func namespaceKind(ecosystem, kind string) bool {
 	case "gradle":
 		return kind == "gradle-catalog-library" || kind == "gradle-dependency" || kind == "gradle-platform" || kind == "gradle-constraint" || kind == "gradle-constraint_platform"
 	case "nuget":
-		return kind == "package-reference" || kind == "package-version"
+		return kind == "package-reference" || kind == "package-version" || kind == "global-package-reference" || kind == "package-download"
 	case "npm", "pnpm", "yarn":
 		return kind == "npm-dependency" || kind == "npm-local-dependency" || kind == "npm-workspace-dependency"
 	case "python":
 		return kind == "python-dependency" || kind == "python-build-requirement"
 	case "go":
-		return kind == "go-require"
+		return kind == "go-require" || kind == "go-remote-replacement" || kind == "tool"
 	case "cargo":
 		return kind == "cargo-dependency" || kind == "cargo-workspace-dependency"
 	}

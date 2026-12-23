@@ -15,6 +15,8 @@ func TestNamespaceFamilies(t *testing.T) {
 		{"nuget:Example.*", "example.Core", "example"}, {"npm:@example/*", "@example/core", "@examplex/core"},
 		{"npm:lodash", "lodash", "lodash-extra"}, {"npm:LegacyName", "LegacyName", "legacyname"}, {"npm:@Legacy/*", "@Legacy/core", "@legacy/core"}, {"pypi:Example_Pkg.*", "example-pkg-core", "example-pkg"},
 		{"go:github.com/org/*", "github.com/org/pkg", "github.com/org"}, {"cargo:example.*", "example-core", "example"},
+		{"cargo:example.*", "example_core", "examples_core"},
+		{"cargo:example_core", "example-core", "example-core-extra"},
 	}
 	for _, tc := range tests {
 		rules, err := ParseNamespaces([]string{tc.pattern})
@@ -117,5 +119,26 @@ func TestNamespaceOmittedDiagnosticsQualifyCoverage(t *testing.T) {
 		if got := report.Units[0].NamespaceEvidence.Status; got != tc.want {
 			t.Fatalf("omitted=%d: status %q, want %q", tc.omitted, got, tc.want)
 		}
+	}
+}
+
+func TestCargoUnsetInputStatus(t *testing.T) {
+	r := &Fragment{InventoryComplete: true}
+	AddCargo(r, []AdapterFile{{Path: "Cargo.toml", SHA256: "ignored"}}, AdapterLimits{})
+	in := r.Units[0].Inputs[0]
+	if in.Status != "uninspected" || in.SHA256 != "" {
+		t.Fatalf("unset observation: %+v", in)
+	}
+}
+
+func TestNamespaceMissingGoWorkspaceDeclarations(t *testing.T) {
+	rules, err := ParseNamespaces([]string{"go:example.org/*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := &Fragment{InventoryComplete: true, Units: []Unit{{Ecosystem: "go", Coverage: Coverage{LocalMembership: "complete", LocalInputs: "complete"}, Inputs: []Input{{Path: "go.work", Status: "complete"}}}}}
+	rules.ApplyFiles(report, &declarations.Report{}, nil)
+	if got := report.Units[0].NamespaceEvidence.Status; got != "partial" {
+		t.Fatal(got)
 	}
 }

@@ -54,6 +54,7 @@ type Reference struct {
 	Evidence         string `json:"evidence"`
 	Condition        string `json:"condition,omitempty"`
 	TargetBytes      int64  `json:"-"` // Selected-source size used by map assembly; never serialized.
+	NPMAlias         bool   `json:"-"` // The dependency key names an alias, not the source package.
 	ImplicitParent   bool   `json:"-"` // Maven parent relativePath was omitted.
 	AspireResource   string `json:"-"` // default, true, false, or unresolved.
 	AspireCustomName bool   `json:"-"` // A custom name can change generated Projects identifiers.
