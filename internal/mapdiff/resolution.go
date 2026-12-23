@@ -152,14 +152,17 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	for _, id := range unionKeys(left, right) {
 		old, had := left[id]
 		next, has := right[id]
+		supported := (!had || resolutionrules.Supported(a.Version, a.RuleSet, old.Ecosystem, old.AdapterVersion)) &&
+			(!has || resolutionrules.Supported(b.Version, b.RuleSet, next.Ecosystem, next.AdapterVersion))
+		fingerprints := (!had || old.Fingerprint.RuleSet == mapdoc.ResolutionFingerprintRuleSet) &&
+			(!has || next.Fingerprint.RuleSet == mapdoc.ResolutionFingerprintRuleSet)
 		change := UnitChange{ID: id, Inputs: []InputChange{}, Status: "unmappable"}
 		switch {
 		case c.Reason != "" && (c.Reason != "incomplete_inventory" || a.RuleSet != resolutionrules.Current || !had || !has):
 			change.Reason = c.Reason
-		case had && !resolutionrules.Supported(a.Version, a.RuleSet, old.Ecosystem, old.AdapterVersion) ||
-			has && !resolutionrules.Supported(b.Version, b.RuleSet, next.Ecosystem, next.AdapterVersion):
+		case !supported:
 			change.Reason = "incompatible_rules"
-		case had && old.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet || has && next.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet:
+		case !fingerprints:
 			change.Reason = "incompatible_fingerprints"
 		case !had || !has:
 			present, other := old, rightUnassigned
@@ -185,7 +188,9 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 		}
 		// Compare bytes only within the same unit under compatible rules.
 		// A one-sided path or a moved owner never supplies a second digest.
-		compatible := had && has && (change.Reason == "" || change.Reason == "incomplete_inputs")
+		// An incomplete legacy inventory still has comparable observations for
+		// shared paths. It retains its original unit-level reason and status.
+		compatible := had && has && a.RuleSet == b.RuleSet && supported && fingerprints
 		change.Inputs = inputChanges(old, next, change.Status == "unmappable", compatible)
 		if change.Status == "unchanged" && len(change.Inputs) > 0 {
 			change.Status = "changed"

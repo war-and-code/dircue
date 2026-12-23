@@ -13,3 +13,7 @@
 | Cargo | `cargo:example-core`, `cargo:example.*` | Exact crate or hyphen-delimited descendants |
 
 A wildcard excludes the bare prefix. Rules are bounded, sorted, deduplicated, and identified by stable hashes. The digest and IDs for existing Maven rules retain their original format. Evidence identifies the input manifest containing each observed declaration, including shared inputs. A `partial` status means declarations or membership could not be completely inspected; an `unsupported` status means no rule applies to that ecosystem. A missing match is not proof that no such dependency exists when coverage is partial. Cargo candidates currently have partial workspace coverage.
+
+Matches describe literal declarations, not the result of dependency resolution. npm aliases and unsupported workspace specifications are partial; Cargo renamed dependencies use the declared package name. NuGet matches record the literal ID and distinguish `package-reference` from `package-version` in project and shared XML. Legacy `packages.config` and project-specific `packages.<project>.config` entries are package references. Item removals, exclusions and updates leave coverage partial. Shared input bytes must match their recorded digest. Python `setup.cfg` dependency options are not currently extracted; their presence does not establish complete dependency coverage.
+
+If declaration diagnostics exceed their reporting limit, affected manifests cannot be identified reliably, so namespace coverage is partial.

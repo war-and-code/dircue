@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -24,22 +25,12 @@ func ValidPath(p string) bool {
 // not disqualify every import in the repository.
 type coordinate [3]string
 
-func coordinatePart(value string, version bool) string {
-	if value != strings.TrimSpace(value) || strings.ContainsAny(value, ":$[](),*?") {
-		return ""
-	}
-	if version && (strings.EqualFold(value, "LATEST") || strings.EqualFold(value, "RELEASE")) {
-		return ""
-	}
-	return value
-}
-
 func parseCoordinate(value string) coordinate {
 	parts := strings.Split(value, ":")
 	if len(parts) != 3 {
 		return coordinate{}
 	}
-	return coordinate{coordinatePart(parts[0], false), coordinatePart(parts[1], false), coordinatePart(parts[2], true)}
+	return coordinate{resolutionrules.MavenCoordinatePart(parts[0], false), resolutionrules.MavenCoordinatePart(parts[1], false), resolutionrules.MavenCoordinatePart(parts[2], true)}
 }
 
 func (c coordinate) complete() bool { return c[0] != "" && c[1] != "" && c[2] != "" }
@@ -62,13 +53,13 @@ func coordinates(p declarations.Project) (coordinate, bool) {
 			parent = parseCoordinate(value)
 		case "maven-groupId":
 			group = true
-			c[0] = coordinatePart(value, false)
+			c[0] = resolutionrules.MavenCoordinatePart(value, false)
 		case "maven-artifactId":
 			artifact = true
-			c[1] = coordinatePart(value, false)
+			c[1] = resolutionrules.MavenCoordinatePart(value, false)
 		case "maven-version":
 			version = true
-			c[2] = coordinatePart(value, true)
+			c[2] = resolutionrules.MavenCoordinatePart(value, true)
 		}
 	}
 	if !group {
@@ -490,7 +481,12 @@ func Build(report *declarations.Report, observations []InputObservation, invento
 			u.Fingerprint.Status = "complete"
 			u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
 		}
-		addMavenManagement(&u, ps, managementIndex, &managementBudget, &managementText)
+		if limited {
+			// The unfinished traversal may have retained an edge without its target input.
+			u.MavenManagement = &mapdoc.MavenManagementObservation{Version: "1", Status: "partial", Declarations: []mapdoc.MavenManagementDeclaration{}, Reasons: []string{"resolution_limit"}}
+		} else {
+			addMavenManagement(&u, ps, managementIndex, &managementBudget, &managementText)
+		}
 		f.Units = append(f.Units, u)
 	}
 	for p := range obs {

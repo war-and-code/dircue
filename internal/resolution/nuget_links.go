@@ -6,10 +6,10 @@ import (
 	"encoding/xml"
 	"io"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/internal/xmlencoding"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -61,7 +61,7 @@ func readNuGetLock(data []byte, reason string) *nugetLockObservation {
 					return &nugetLockObservation{}
 				}
 				group, ok := groupToken.(string)
-				if !ok || group == "" || len(group) > 4096 || len(o.groups) >= nugetLinkLimit {
+				if !ok || group == "" || strings.ContainsRune(group, 0) || len(group) > 4096 || len(o.groups) >= nugetLinkLimit {
 					return &nugetLockObservation{}
 				}
 				o.groups = append(o.groups, group)
@@ -75,23 +75,28 @@ func readNuGetLock(data []byte, reason string) *nugetLockObservation {
 						return &nugetLockObservation{}
 					}
 					id, ok := idToken.(string)
-					if !ok || len(id) > 4096 {
+					if !ok || !resolutionrules.LiteralNuGetID(id) {
 						return &nugetLockObservation{}
 					}
-					var value struct {
+					var value *struct {
 						Type      string `json:"type"`
 						Requested string `json:"requested"`
 						Resolved  string `json:"resolved"`
 					}
-					if d.Decode(&value) != nil {
+					if d.Decode(&value) != nil || value == nil {
 						return &nugetLockObservation{}
 					}
-					if value.Type == "Direct" {
-						if len(o.entries) >= nugetLinkLimit || len(value.Requested) > 4096 || len(value.Resolved) > 4096 {
-							return &nugetLockObservation{}
-						}
-						o.entries = append(o.entries, nugetLockEntry{group, id, value.Requested, value.Resolved})
+					switch strings.ToLower(value.Type) {
+					case "direct":
+					case "transitive", "project", "centraltransitive":
+						continue
+					default:
+						return &nugetLockObservation{}
 					}
+					if len(o.entries) >= nugetLinkLimit || len(value.Requested) > 4096 || len(value.Resolved) > 4096 || strings.ContainsRune(value.Requested, 0) || strings.ContainsRune(value.Resolved, 0) {
+						return &nugetLockObservation{}
+					}
+					o.entries = append(o.entries, nugetLockEntry{group, id, value.Requested, value.Resolved})
 				}
 				if _, err = d.Token(); err != nil {
 					return &nugetLockObservation{}
@@ -128,25 +133,21 @@ type nugetDeclaration struct {
 }
 type nugetSource struct {
 	refs, versions []nugetDeclaration
+	versionsByID   map[string][]nugetDeclaration
 	central        string
 	uncertain      bool
-}
-
-func literalNuGetID(s string) bool {
-	if s == "" || len(s) > 100 {
-		return false
-	}
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
-			return false
-		}
-	}
-	return true
+	lockPaths      []string
+	truncated      bool
 }
 
 // Only direct, unconditional elements and literal values are modeled.
-func parseNuGetSource(data []byte) nugetSource {
+func parseNuGetSource(data []byte, index *nugetIndex) nugetSource {
 	var out nugetSource
+	if !index.spendLink(1 + len(data)/4096) {
+		out.uncertain = true
+		out.truncated = true
+		return out
+	}
 	decoded, err := xmlencoding.Decode(data)
 	if err != nil {
 		out.uncertain = true
@@ -162,6 +163,11 @@ func parseNuGetSource(data []byte) nugetSource {
 	var kind string
 	var text strings.Builder
 	for {
+		if !index.spendLink(1) {
+			out.uncertain = true
+			out.truncated = true
+			break
+		}
 		tok, e := d.Token()
 		if e == io.EOF {
 			break
@@ -178,6 +184,7 @@ func parseNuGetSource(data []byte) nugetSource {
 			depth++
 			if nodes > 8192 || depth > 128 {
 				out.uncertain = true
+				out.truncated = true
 				return out
 			}
 			if depth == 1 {
@@ -220,6 +227,9 @@ func parseNuGetSource(data []byte) nugetSource {
 			if len(stack) > 1 {
 				parent = stack[len(stack)-2]
 			}
+			if parent == "version" || parent == "managepackageversionscentrally" || parent == "nugetlockfilepath" {
+				out.uncertain = true
+			}
 			if n == "import" || n == "choose" || n == "target" || n == "sdk" || strings.HasPrefix(n, "custombefore") || strings.HasPrefix(n, "customafter") || n == "directorypackagespropspath" || n == "importdirectorypackagesprops" || n == "nugetlockfilepath" || n == "directorybuildpropspath" || n == "directorybuildtargetspath" {
 				out.uncertain = true
 			}
@@ -230,24 +240,33 @@ func parseNuGetSource(data []byte) nugetSource {
 				if current != nil || depth != 3 {
 					out.uncertain = true
 				}
-				v := nugetDeclaration{id: attrs["include"], version: attrs["version"], uncertain: cond || parent != "itemgroup" || attrs["update"] != "" || attrs["remove"] != "" || attrs["versionoverride"] != ""}
-				if !literalNuGetID(v.id) || attrs["update"] != "" || attrs["remove"] != "" {
-					v.uncertain = true
+				v := nugetDeclaration{id: attrs["include"], version: attrs["version"], uncertain: cond || parent != "itemgroup"}
+				if !resolutionrules.LiteralNuGetID(v.id) {
 					out.uncertain = true
 				}
-				if _, override := attrs["versionoverride"]; override || len(attrs) > 2 {
-					v.uncertain = true
+				for key, value := range attrs {
+					switch key {
+					case "include":
+					case "version":
+						if strings.TrimSpace(value) == "" {
+							v.uncertain = true
+						}
+					case "remove", "update":
+						out.uncertain = true
+					default:
+						v.uncertain = true
+					}
 				}
 				current = &v
 				kind = n
 			}
-			if n == "version" || n == "versionoverride" || n == "managepackageversionscentrally" {
+			if n == "version" || n == "versionoverride" || n == "managepackageversionscentrally" || n == "nugetlockfilepath" {
 				text.Reset()
 			}
 		case xml.CharData:
 			if len(stack) > 0 {
 				n := stack[len(stack)-1]
-				if n == "version" || n == "versionoverride" || n == "managepackageversionscentrally" {
+				if n == "version" || n == "versionoverride" || n == "managepackageversionscentrally" || n == "nugetlockfilepath" {
 					text.Write([]byte(x))
 				}
 			}
@@ -258,16 +277,19 @@ func parseNuGetSource(data []byte) nugetSource {
 					current.uncertain = true
 				}
 				current.version = strings.TrimSpace(text.String())
-				if conditional[len(conditional)-1] {
+				if current.version == "" || conditional[len(conditional)-1] {
 					current.uncertain = true
 				}
 			}
 			if n == "versionoverride" && current != nil {
 				current.uncertain = true
 			}
+			if n == "nugetlockfilepath" {
+				out.lockPaths = append(out.lockPaths, strings.TrimSpace(text.String()))
+			}
 			if n == "managepackageversionscentrally" {
 				v := strings.TrimSpace(text.String())
-				if conditional[len(conditional)-1] || out.central != "" {
+				if v == "" || conditional[len(conditional)-1] || out.central != "" {
 					out.uncertain = true
 				}
 				out.central = v
@@ -293,33 +315,10 @@ func parseNuGetSource(data []byte) nugetSource {
 	return out
 }
 
-var nugetPlainVersion = regexp.MustCompile(`^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$`)
-
-func nugetRequestComparison(version, request string) string {
-	if !nugetPlainVersion.MatchString(version) {
-		return "indeterminate"
-	}
-	// NuGet's bare minimum version is represented as [version, ) in v2 locks.
-	if len(request) < 5 || request[0] != '[' || request[len(request)-1] != ')' {
-		return "indeterminate"
-	}
-	parts := strings.Split(request[1:len(request)-1], ",")
-	if len(parts) != 2 || strings.TrimSpace(parts[1]) != "" {
-		return "indeterminate"
-	}
-	lower := strings.TrimSpace(parts[0])
-	if !nugetPlainVersion.MatchString(lower) {
-		return "indeterminate"
-	}
-	if lower == version {
-		return "match"
-	}
-	return "different"
-}
 func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, index *nugetIndex) {
 	result := &mapdoc.NuGetLinks{RuleSet: mapdoc.NuGetLinksRuleSet, Status: "complete", Links: []mapdoc.NuGetLink{}}
 	projectFile := a.files[project]
-	if projectFile.Status != "complete" {
+	if projectFile.Status != "complete" || p.inputs[project] == nil {
 		return
 	}
 	src := a.nugetLinkSource(index, project)
@@ -334,8 +333,8 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 	// All observed automatic imports other than the applicable central props are
 	// potential sources of changes to items or management settings.
 	centralPath := ""
-	uncertain := src.uncertain || src.central != "" || len(src.versions) > 0 || len(index.paths[strings.ToLower(project+".user")]) > 0 || p.unit.Coverage.LocalInputs != "complete"
-	for _, cfg := range a.nugetConfigs(index, path.Dir(project)) {
+	uncertain := index.unknownLockRedirect || src.uncertain || src.central != "" || len(src.versions) > 0 || len(index.paths[strings.ToLower(project+".user")]) > 0 || p.unit.Coverage.LocalInputs != "complete"
+	for _, cfg := range index.directories[path.Dir(project)] {
 		if cfg.role != "manifest-or-import" {
 			if cfg.role == "toolchain-config" {
 				uncertain = true
@@ -359,7 +358,7 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 			uncertain = true
 		} else {
 			central = a.nugetLinkSource(index, centralPath)
-			uncertain = uncertain || central.uncertain
+			uncertain = uncertain || central.uncertain || len(central.refs) > 0
 		}
 	}
 	locks := index.locks(project)
@@ -371,15 +370,28 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 			return
 		}
 		lockPath = locks[0]
+		uncertain = uncertain || index.redirects[strings.ToLower(lockPath)]
 		lock = a.files[lockPath].nugetLock
 	} else if len(locks) > 0 {
 		uncertain = true
 	}
+	// A lock is used only by its unique owner. Drop this index with the project.
+	var entriesByID map[string][]nugetLockEntry
 	if lock == nil || !lock.valid {
 		uncertain = true
+	} else {
+		if !index.spendLink(len(lock.entries)) {
+			result.Status = "partial"
+			return
+		}
+		entriesByID = make(map[string][]nugetLockEntry)
+		for _, e := range lock.entries {
+			key := strings.ToLower(e.id)
+			entriesByID[key] = append(entriesByID[key], e)
+		}
 	}
 	appendLink := func(x mapdoc.NuGetLink) bool {
-		if len(result.Links) >= nugetLinkLimit || !a.retain(256+len(x.Project)+len(x.PackageID)+len(x.CentralPath)+len(x.LockPath)+len(x.TargetGroup)+len(x.Requested)+len(x.Resolved)+len(x.CentralVersion)+len(x.ReferenceVersion)) {
+		if len(result.Links) >= nugetLinkLimit || !index.retainLink(256+len(x.Project)+len(x.PackageID)+len(x.CentralPath)+len(x.LockPath)+len(x.TargetGroup)+len(x.Requested)+len(x.Resolved)+len(x.CentralVersion)+len(x.ReferenceVersion)) {
 			result.Status = "partial"
 			return false
 		}
@@ -398,27 +410,28 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 			result.Status = "partial"
 			continue
 		}
-		if !a.spend(1 + len(central.versions)) {
+		if !index.spendLink(1) {
 			result.Status = "partial"
 			return
 		}
-		if lock != nil && !a.spend(len(lock.entries)+len(lock.groups)) {
+		if lock != nil && !index.spendLink(len(lock.groups)) {
 			result.Status = "partial"
 			return
 		}
 		base := mapdoc.NuGetLink{Project: project, ReferencePath: project, PackageID: ref.id, ReferenceVersion: ref.version, CentralPath: centralPath, LockPath: lockPath, State: "indeterminate", Reason: "unmodeled_input"}
+		if index.unknownLockRedirect {
+			base.Reason = "unresolved_lock_redirect"
+		} else if lockPath != "" && index.redirects[strings.ToLower(lockPath)] {
+			base.Reason = "contested_lock_redirect"
+		}
 		if ref.id == "" {
 			result.Status = "partial"
 			continue
 		}
-		var matches []nugetDeclaration
-		for _, v := range central.versions {
-			if strings.EqualFold(v.id, ref.id) {
-				matches = append(matches, v)
-			}
-		}
+		key := strings.ToLower(ref.id)
+		matches := central.versionsByID[key]
 		version := ref.version
-		localUncertain := uncertain || ref.uncertain || refCounts[strings.ToLower(ref.id)] != 1
+		localUncertain := uncertain || ref.uncertain || refCounts[key] != 1
 		if strings.EqualFold(central.central, "true") {
 			if len(matches) == 1 {
 				if len(matches[0].version) > 4096 {
@@ -438,47 +451,33 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 		} else if central.central != "" && !strings.EqualFold(central.central, "false") {
 			localUncertain = true
 		}
-		if !nugetPlainVersion.MatchString(version) {
+		if !resolutionrules.PlainNuGetVersion(version) {
 			localUncertain = true
 		}
-		var entries []nugetLockEntry
-		if lock != nil {
-			for _, e := range lock.entries {
-				if strings.EqualFold(e.id, ref.id) {
-					entries = append(entries, e)
-				}
-			}
-		}
-		if lock != nil && lock.valid {
-			present := map[string]bool{}
-			for _, e := range entries {
-				present[e.group] = true
-			}
-			for _, g := range lock.groups {
-				if !present[g] {
-					x := base
-					x.TargetGroup = g
-					if !localUncertain {
-						x.State = "missing"
-						x.Reason = ""
-					}
-					if !appendLink(x) {
-						return
-					}
-				}
-			}
-		}
-		if len(entries) == 0 {
-			if lock == nil || !lock.valid || len(lock.groups) == 0 {
-				if !appendLink(base) {
-					return
-				}
+		if lock == nil || !lock.valid || len(lock.groups) == 0 {
+			if !appendLink(base) {
+				return
 			}
 			continue
 		}
+		entries := entriesByID[key]
 		counts := map[string]int{}
 		for _, e := range entries {
 			counts[e.group]++
+		}
+		for _, group := range lock.groups {
+			if counts[group] > 0 {
+				continue
+			}
+			x := base
+			x.TargetGroup = group
+			if !localUncertain {
+				x.State = "missing"
+				x.Reason = ""
+			}
+			if !appendLink(x) {
+				return
+			}
 		}
 		for _, e := range entries {
 			x := base
@@ -486,7 +485,7 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 			x.Requested = e.requested
 			x.Resolved = e.resolved
 			if !localUncertain && counts[e.group] == 1 {
-				x.State = nugetRequestComparison(version, e.requested)
+				x.State = resolutionrules.NuGetRequestComparison(version, e.requested)
 				if x.State == "indeterminate" {
 					x.Reason = "unsupported_request"
 				} else {
@@ -505,10 +504,30 @@ func (a *adapterInventory) nugetLinkSource(index *nugetIndex, name string) nuget
 		return v
 	}
 	f := a.files[name]
-	v := parseNuGetSource(f.Data)
-	if !a.spend(1 + len(v.refs) + len(v.versions)) {
-		v.uncertain = true
+	v := parseNuGetSource(f.Data, index)
+	v.versionsByID = make(map[string][]nugetDeclaration)
+	for _, declaration := range v.versions {
+		key := strings.ToLower(declaration.id)
+		v.versionsByID[key] = append(v.versionsByID[key], declaration)
 	}
 	index.links[name] = v
 	return v
+}
+
+// Link observations have their own allowance so omitting optional link data
+// cannot change ownership, fingerprints, or the adapter inventory budget.
+func (i *nugetIndex) spendLink(steps int) bool {
+	if steps > i.linkWork {
+		return false
+	}
+	i.linkWork -= steps
+	return true
+}
+
+func (i *nugetIndex) retainLink(size int) bool {
+	if size > i.linkText || !i.spendLink(1) {
+		return false
+	}
+	i.linkText -= size
+	return true
 }

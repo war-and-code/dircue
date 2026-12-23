@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -26,4 +27,30 @@ func TestMavenManagementSourceParity(t *testing.T) {
 		}
 	}
 	t.Fatal("missing direct dependency")
+}
+
+func TestMavenManagementEmptyVersionIsNotVersionless(t *testing.T) {
+	root, _, _ := gitFixture(t, map[string]string{"pom.xml": `<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version/></dependency></dependencies><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>2</version></dependency></dependencies></dependencyManagement></project>`})
+	result := scanMavenUnits(t, root, "directory", 1)
+	d := result.Units[0].MavenManagement.Declarations[0]
+	if len(d.Candidates) != 0 || !slices.Contains(d.Reasons, "explicit_version") || !slices.Contains(d.Reasons, "unresolved_or_conditional_declaration") {
+		t.Fatalf("empty version was treated as absent: %+v", d)
+	}
+}
+
+func TestMavenManagementRangeAndMalformedCoordinate(t *testing.T) {
+	root, _, _ := gitFixture(t, map[string]string{"pom.xml": `<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency><dependency><groupId>g:lib</groupId><artifactId>fake</artifactId></dependency></dependencies><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><version>[1,2)</version></dependency></dependencies></dependencyManagement></project>`})
+	m := scanMavenUnits(t, root, "directory", 1).Units[0].MavenManagement
+	if m.Status != "partial" || len(m.Declarations) != 2 {
+		t.Fatal(m)
+	}
+	for _, d := range m.Declarations {
+		if d.Artifact == "lib" {
+			if len(d.Candidates) != 1 || d.Candidates[0].Version != "[1,2)" || !slices.Contains(d.Reasons, "unresolved_or_conditional_candidate") {
+				t.Fatalf("range: %+v", d)
+			}
+		} else if d.Version != "" || len(d.Candidates) != 0 || !slices.Contains(d.Reasons, "unresolved_or_conditional_declaration") {
+			t.Fatalf("malformed identity: %+v", d)
+		}
+	}
 }

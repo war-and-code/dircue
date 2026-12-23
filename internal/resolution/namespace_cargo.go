@@ -17,6 +17,7 @@ func AddCargo(r *Fragment, files []AdapterFile, limits AdapterLimits) {
 		return
 	}
 	limits = limits.Normalized()
+	files = slices.Clone(files)
 	slices.SortFunc(files, func(a, b AdapterFile) int { return strings.Compare(a.Path, b.Path) })
 	count, bytes := 0, 0
 	for _, f := range files {

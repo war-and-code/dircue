@@ -2,6 +2,7 @@ package resolution
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/declarations"
@@ -91,5 +92,34 @@ func TestManagementDefaultsExplicitAndProperty(t *testing.T) {
 	ds := r.Units[0].MavenManagement.Declarations
 	if len(ds) != 2 || len(ds[0].Candidates) != 1 || ds[0].Candidates[0].Version != "${revision}" || len(ds[0].Candidates[0].Chain) != 0 || len(ds[1].Candidates) != 0 {
 		t.Fatalf("unexpected candidates: %+v", ds)
+	}
+}
+
+func TestManagementPotentialBOMIsQualified(t *testing.T) {
+	p := project("pom.xml", "root")
+	managed := managementReq("maven-managed-dependency", "g:a:1")
+	managed.PotentialBOM = true
+	p.Requirements = append(p.Requirements, managementReq("maven-dependency", "g:a"), managed)
+	r := Build(&declarations.Report{Status: "complete", Projects: []declarations.Project{p}}, []InputObservation{observation(p.ID, "p")}, true, 0)
+	d := r.Units[0].MavenManagement.Declarations[0]
+	if len(d.Candidates) != 1 || !slices.Contains(d.Reasons, "unresolved_or_conditional_candidate") {
+		t.Fatalf("unqualified potential BOM: %+v", d)
+	}
+}
+
+func TestManagementExternalUncertaintyOnlyOnReachablePaths(t *testing.T) {
+	a, b := project("a/pom.xml", "a"), project("b/pom.xml", "b")
+	a.Requirements = append(a.Requirements, managementReq("maven-dependency", "g:a"))
+	u := Unit{Members: []string{a.ID, b.ID}, Coverage: Coverage{LocalInputs: "complete", LocalMembership: "complete"}, ExternalReferences: []ExternalReference{{From: b.ID, Kind: "parent"}}}
+	ps := map[string]declarations.Project{a.ID: a, b.ID: b}
+	work, size := 100, 10000
+	addMavenManagement(&u, ps, nil, &work, &size)
+	if slices.Contains(u.MavenManagement.Declarations[0].Reasons, "external_parent_or_bom") {
+		t.Fatal("unreachable external parent qualified declaration")
+	}
+	u.ExternalReferences[0].From = a.ID
+	addMavenManagement(&u, ps, nil, &work, &size)
+	if !slices.Contains(u.MavenManagement.Declarations[0].Reasons, "external_parent_or_bom") {
+		t.Fatal("reachable external parent omitted")
 	}
 }

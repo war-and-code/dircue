@@ -1113,12 +1113,6 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	})
 	if opts.ResolutionUnits {
 		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
-		for i := range report.ResolutionUnits.Units {
-			u := &report.ResolutionUnits.Units[i]
-			if ns := u.NamespaceEvidence; ns != nil && ns.Status == "complete" && (u.Coverage.LocalMembership != "complete" || u.Coverage.LocalInputs != "complete") {
-				ns.Status = "partial"
-			}
-		}
 	}
 	return report, nil
 }

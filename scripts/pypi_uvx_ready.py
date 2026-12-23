@@ -55,11 +55,10 @@ def classify_uv_failure(version, returncode, stdout, stderr):
     if returncode not in (1, 2) or stdout:
         return
     output = stderr.decode('utf-8', errors='replace')
-    lowered = output.lower()
+    pin = re.escape(version)
     if returncode == 1:
         # Only the tool resolver's pinned-version diagnostic is known to
         # use exit 1. Do not extend transport retries to application errors.
-        pin = re.escape(version)
         if re.fullmatch(
                 r'\s*×\s*No solution found when resolving tool dependencies:\s*'
                 rf'╰─▶\s*Because there is no version of dircue=={pin} and you require\s+'
@@ -67,39 +66,28 @@ def classify_uv_failure(version, returncode, stdout, stderr):
                 output):
             raise RetryableUvFailure('uv could not resolve the pinned dircue tool version')
         return
-    resolver_header = re.search(
-        r'(?im)^\s*(?:×\s*)?(?:error:\s*)?no solution found when resolving dependencies\s*:',
-        output)
-    exact_missing = re.compile(
-        r'\bno version of\s+dircue\s*==\s*' + re.escape(version) + r'(?![A-Za-z0-9_.+-])',
-        re.IGNORECASE)
-    if resolver_header and exact_missing.search(output) and 'hash' not in lowered:
+    # A mixed diagnostic can include unrelated application errors.
+    if re.fullmatch(
+            r'\s*(?:×\s*)?(?:error:\s*)?No solution found when resolving dependencies\s*:\s*'
+            rf'Because there is no version of dircue\s*==\s*{pin} and you require it\.\s*',
+            output, re.IGNORECASE):
         raise RetryableUvFailure('uv could not resolve the exact dircue version from its public index')
 
-    # A resolver envelope or failed-download header alone can also describe a
-    # bad hash. Require a transport cause and a parsed HTTPS URL on a public
-    # PyPI host. uv forwards native stderr into the same stream, so even these
-    # signatures remain text heuristics rather than proof of pre-execution.
-    transport_cause = re.search(
-        r'(?i)(?:request failed after\s+\d+\s+retries|dns lookup failed|name or service not known|'
-        r'temporary failure in name resolution|connection refused|connection reset by peer|'
-        r'network is unreachable|tls handshake failed|timed out|timeout)', output)
-    uv_error_header = re.search(r'(?im)^\s*error:\s*', output)
-    public_hosts = {'pypi.org', 'files.pythonhosted.org'}
-    has_public_url = False
-    for candidate in re.findall(r'https?://[^\s<>"\']+', output, re.IGNORECASE):
+    # uv forwards application stderr too, so limit transport retries to the
+    # complete known request-failure line, including its own public URL.
+    match = re.fullmatch(
+        r'\s*error:\s*Request failed after\s+\d+\s+retries:\s*(https://[^\s<>"\']+)\s*',
+        output, re.IGNORECASE)
+    if match and 'hash' not in output.lower():
         try:
-            parsed = urlsplit(candidate)
+            parsed = urlsplit(match.group(1))
             host = parsed.hostname
-            if (parsed.scheme.lower() == 'https' and host in public_hosts
+            if (host in {'pypi.org', 'files.pythonhosted.org'}
                     and parsed.username is None and parsed.password is None
                     and parsed.netloc.lower() in (host, host + ':443')):
-                has_public_url = True
-                break
+                raise RetryableUvFailure('uv could not connect to public PyPI')
         except ValueError:
-            continue
-    if uv_error_header and transport_cause and has_public_url and 'hash' not in lowered:
-        raise RetryableUvFailure('uv could not connect to public PyPI')
+            pass
 
 
 def save_attempt(directory, attempt, stdout=b'', stderr=b'', note=''):

@@ -207,6 +207,7 @@ func validateResolution(r *ResolutionReport) error {
 	ids := map[string]bool{}
 	owners := map[string]bool{}
 	digests := map[string]string{}
+	var namespaceDigest string
 	legacy := r.Version == resolutionrules.Version && r.RuleSet == resolutionrules.Legacy
 	for _, u := range r.Units {
 		if u.ID == "" || ids[u.ID] || u.Ecosystem == "" || validatePath(u.Root) != nil || u.Members == nil || u.Inputs == nil || u.ReasonCodes == nil || u.Relationships == nil || u.ExternalReferences == nil {
@@ -311,6 +312,10 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		localComplete := (r.InventoryComplete || known && !legacy) && u.Coverage.LocalInputs == "complete" && u.Coverage.LocalMembership == "complete"
 		if ns := u.NamespaceEvidence; ns != nil {
+			if namespaceDigest != "" && namespaceDigest != ns.RulesSHA256 {
+				return fmt.Errorf("inconsistent namespace rule sets")
+			}
+			namespaceDigest = ns.RulesSHA256
 			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
 				return fmt.Errorf("invalid namespace evidence")
 			}
@@ -318,7 +323,7 @@ func validateResolution(r *ResolutionReport) error {
 				return fmt.Errorf("inconsistent namespace coverage")
 			}
 			for _, m := range ns.Matches {
-				if rolesByPath[m.Manifest] == nil || m.Kind == "" || m.Coordinate == "" || len(m.RuleID) != 32 || strings.Trim(m.RuleID, "0123456789abcdef") != "" {
+				if rolesByPath[m.Manifest] == nil || m.Kind == "" || known && !namespaceKind(u.Ecosystem, m.Kind) || m.Coordinate == "" || len(m.RuleID) != 32 || strings.Trim(m.RuleID, "0123456789abcdef") != "" {
 					return fmt.Errorf("invalid namespace match")
 				}
 			}
@@ -329,7 +334,7 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		switch fp.Status {
 		case "complete":
-			if !localComplete || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
+			if known && u.Ecosystem == "cargo" || !localComplete || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
 				return fmt.Errorf("unqualified fingerprint")
 			}
 			for _, member := range u.Members {
@@ -472,4 +477,25 @@ func filterSettingsScopes(settings map[string]bool, inputs []ResolutionInput) {
 			delete(settings, name)
 		}
 	}
+}
+
+// namespaceKind ties each known adapter to the declaration kinds it can emit.
+func namespaceKind(ecosystem, kind string) bool {
+	switch ecosystem {
+	case "maven":
+		return kind == "maven-parent" || kind == "maven-dependency" || kind == "maven-managed-dependency" || kind == "maven-bom-import"
+	case "gradle":
+		return kind == "gradle-catalog-library" || kind == "gradle-dependency" || kind == "gradle-platform" || kind == "gradle-constraint" || kind == "gradle-constraint_platform"
+	case "nuget":
+		return kind == "package-reference" || kind == "package-version"
+	case "npm", "pnpm", "yarn":
+		return kind == "npm-dependency" || kind == "npm-local-dependency" || kind == "npm-workspace-dependency"
+	case "python":
+		return kind == "python-dependency" || kind == "python-build-requirement"
+	case "go":
+		return kind == "go-require"
+	case "cargo":
+		return kind == "cargo-dependency" || kind == "cargo-workspace-dependency"
+	}
+	return false
 }

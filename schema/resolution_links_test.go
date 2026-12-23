@@ -1,6 +1,7 @@
 package schema_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,6 +109,119 @@ func TestSavedPartialInputObservations(t *testing.T) {
 			}
 			if n != tc.count {
 				t.Fatalf("changed %d, want %d", n, tc.count)
+			}
+		})
+	}
+}
+
+func TestSavedLinksRequireConsistentEvidence(t *testing.T) {
+	root := t.TempDir()
+	for file, body := range map[string]string{
+		"pom.xml":                       `<project><groupId>g</groupId><artifactId>p</artifactId><version>1</version><packaging>pom</packaging><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><version>2</version></dependency></dependencies></dependencyManagement></project>`,
+		"child/pom.xml":                 `<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version></parent><artifactId>child</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies></project>`,
+		"Directory.Packages.props":      `<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Example.Core" Version="2.0.0"/></ItemGroup></Project>`,
+		"app/My App.csproj":             `<Project><ItemGroup><PackageReference Include="Example.Core"/></ItemGroup></Project>`,
+		"app/packages.My_App.lock.json": `{"version":2,"dependencies":{"net8.0":{"example.core":{"type":"Direct","requested":"[2.0.0, )","resolved":"2.1.0"}}}}`,
+	} {
+		name := filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := dircuemap.Options{Source: "directory", NamespacePatterns: []string{"nuget:Example.*", "maven:g"}}
+	doc, err := dircuemap.Build(t.Context(), root, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, schema := compileExportPair(t, "map")
+	if err := schema.Validate(exportJSONValue(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := mapdoc.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		schemaReject bool
+		change       func(*mapdoc.MavenManagementDeclaration, *mapdoc.ResolutionUnit)
+	}{
+		{"requested disagrees", false, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			n.NuGetLinks.Links[0].Requested = "[1.0.0, )"
+		}},
+		{"resolved is not a request", true, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			n.NuGetLinks.Links[0].Requested = ""
+		}},
+		{"missing retains request", true, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			n.NuGetLinks.Links[0].State = "missing"
+		}},
+		{"central path absent", true, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			n.NuGetLinks.Links[0].CentralPath = ""
+		}},
+		{"central path is project", false, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			n.NuGetLinks.Links[0].CentralPath = n.NuGetLinks.Links[0].Project
+		}},
+		{"two version sources", true, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			n.NuGetLinks.Links[0].ReferenceVersion = "2.0.0"
+		}},
+		{"case folded conflict", false, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			x := n.NuGetLinks.Links[0]
+			x.PackageID = "EXAMPLE.CORE"
+			x.Resolved = "2.2.0"
+			n.NuGetLinks.Links = append(n.NuGetLinks.Links, x)
+		}},
+		{"namespace digest", false, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			n.NamespaceEvidence.RulesSHA256 = strings.Repeat("0", 64)
+		}},
+		{"wrong ecosystem", false, func(_ *mapdoc.MavenManagementDeclaration, n *mapdoc.ResolutionUnit) {
+			n.NamespaceEvidence.Matches[0].Kind = "go-require"
+		}},
+		{"wrong candidate state", true, func(d *mapdoc.MavenManagementDeclaration, _ *mapdoc.ResolutionUnit) {
+			d.Candidates[0].State = "effective"
+		}},
+		{"unqualified candidate", false, func(d *mapdoc.MavenManagementDeclaration, _ *mapdoc.ResolutionUnit) {
+			d.Candidates[0].Version = "${revision}"
+		}},
+		{"explicit version with candidates", true, func(d *mapdoc.MavenManagementDeclaration, _ *mapdoc.ResolutionUnit) { d.Version = "1" }},
+		{"broken chain", false, func(d *mapdoc.MavenManagementDeclaration, _ *mapdoc.ResolutionUnit) {
+			d.Candidates[0].Chain[0].Evidence = "pom.xml"
+		}},
+		{"undeclared conflict", false, func(d *mapdoc.MavenManagementDeclaration, _ *mapdoc.ResolutionUnit) {
+			d.Candidates = append(d.Candidates, d.Candidates[0])
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved, err := mapdoc.UnmarshalStrict(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m *mapdoc.MavenManagementDeclaration
+			var n *mapdoc.ResolutionUnit
+			for i := range saved.ResolutionUnits.Units {
+				u := &saved.ResolutionUnits.Units[i]
+				if u.ID == "maven:child/pom.xml" && u.MavenManagement != nil && len(u.MavenManagement.Declarations) == 1 {
+					m = &u.MavenManagement.Declarations[0]
+				}
+				if u.Ecosystem == "nuget" {
+					n = u
+				}
+			}
+			if m == nil || len(m.Candidates) != 1 || len(m.Candidates[0].Chain) != 1 || n == nil || n.NuGetLinks == nil || len(n.NuGetLinks.Links) != 1 || n.NuGetLinks.Links[0].State != "match" || len(n.NamespaceEvidence.Matches) == 0 {
+				t.Fatalf("unexpected fixture: %v %+v", m, n)
+			}
+			tc.change(m, n)
+			raw, err := json.Marshal(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mapdoc.UnmarshalStrict(raw); err == nil {
+				t.Fatal("strict reader accepted inconsistent observation")
+			}
+			if tc.schemaReject && schema.Validate(exportJSONValue(t, saved)) == nil {
+				t.Fatal("schema accepted inconsistent observation")
 			}
 		})
 	}

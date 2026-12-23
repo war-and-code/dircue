@@ -11,9 +11,8 @@ import (
 )
 
 var namespaceID = regexp.MustCompile(`^[A-Za-z0-9]+(?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$`)
-var npmName = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$`)
-var npmScope = regexp.MustCompile(`^@[a-z0-9][a-z0-9._~-]*$`)
-var goName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~+/-]*[A-Za-z0-9]$`)
+var npmName = regexp.MustCompile(`^(?:@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*$`)
+var npmScope = regexp.MustCompile(`^@[A-Za-z0-9][A-Za-z0-9._~-]*$`)
 var pythonSep = regexp.MustCompile(`[-_.]+`)
 var pythonName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*`)
 
@@ -35,8 +34,7 @@ func namespaceFamily(eco string) string {
 	}
 	return eco
 }
-func (r Rule) matches(name string) bool {
-	name = normalizeNamespace(r.Ecosystem, name)
+func (r Rule) matchesNormalized(name string) bool {
 	if !r.Descendants {
 		return name == r.Group
 	}
@@ -50,8 +48,8 @@ func (r Rule) matches(name string) bool {
 	}
 }
 
-// Apply attaches bounded declarative matches to units and preserves uncertainty.
-func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declarations.Report) {
+// applyDeclarations initializes every unit before shared input inspection.
+func (rules NamespaceRules) applyDeclarations(report *mapdoc.ResolutionReport, decl *declarations.Report) {
 	if report == nil || len(rules.rules) == 0 {
 		return
 	}
@@ -76,8 +74,13 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 			continue
 		}
 		isolated := report.RuleSet == RuleSet && resolutionrules.Supported(report.Version, report.RuleSet, u.Ecosystem, u.AdapterVersion)
-		if (!report.InventoryComplete && !isolated) || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" {
+		if (!report.InventoryComplete && !isolated) || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" || decl != nil && decl.Coverage.OmittedDiagnostics > 0 {
 			ns.Status = "partial"
+		}
+		// The declaration projection combines PackageReference and PackageVersion.
+		// Read NuGet items from their selected XML in ApplyFiles to retain each role.
+		if family == "nuget" {
+			continue
 		}
 		seen := map[mapdoc.NamespaceMatch]bool{}
 		add := func(manifest, kind, value, name string, uncertain bool) {
@@ -90,8 +93,9 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 				ns.Status = "partial"
 				return
 			}
+			name = normalizeNamespace(family, name)
 			for _, rule := range rules.rules {
-				if rule.Ecosystem != family || !rule.matches(name) {
+				if rule.Ecosystem != family || !rule.matchesNormalized(name) {
 					continue
 				}
 				m := mapdoc.NamespaceMatch{RuleID: rule.ID, Manifest: manifest, Kind: kind, Coordinate: value}
@@ -114,6 +118,9 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 			inputs[in.Path] = true
 		}
 		for _, in := range u.Inputs {
+			if family == "pypi" && (path.Base(in.Path) == "setup.cfg" || path.Base(in.Path) == "setup.py") {
+				ns.Status = "partial"
+			}
 			if budget <= 0 {
 				ns.Status = "partial"
 				break
@@ -125,7 +132,10 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 				}
 				continue
 			}
-			if in.Status != "complete" || diagnostics[in.Path] {
+			if diagnostics[in.Path] {
+				ns.Status = "partial"
+			}
+			if in.Status != "complete" {
 				ns.Status = "partial"
 				continue
 			}
@@ -149,13 +159,6 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 					default:
 						selected = false
 					}
-				case "nuget":
-					if d.Kind == "package-reference" || d.Kind == "package-version" {
-						name, _, _ = strings.Cut(d.Value, "@")
-						uncertain = !namespaceID.MatchString(name)
-					} else {
-						selected = false
-					}
 				case "pypi":
 					if d.Kind == "python-dependency" || d.Kind == "python-build-requirement" {
 						name = pythonName.FindString(d.Value)
@@ -166,6 +169,9 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 				case "cargo":
 					if d.Kind == "cargo-dependency" || d.Kind == "cargo-workspace-dependency" {
 						name, _, _ = strings.Cut(d.Value, " ")
+						if _, renamed, ok := strings.Cut(d.Value, " (package="); ok {
+							name, _, _ = strings.Cut(renamed, ")")
+						}
 						uncertain = d.State == "unresolved" || !namespaceID.MatchString(name)
 					} else {
 						selected = false
@@ -175,6 +181,10 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 				}
 				if selected {
 					manifest := in.Path
+					if d.Evidence != "" && !inputs[d.Evidence] {
+						ns.Status = "partial"
+						continue
+					}
 					if inputs[d.Evidence] {
 						manifest = d.Evidence
 					}
@@ -193,7 +203,7 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 				case "npm":
 					if strings.HasPrefix(d.Kind, "npm-") && strings.Contains(d.Kind, "dependency") {
 						selected = true
-						name = d.Value
+						name, _, _ = strings.Cut(d.Value, " ")
 						if strings.HasPrefix(name, "@") {
 							if j := strings.Index(name[1:], "@"); j >= 0 {
 								name = name[:j+1]
@@ -209,7 +219,7 @@ func (rules NamespaceRules) Apply(report *mapdoc.ResolutionReport, decl *declara
 					}
 				}
 				if selected {
-					add(in.Path, d.Kind, d.Value, name, name == "")
+					add(in.Path, d.Kind, d.Value, name, name == "" || (family == "npm" && d.State == "unresolved"))
 				}
 			}
 		}
@@ -240,11 +250,9 @@ func namespaceDeclarationInput(family, name string) bool {
 	case "go":
 		return b == "go.mod"
 	case "pypi":
-		return b == "pyproject.toml" || b == "Pipfile" || b == "setup.cfg" || strings.HasSuffix(b, ".txt")
+		return b == "pyproject.toml" || b == "Pipfile" || b == "setup.cfg" || b == "setup.py" || strings.HasSuffix(b, ".txt") || strings.HasSuffix(b, ".in")
 	case "cargo":
 		return b == "Cargo.toml"
-	case "nuget":
-		return strings.HasSuffix(strings.ToLower(b), "proj") || strings.EqualFold(b, "packages.config")
 	}
 	return false
 }

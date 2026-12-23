@@ -179,6 +179,26 @@ class PyPIUvxReadinessTests(unittest.TestCase):
         self.assertIsNone(ready.classify_uv_failure(
             VERSION, 2, b'', b'error: Failed to download https://pypi.org/simple/dircue/'))
 
+    def test_mixed_or_application_diagnostics_never_retry(self):
+        missing = (b'error: No solution found when resolving dependencies:\n'
+                   b'Because there is no version of dircue==1.3.0 and you require it.')
+        transport = b'error: Request failed after 3 retries: https://pypi.org/simple/dircue/'
+        for failure in (
+                missing + b'\nerror: dircue crashed',
+                b'error: incompatible dependency\n' + missing,
+                missing + b'\nBecause dircue==1.2.9 is required.',
+                transport + b'\nerror: wheel digest mismatch',
+                transport + b'\nerror: execution failed',
+                b'error: application timed out while fetching https://pypi.org/simple/dircue/',
+                b'error: connection refused https://pypi.org/simple/dircue/',
+                b'error: Request failed after 3 retries: https://pypi.org/hash-mismatch',
+                b'error: Request failed after 3 retries: https://pypi.org/simple/dircue/ hash mismatch',
+                b'error: Request failed after 3 retries: https://pypi.org/simple/dircue/\n' + missing):
+            with self.subTest(failure=failure):
+                self.assertIsNone(ready.classify_uv_failure(VERSION, 2, b'', failure))
+        for diagnostic in (missing, transport):
+            self.assertIsNone(ready.classify_uv_failure(VERSION, 2, b'application output', diagnostic))
+
     def test_wrong_catalog_hash_or_malformed_catalog_fails_without_retry(self):
         for simple, change in ((False, 'hash'), (True, 'hash'), (False, 'malformed')):
             calls, sleeps = [], []

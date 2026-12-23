@@ -10,6 +10,7 @@ type Requirement struct {
 	Evidence            string                     `json:"evidence"`
 	Condition           string                     `json:"condition,omitempty"`
 	Maven               *MavenDependencyQualifiers `json:"maven,omitempty"`
+	MavenVersionPresent bool                       `json:"-"` // Distinguishes an empty element from an absent version.
 	MavenLiteralVersion string                     `json:"-"` // Bounded literal version for local evidence.
 	MavenGroupUncertain bool                       `json:"-"` // Interpolation cannot establish a single group ID.
 	PotentialBOM        bool                       `json:"-"` // Managed dependency may be an import after interpolation.

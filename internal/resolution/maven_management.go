@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -17,7 +18,7 @@ type managementEntry struct {
 
 func managementParts(r declarations.Requirement) (managementKey, string, bool) {
 	parts := strings.Split(r.Value, ":")
-	if len(parts) < 2 || len(parts) > 3 {
+	if len(parts) < 2 || len(parts) > 3 || len(parts) == 3 && r.MavenGroupUncertain && !r.MavenVersionPresent {
 		return managementKey{}, "", false
 	}
 	k := managementKey{group: parts[0], artifact: parts[1], typ: "jar"}
@@ -36,7 +37,11 @@ func managementParts(r declarations.Requirement) (managementKey, string, bool) {
 			k.classifier = *r.Maven.Classifier
 		}
 	}
-	valid := coordinatePart(k.group, false) != "" && coordinatePart(k.artifact, false) != "" && coordinatePart(k.typ, false) != "" && (k.classifier == "" || coordinatePart(k.classifier, false) != "")
+	valid := !r.MavenGroupUncertain &&
+		resolutionrules.MavenCoordinatePart(k.group, false) != "" &&
+		resolutionrules.MavenCoordinatePart(k.artifact, false) != "" &&
+		resolutionrules.MavenCoordinatePart(k.typ, false) != "" &&
+		(k.classifier == "" || resolutionrules.MavenCoordinatePart(k.classifier, false) != "")
 	return k, version, valid
 }
 
@@ -49,11 +54,10 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 		m.Status = "partial"
 		m.Reasons = append(m.Reasons, "resolution_incomplete")
 	}
-	external := false
+	external := map[string]bool{}
 	for _, ref := range u.ExternalReferences {
 		if ref.Kind == "parent" || ref.Kind == "bom-import" {
-			external = true
-			break
+			external[ref.From] = true
 		}
 	}
 	edges := map[string][]Relationship{}
@@ -71,6 +75,7 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 			return a.To < b.To
 		})
 	}
+	candidateCount := 0
 	for _, member := range u.Members {
 		for _, r := range ps[member].Requirements {
 			if r.Kind != "maven-dependency" {
@@ -80,7 +85,7 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 			d := mapdoc.MavenManagementDeclaration{Path: member, Group: k.group, Artifact: k.artifact, Type: k.typ, Classifier: k.classifier, Version: v, State: r.State, Condition: r.Condition, Candidates: []mapdoc.MavenManagementCandidate{}, Reasons: []string{}}
 			*remaining--
 			*textBudget -= len(member) + len(k.group) + len(k.artifact) + len(v) + len(r.Condition) + len(k.typ) + len(k.classifier)
-			if *remaining < 0 || *textBudget < 0 {
+			if *remaining < 0 || *textBudget < 0 || len(m.Declarations) >= resolutionrules.MaxManagementDeclarations {
 				m.Status = "partial"
 				m.Reasons = append(m.Reasons, "management_limit")
 				return
@@ -88,7 +93,10 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 			if !ok || r.State != "declared" || r.Condition != "" {
 				d.Reasons = append(d.Reasons, "unresolved_or_conditional_declaration")
 			}
-			if v != "" {
+			if v != "" || r.MavenVersionPresent {
+				if v == "" {
+					d.Reasons = append(d.Reasons, "unresolved_or_conditional_declaration")
+				}
 				d.Reasons = append(d.Reasons, "explicit_version")
 			} else if ok {
 				type step struct {
@@ -106,21 +114,25 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 						m.Reasons = append(m.Reasons, "management_limit")
 						return
 					}
+					if external[s.path] {
+						d.Reasons = append(d.Reasons, "external_parent_or_bom")
+					}
 					if len(managed[s.path][managementKey{}]) > 0 {
 						m.Status = "partial"
 						m.Reasons = append(m.Reasons, "unresolved_management_identity")
 					}
 					for _, x := range managed[s.path][k] {
+						candidateCount++
 						c := mapdoc.MavenManagementCandidate{Path: s.path, Version: x.version, State: x.req.State, Condition: x.req.Condition, Chain: append([]Relationship{}, s.chain...)}
 						*remaining--
 						*textBudget -= len(c.Path) + len(c.Version) + len(c.Condition) + managementChainCost(c.Chain)
-						if *remaining < 0 || *textBudget < 0 {
+						if *remaining < 0 || *textBudget < 0 || candidateCount > resolutionrules.MaxManagementCandidates {
 							m.Status = "partial"
 							m.Reasons = append(m.Reasons, "management_limit")
 							return
 						}
 						d.Candidates = append(d.Candidates, c)
-						if x.req.State != "declared" || x.req.Condition != "" || coordinatePart(x.version, true) == "" {
+						if x.req.State != "declared" || x.req.Condition != "" || x.req.PotentialBOM || resolutionrules.MavenCoordinatePart(x.version, true) == "" {
 							d.Reasons = append(d.Reasons, "unresolved_or_conditional_candidate")
 						}
 					}
@@ -145,9 +157,6 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 						chain := append(append([]Relationship{}, s.chain...), e)
 						queue = append(queue, step{e.To, chain})
 					}
-				}
-				if external {
-					d.Reasons = append(d.Reasons, "external_parent_or_bom")
 				}
 				if len(d.Candidates) > 1 {
 					d.Reasons = append(d.Reasons, "multiple_candidates_or_override")

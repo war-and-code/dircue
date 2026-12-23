@@ -59,7 +59,7 @@ func (a *resolutionInventory) omitAdapter(group, name string) {
 	if previous, ok := a.adapterLimits.Omitted[group]; !ok || name < previous {
 		a.adapterLimits.Omitted[group] = name
 	}
-	if resolution.AdapterManifest(name) {
+	if group == "cargo" || resolution.AdapterManifest(name) {
 		a.adapterOmitted++
 	}
 }

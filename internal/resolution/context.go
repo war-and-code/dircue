@@ -12,6 +12,7 @@ import (
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/registries"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"golang.org/x/mod/module"
 )
 
 var groupPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
@@ -33,14 +34,16 @@ func ParseNamespaces(values []string) (NamespaceRules, error) {
 	if len(values) > 64 {
 		return NamespaceRules{}, fmt.Errorf("at most 64 namespace rules are supported")
 	}
+	for _, v := range values {
+		if len(v) > 256 {
+			return NamespaceRules{}, fmt.Errorf("namespace patterns may contain at most 256 bytes")
+		}
+	}
 	sorted := slices.Clone(values)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
 	var out NamespaceRules
 	for _, v := range sorted {
-		if len(v) > 256 {
-			return NamespaceRules{}, fmt.Errorf("namespace patterns may contain at most 256 bytes")
-		}
 		eco, p, ok := strings.Cut(v, ":")
 		if !ok {
 			return NamespaceRules{}, fmt.Errorf("invalid namespace pattern %q", v)
@@ -54,7 +57,11 @@ func ParseNamespaces(values []string) (NamespaceRules, error) {
 		switch eco {
 		case "maven", "gradle":
 			valid = groupPattern.MatchString(name)
-		case "nuget", "cargo", "pypi":
+		case "cargo":
+			valid = namespaceID.MatchString(name) && !strings.Contains(name, ".")
+		case "nuget":
+			valid = len(name) <= 100 && namespaceID.MatchString(name)
+		case "pypi":
 			valid = namespaceID.MatchString(name)
 		case "npm":
 			valid = npmName.MatchString(name)
@@ -62,7 +69,7 @@ func ParseNamespaces(values []string) (NamespaceRules, error) {
 				valid = npmScope.MatchString(name)
 			}
 		case "go":
-			valid = goName.MatchString(name) && !strings.Contains(name, "..") && !strings.Contains(name, "//")
+			valid = module.CheckImportPath(name) == nil
 		}
 		if !valid {
 			return NamespaceRules{}, fmt.Errorf("invalid %s namespace pattern %q", eco, v)
@@ -217,6 +224,13 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit
 			}
 		}
 		if limited {
+			if ns := u.NamespaceEvidence; ns != nil && ns.Status == "complete" {
+				ns.Status = "partial"
+			}
+			if m := u.MavenManagement; m != nil {
+				m.Status = "partial"
+				m.Reasons = unique(append(m.Reasons, "resolution_incomplete"))
+			}
 			u.ReasonCodes = unique(append(u.ReasonCodes, "context_limit"))
 			u.Coverage.LocalInputs = "partial"
 			u.Fingerprint.Status = "partial"

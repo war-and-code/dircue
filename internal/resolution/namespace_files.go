@@ -2,6 +2,8 @@ package resolution
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"io"
 	"path"
@@ -30,12 +32,15 @@ type namespaceFacts struct {
 
 // ApplyFiles uses only selected, bounded input bytes; shared files are parsed once.
 func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *declarations.Report, files []AdapterFile) {
-	rules.Apply(report, decl)
+	rules.applyDeclarations(report, decl)
 	if report == nil || len(rules.rules) == 0 {
 		return
 	}
 	byPath := make(map[string]AdapterFile, len(files))
 	for _, f := range files {
+		if old, exists := byPath[f.Path]; exists && (old.Status == "changed" || old.SHA256 != f.SHA256 || old.Status != f.Status || !bytes.Equal(old.Data, f.Data)) {
+			f.Status = "changed"
+		}
 		byPath[f.Path] = f
 	}
 	cache := map[string]namespaceFacts{}
@@ -55,18 +60,28 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 			seen[m] = true
 		}
 		for _, in := range u.Inputs {
+			if budget <= 0 {
+				ns.Status = "partial"
+				break
+			}
+			budget--
 			base := path.Base(in.Path)
-			relevant := family == "nuget" && (strings.EqualFold(path.Ext(base), ".props") || strings.EqualFold(path.Ext(base), ".targets") || strings.EqualFold(base, "packages.config")) || family == "gradle" && strings.HasSuffix(base, ".versions.toml")
+			relevant := family == "nuget" && (nugetXMLInput(base) || isNuGetProjectConfig(base) || strings.EqualFold(base, "packages.config")) || family == "gradle" && strings.HasSuffix(base, ".versions.toml")
 			if !relevant {
 				continue
 			}
 			f, ok := byPath[in.Path]
-			if !ok || f.Status != "complete" || in.Status != "complete" {
+			if !ok || f.Status != "complete" || in.Status != "complete" || f.SHA256 != in.SHA256 {
 				ns.Status = "partial"
 				continue
 			}
 			facts, ok := cache[in.Path]
 			if !ok {
+				sum := sha256.Sum256(f.Data)
+				if hex.EncodeToString(sum[:]) != f.SHA256 {
+					ns.Status = "partial"
+					continue
+				}
 				facts = readNamespaceFacts(family, f, &budget, &textBudget)
 				cache[in.Path] = facts
 			}
@@ -79,8 +94,9 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 					break
 				}
 				budget--
+				name := normalizeNamespace(family, fact.name)
 				for _, r := range rules.rules {
-					if r.Ecosystem != family || !r.matches(fact.name) {
+					if r.Ecosystem != family || !r.matchesNormalized(name) {
 						continue
 					}
 					m := mapdoc.NamespaceMatch{RuleID: r.ID, Manifest: in.Path, Kind: fact.kind, Coordinate: fact.value}
@@ -168,7 +184,9 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 		return namespaceFacts{partial: true}
 	}
 	dec := xml.NewDecoder(bytes.NewReader(decoded))
-	depth := 0
+	var stack []xml.Name
+	config := strings.EqualFold(path.Base(f.Path), "packages.config") || isNuGetProjectConfig(path.Base(f.Path))
+	rootSeen := false
 	for {
 		if *budget <= 0 {
 			out.partial = true
@@ -185,24 +203,45 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 		}
 		switch x := tok.(type) {
 		case xml.StartElement:
-			depth++
-			if depth > 128 {
+			stack = append(stack, x.Name)
+			if len(stack) > 128 {
 				out.partial = true
 				return out
 			}
-			if x.Name.Local != "PackageVersion" && x.Name.Local != "PackageReference" && !(strings.EqualFold(path.Base(f.Path), "packages.config") && x.Name.Local == "package") {
+			if len(stack) == 1 {
+				if rootSeen {
+					out.partial = true
+					return out
+				}
+				rootSeen = true
+				if (config && (x.Name.Local != "packages" || x.Name.Space != "")) || (!config && (x.Name.Local != "Project" || (x.Name.Space != "" && x.Name.Space != "http://schemas.microsoft.com/developer/msbuild/2003"))) {
+					out.partial = true
+					return out
+				}
 				continue
 			}
-			id := ""
+			isConfig := config && len(stack) == 2 && x.Name.Local == "package" && x.Name.Space == ""
+			isItem := !config && len(stack) == 3 && stack[len(stack)-2].Local == "ItemGroup" && stack[len(stack)-2].Space == stack[0].Space && x.Name.Space == stack[0].Space && (x.Name.Local == "PackageVersion" || x.Name.Local == "PackageReference")
+			if !isConfig && !isItem {
+				if x.Name.Local == "PackageReference" || x.Name.Local == "PackageVersion" || (config && x.Name.Local == "package") {
+					out.partial = true
+				}
+				continue
+			}
+			id, count, mutating := "", 0, false
 			for _, a := range x.Attr {
-				if a.Name.Local == "Include" || a.Name.Local == "Update" || (x.Name.Local == "package" && a.Name.Local == "id") {
-					if id != "" {
-						out.partial = true
-					}
+				if a.Name.Space != "" {
+					continue
+				}
+				if (isConfig && a.Name.Local == "id") || (isItem && a.Name.Local == "Include") {
 					id = a.Value
+					count++
+				}
+				if isItem && (a.Name.Local == "Update" || a.Name.Local == "Remove" || a.Name.Local == "Exclude") {
+					mutating = true
 				}
 			}
-			if !namespaceID.MatchString(id) {
+			if mutating || count != 1 || len(id) > 100 || !namespaceID.MatchString(id) {
 				out.partial = true
 				continue
 			}
@@ -214,8 +253,14 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 				return out
 			}
 		case xml.EndElement:
-			depth--
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
 		}
 	}
+	if !rootSeen {
+		out.partial = true
+	}
+
 	return out
 }

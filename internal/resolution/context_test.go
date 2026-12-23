@@ -33,7 +33,7 @@ func TestNamespaceMatchesSharedParentInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules.Apply(r, report)
+	rules.applyDeclarations(r, report)
 	for _, u := range r.Units {
 		if len(u.NamespaceEvidence.Matches) != 1 || u.NamespaceEvidence.Matches[0].Manifest != parent.ID {
 			t.Fatal(u)
@@ -204,7 +204,7 @@ func TestNamespaceCoverageRequiresKnownIndependentInventory(t *testing.T) {
 			u.AdapterVersion = tc.adapter
 			u.Fingerprint.Status = "partial"
 			u.Fingerprint.Digest = ""
-			rules.Apply(r, decl)
+			rules.applyDeclarations(r, decl)
 			if u.NamespaceEvidence.Status != "partial" {
 				t.Fatal(u.NamespaceEvidence)
 			}
@@ -217,5 +217,22 @@ func TestNamespaceCoverageRequiresKnownIndependentInventory(t *testing.T) {
 				t.Fatalf("accepted unsupported namespace evidence: %v", err)
 			}
 		})
+	}
+}
+
+func TestNamespaceSyntaxAndLegacyDigest(t *testing.T) {
+	for _, value := range []string{"cargo:foo.bar", "go:example.org/./pkg", "go:example.org/pkg/../other", "go:example.org/pkg//other", "nuget:" + strings.Repeat("a", 101)} {
+		if _, err := ParseNamespaces([]string{value}); err == nil {
+			t.Errorf("unexpected valid rule %q", value)
+		}
+	}
+	for _, input := range [][]string{{"maven:org.example.*", "maven:org.example"}, {"maven:org.example", "maven:org.example.*", "maven:org.example"}} {
+		rules, err := ParseNamespaces(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rules.digest != "b67b27190469728515c6c30737b7d44b209b37c9f566f04673c807fc647d4191" || len(rules.rules) != 2 || rules.rules[0].ID != "fda3b6823017618f3c803b3e40c98a62" || rules.rules[1].ID != "4de9c79f4f87a6aac09d74fa5bdc6d07" {
+			t.Fatalf("Maven namespace rule identity changed: %+v", rules)
+		}
 	}
 }

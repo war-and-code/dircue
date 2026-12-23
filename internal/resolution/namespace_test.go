@@ -13,7 +13,7 @@ func TestNamespaceFamilies(t *testing.T) {
 	tests := []struct{ pattern, yes, no string }{
 		{"maven:org.example.*", "org.example.lib", "org.example"}, {"gradle:org.example.*", "org.example.lib", "org.example"},
 		{"nuget:Example.*", "example.Core", "example"}, {"npm:@example/*", "@example/core", "@examplex/core"},
-		{"npm:lodash", "lodash", "lodash-extra"}, {"pypi:Example_Pkg.*", "example-pkg-core", "example-pkg"},
+		{"npm:lodash", "lodash", "lodash-extra"}, {"npm:LegacyName", "LegacyName", "legacyname"}, {"npm:@Legacy/*", "@Legacy/core", "@legacy/core"}, {"pypi:Example_Pkg.*", "example-pkg-core", "example-pkg"},
 		{"go:github.com/org/*", "github.com/org/pkg", "github.com/org"}, {"cargo:example.*", "example-core", "example"},
 	}
 	for _, tc := range tests {
@@ -21,7 +21,8 @@ func TestNamespaceFamilies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !rules.rules[0].matches(tc.yes) || rules.rules[0].matches(tc.no) {
+		r := rules.rules[0]
+		if !r.matchesNormalized(normalizeNamespace(r.Ecosystem, tc.yes)) || r.matchesNormalized(normalizeNamespace(r.Ecosystem, tc.no)) {
 			t.Errorf("%s: matching failed", tc.pattern)
 		}
 	}
@@ -39,6 +40,13 @@ func TestNamespaceSharedInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := &mapdoc.ResolutionReport{Units: []mapdoc.ResolutionUnit{{Ecosystem: "nuget", Inputs: []mapdoc.ResolutionInput{{Path: "Directory.Packages.props", Status: "complete"}}}, {Ecosystem: "gradle", Inputs: []mapdoc.ResolutionInput{{Path: "gradle/libs.versions.toml", Status: "complete"}}}}}
+	for i := range report.Units {
+		for _, f := range files {
+			if f.Path == report.Units[i].Inputs[0].Path {
+				report.Units[i].Inputs[0].SHA256 = f.SHA256
+			}
+		}
+	}
 	rules.ApplyFiles(report, &declarations.Report{}, files)
 	for _, u := range report.Units {
 		if len(u.NamespaceEvidence.Matches) != 1 || u.NamespaceEvidence.Matches[0].Manifest != u.Inputs[0].Path {
@@ -54,5 +62,60 @@ func TestCargoStandaloneIsBoundedAndPartial(t *testing.T) {
 	AddCargo(r, []AdapterFile{{Path: "Cargo.toml", Data: content, Status: "complete", SHA256: hex.EncodeToString(sum[:])}}, AdapterLimits{})
 	if len(r.Units) != 1 || r.Units[0].Coverage.LocalMembership != "partial" || r.Units[0].Fingerprint.Status != "partial" {
 		t.Fatalf("unexpected Cargo unit: %+v", r.Units)
+	}
+}
+
+func TestNamespaceXMLHierarchyAndMutation(t *testing.T) {
+	tests := []struct {
+		content string
+		want    int
+		partial bool
+	}{
+		{`<Project><ItemGroup><PackageReference Include="Example.Core" /></ItemGroup></Project>`, 1, false},
+		{`<Other><ItemGroup><PackageReference Include="Example.Core" /></ItemGroup></Other>`, 0, true},
+		{`<Project><PropertyGroup><PackageReference Include="Example.Core" /></PropertyGroup></Project>`, 0, true},
+		{`<Project><ItemGroup><PackageReference Remove="Example.Core" /></ItemGroup></Project>`, 0, true},
+		{`<Project><ItemGroup><PackageReference Update="Example.Core" /></ItemGroup></Project>`, 0, true},
+	}
+	for _, tc := range tests {
+		budget, text := 1000, 10000
+		got := readNamespaceFacts("nuget", AdapterFile{Path: "a.props", Data: []byte(tc.content)}, &budget, &text)
+		if len(got.facts) != tc.want || got.partial != tc.partial {
+			t.Errorf("%s: %+v", tc.content, got)
+		}
+	}
+}
+
+func TestNamespaceSharedInputDigestMismatch(t *testing.T) {
+	rules, err := ParseNamespaces([]string{"nuget:example.*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`<Project><ItemGroup><PackageVersion Include="Example.Core" /></ItemGroup></Project>`)
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
+	report := &mapdoc.ResolutionReport{Units: []mapdoc.ResolutionUnit{{Ecosystem: "nuget", Inputs: []mapdoc.ResolutionInput{{Path: "Directory.Packages.props", Status: "complete", SHA256: digest}}}}}
+	rules.ApplyFiles(report, nil, []AdapterFile{{Path: "Directory.Packages.props", Status: "complete", SHA256: digest, Data: append(body, ' ')}})
+	got := report.Units[0].NamespaceEvidence
+	if got.Status != "partial" || len(got.Matches) != 0 {
+		t.Fatalf("untrusted bytes produced evidence: %+v", got)
+	}
+}
+
+func TestNamespaceOmittedDiagnosticsQualifyCoverage(t *testing.T) {
+	rules, err := ParseNamespaces([]string{"npm:dep2049"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		omitted int
+		want    string
+	}{{0, "complete"}, {1, "partial"}} {
+		report := &mapdoc.ResolutionReport{InventoryComplete: true, Units: []mapdoc.ResolutionUnit{{Ecosystem: "npm", Coverage: mapdoc.ResolutionCoverage{LocalInputs: "complete", LocalMembership: "complete"}, Inputs: []mapdoc.ResolutionInput{{Path: "package.json", Status: "complete"}}}}}
+		decl := &declarations.Report{Coverage: declarations.Coverage{OmittedDiagnostics: tc.omitted}, Projects: []declarations.Project{{ID: "package.json"}}}
+		rules.applyDeclarations(report, decl)
+		if got := report.Units[0].NamespaceEvidence.Status; got != tc.want {
+			t.Fatalf("omitted=%d: status %q, want %q", tc.omitted, got, tc.want)
+		}
 	}
 }

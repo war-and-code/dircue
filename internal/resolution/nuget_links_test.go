@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 )
 
 const nugetProps = `<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Example.Core" Version="2.0.0"/></ItemGroup></Project>`
@@ -91,8 +93,8 @@ func TestNuGetLinksRemovedAndBounded(t *testing.T) {
 	}
 }
 func TestNuGetRequestSubset(t *testing.T) {
-	for _, tc := range []struct{ v, r, w string }{{"2.0.0", "[2.0.0, )", "match"}, {"2.0.0", "[1.0.0, )", "different"}, {"2.0", "[2.0.0, )", "indeterminate"}, {"2.0.0", "[2.0.0]", "indeterminate"}, {"2.0.0-preview", "[2.0.0-preview, )", "indeterminate"}, {"02.0.0", "[2.0.0, )", "indeterminate"}} {
-		if got := nugetRequestComparison(tc.v, tc.r); got != tc.w {
+	for _, tc := range []struct{ v, r, w string }{{"2.0.0", "[2.0.0, )", "match"}, {"2.0.0", "[1.0.0, )", "different"}, {"2.0", "[2.0.0, )", "indeterminate"}, {"2.0.0", "[2.0.0]", "indeterminate"}, {"2.0.0-preview", "[2.0.0-preview, )", "indeterminate"}, {"02.0.0", "[2.0.0, )", "indeterminate"}, {"2147483648.0.1", "[2147483648.0.1, )", "indeterminate"}, {"1.0.0", "[2147483648.0.1, )", "indeterminate"}} {
+		if got := resolutionrules.NuGetRequestComparison(tc.v, tc.r); got != tc.w {
 			t.Fatalf("%q %q = %q", tc.v, tc.r, got)
 		}
 	}
@@ -100,13 +102,23 @@ func TestNuGetRequestSubset(t *testing.T) {
 
 func TestNuGetLinksWorkLimitQualifiesOutput(t *testing.T) {
 	files := map[string]string{"Directory.Packages.props": nugetProps, "a/A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core"/></ItemGroup></Project>`, "a/packages.lock.json": nugetLock}
+	var groups strings.Builder
+	groups.WriteString(`{"version":2,"dependencies":{`)
+	for i := 0; i < 30; i++ {
+		if i > 0 {
+			groups.WriteByte(',')
+		}
+		fmt.Fprintf(&groups, `"net%d":{}`, i)
+	}
+	groups.WriteString(`}}`)
+	files["a/packages.lock.json"] = groups.String()
 	units, _, limited := buildAdapters(adapterFiles(files), nil, AdapterLimits{Work: 20})
-	if !limited {
-		t.Fatal("expected work limit")
+	if limited {
+		t.Fatal("optional links consumed the adapter inventory budget")
 	}
 	for _, u := range units {
-		if u.Fingerprint.Status == "complete" || u.NuGetLinks != nil && u.NuGetLinks.Status == "complete" {
-			t.Fatalf("limited input advertised complete: %+v", u)
+		if u.Fingerprint.Status != "complete" || u.NuGetLinks == nil || u.NuGetLinks.Status != "partial" {
+			t.Fatalf("unexpected inventory or link status: %+v", u)
 		}
 	}
 }
@@ -175,6 +187,113 @@ func TestNuGetLinksDoNotCertifyConflictingDeclarations(t *testing.T) {
 		for _, link := range u.NuGetLinks.Links {
 			if link.State != "indeterminate" {
 				t.Fatalf("unqualified link %+v", link)
+			}
+		}
+	}
+}
+
+func TestNuGetLinksCompetingLockRedirect(t *testing.T) {
+	files := map[string]string{"a/A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"/></ItemGroup></Project>`, "a/packages.lock.json": nugetLock, "b/B.csproj": `<Project><PropertyGroup><NuGetLockFilePath>../a/packages.lock.json</NuGetLockFilePath></PropertyGroup></Project>`}
+	u := adapterUnit(t, files, "nuget:a/A.csproj")
+	for _, l := range u.NuGetLinks.Links {
+		if l.State != "indeterminate" {
+			t.Fatalf("contested lock: %+v", l)
+		}
+	}
+}
+
+func TestNuGetLockRejectsInvalidValues(t *testing.T) {
+	for _, s := range []string{
+		`{"version":2,"dependencies":{"net8.0":{"Example.Core":null}}}`,
+		`{"version":2,"dependencies":{"net\u00008.0":{}}}`,
+		`{"version":2,"dependencies":{"net8.0":{"Example.Core":{"type":"Direct","requested":"[1.0.0, )","resolved":"1.0.0\u0000"}}}}`,
+	} {
+		if readNuGetLock([]byte(s), "").valid {
+			t.Fatalf("accepted %s", s)
+		}
+	}
+}
+
+func TestNuGetLinksScopedRedirects(t *testing.T) {
+	for _, redirect := range []struct {
+		name, body string
+		uncertain  bool
+	}{
+		{"unrelated", `<Project><PropertyGroup><NuGetLockFilePath>../other/packages.lock.json</NuGetLockFilePath></PropertyGroup></Project>`, false},
+		{"computed", `<Project><PropertyGroup><NuGetLockFilePath>$(LockPath)</NuGetLockFilePath></PropertyGroup></Project>`, true},
+		{"import", `<Project><Import Project="other.props"/></Project>`, false},
+	} {
+		t.Run(redirect.name, func(t *testing.T) {
+			files := map[string]string{"a/A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"/></ItemGroup></Project>`, "a/packages.lock.json": nugetLock, "b/B.csproj": redirect.body}
+			u := adapterUnit(t, files, "nuget:a/A.csproj")
+			for _, l := range u.NuGetLinks.Links {
+				if l.TargetGroup == "net8.0" && (l.State == "indeterminate") != redirect.uncertain {
+					t.Fatalf("redirect %s: %+v", redirect.name, l)
+				}
+			}
+		})
+	}
+}
+
+func TestNuGetLinksRedirectInSharedProps(t *testing.T) {
+	files := map[string]string{"a/A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"/></ItemGroup></Project>`, "a/packages.lock.json": nugetLock, "b/B.csproj": `<Project/>`, "b/Directory.Build.props": `<Project><PropertyGroup><NuGetLockFilePath>../a/packages.lock.json</NuGetLockFilePath></PropertyGroup></Project>`}
+	u := adapterUnit(t, files, "nuget:a/A.csproj")
+	for _, l := range u.NuGetLinks.Links {
+		if l.State != "indeterminate" {
+			t.Fatalf("shared redirect: %+v", l)
+		}
+	}
+}
+
+func TestNuGetLinkTypeCaseAndMalformedLock(t *testing.T) {
+	for _, tc := range []struct {
+		typ  string
+		want string
+	}{{"direct", "match"}, {"DIRECT", "match"}, {"bogus", "indeterminate"}} {
+		t.Run(tc.typ, func(t *testing.T) {
+			lock := fmt.Sprintf(`{"version":2,"dependencies":{"net8.0":{"Example.Core":{"type":%q,"requested":"[1.0.0, )","resolved":"1.0.0"}}}}`, tc.typ)
+			u := adapterUnit(t, map[string]string{"A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"/></ItemGroup></Project>`, "packages.lock.json": lock}, "nuget:A.csproj")
+			if u.NuGetLinks == nil || len(u.NuGetLinks.Links) != 1 || u.NuGetLinks.Links[0].State != tc.want {
+				t.Fatalf("%+v", u.NuGetLinks)
+			}
+		})
+	}
+}
+
+func TestNuGetSourceParsingSpendsBudget(t *testing.T) {
+	source := []byte(`<Project><ItemGroup><PackageReference Include="Example.Core" Version="1.0.0"/></ItemGroup><PropertyGroup><NuGetLockFilePath>other.lock.json</NuGetLockFilePath></PropertyGroup></Project>`)
+	index := nugetIndex{linkWork: 8}
+	result := parseNuGetSource(source, &index)
+	if !result.truncated || !result.uncertain || index.linkWork != 0 {
+		t.Fatalf("source=%+v remaining=%d", result, index.linkWork)
+	}
+	if len(result.refs) != 1 {
+		t.Fatalf("lost earlier observation: %+v", result)
+	}
+}
+
+func TestNuGetSourceSizeSpendsBudgetBeforeParsing(t *testing.T) {
+	index := nugetIndex{linkWork: 1}
+	result := parseNuGetSource([]byte(`<Project>`+strings.Repeat(" ", 8192)+`</Project>`), &index)
+	if !result.truncated || !result.uncertain || index.linkWork != 1 {
+		t.Fatalf("source=%+v remaining=%d", result, index.linkWork)
+	}
+}
+
+func TestEmptyNuGetVersionsDoNotInherit(t *testing.T) {
+	for _, item := range []string{
+		`<PackageReference Include="Example.Core" Version=""/>`,
+		`<PackageReference Include="Example.Core"><Version/></PackageReference>`,
+		`<PackageReference Include="Example.Core" Exclude="Example.Core"/>`,
+		`<PackageReference Include="Example.Core"><Version>2.<Other/>0.0</Version></PackageReference>`,
+	} {
+		u := adapterUnit(t, map[string]string{"App.csproj": "<Project><ItemGroup>" + item + "</ItemGroup></Project>", "Directory.Packages.props": nugetProps, "packages.lock.json": nugetLock}, "nuget:App.csproj")
+		if u.NuGetLinks == nil || len(u.NuGetLinks.Links) == 0 || u.NuGetLinks.Status != "partial" {
+			t.Fatalf("%s: %+v", item, u.NuGetLinks)
+		}
+		for _, l := range u.NuGetLinks.Links {
+			if l.State != "indeterminate" {
+				t.Fatalf("%s: %+v", item, l)
 			}
 		}
 	}
