@@ -430,8 +430,20 @@ func run(cmd *cobra.Command, args []string, opts *options, mode string) error {
 			return fmt.Errorf("declaration limits require --declarations or a dependent module")
 		}
 	}
-	if opts.declarationDocuments < 0 || opts.declarationDocuments > declarations.MaxConfigurableDocuments || opts.declarationInputBytes < 0 || opts.declarationInputBytes > declarations.MaxConfigurableInputBytes || opts.registryConfigurations < 0 || opts.registryConfigurations > registries.MaxConfigurableConfigurations || opts.lockfileCount < 0 || opts.lockfileCount > lockfiles.MaxLockfiles || opts.lockfileBytes < 0 || opts.lockfileBytes > lockfiles.MaxFileBytes || opts.lockfileInputBytes < 0 || opts.lockfileInputBytes > lockfiles.MaxInputBytes {
-		return fmt.Errorf("invalid ecosystem budget")
+	for _, limit := range []struct {
+		flag           string
+		value, maximum int64
+	}{
+		{"declarations-per-ecosystem", int64(opts.declarationDocuments), declarations.MaxConfigurableDocuments},
+		{"declaration-input-bytes", opts.declarationInputBytes, declarations.MaxConfigurableInputBytes},
+		{"registry-configurations-per-ecosystem", int64(opts.registryConfigurations), registries.MaxConfigurableConfigurations},
+		{"lockfiles-per-ecosystem", int64(opts.lockfileCount), lockfiles.MaxLockfiles},
+		{"lockfile-bytes", opts.lockfileBytes, lockfiles.MaxFileBytes},
+		{"lockfile-input-bytes", opts.lockfileInputBytes, lockfiles.MaxInputBytes},
+	} {
+		if limit.value < 0 || limit.value > limit.maximum {
+			return fmt.Errorf("--%s must be between 0 and %d", limit.flag, limit.maximum)
+		}
 	}
 	report, err := scanner.Scan(cmd.Context(), path, scanner.Options{
 		DeclarationMaxDocuments: opts.declarationDocuments, DeclarationMaxInputBytes: opts.declarationInputBytes, RegistryMaxConfigurations: opts.registryConfigurations,

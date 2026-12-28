@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"cmp"
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -88,7 +89,22 @@ func (p *contentPool) add(j job) {
 type contentSummary struct {
 	Population
 	categories, extensions map[string]Population
-	lastExtension          string
+	retained               extensionHeap
+}
+
+// Allocate this max-heap only on overflow. Its root is the first extension
+// to evict when a lexically earlier extension arrives.
+type extensionHeap []string
+
+func (h extensionHeap) Len() int           { return len(h) }
+func (h extensionHeap) Less(i, j int) bool { return h[i] > h[j] }
+func (h extensionHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *extensionHeap) Push(x any)        { *h = append(*h, x.(string)) }
+func (h *extensionHeap) Pop() any {
+	last := len(*h) - 1
+	x := (*h)[last]
+	*h = (*h)[:last]
+	return x
 }
 
 func increment(m map[string]Population, k string, n int64) {
@@ -101,35 +117,43 @@ func (s *contentSummary) add(category, ext string, n int64) {
 	s.Files++
 	s.Bytes += n
 	increment(s.categories, category, n)
-	// Preserve the same lexical subset regardless of directory enumeration order.
-	distinct := len(s.extensions)
-	if s.extensions["(other)"].Files > 0 {
-		distinct--
+	increment(s.extensions, s.extensionBucket(ext), n)
+}
+
+func (s *contentSummary) extensionBucket(ext string) string {
+	const other = "(other)"
+	if len(ext) > 64 || !utf8.ValidString(ext) {
+		return other
 	}
-	if _, known := s.extensions[ext]; !known && (len(ext) > 64 || !utf8.ValidString(ext) || distinct >= maxContentExtensions) {
-		const other = "(other)"
-		if len(ext) > 64 || !utf8.ValidString(ext) || ext >= s.lastExtension {
-			ext = other
-		} else {
-			p := s.extensions[other]
-			drop := s.extensions[s.lastExtension]
-			p.Files += drop.Files
-			p.Bytes += drop.Bytes
-			s.extensions[other] = p
-			delete(s.extensions, s.lastExtension)
-			s.lastExtension = ""
-			for k := range s.extensions {
-				if k != other {
-					s.lastExtension = max(s.lastExtension, k)
-				}
+	if len(s.extensions) < maxContentExtensions || s.extensions[ext].Files > 0 {
+		return ext
+	}
+	if s.retained == nil {
+		if len(s.extensions) == maxContentExtensions && s.extensions[other].Files > 0 {
+			return ext
+		}
+		s.retained = make(extensionHeap, 0, maxContentExtensions)
+		for key := range s.extensions {
+			if key != other {
+				s.retained = append(s.retained, key)
 			}
 		}
+		heap.Init(&s.retained)
 	}
-	if ext != "(other)" {
-		s.lastExtension = max(s.lastExtension, ext)
+	evicted := s.retained[0]
+	if ext > evicted {
+		return other
 	}
-	increment(s.extensions, ext, n)
+	s.retained[0] = ext
+	heap.Fix(&s.retained, 0)
+	p, drop := s.extensions[other], s.extensions[evicted]
+	p.Files += drop.Files
+	p.Bytes += drop.Bytes
+	s.extensions[other] = p
+	delete(s.extensions, evicted)
+	return ext
 }
+
 func dominant(m map[string]Population) string {
 	key := ""
 	for k, v := range m {
@@ -172,14 +196,31 @@ func (c *contentCollector) finishPrefix() {
 	c.prefix = contentSummary{}
 }
 func manifestCandidate(name string) bool {
+	// Shared toolchain and registry configuration can occur far above any
+	// project. Its presence alone must not attach a whole tree of sources.
+	switch strings.ToLower(path.Base(name)) {
+	case "global.json", "directory.build.props", "directory.build.targets", "directory.packages.props",
+		"nuget.config", "packages.config", "gradle.properties", "gradle-wrapper.properties", "toolchains.xml":
+		return false
+	}
 	return projects.IsManifest(name) || declarations.IsManifest(name)
+}
+
+// A directory can have multiple manifest candidates. Never pick their role
+// by enumeration order or attribute a test project to a primary sibling.
+func mergeManifestRole(role, name string) string {
+	next := pathrole.Of(name)
+	if role != "" && role != next {
+		return "mixed"
+	}
+	return next
 }
 func contentCategory(name, ext string, manifest, attached bool) string {
 	if manifest {
 		return "manifest_candidate"
 	}
 	base := strings.ToLower(path.Base(name))
-	if strings.HasPrefix(name, ".github/workflows/") || strings.HasPrefix(name, ".circleci/") || base == ".gitlab-ci.yml" || base == "jenkinsfile" || base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") || base == "compose.yaml" || base == "docker-compose.yml" || base == "chart.yaml" || base == "kustomization.yaml" {
+	if (strings.HasPrefix(name, ".github/workflows/") || strings.HasPrefix(name, ".circleci/")) && (ext == ".yml" || ext == ".yaml") || base == ".gitlab-ci.yml" || base == "jenkinsfile" || base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") || base == "compose.yaml" || base == "compose.yml" || base == "docker-compose.yml" || base == "docker-compose.yaml" || base == "chart.yaml" || base == "kustomization.yaml" {
 		return "infrastructure"
 	}
 	switch ext {
@@ -191,14 +232,14 @@ func contentCategory(name, ext string, manifest, attached bool) string {
 		return "text_log"
 	case ".md", ".adoc", ".rst", ".pdf", ".doc", ".docx", ".rtf":
 		return "documentation"
-	case ".jar", ".war", ".ear", ".nupkg", ".whl", ".zip", ".tar", ".gz", ".tgz", ".rar", ".bz2", ".xz", ".zst", ".7z", ".aar", ".deb", ".rpm", ".gem":
+	case ".jar", ".war", ".ear", ".nupkg", ".whl", ".zip", ".tar", ".gz", ".tgz", ".rar", ".bz2", ".xz", ".zst", ".zstd", ".7z", ".aar", ".deb", ".rpm", ".gem":
 		return "archive"
 	case ".exe", ".dll", ".class", ".so", ".dylib", ".o", ".a", ".wasm", ".bin":
 		return "compiled"
 	case ".mp4", ".mp3", ".mov", ".webm", ".wav", ".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp", ".tiff":
 		return "media"
 	}
-	if strings.HasPrefix(base, "readme") || base == "license" {
+	if base == "readme" || base == "license" {
 		return "documentation"
 	}
 	for _, lang := range enry.GetLanguagesByExtension(name, nil, nil) {
@@ -211,7 +252,7 @@ func contentCategory(name, ext string, manifest, attached bool) string {
 	}
 	return "other"
 }
-func (c *contentCollector) observe(j job, attached, executable bool) error {
+func (c *contentCollector) observe(j job, projectRole string, executable bool) error {
 	if j.size < 0 || c.all.Bytes > math.MaxInt64-j.size {
 		return errors.New("content byte total out of range")
 	}
@@ -220,7 +261,7 @@ func (c *contentCollector) observe(j job, attached, executable bool) error {
 		ext = "(none)"
 	}
 	manifest := manifestCandidate(j.path)
-	category := contentCategory(j.path, ext, manifest, attached)
+	category := contentCategory(j.path, ext, manifest, projectRole != "")
 	c.all.add(category, ext, j.size)
 	if prefix, _, ok := strings.Cut(j.path, "/"); ok {
 		if prefix != c.prefixName {
@@ -235,7 +276,10 @@ func (c *contentCollector) observe(j job, attached, executable bool) error {
 		increment(r.ManifestRoles, pathrole.Of(j.path), j.size)
 	}
 	if category == "project_source" {
-		increment(r.ProjectSourceRoles, pathrole.Of(j.path), j.size)
+		if local := pathrole.Classify(j.path); local != "" {
+			projectRole = local
+		}
+		increment(r.ProjectSourceRoles, projectRole, j.size)
 	}
 	r.Largest = max(r.Largest, j.size)
 	for _, threshold := range []struct {
@@ -283,6 +327,9 @@ func (c *contentCollector) inspect(ctx context.Context, root *os.Root, pool cont
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			if c.opts.ErrorPolicy != ErrorPolicyContinue {
 				return fmt.Errorf("cannot read consistent %s extent for %q", kind, j.path)
 			}
@@ -308,11 +355,12 @@ func (c *contentCollector) inspect(ctx context.Context, root *os.Root, pool cont
 
 // Read directory names in fixed batches. A first pass identifies manifests
 // independent of filesystem enumeration order without retaining sibling paths.
-func (c *contentCollector) directory(ctx context.Context, root *os.Root, dir string, attached bool, depth int) error {
+func (c *contentCollector) directory(ctx context.Context, root *os.Root, dir, inheritedRole string, depth int) error {
 	if depth > 256 {
 		c.omit("directory_depth_limit", 1)
 		return nil
 	}
+	var localRole string
 	pass := func(probe bool) error {
 		f, err := root.Open(dir)
 		if err != nil {
@@ -349,7 +397,7 @@ func (c *contentCollector) directory(ctx context.Context, root *os.Root, dir str
 					continue
 				}
 				if e.IsDir() {
-					if err := c.directory(ctx, root, name, attached, depth+1); err != nil {
+					if err := c.directory(ctx, root, name, inheritedRole, depth+1); err != nil {
 						if c.opts.ErrorPolicy != ErrorPolicyContinue || ctx.Err() != nil {
 							return err
 						}
@@ -371,39 +419,50 @@ func (c *contentCollector) directory(ctx context.Context, root *os.Root, dir str
 					continue
 				}
 				if probe {
-					attached = true
-					return nil
+					localRole = mergeManifestRole(localRole, name)
+					continue
 				}
-				if err := c.observe(job{path: name, size: info.Size()}, attached, info.Mode()&0111 != 0); err != nil {
+				if err := c.observe(job{path: name, size: info.Size()}, inheritedRole, info.Mode()&0111 != 0); err != nil {
 					return err
 				}
 			}
 		}
 	}
-	if !attached {
-		if err := pass(true); err != nil {
-			return err
-		}
+	if err := pass(true); err != nil {
+		return err
+	}
+	if localRole != "" {
+		inheritedRole = localRole
 	}
 	return pass(false)
 }
 
 func (c *contentCollector) git(ctx context.Context, s *gitSnapshot) error {
 	w := newGitTreeIterator(s.storage, s.tree)
-	attached := []bool{}
-	enter := func() {
-		present := len(attached) > 0 && attached[len(attached)-1]
-		if !present {
-			for _, e := range w.stack[len(w.stack)-1].tree.Entries {
-				if (e.Mode == filemode.Regular || e.Mode == filemode.Executable || e.Mode == filemode.Deprecated) && manifestCandidate(path.Join(w.stack[len(w.stack)-1].base, e.Name)) {
-					present = true
-					break
+	roles := []string{}
+	enter := func() error {
+		frame := w.stack[len(w.stack)-1]
+		role := ""
+		for _, e := range frame.tree.Entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if e.Mode == filemode.Regular || e.Mode == filemode.Executable || e.Mode == filemode.Deprecated {
+				name := path.Join(frame.base, e.Name)
+				if manifestCandidate(name) {
+					role = mergeManifestRole(role, name)
 				}
 			}
 		}
-		attached = append(attached, present)
+		if role == "" && len(roles) > 0 {
+			role = roles[len(roles)-1]
+		}
+		roles = append(roles, role)
+		return nil
 	}
-	enter()
+	if err := enter(); err != nil {
+		return err
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -416,11 +475,13 @@ func (c *contentCollector) git(ctx context.Context, s *gitSnapshot) error {
 			return err
 		}
 		if e.Mode == filemode.Dir {
-			attached = attached[:len(w.stack)-1]
-			enter()
+			roles = roles[:len(w.stack)-1]
+			if err := enter(); err != nil {
+				return err
+			}
 			continue
 		}
-		attached = attached[:len(w.stack)]
+		roles = roles[:len(w.stack)]
 		if e.Mode != filemode.Regular && e.Mode != filemode.Executable && e.Mode != filemode.Deprecated {
 			continue
 		}
@@ -436,7 +497,7 @@ func (c *contentCollector) git(ctx context.Context, s *gitSnapshot) error {
 		if c.opts.Artifacts || c.opts.Shapes {
 			j.read = func(limit int64) ([]byte, int64, error) { return s.lanes.read(ctx, e.Hash, name, limit) }
 		}
-		if err := c.observe(j, attached[len(attached)-1], e.Mode == filemode.Executable); err != nil {
+		if err := c.observe(j, roles[len(roles)-1], e.Mode == filemode.Executable); err != nil {
 			return err
 		}
 	}
@@ -492,7 +553,7 @@ func Content(ctx context.Context, dir string, opts ContentOptions) (out *Content
 			return nil, err
 		}
 		defer root.Close()
-		err = c.directory(ctx, root, ".", false, 0)
+		err = c.directory(ctx, root, ".", "", 0)
 	}
 	if err != nil {
 		return nil, err

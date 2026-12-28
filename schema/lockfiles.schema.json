@@ -142,12 +142,12 @@
         "lockfiles_read": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 256
+          "maximum": 8192
         },
         "input_bytes": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 16777216
+          "maximum": 268435456
         },
         "package_names": {
           "type": "integer",
@@ -332,6 +332,18 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"limits": {"required": ["ecosystem_pools"], "properties": {"ecosystem_pools": {"const": true}}}}},
+      "then": {"properties": {"provider_version": {"const": "1.1.0"}}},
+      "else": {
+        "not": {"required": ["budget_omissions"]},
+        "properties": {
+          "limits": {"properties": {"lockfiles": {"maximum": 256}, "file_bytes": {"maximum": 1048576}, "input_bytes": {"maximum": 16777216}}},
+          "coverage": {"properties": {"lockfiles_read": {"maximum": 256}, "input_bytes": {"maximum": 16777216}}}
+        }
+      }
+    },
+    {"if": {"required": ["budget_omissions"]}, "then": {"properties": {"status": {"const": "partial"}}}},
     {
       "if": {
         "properties": {

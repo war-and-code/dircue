@@ -3,9 +3,10 @@ package lockfiles
 import (
 	"context"
 	"fmt"
-	"github.com/war-and-code/dircue/internal/declarations"
 	"strings"
 	"testing"
+
+	"github.com/war-and-code/dircue/internal/declarations"
 )
 
 func TestEcosystemPoolsKeepNuGetAfterNPMCountLimit(t *testing.T) {
@@ -49,5 +50,32 @@ func BenchmarkManyProjectsLargeLockfiles(b *testing.B) {
 		if _, err := Analyze(context.Background(), in, limits); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestNuGetFailedReadReservesRemainingBudget(t *testing.T) {
+	limits := Limits{EcosystemPools: true, FileBytes: 10, InputBytes: 3}
+	var calls []int64
+	in := Input{ErrorPolicy: "continue", ReadSelected: func(_ context.Context, _ string, limit int64) ([]byte, int64, error) {
+		calls = append(calls, limit)
+		return nil, 0, fmt.Errorf("failed")
+	}}
+	files := map[string]File{"a": {Path: "a", Size: 1}, "b": {Path: "b", Size: 1}, "empty": {Path: "empty", Size: 0}}
+	cache := map[string]selectedFileRead{}
+	var used int64
+	_, _, err := readNuGetSelected(context.Background(), in, files, "a", limits, &used, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = readNuGetSelected(context.Background(), in, files, "b", limits, &used, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = readNuGetSelected(context.Background(), in, files, "empty", limits, &used, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used != 3 || len(calls) != 2 || calls[0] != 3 || calls[1] != 0 || !cache["b"].inputBudget {
+		t.Fatalf("used=%d calls=%v cache=%+v", used, calls, cache)
 	}
 }

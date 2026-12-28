@@ -40,7 +40,7 @@ func TestMalformedToolchainTextDisclosesDiagnosticAndNestedPath(t *testing.T) {
 
 func TestSkippedLockfileTextExplainsInventoryOmission(t *testing.T) {
 	var output bytes.Buffer
-	if err := writeLockfiles(&output, lockfiles.Skip("directory", "", "inventory_path_limit")); err != nil {
+	if err := writeLockfiles(&output, lockfiles.Skip("directory", "", "inventory_path_limit", lockfiles.Limits{})); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "Lockfile observations: skipped") || !strings.Contains(output.String(), `Diagnostic ".": inventory_path_limit`) {

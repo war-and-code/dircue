@@ -149,6 +149,7 @@ func TestPerModulePolicyMismatchDoesNotDiscardOtherModules(t *testing.T) {
 func TestDeclarationScopeLimitsAndSourceModesAreCompatibilityGates(t *testing.T) {
 	for name, mutate := range map[string]func(*declarations.Report){
 		"source":     func(r *declarations.Report) { r.Source = "git"; r.Tree = strings.Repeat("a", 40) },
+		"pool":       func(r *declarations.Report) { r.EcosystemBudgets = true },
 		"limit":      func(r *declarations.Report) { r.Limits.ManifestBytes = 100 },
 		"ecosystems": func(r *declarations.Report) { r.SupportedEcosystems = []string{"go"} },
 		"work":       func(r *declarations.Report) { r.Limits.ResolutionWork["npm"] = 1 },

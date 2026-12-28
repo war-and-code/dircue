@@ -266,6 +266,7 @@ Directory statistics count full file sizes, and classification reads at most the
 | `analyze lockfiles` | supported npm/NuGet lockfile associations and named static checks | [LOCKFILES.md](docs/LOCKFILES.md) |
 | `analyze assessment` | file/byte and ecosystem/role populations, explicit project groups, local dependency structure, static entry points, and npm/NuGet lockfile evidence | [ASSESSMENT.md](docs/ASSESSMENT.md) |
 | `analyze environments` | manifest environment requirements and declared Python, Node and Rust toolchains | [ENVIRONMENTS.md](docs/ENVIRONMENTS.md) |
+| `analyze content` | streaming file and byte totals, directory rankings, optional shapes and artifact metadata | [CONTENT.md](docs/CONTENT.md) |
 | `analyze formats` | file-format evidence | [FORMATS.md](docs/FORMATS.md) |
 | `analyze availability` | Git LFS pointers, gitlinks, submodules and sparse checkouts that can make source look absent | [AVAILABILITY.md](docs/AVAILABILITY.md) |
 | `analyze focus` | one project, with the original root's inventory as context | [FOCUS.md](docs/FOCUS.md) |

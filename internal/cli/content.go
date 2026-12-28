@@ -11,13 +11,38 @@ import (
 
 func newContentCommand(o *options) *cobra.Command {
 	var opts scanner.ContentOptions
-	cmd := &cobra.Command{Use: "content [path]", Short: "Stream regular-file populations and optional bounded content evidence", Long: "Count regular files and logical bytes by filename category and extension, even above --tree-size. The largest top-level directories are ranked by bytes. Optional readers inspect a bounded lexical prefix of the candidate list. Names can contain sensitive text. Use --json for all observations.", Args: pathArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{
+		Use:   "content [path]",
+		Short: "Stream regular-file populations and optional bounded content evidence",
+		Long:  "Count regular files and logical bytes by filename category and extension, even above --tree-size. The largest top-level directories are ranked by bytes. Optional readers inspect a bounded lexical prefix of the candidate list. Names can contain sensitive text. Use --json for all observations.",
+		Args:  pathArgs,
+	}
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		dir := "."
 		if len(args) > 0 {
 			dir = args[0]
 		}
-		if o.workers < 0 || o.workers > 1024 || o.maxTreeSize < 1 || opts.Top < 1 {
-			return fmt.Errorf("invalid worker count, tree size or prefix count")
+		switch {
+		case o.workers < 0 || o.workers > 1024:
+			return fmt.Errorf("--workers must be between 0 and 1024")
+		case o.maxTreeSize < 1:
+			return fmt.Errorf("--tree-size must be positive")
+		case opts.Top < 1 || opts.Top > 100:
+			return fmt.Errorf("--top must be between 1 and 100")
+		case o.maxFileBytes < 0:
+			return fmt.Errorf("--max-file-bytes must be zero or greater")
+		case opts.SuppressNames && !opts.Shapes:
+			return fmt.Errorf("--suppress-names requires --shapes")
+		case cmd.Flags().Changed("tree") && o.tree == "":
+			return fmt.Errorf("--tree requires a full Git tree object ID")
+		case cmd.Flags().Changed("rev") && o.revision == "":
+			return fmt.Errorf("--rev requires a Git revision")
+		case o.source == "directory" && (cmd.Flags().Changed("rev") || cmd.Flags().Changed("tree")):
+			return fmt.Errorf("--tree and --rev require a Git content source")
+		case o.source != "auto" && o.source != "git" && o.source != "directory":
+			return enumValueError("--source", "auto, git, or directory", o.source, []string{"auto", "git", "directory"})
+		case o.onError != "fail" && o.onError != "continue":
+			return enumValueError("--on-error", "fail or continue", o.onError, []string{"fail", "continue"})
 		}
 		opts.Source = o.source
 		opts.Tree = o.tree
@@ -47,6 +72,20 @@ func newContentCommand(o *options) *cobra.Command {
 				return err
 			}
 		}
+		if report.Shapes != nil {
+			for _, shape := range *report.Shapes {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Shape %q  %s  %s  records=%d  bytes_consumed=%d\n", shape.Path, shape.Adapter, shape.Status, shape.Records, shape.ConsumedBytes); err != nil {
+					return err
+				}
+			}
+		}
+		if report.Artifacts != nil {
+			for _, artifact := range *report.Artifacts {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Artifact %q  %s  %s  facts=%d  bytes_read=%d\n", artifact.Path, artifact.Format, artifact.Status, len(artifact.Facts), artifact.BytesRead); err != nil {
+					return err
+				}
+			}
+		}
 		for _, reason := range slices.Sorted(maps.Keys(report.Omissions)) {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Omitted or limited %s  %d\n", reason, report.Omissions[reason]); err != nil {
 				return err
@@ -58,7 +97,7 @@ func newContentCommand(o *options) *cobra.Command {
 			}
 		}
 		return nil
-	}}
+	}
 	f := cmd.Flags()
 	f.IntVar(&opts.Top, "top", 10, "Largest top-level directory prefixes to retain (1–100)")
 	f.BoolVar(&opts.Shapes, "shapes", false, "Observe bounded XML and JSON Lines structure without record values")

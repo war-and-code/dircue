@@ -19,6 +19,9 @@
     "prefixes",
     "omissions"
   ],
+  "if": {"properties": {"source": {"const": "git"}}},
+  "then": {"required": ["tree"]},
+  "else": {"not": {"required": ["tree"]}},
   "properties": {
     "version": {
       "const": "content-v1"
@@ -30,7 +33,7 @@
       ]
     },
     "tree": {
-      "type": "string"
+      "type": "string", "pattern": "^[0-9a-f]{40}$"
     },
     "status": {
       "enum": [
@@ -40,7 +43,7 @@
     },
     "tree_size": {
       "type": "integer",
-      "minimum": 0
+      "minimum": 1
     },
     "overflow": {
       "type": "boolean"
@@ -362,7 +365,7 @@
           "minimum": 0
         },
         "bytes_read": {
-          "type": "integer",
+          "type": "integer", "maximum": 16777216,
           "minimum": 0
         },
         "read_scope": {

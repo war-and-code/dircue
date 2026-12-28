@@ -291,6 +291,8 @@ func commandRestrictions(cmd *cobra.Command) []string {
 		return append(r, "No source is scanned. --preset and repeatable --set resolve effective values; inherited analysis flags are rejected. Resource notes are contractual qualifications, not measured ceiling claims.")
 	}
 	switch cmd.Name() {
+	case "content":
+		r = append(r, "--tree-size marks overflow and counting continues. --top accepts 1 to 100. --suppress-names requires --shapes. --max-file-bytes applies only to optional reads.")
 	case "all":
 		r = append(r, "Optional modules require explicit flags; --environments and --lockfiles reuse declarations, --npm-workspace-locks implies --lockfiles, --assessment implies discovery, declarations, and lockfiles with npm workspace semantics, --graph includes projects. --files and metrics options require --metrics unless --files is used with --structure. Structural options require --structure.")
 	case "map":

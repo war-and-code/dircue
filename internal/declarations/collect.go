@@ -113,7 +113,7 @@ func New(source, tree string, maxFileBytes int64) *Collector {
 // SetEcosystemBudgets enables independent lexical candidate and byte pools.
 // Zero values use historical per-pool defaults. Call before adding candidates.
 func (c *Collector) SetEcosystemBudgets(documents int, inputBytes int64) error {
-	if documents < 0 || documents > MaxConfigurableDocuments || inputBytes < 0 || inputBytes > MaxConfigurableInputBytes || len(c.paths) > 0 {
+	if documents < 0 || documents > MaxConfigurableDocuments || inputBytes < 0 || inputBytes > MaxConfigurableInputBytes || c.finished || c.groupPaths != nil || c.report.Coverage.SelectedFiles > 0 {
 		return errors.New("invalid declaration ecosystem budgets")
 	}
 	if documents == 0 {
@@ -420,8 +420,15 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 			if candidate.Read == nil {
 				return nil, errors.New("declaration candidate has no selected-source reader")
 			}
-			content, size, err := candidate.Read(ctx, c.readLimit+1)
+			readLimit := c.readLimit + 1
+			if isolated {
+				readLimit = min(readLimit, available)
+			}
+			content, size, err := candidate.Read(ctx, readLimit)
 			if err != nil {
+				if isolated {
+					groupBytes[eco] += readLimit
+				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
@@ -450,7 +457,16 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 				}
 				return nil, errors.New("could not read a selected declaration manifest")
 			}
-			if size != int64(len(content)) || size > c.readLimit || size > available {
+			if size != int64(len(content)) || isolated && size != candidate.Size || size > c.readLimit || size > available {
+				if isolated {
+					groupBytes[eco] += min(int64(len(content)), available)
+					if size > c.readLimit || int64(len(content)) > c.readLimit {
+						c.budgetOmit(eco, "manifest_bytes")
+					}
+					if size > available || int64(len(content)) > available {
+						c.budgetOmit(eco, "input_bytes")
+					}
+				}
 				c.OmitPath(candidate.Path)
 				c.diagnostic("incomplete-manifest", "One or more manifests changed, were incomplete, or exceeded a read limit.")
 				continue
@@ -540,6 +556,15 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 		n := len(p.Requirements) + len(p.References) + len(p.Interfaces)
 		encoded, _ := json.Marshal(p)
 		if n > MaxTotalObservations-c.report.Coverage.RetainedObservations || len(encoded) > MaxOutputBytes-totalBytes {
+			if isolated {
+				eco := manifestFamily(p.ID)
+				if n > MaxTotalObservations-c.report.Coverage.RetainedObservations {
+					c.budgetOmit(eco, "total_observations")
+				}
+				if len(encoded) > MaxOutputBytes-totalBytes {
+					c.budgetOmit(eco, "output_bytes")
+				}
+			}
 			c.OmitPath(p.ID)
 			c.diagnostic("report-limit", "The retained declaration report limit was reached.")
 			continue
@@ -625,6 +650,9 @@ func (c *Collector) boundOutput() {
 		data, _ := json.Marshal(p)
 		size -= len(data)
 		c.report.Coverage.RetainedObservations -= len(p.Requirements) + len(p.References) + len(p.Interfaces)
+		if c.report.EcosystemBudgets {
+			c.budgetOmit(manifestFamily(p.ID), "output_bytes")
+		}
 		c.OmitPath(p.ID)
 		c.report.Projects = c.report.Projects[:last]
 	}

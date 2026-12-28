@@ -137,12 +137,46 @@ func BenchmarkStreamContentOverflow(b *testing.B) {
 	for b.Loop() {
 		c := contentCollector{opts: ContentOptions{Top: 10}, report: &ContentReport{Above: map[string]Population{}}, all: contentSummary{categories: map[string]Population{}, extensions: map[string]Population{}}}
 		for i := 0; i < 100001; i++ {
-			if err := c.observe(job{path: "records/export.jsonl", size: 1 << 20}, false, false); err != nil {
+			if err := c.observe(job{path: "records/export.jsonl", size: 1 << 20}, "", false); err != nil {
 				b.Fatal(err)
 			}
 		}
 		if c.all.Files != 100001 {
 			b.Fatal(c.all)
+		}
+	}
+}
+
+func TestContentProjectBoundaries(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"global.json", "Directory.Packages.props", "NuGet.Config", "orphan.cs", "App/Service.Tests.csproj", "App/a.cs", "App/sub/Service.csproj", "App/sub/b.cs", "Multi/A.csproj", "Multi/B.Tests.csproj", "Multi/C.cs", "docs/examples/pom.xml", "docs/examples/README.java", "compose.yml", "docker-compose.yaml", ".github/workflows/README.md"} {
+		name = filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "roles"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(string(b), err)
+		}
+	}
+	for _, source := range []string{"directory", "git"} {
+		r, err := Content(t.Context(), root, ContentOptions{Source: source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []string{"test", "primary", "mixed", "example"} {
+			if r.ProjectSourceRoles[role] != (Population{1, 1}) {
+				t.Fatalf("%s %s: %+v", source, role, r)
+			}
+		}
+		if r.Categories["unattached_source"].Files != 1 || r.Categories["infrastructure"].Files != 2 || r.Categories["documentation"].Files != 1 || r.Categories["manifest_candidate"].Files != 5 {
+			t.Fatal(r)
 		}
 	}
 }

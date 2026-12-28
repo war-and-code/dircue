@@ -1,9 +1,10 @@
 package declarations
 
 import (
-	"github.com/war-and-code/dircue/internal/projects"
 	"path"
 	"strings"
+
+	"github.com/war-and-code/dircue/internal/projects"
 )
 
 // manifestFamily groups formats that share dependency resolution semantics.
@@ -61,14 +62,14 @@ func manifestFamily(name string) string {
 	if strings.HasSuffix(b, ".cabal") || b == "stack.yaml" {
 		return "haskell"
 	}
-	if strings.HasPrefix(b, "requirements") || path.Base(path.Dir(name)) == "requirements" {
+	if strings.HasSuffix(b, ".txt") && (strings.HasPrefix(b, "requirements") || path.Base(path.Dir(name)) == "requirements") {
 		return "python"
 	}
 	if projects.IsDotnet(name) {
 		return "nuget"
 	}
 	if projects.IsJVM(name) {
-		if b == "pom.xml" {
+		if b == "pom.xml" || b == "toolchains.xml" {
 			return "maven"
 		}
 		return "gradle"

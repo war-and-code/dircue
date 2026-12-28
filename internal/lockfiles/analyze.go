@@ -24,8 +24,8 @@ const (
 
 var ErrOutputLimit = errors.New("lockfile report exceeds output limit")
 
-func Skip(source, tree, reason string) *Report {
-	l := defaults(Limits{})
+func Skip(source, tree, reason string, limits Limits) *Report {
+	l := defaults(limits)
 	return &Report{Provider: Provider, ProviderVersion: ProviderVersion, Status: "skipped", Source: source, Tree: tree, Semantics: []string{npmSemantics, nugetSemantics}, Limits: l, Contexts: []Context{}, Diagnostics: []Diagnostic{{Path: ".", Code: reason, Message: "Lockfile observations were omitted because the selected source traversal did not complete."}}}
 }
 
@@ -304,6 +304,9 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 			continue
 		}
 		if len(r.Contexts) >= limits.Contexts {
+			if limits.EcosystemPools {
+				budgetOmit(ecosystem, "contexts")
+			}
 			r.Status = "partial"
 			r.Coverage.OmittedContexts++
 			continue
@@ -425,11 +428,19 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 				}
 				parsed = parsedLock{state: "indeterminate", reason: "lockfile-unreadable"}
 			} else {
-				data, size, err := in.ReadSelected(ctx, lockPath, limits.FileBytes+1)
+				readLimit := limits.FileBytes + 1
+				if limits.EcosystemPools {
+					readLimit = min(readLimit, limits.InputBytes-used)
+				}
+				data, size, err := in.ReadSelected(ctx, lockPath, readLimit)
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				if err != nil {
+					if limits.EcosystemPools {
+						ecosystemBytes[ecosystem] += readLimit
+						r.Coverage.InputBytes += readLimit
+					}
 					if errors.Is(err, context.Canceled) {
 						return nil, context.Canceled
 					}
@@ -443,6 +454,17 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 					r.Coverage.OmittedFiles++
 					r.Diagnostics = append(r.Diagnostics, Diagnostic{Path: lockPath, Code: "file-read-error", Message: "Selected lockfile could not be read."})
 				} else if size != int64(len(data)) || size != f.Size || size > limits.FileBytes || size > limits.InputBytes-used {
+					if limits.EcosystemPools {
+						if size > limits.FileBytes || int64(len(data)) > limits.FileBytes {
+							budgetOmit(ecosystem, "file_bytes")
+						}
+						if size > limits.InputBytes-used || int64(len(data)) > limits.InputBytes-used {
+							budgetOmit(ecosystem, "input_bytes")
+						}
+						charged := min(int64(len(data)), limits.InputBytes-used)
+						ecosystemBytes[ecosystem] += charged
+						r.Coverage.InputBytes += charged
+					}
 					parsed = parsedLock{state: "indeterminate", reason: "incomplete-lockfile-read"}
 					r.Diagnostics = append(r.Diagnostics, Diagnostic{Path: lockPath, Code: "incomplete-lockfile-read", Message: "Selected lockfile changed, was incomplete, or exceeded the read limit."})
 				} else {

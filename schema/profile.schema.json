@@ -352,32 +352,32 @@
             "admitted_files": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 256
+              "maximum": 24576
             },
             "read_files": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 256
+              "maximum": 24576
             },
             "parsed_files": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 256
+              "maximum": 24576
             },
             "bytes_read": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 67109120
+              "maximum": 6442475520
             },
             "observed_declarations": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 4194304
+              "maximum": 805306368
             },
             "retained_declarations": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 4096
+              "maximum": 6144
             },
             "enumeration_complete": {
               "type": "boolean"
@@ -386,7 +386,7 @@
         },
         "configurations": {
           "type": "array",
-          "maxItems": 256,
+          "maxItems": 24576,
           "items": {
             "$ref": "#/$defs/registry_configuration"
           }

@@ -21,6 +21,7 @@ Version 0.8.0 adds [declared environment requirements](ENVIRONMENTS.md), a limit
 | Focused profiling | Parsed .NET and Python/uv selections | Original-root context and qualified containment; optional separate primary/related scc metrics. |
 | Source availability | Explicit bounded prefixes, selected Gitlinks, supported checkout metadata | Acquisition-boundary evidence; no fetching, hydration, or filter execution. |
 | Explanations | Targeted language decisions and retained project/focus/availability facts | Fresh or saved evidence, with source identity, limits, and unavailable detail. |
+| [Content inventory](CONTENT.md) | `analyze content` streams counts beyond the ordinary tree limit | Separate [schema](../schema/content.schema.json) with filename and layout hints. Optional bounded XML, JSON Lines and artifact readers. |
 | Metadata discovery | Selected regular files, including non-code and vendor paths | Filename and size inventory, manifest/artifact candidates, explicit coverage; no source-payload reads. |
 | Format evidence | Bounded prefixes of selected regular files | Separate filename hints, signatures and supported syntax checks; no archive expansion or purpose inference. |
 | Function hotspots | Eligible BCA Function-kind spaces in selected parsed files | Fixed-bin distributions and top-ten evidence by language/grammar and clean/recovered syntax; includes overlapping nested spaces. |

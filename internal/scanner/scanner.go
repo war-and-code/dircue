@@ -332,6 +332,26 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		return nil, fmt.Errorf("open scan root: %w", err)
 	}
 	defer root.Close()
+	var declarationCollector *declarations.Collector
+	if opts.Declarations {
+		source, tree := "directory", ""
+		if snapshot != nil {
+			source, tree = "git", snapshot.tree.Hash.String()
+		}
+		declarationCollector = declarations.New(source, tree, opts.MaxFileBytes)
+		if opts.DeclarationMaxDocuments != 0 || opts.DeclarationMaxInputBytes != 0 {
+			if err := declarationCollector.SetEcosystemBudgets(opts.DeclarationMaxDocuments, opts.DeclarationMaxInputBytes); err != nil {
+				return nil, err
+			}
+		}
+		declarationCollector.SetErrorPolicy(string(opts.ErrorPolicy))
+		if opts.ResolutionUnits {
+			declarationCollector.EnablePythonInputFacts()
+		}
+		if opts.Focus != nil || opts.Environments || opts.Lockfiles {
+			declarationCollector.EnableProjectRecords()
+		}
+	}
 	environmentCollector := newEnvironmentAccumulator(opts)
 	lockfileCollector := newLockfileAccumulator(opts)
 	unitFiles := resolutionInventory{cargoNamespaces: opts.NamespaceRules.Has("cargo"), work: opts.ResolutionWork, adapterLimits: resolution.AdapterLimits{
@@ -361,7 +381,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			}
 			report := newReport(abs)
 			if opts.Lockfiles {
-				report.Lockfiles = lockfiles.Skip("directory", "", "tree_size_limit")
+				report.Lockfiles = lockfiles.Skip("directory", "", "tree_size_limit", lockfileCollector.limits)
 				report.SchemaVersion = profile.LockfilesSchemaVersion
 			}
 			if opts.Environments {
@@ -418,7 +438,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			}
 			report.Warnings = append(report.Warnings, profile.Warning{Path: ".", Code: "tree_size_limit", Message: fmt.Sprintf("directory has at least %d entries; analysis omitted", opts.MaxTreeSize)})
 			if opts.Declarations {
-				report.Declarations = declarations.New("directory", "", opts.MaxFileBytes).Skip("tree_size_limit")
+				report.Declarations = declarationCollector.Skip("tree_size_limit")
 				report.SchemaVersion = profile.DeclarationsSchemaVersion
 			}
 			if opts.Formats || (opts.Structure != nil && opts.Structure.HotspotsEnabled()) {
@@ -668,26 +688,6 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		}
 		formatCollector = formats.New(source, tree, opts.MaxFileBytes)
 		formatCollector.SetErrorPolicy(string(opts.ErrorPolicy))
-	}
-	var declarationCollector *declarations.Collector
-	if opts.Declarations {
-		source, tree := "directory", ""
-		if snapshot != nil {
-			source, tree = "git", snapshot.tree.Hash.String()
-		}
-		declarationCollector = declarations.New(source, tree, opts.MaxFileBytes)
-		if opts.DeclarationMaxDocuments != 0 || opts.DeclarationMaxInputBytes != 0 {
-			if err := declarationCollector.SetEcosystemBudgets(opts.DeclarationMaxDocuments, opts.DeclarationMaxInputBytes); err != nil {
-				return nil, err
-			}
-		}
-		declarationCollector.SetErrorPolicy(string(opts.ErrorPolicy))
-		if opts.ResolutionUnits {
-			declarationCollector.EnablePythonInputFacts()
-		}
-		if opts.Focus != nil || opts.Environments || opts.Lockfiles {
-			declarationCollector.EnableProjectRecords()
-		}
 	}
 	var assessmentCollector *assessment.Collector
 	if opts.Assessment {
