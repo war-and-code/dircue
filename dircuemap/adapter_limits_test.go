@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/internal/mapdiff"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -332,5 +333,27 @@ func TestCargoConfigAndNamespaceRoundTrip(t *testing.T) {
 	opts.Workers = 1
 	if gitDoc := buildInventory(t, root, opts); !reflect.DeepEqual(gitDoc.ResolutionUnits, doc.ResolutionUnits) {
 		t.Fatalf("directory and Git inventories differ: %+v / %+v", doc.ResolutionUnits, gitDoc.ResolutionUnits)
+	}
+}
+
+func TestUnanchoredMigrationOverflowPreservesMavenComparison(t *testing.T) {
+	root := t.TempDir()
+	opts := dircuemap.Options{Source: "directory", ResolutionMaxFiles: 10}
+	writeInventoryFiles(t, root, map[string]string{"pom.xml": `<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>app</artifactId><version>1</version></project>`})
+	base := buildInventory(t, root, opts)
+	files := map[string]string{}
+	for i := range 15 {
+		files[fmt.Sprintf("db/migration/V%d__change.sql", i)] = "select 1;"
+		files[fmt.Sprintf("unrelated/db.changelog-%d.xml", i)] = "<x/>"
+	}
+	writeInventoryFiles(t, root, files)
+	head := buildInventory(t, root, opts)
+	comparison, err := mapdiff.Compare(base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := comparison.ResolutionUnits
+	if !head.ResolutionUnits.InventoryComplete || r == nil || r.Uncertain || len(r.Units) != 1 || r.Units[0].Status != "unchanged" {
+		t.Fatalf("unanchored inputs affected Maven: %+v", r)
 	}
 }
