@@ -136,3 +136,21 @@ func TestIncludesRemainUnresolved(t *testing.T) {
 		}
 	}
 }
+
+func TestMakeAssignmentAndPhonyForms(t *testing.T) {
+	for _, name := range []string{"Makefile", "makefile", "GNUmakefile"} {
+		r := Parse(name, []byte("FOO ::= bar\nBAR :::= baz\n.PHONY : clean\nclean:\n.SUFFIXES: .c .o\n%.o: %.c\napp: main.o\n"))
+		if has(r, "make-target", "FOO") || has(r, "make-target", "BAR") || has(r, "make-target", "clean") || !has(r, "make-target", "app") || len(r.Facts) != 1 {
+			t.Fatalf("%s: %+v", name, r)
+		}
+	}
+}
+
+func TestBazelTripleQuotedStrings(t *testing.T) {
+	for _, s := range []string{`"""Build "unmatched ) closing paren"""`, `'''Build 'unmatched ] closing bracket'''`} {
+		r := Parse("BUILD.bazel", []byte(s+"\ncc_library(name=\"core\", srcs=[\"core.cc\"])\n"))
+		if !has(r, "bazel-cc_library", "core") || slices.Contains(r.Reasons, "syntax_depth_limit") {
+			t.Fatal(r)
+		}
+	}
+}

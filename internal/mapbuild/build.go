@@ -204,7 +204,14 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 	}
 	d.Nodes = append(d.Nodes, components...)
 	d.Edges = append(d.Edges, relationships...)
-	nativeNodes, nativeEdges, nativeUnresolved := nativeBuildFacts(r.Declarations)
+	hasNativeLanguage := false
+	for _, lang := range r.Languages {
+		if lang.Name == "C" || lang.Name == "C++" {
+			hasNativeLanguage = true
+			break
+		}
+	}
+	nativeNodes, nativeEdges, nativeUnresolved := nativeBuildFacts(r.Declarations, hasNativeLanguage)
 	d.Nodes = append(d.Nodes, nativeNodes...)
 	d.Edges = append(d.Edges, nativeEdges...)
 	addArtifactReferenceEdges(&d, r.Declarations)
@@ -220,13 +227,8 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 			componentReasons = append(componentReasons, "mainframe_inventory_incomplete")
 		}
 	}
-	if len(nativeNodes) == 0 {
-		for _, lang := range r.Languages {
-			if lang.Name == "C" || lang.Name == "C++" {
-				nativeUnresolved = true
-				break
-			}
-		}
+	if len(nativeNodes) == 0 && hasNativeLanguage {
+		nativeUnresolved = true
 	}
 	if nativeUnresolved {
 		componentReasons = append(componentReasons, "unrecognized_build_declarations")

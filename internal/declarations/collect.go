@@ -182,7 +182,7 @@ func IsManifest(name string) bool {
 	case "stack.yaml":
 		return true
 	// CMake
-	case "CMakeLists.txt", "meson.build", "configure.ac", "Makefile", "Makefile.am", "BUILD", "BUILD.bazel", "BUCK", "BUCK.v2":
+	case "CMakeLists.txt", "meson.build", "configure.ac", "Makefile", "GNUmakefile", "makefile", "Makefile.am", "BUILD", "BUILD.bazel", "BUCK", "BUCK.v2":
 		return true
 	// Deno
 	case "deno.json", "deno.jsonc":
@@ -682,7 +682,7 @@ func Parse(name string, content []byte) *Document {
 		return ParseCargo(name, content)
 	case "Kbuild", "Kconfig":
 		return ParseKernelMarker(name, content)
-	case "Makefile", "Makefile.am", "BUILD", "BUILD.bazel", "BUCK", "BUCK.v2":
+	case "Makefile", "GNUmakefile", "makefile", "Makefile.am", "BUILD", "BUILD.bazel", "BUCK", "BUCK.v2":
 		return ParseNativeBuild(name, content)
 	// Ruby
 	case "Gemfile":

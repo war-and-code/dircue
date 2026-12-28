@@ -53,7 +53,7 @@ func Parse(name string, data []byte) Result {
 		return r
 	}
 	switch path.Base(name) {
-	case "Kbuild", "Makefile":
+	case "Kbuild", "Makefile", "GNUmakefile", "makefile":
 		parseMake(string(data), &r)
 	case "Kconfig":
 		parseKconfig(string(data), &r)

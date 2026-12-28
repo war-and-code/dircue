@@ -99,6 +99,7 @@ func parseBazel(src string, r *Result) {
 func boundedNesting(s string) bool {
 	depth := 0
 	quote := byte(0)
+	triple := false
 	comment := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -114,7 +115,13 @@ func boundedNesting(s string) bool {
 				continue
 			}
 			if c == quote {
-				quote = 0
+				if !triple {
+					quote = 0
+				} else if i+2 < len(s) && s[i+1] == quote && s[i+2] == quote {
+					quote = 0
+					triple = false
+					i += 2
+				}
 			}
 			continue
 		}
@@ -124,6 +131,10 @@ func boundedNesting(s string) bool {
 		}
 		if c == '\'' || c == '"' {
 			quote = c
+			if i+2 < len(s) && s[i+1] == c && s[i+2] == c {
+				triple = true
+				i += 2
+			}
 			continue
 		}
 		if c == '(' || c == '[' || c == '{' {

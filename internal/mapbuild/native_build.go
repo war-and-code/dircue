@@ -12,7 +12,7 @@ import (
 
 // nativeBuildFacts converts already selected, bounded literal observations.
 // A target is evidence of a declaration, never proof of an evaluated build.
-func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge, bool) {
+func nativeBuildFacts(report *declarations.Report, hasNativeLanguage bool) ([]mapdoc.Node, []mapdoc.Edge, bool) {
 	if report == nil {
 		return nil, nil, false
 	}
@@ -32,8 +32,12 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 	duplicate := map[string]bool{}
 	bazelTargets := map[string]int{}
 	unresolved := false
+	var ignoredMake map[string]bool
+	if !hasNativeLanguage {
+		ignoredMake = taskMakefiles(report.Projects)
+	}
 	for _, diag := range report.Diagnostics {
-		if diag.Code == "native-build-unresolved" {
+		if diag.Code == "native-build-unresolved" && !ignoredMake[diag.Path] {
 			unresolved = true
 		}
 	}
@@ -68,6 +72,9 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 		return i
 	}
 	for _, p := range projects {
+		if ignoredMake[p.ID] {
+			continue
+		}
 		hasNative := false
 		hasTarget := false
 		for _, q := range p.Requirements {
@@ -181,4 +188,49 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 		}
 	}
 	return nodes, edges, unresolved
+}
+
+// In the absence of native sources, a Makefile with only common automation
+// targets in a package project is weak evidence of a native component.
+func taskMakefiles(projects []declarations.Project) map[string]bool {
+	otherEcosystem := false
+	for _, p := range projects {
+		if p.Kind != "native-build" && p.Kind != "kbuild-kconfig" && p.Kind != "cmake" && p.Kind != "meson" && p.Kind != "autoconf" {
+			otherEcosystem = true
+			break
+		}
+	}
+	plainMake := func(name string) bool {
+		switch path.Base(name) {
+		case "Makefile", "GNUmakefile", "makefile":
+			return true
+		}
+		return false
+	}
+	isTaskName := func(name string) bool {
+		switch strings.ToLower(name) {
+		case "all", "build", "test", "check", "lint", "fmt", "format", "clean", "install", "uninstall", "help", "run", "dev", "release":
+			return true
+		}
+		return false
+	}
+
+	ignored := map[string]bool{}
+	for _, p := range projects {
+		if !plainMake(p.ID) {
+			continue
+		}
+		ignored[p.ID] = true
+		for _, q := range p.Requirements {
+			if !strings.HasPrefix(q.Kind, "buildsys-") || q.Kind == "buildsys-unresolved" {
+				continue
+			}
+			if otherEcosystem && q.Kind == "buildsys-make-target" && isTaskName(q.Value) {
+				continue
+			}
+			delete(ignored, p.ID)
+			break
+		}
+	}
+	return ignored
 }

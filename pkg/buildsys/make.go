@@ -8,6 +8,8 @@ import (
 
 var objectLine = regexp.MustCompile(`^obj-(y|m|\$\(CONFIG_([A-Za-z0-9_]+)\))\s*\+?=\s*(.*)$`)
 var makeTarget = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.+/-]*(?:\s+[A-Za-z0-9_][A-Za-z0-9_.+/-]*)*)\s*:(?:[^=]|$)`)
+var makeAssignment = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+/-]*\s*:{1,3}=`)
+var makePhony = regexp.MustCompile(`^\.PHONY\s*:\s*(.*)$`)
 var configLine = regexp.MustCompile(`^(?:menuconfig|config)\s+([A-Za-z0-9_]+)(?:\s|$)`)
 
 func parseMake(src string, r *Result) {
@@ -33,8 +35,8 @@ func parseMake(src string, r *Result) {
 		}
 		line = strings.TrimSpace(pending.String())
 		pending.Reset()
-		if strings.HasPrefix(line, ".PHONY:") {
-			for _, n := range strings.Fields(strings.TrimPrefix(line, ".PHONY:")) {
+		if m := makePhony.FindStringSubmatch(line); m != nil {
+			for _, n := range strings.Fields(m[1]) {
 				phony[n] = true
 			}
 		}
@@ -89,7 +91,7 @@ func parseMake(src string, r *Result) {
 			r.reason("unsupported_assignment")
 			continue
 		}
-		if strings.ContainsAny(line, "$%") {
+		if makeAssignment.MatchString(line) || strings.ContainsAny(line, "$%") {
 			continue
 		}
 		if m := makeTarget.FindStringSubmatch(line); m != nil {

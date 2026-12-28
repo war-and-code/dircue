@@ -33,7 +33,7 @@ func manifestFamily(name string) string {
 		return "autoconf"
 	case "Makefile", "GNUmakefile", "makefile":
 		return "make"
-	case "MODULE.bazel", "WORKSPACE", "BUILD", "BUILD.bazel", "BUCK":
+	case "MODULE.bazel", "WORKSPACE", "BUILD", "BUILD.bazel", "BUCK", "BUCK.v2":
 		return "bazel"
 	case "deps.edn", "project.clj":
 		return "clojure"
