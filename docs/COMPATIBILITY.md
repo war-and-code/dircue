@@ -72,7 +72,7 @@ Core release archives and wheels are prepared for:
 - macOS 12+ on Apple Silicon and Intel.
 - Windows 10 / Server 2016 and newer, amd64.
 
-Building from source requires Go pinned to the version in `go.mod` (currently 1.26.6). The release workflow reproduces that exact compiler version; local builds should as well. The Python wheel launcher needs Python 3.10 or newer. The optional structural worker is packaged separately and has its own build toolchain (Rust 1.94.0, pinned in the [worker guide](STRUCTURE.md)).
+Building from source requires Go pinned to the version in `go.mod` (currently 1.26.12). The release workflow reproduces that exact compiler version; local builds should as well. The Python wheel launcher needs Python 3.10 or newer. The optional structural worker is packaged separately and has its own build toolchain (Rust 1.94.0, pinned in the [worker guide](STRUCTURE.md)).
 
 The Dockerfile supports local image builds; no container registry publication is currently part of the release process.
 

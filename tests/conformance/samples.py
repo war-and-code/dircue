@@ -61,7 +61,7 @@ def main():
         run(['go', 'build', '-trimpath', '-o', probe, './tests/conformance/classifier'], ROOT)
         baseline_dir = work/'official-enry-baseline'
         baseline_dir.mkdir()
-        (baseline_dir/'go.mod').write_text('module official-enry-baseline\n\ngo 1.26.6\n\nrequire github.com/go-enry/go-enry/v2 v2.9.6\n')
+        (baseline_dir/'go.mod').write_text('module official-enry-baseline\n\ngo 1.26.12\n\nrequire github.com/go-enry/go-enry/v2 v2.9.6\n')
         (baseline_dir/'main.go').write_bytes((HERE/'enry_baseline.go.txt').read_bytes())
         baseline = work/'official-enry-probe'
         run(['go', 'build', '-mod=mod', '-trimpath', '-o', baseline, '.'], baseline_dir)
@@ -76,7 +76,7 @@ def main():
         # The maintained Enry is embedded in the dircue module. A probe module
         # path under third_party/go-enry may import its internal tokenizer.
         embedded = 'github.com/war-and-code/dircue/third_party/go-enry'
-        (token_dir/'go.mod').write_text('module '+embedded+'/conformancetokenizer\n\ngo 1.26.6\n\nrequire github.com/war-and-code/dircue v0.0.0\nreplace github.com/war-and-code/dircue => '+str(ROOT)+'\n')
+        (token_dir/'go.mod').write_text('module '+embedded+'/conformancetokenizer\n\ngo 1.26.12\n\nrequire github.com/war-and-code/dircue v0.0.0\nreplace github.com/war-and-code/dircue => '+str(ROOT)+'\n')
         (token_dir/'main.go').write_bytes((HERE/'tokenizer_probe.go.txt').read_bytes().replace(b'github.com/go-enry/go-enry/v2/internal/tokenizer', (embedded+'/internal/tokenizer').encode()))
         token_probe = work/'tokenizer-probe-bin'
         run(['go','build','-mod=mod','-trimpath','-o',token_probe,'.'],token_dir)
