@@ -56,10 +56,17 @@ func inspectContainers(name string, data []byte, complete bool) []Evidence {
 				out = append(out, Evidence{kind, "parsed_prefix", "zip_local_member_header_only"})
 				break
 			}
-			if flags&8 != 0 || size > uint64(len(data)-start) {
+			if flags&8 != 0 {
+				next, ok := zipDescriptorEnd(data, start)
+				if !ok {
+					break
+				}
+				off = next
+			} else if size <= uint64(len(data)-start) {
+				off = start + int(size)
+			} else {
 				break
 			}
-			off = start + int(size)
 		}
 	}
 	if len(data) >= 262 && bytes.Equal(data[257:262], []byte("ustar")) {
@@ -84,8 +91,36 @@ func inspectContainers(name string, data []byte, complete bool) []Evidence {
 	}
 	return out
 }
+
+// zipDescriptorEnd locates a signed 32-bit descriptor without expanding
+// the member. Require both the measured compressed size and a following
+// ZIP header so a stray signature in the payload cannot advance the scan.
+func zipDescriptorEnd(data []byte, start int) (int, bool) {
+	const descriptorSize = 16
+	for pos := start; pos+descriptorSize+4 <= len(data); pos++ {
+		i := bytes.Index(data[pos:], []byte{'P', 'K', 7, 8})
+		if i < 0 {
+			break
+		}
+		pos += i
+		end := pos + descriptorSize
+		if end+4 > len(data) {
+			break
+		}
+		if uint64(binary.LittleEndian.Uint32(data[pos+8:])) != uint64(pos-start) {
+			continue
+		}
+		switch string(data[end : end+4]) {
+		case "PK\x03\x04", "PK\x01\x02":
+			return end, true
+		}
+	}
+	return 0, false
+}
+
 func inspectPEM(data []byte) []Evidence {
 	// Fixed labels only, never expose PEM bodies or arbitrary header text.
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	out := []Evidence{}
 	seen := map[string]bool{}
 	if !bytes.Contains(data, []byte("-----BEGIN ")) {

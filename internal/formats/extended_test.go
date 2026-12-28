@@ -107,3 +107,53 @@ func TestDockerManifestRootPath(t *testing.T) {
 		}
 	}
 }
+
+func TestZIPDescriptorPrefix(t *testing.T) {
+	for _, tc := range []struct{ kind, marker string }{{"jar", "META-INF/MANIFEST.MF"}, {"war", "WEB-INF/web.xml"}, {"ear", "META-INF/application.xml"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			var b bytes.Buffer
+			z := zip.NewWriter(&b)
+			f, err := z.Create("first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.Write([]byte("payload")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = z.Create(tc.marker); err != nil {
+				t.Fatal(err)
+			}
+			if err = z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			data := b.Bytes()
+			descriptor := bytes.Index(data, []byte{'P', 'K', 7, 8})
+			if descriptor < 0 {
+				t.Fatal("missing descriptor")
+			}
+			if !hasEvidence(inspect("x."+tc.kind, data, false), tc.kind, "parsed_prefix") {
+				t.Fatal("missing descriptor prefix evidence")
+			}
+			for _, offset := range []int{8, 16} {
+				broken := bytes.Clone(data)
+				broken[descriptor+offset] ^= 1
+				if hasEvidence(inspect("x."+tc.kind, broken, false), tc.kind, "parsed_prefix") {
+					t.Fatalf("accepted malformed descriptor at %d", offset)
+				}
+			}
+			if hasEvidence(inspect("x."+tc.kind, data[:descriptor+15], false), tc.kind, "parsed_prefix") {
+				t.Fatal("accepted truncated descriptor")
+			}
+		})
+	}
+}
+
+func TestPEMLeadingBOM(t *testing.T) {
+	data := []byte("\xef\xbb\xbf-----BEGIN PRIVATE KEY-----\r\nsecret\r\n")
+	if !hasEvidence(inspect("bom.pem", data, true), "pem_private_key", "signature_match") {
+		t.Fatal("missing BOM-prefixed PEM")
+	}
+	if hasEvidence(inspect("bom.pem", append([]byte("x"), data...), true), "pem_private_key", "signature_match") {
+		t.Fatal("accepted non-leading BOM")
+	}
+}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/reportdiff"
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func TestFormatsCommandsAndComparison(t *testing.T) {
@@ -157,5 +159,60 @@ func TestSkippedReportsKeepConfiguredBudgets(t *testing.T) {
 	}
 	if p.Declarations == nil || !p.Declarations.EcosystemBudgets || p.Declarations.Limits.Documents != 7 || p.Lockfiles == nil || !p.Lockfiles.Limits.EcosystemPools || p.Lockfiles.Limits.Lockfiles != 3 || p.Lockfiles.Status != "skipped" {
 		t.Fatal(out)
+	}
+}
+
+func TestMapJavaArchivePrefixesAndPEM(t *testing.T) {
+	root := t.TempDir()
+	want := map[string]string{"bom.pem": "pem_private_key"}
+	if err := os.WriteFile(filepath.Join(root, "bom.pem"), []byte("\xef\xbb\xbf-----BEGIN PRIVATE KEY-----\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for kind, marker := range map[string]string{"jar": "META-INF/MANIFEST.MF", "war": "WEB-INF/web.xml", "ear": "META-INF/application.xml"} {
+		var b bytes.Buffer
+		w := zip.NewWriter(&b)
+		// The writer uses data descriptors for deflated entries. Include
+		// two before the marker and put the index outside the 64 KiB prefix.
+		for _, member := range []string{"first", "second", marker} {
+			if _, err := w.Create(member); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f, err := w.CreateHeader(&zip.FileHeader{Name: "payload", Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(make([]byte, 80<<10)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		name := "service." + kind
+		if err := os.WriteFile(filepath.Join(root, name), b.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want[name] = kind
+	}
+	out, _, err := invoke("map", "--source", "directory", "--json", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc mapdoc.Document
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := mapdoc.Validate(doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range doc.Nodes {
+		for _, e := range n.Evidence {
+			if format, ok := want[e.Path]; ok && n.Properties["format"] == format {
+				delete(want, e.Path)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing format evidence for %v", want)
 	}
 }
