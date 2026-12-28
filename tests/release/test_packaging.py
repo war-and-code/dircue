@@ -34,14 +34,14 @@ class PackagingTest(unittest.TestCase):
 
             def snapshot(root, revision, destination):
                 snapshots.append((root, revision, destination))
-                (destination/'go.mod').write_text('module example.org/release-test\n\ngo 1.26.6\n')
+                (destination/'go.mod').write_text('module example.org/release-test\n\ngo 1.26.12\n')
                 return 1
 
             def go_output(command, **kwargs):
                 if command[1:] == ['env', 'GOROOT']:
                     return str(go_root)
                 if command[1:] == ['version']:
-                    return 'go version go1.26.6 test/release'
+                    return 'go version go1.26.12 test/release'
                 if command[1:] == ['mod', 'edit', '-json']:
                     return '{}'
                 self.fail(f'unexpected Go discovery command: {command!r}')
@@ -69,7 +69,7 @@ class PackagingTest(unittest.TestCase):
             self.assertEqual(snapshot_root, ROOT)
             self.assertEqual(revision, 'a'*40)
             self.assertEqual(revisions, [(ROOT, None)])
-            self.assertEqual(snapshot_files, [b'module example.org/release-test\n\ngo 1.26.6\n'])
+            self.assertEqual(snapshot_files, [b'module example.org/release-test\n\ngo 1.26.12\n'])
             self.assertEqual(len(downloads), 1)
             download = downloads[0]
             compiler_name = 'go.exe' if os.name == 'nt' else 'go'
@@ -133,10 +133,10 @@ class PackagingTest(unittest.TestCase):
                     'GOPROXY':'https://credential@example.invalid', 'GOAUTH':'secret-command',
                     'GOEXPERIMENT':'someexperiment', 'GOAMD64':'v4', 'GOARM64':'v9.0',
                     'CGO_ENABLED':'1', 'CGO_CFLAGS':'-march=native', 'GOTOOLCHAIN':'auto'}
-        env = release.build_environment('go1.26.6', Path('/temporary'), poisoned)
+        env = release.build_environment('go1.26.12', Path('/temporary'), poisoned)
         for key, value in release.CONTROLS.items():
             self.assertEqual(env[key], value)
-        self.assertEqual(env['GOTOOLCHAIN'], 'go1.26.6')
+        self.assertEqual(env['GOTOOLCHAIN'], 'go1.26.12')
         self.assertEqual(env['PATH'], poisoned['PATH'])
         self.assertNotIn('GOROOT', env)
         self.assertNotIn('CGO_CFLAGS', env)
@@ -166,8 +166,8 @@ class PackagingTest(unittest.TestCase):
 
             git('init', '-q', '--initial-branch=main')
             (root/'nested').mkdir()
-            (root/'nested/go.mod').write_text('module dependency\n\ngo 1.26.6\n')
-            (root/'go.mod').write_text('module fixture\n\ngo 1.26.6\n\nreplace dependency => ./nested\n')
+            (root/'nested/go.mod').write_text('module dependency\n\ngo 1.26.12\n')
+            (root/'go.mod').write_text('module fixture\n\ngo 1.26.12\n\nreplace dependency => ./nested\n')
             (root/'.gitattributes').write_text('tracked.go export-ignore\n')
             (root/'.gitignore').write_text('poison.go\n')
             (root/'tracked.go').write_bytes(b'package fixture\n// exact committed bytes\xff\n')
