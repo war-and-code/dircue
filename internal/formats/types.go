@@ -3,9 +3,10 @@ package formats
 
 import "context"
 
-const ProviderVersion = "1.1.0"
+const ProviderVersion = "1.2.0"
 const MaxFiles = 4096
 const MaxFileBytes int64 = 64 << 10
+const MaxNotebookBytes int64 = 1 << 20
 const MaxInputBytes int64 = 32 << 20
 const MaxPathBytes = 2048
 const MaxOutputBytes = 16 << 20
@@ -24,6 +25,7 @@ type Scope struct {
 }
 type Limits struct {
 	FileBytes          int64 `json:"file_bytes"`
+	NotebookFileBytes  int64 `json:"notebook_file_bytes,omitempty"`
 	MaxSourceFileBytes int64 `json:"max_source_file_bytes"`
 	InputBytes         int64 `json:"input_bytes"`
 	Files              int   `json:"files"`

@@ -90,6 +90,11 @@
           "minimum": 0,
           "maximum": 65536
         },
+        "notebook_file_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
         "input_bytes": {
           "type": "integer",
           "minimum": 0,
@@ -190,6 +195,9 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
+        "if": {"required": ["notebook"]},
+        "then": {"properties": {"path": {"pattern": "[.][iI][pP][yY][nN][bB]$"}}},
+        "else": {"properties": {"bytes_read": {"maximum": 65537}}},
         "properties": {
           "notebook": {"type":"object","additionalProperties":false,"required":["status","code_cells","markdown_cells","other_cells","output_items","embedded_data_items"],"properties":{"status":{"enum":["complete","partial"]},"code_cells":{"type":"integer","minimum":0},"markdown_cells":{"type":"integer","minimum":0},"other_cells":{"type":"integer","minimum":0},"output_items":{"type":"integer","minimum":0},"embedded_data_items":{"type":"integer","minimum":0}}},
           "path": {
@@ -204,7 +212,7 @@
           "bytes_read": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 65537
+            "maximum": 1048577
           },
           "read_scope": {
             "enum": [

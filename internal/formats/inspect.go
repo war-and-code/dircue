@@ -63,7 +63,7 @@ func extension(name string) string {
 func inspect(name string, data []byte, complete bool) Observation {
 	out := Observation{Path: name, Evidence: []Evidence{}, Diagnostics: []string{}}
 	if strings.EqualFold(path.Ext(name), ".ipynb") {
-		out.Notebook = inspectNotebook(data, complete)
+		out.Notebook = &NotebookSignals{Status: "partial"}
 	}
 	add := func(format, basis, validation string) {
 		out.Evidence = append(out.Evidence, Evidence{format, basis, validation})
@@ -163,6 +163,9 @@ func inspect(name string, data []byte, complete bool) Observation {
 	}
 	if hint == "json" || bytes.HasPrefix(trimmed, []byte("{")) || bytes.HasPrefix(trimmed, []byte("[")) {
 		basis, diagnostic := inspectJSON(data, complete)
+		if out.Notebook != nil && basis == "complete_validation" {
+			out.Notebook = inspectNotebook(data)
+		}
 		if basis != "" {
 			add("json", basis, "utf8_json_syntax_duplicate_keys_allowed")
 		}

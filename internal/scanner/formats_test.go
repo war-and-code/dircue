@@ -153,3 +153,28 @@ func TestFormatsNeverFollowsSymlinkOrReadsOnCollection(t *testing.T) {
 		t.Fatalf("collection: %+v %v", v, err)
 	}
 }
+
+func TestNotebookLargeGitDirectoryParity(t *testing.T) {
+	data := `{"nbformat":4,"cells":[{"cell_type":"code","outputs":[{"output_type":"display_data","data":{"image/png":"` + strings.Repeat("a", 70<<10) + `"}}]}]}`
+	dir, _, commit := gitFixture(t, map[string]string{"plot.ipynb": data})
+	var first *formats.NotebookSignals
+	for _, source := range []string{"directory", "git"} {
+		opts := formatsOptions()
+		opts.Source = source
+		if source == "git" {
+			opts.Revision = commit.String()
+		}
+		r, err := Scan(context.Background(), dir, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := r.Formats.Observations[0].Notebook
+		if n == nil || n.Status != "complete" || n.CodeCells != 1 || n.EmbeddedDataItems != 1 {
+			t.Fatalf("%s: %+v", source, n)
+		}
+		if first != nil && !reflect.DeepEqual(first, n) {
+			t.Fatalf("different notebooks %+v %+v", first, n)
+		}
+		first = n
+	}
+}

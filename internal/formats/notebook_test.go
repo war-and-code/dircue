@@ -37,7 +37,7 @@ func TestNotebookUnsupportedStructuresClearCounts(t *testing.T) {
 		`{"cell_type":"code","outputs":[{"output_type":"stream","data":{}}]}`,
 	} {
 		data := []byte(`{"nbformat":4,"cells":[{"cell_type":"markdown"},` + cell + `]}`)
-		got := inspectNotebook(data, true)
+		got := inspectNotebook(data)
 		if *got != (NotebookSignals{Status: "partial"}) {
 			t.Fatalf("%s: %+v", cell, got)
 		}
@@ -46,8 +46,17 @@ func TestNotebookUnsupportedStructuresClearCounts(t *testing.T) {
 
 func TestNotebookMIMEBundleShapes(t *testing.T) {
 	data := []byte(`{"nbformat":4,"cells":[{"cell_type":"raw"},{"cell_type":"code","outputs":[{"output_type":"execute_result","data":{"application/json":{"ok":[1]},"image/png":["a","b"]}}]}]}`)
-	got := inspectNotebook(data, true)
+	got := inspectNotebook(data)
 	if got.Status != "complete" || got.OtherCells != 1 || got.EmbeddedDataItems != 1 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestNotebookRespectsJSONTokenBudget(t *testing.T) {
+	// Empty arrays cost two tokens but only one value each.
+	data := []byte(`{"nbformat":4,"cells":[{"cell_type":"markdown"}],"metadata":[` + strings.Repeat("[],", MaxTokens/2) + `0]}`)
+	got := inspect("large.ipynb", data, true)
+	if *got.Notebook != (NotebookSignals{Status: "partial"}) || len(got.Diagnostics) != 1 || got.Diagnostics[0] != "json_token_limit" {
+		t.Fatalf("%+v %+v", got.Notebook, got.Diagnostics)
 	}
 }

@@ -2,20 +2,18 @@ package formats
 
 import (
 	"encoding/json"
+
 	"mime"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/jsontext"
 )
 
 // Count only complete, duplicate-free notebook observations. Never retain cell
 // source, output payloads, metadata or execution values.
-func inspectNotebook(data []byte, complete bool) *NotebookSignals {
+func inspectNotebook(data []byte) *NotebookSignals {
 	out := &NotebookSignals{Status: "partial"}
-	if !complete {
-		return out
-	}
-	root, err := declarations.ValidateJSON(data)
+	root, err := jsontext.DecodeObject(data, MaxNotebookBytes, MaxTokens, int(MaxNotebookBytes))
 	if err != nil {
 		return out
 	}

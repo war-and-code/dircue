@@ -1,10 +1,7 @@
 package declarations
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"io"
 	"path"
 	"strings"
 	"unicode"
@@ -152,82 +149,12 @@ func ValidateLockJSON(content []byte) (map[string]any, error) {
 	return validateJSON(content, 32<<20, 500000)
 }
 
-func validateJSON(content []byte, maxBytes int64, remaining int) (map[string]any, error) {
-	if int64(len(content)) > maxBytes || !jsontext.ValidUnicode(content) {
-		return nil, errInvalidDocument
-	}
-	d := json.NewDecoder(bytes.NewReader(content))
-	d.UseNumber()
-	value, err := readJSONValue(d, 0, &remaining)
+func validateJSON(content []byte, maxBytes int64, maxValues int) (map[string]any, error) {
+	object, err := jsontext.DecodeObject(content, maxBytes, maxValues, 65536)
 	if err != nil {
-		return nil, errInvalidDocument
-	}
-	if _, err = d.Token(); err != io.EOF {
-		return nil, errInvalidDocument
-	}
-	object, ok := value.(map[string]any)
-	if !ok {
 		return nil, errInvalidDocument
 	}
 	return object, nil
-}
-
-func readJSONValue(d *json.Decoder, depth int, remaining *int) (any, error) {
-	*remaining--
-	if depth > 64 || *remaining < 0 {
-		return nil, errInvalidDocument
-	}
-	t, err := d.Token()
-	if err != nil {
-		return nil, err
-	}
-	if s, ok := t.(string); ok && len(s) > 65536 {
-		return nil, errInvalidDocument
-	}
-	delim, ok := t.(json.Delim)
-	if !ok {
-		return t, nil
-	}
-	switch delim {
-	case '{':
-		m := map[string]any{}
-		for d.More() {
-			key, err := d.Token()
-			if err != nil {
-				return nil, err
-			}
-			k, ok := key.(string)
-			if !ok || len(k) > MaxStringBytes {
-				return nil, errInvalidDocument
-			}
-			if _, exists := m[k]; exists {
-				return nil, errInvalidDocument
-			}
-			v, err := readJSONValue(d, depth+1, remaining)
-			if err != nil {
-				return nil, err
-			}
-			m[k] = v
-		}
-		if t, err := d.Token(); err != nil || t != json.Delim('}') {
-			return nil, errInvalidDocument
-		}
-		return m, nil
-	case '[':
-		a := []any{}
-		for d.More() {
-			v, err := readJSONValue(d, depth+1, remaining)
-			if err != nil {
-				return nil, err
-			}
-			a = append(a, v)
-		}
-		if t, err := d.Token(); err != nil || t != json.Delim(']') {
-			return nil, errInvalidDocument
-		}
-		return a, nil
-	}
-	return nil, errInvalidDocument
 }
 
 func ValidateTOML(content []byte) (map[string]any, error) {

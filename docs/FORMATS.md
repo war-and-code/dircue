@@ -55,16 +55,16 @@ The module selects the lexically first eligible paths independently of scanner w
 | --- | --- |
 | Selected candidates retained for inspection | 4,096 files |
 | Representable relative path | 2,048 UTF-8 bytes |
-| Inspected prefix per file | 64 KiB |
+| Inspected prefix per file | 64 KiB; 1 MiB for `.ipynb` notebooks |
 | Read lookahead | At most one additional byte per file |
 | Total bytes read by this module | 32 MiB, including lookahead |
 | Structured parser depth | 64 |
 | Structured parser tokens | 65,536 per file |
 | Serialized module output | 16 MiB |
 
-The scanner's existing `--tree-size` limit still applies. Its `--max-file-bytes` option skips source files larger than that limit; the default `0` adds no source-size cutoff. This is separate from the module's 64 KiB prefix limit: by default, a multi-gigabyte XML file is eligible for bounded prefix inspection.
+The scanner's existing `--tree-size` limit still applies. Its `--max-file-bytes` option skips source files larger than that limit; the default `0` adds no source-size cutoff. This is separate from the module's 64 KiB prefix limit (1 MiB for `.ipynb` notebooks): by default, a multi-gigabyte XML file is eligible for bounded prefix inspection.
 
-The final file read may receive less than 64 KiB when it reaches the cumulative budget. Prefixes are not a random or statistically representative sample. Lexical selection can favor one directory in a large tree, so inspect coverage before drawing conclusions about a whole repository.
+The final file read may receive less than its per-file limit when it reaches the cumulative budget. Prefixes are not a random or statistically representative sample. Lexical selection can favor one directory in a large tree, so inspect coverage before drawing conclusions about a whole repository.
 
 `inspected_bytes` counts bytes returned by this module's selected-source readers, including lookahead. It does not measure total process I/O, Git object decompression, attribute reads or reads by other selected modules. Complete reading and format validation are distinct: malformed syntax can be observed in a complete read.
 
@@ -98,6 +98,10 @@ dircue compare before.json after.json --json
 ```
 
 Comparison checks source policy, provider version, scope and limits. Missing observations under incomplete coverage cannot prove removal. Files can change without changing their format observations; this is not a content diff. The comparison does not establish whether a package is usable, an archive is intact or a file is safe to execute.
+
+## Notebook counts in 1.11
+
+Format observer 1.2.0 reports `limits.notebook_file_bytes` separately. A selected `.ipynb` can use up to 1 MiB plus one lookahead byte within the shared read budget. Other files retain the 64 KiB prefix limit. Complete nbformat 4 observations count code, Markdown and other cells, output items, and outputs with embedded MIME data. No notebook source or output payload is reported. A partial notebook observation has zero counts, which mean the counts are unknown. Duplicate keys, malformed structures, incomplete reads and JSON parser limits all trigger this qualification.
 
 ## Additional header evidence in 1.10
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -53,7 +54,7 @@ func New(mode, tree string, maxSourceBytes int64) *Collector {
 		Provider: "dircue-formats", ProviderVersion: ProviderVersion, Status: "complete",
 		Source:       Source{mode, tree, consistency},
 		Scope:        Scope{"selected_regular_files_including_vendor_and_data", "lexically_first_paths_within_limits", false},
-		Limits:       Limits{FileBytes: MaxFileBytes, InputBytes: MaxInputBytes, Files: MaxFiles, PathBytes: MaxPathBytes, OutputBytes: MaxOutputBytes, ParserDepth: MaxDepth, ParserTokens: MaxTokens, MaxSourceFileBytes: maxSourceBytes},
+		Limits:       Limits{FileBytes: MaxFileBytes, NotebookFileBytes: MaxNotebookBytes, InputBytes: MaxInputBytes, Files: MaxFiles, PathBytes: MaxPathBytes, OutputBytes: MaxOutputBytes, ParserDepth: MaxDepth, ParserTokens: MaxTokens, MaxSourceFileBytes: maxSourceBytes},
 		Observations: []Observation{}, Omissions: map[string]int64{},
 	}}
 }
@@ -119,7 +120,11 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 		if file.Read == nil {
 			return nil, errors.New("format candidate has no selected-source reader")
 		}
-		request := min(MaxFileBytes+1, remaining)
+		fileLimit := MaxFileBytes
+		if strings.EqualFold(path.Ext(file.Path), ".ipynb") {
+			fileLimit = MaxNotebookBytes
+		}
+		request := min(fileLimit+1, remaining)
 		content, size, err := file.Read(ctx, request)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -150,8 +155,8 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 		c.report.Coverage.InspectedFiles++
 		c.report.Coverage.InspectedBytes += int64(len(content))
 		readBytes := int64(len(content))
-		complete := size >= 0 && size == readBytes && size <= MaxFileBytes
-		limited := content[:min(int64(len(content)), MaxFileBytes)]
+		complete := size >= 0 && size == readBytes && size <= fileLimit
+		limited := content[:min(int64(len(content)), fileLimit)]
 		observation := inspect(file.Path, limited, complete)
 		observation.Bytes = file.Size
 		observation.BytesRead = readBytes
