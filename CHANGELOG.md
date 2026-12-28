@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.0 (2026-12-20)
+## 1.6.0 (2026-12-28)
 
 - Add the supported Go entry point `dircuemap.Build` and share map construction with the CLI. The supported document model stays in `pkg/mapdoc`. The other 32 previously unsupported implementation packages have moved from `pkg/` to `internal/`. External code importing them must migrate.
 - Preserve declared Maven scope, optionality and type. Report managed dependencies and imported BOMs separately from direct dependencies.
