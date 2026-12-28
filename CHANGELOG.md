@@ -3,7 +3,9 @@
 ## 1.11.0 (candidate)
 
 - Link Cargo workspace inputs, Gradle build logic, version catalogs and Visual Studio solution members to local resolution evidence.
-- Expand qualified dependency, infrastructure, migration and notebook observations.
+- Compare solution membership and manifest changes separately from per-project restore inputs.
+- Expand qualified dependency and infrastructure observations. Read migration inputs only under matching configurations.
+- Count cells and embedded outputs in supported notebooks up to 1 MiB with format observer 1.2.0.
 - Map literal native build targets and static COBOL and JCL references with explicit uncertainty.
 
 ## 1.10.0 (2026-12-28)

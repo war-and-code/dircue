@@ -294,3 +294,43 @@ func TestBunPackageNamespaceAndCargoFingerprintVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestCargoConfigAndNamespaceRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"rust/Cargo.toml":         "[workspace]\nmembers=['app']\n",
+		"rust/app/Cargo.toml":     "[package]\nname='app'\nversion='1.0.0'\nbuild='build.rs'\n[dependencies]\nacme_core='1'\n",
+		"rust/app/build.rs":       "fn main() {}",
+		"rust/.cargo/config.toml": "[source.crates-io]\nreplace-with='private-replacement'\n",
+		"rust/app/.cargo/config":  "[net]\noffline=true\n",
+		"other/Cargo.toml":        "[package]\nname='other'\nversion='1.0.0'\n",
+	})
+	opts := dircuemap.Options{Source: "directory", NamespacePatterns: []string{"cargo:acme-*"}}
+	doc := buildInventory(t, root, opts)
+	u := inventoryUnit(t, doc, "cargo:rust/Cargo.toml")
+	if u.Fingerprint.Status != "partial" || u.Fingerprint.Digest != "" || !slices.Contains(u.ReasonCodes, "cargo_configuration_unevaluated") || len(u.NamespaceEvidence.Matches) != 1 {
+		t.Fatalf("%+v", u)
+	}
+	for _, file := range []string{"rust/.cargo/config.toml", "rust/app/.cargo/config"} {
+		if !slices.ContainsFunc(u.Inputs, func(i mapdoc.ResolutionInput) bool {
+			return i.Path == file && i.SHA256 != "" && slices.Contains(i.Roles, "cargo-config")
+		}) {
+			t.Fatalf("missing %s in %+v", file, u.Inputs)
+		}
+	}
+	if other := inventoryUnit(t, doc, "cargo:other/Cargo.toml"); other.Fingerprint.Status != "complete" {
+		t.Fatalf("unrelated configuration leaked: %+v", other)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.email=test@example.invalid", "-c", "user.name=Tester", "commit", "-qm", "fixture"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	opts.Source = "git"
+	opts.Workers = 1
+	if gitDoc := buildInventory(t, root, opts); !reflect.DeepEqual(gitDoc.ResolutionUnits, doc.ResolutionUnits) {
+		t.Fatalf("directory and Git inventories differ: %+v / %+v", doc.ResolutionUnits, gitDoc.ResolutionUnits)
+	}
+}

@@ -40,7 +40,7 @@ func AdapterGroup(p string) string {
 		return ""
 	}
 	b := path.Base(p)
-	if migrationCandidate(p) {
+	if MigrationAnchorKind(p) != "" || MigrationInputKind(p) != "" {
 		return "migration"
 	}
 	switch b {
@@ -60,6 +60,10 @@ func AdapterGroup(p string) string {
 		return "sbt"
 	case "composer.json", "composer.lock":
 		return "composer"
+	case "config", "config.toml":
+		if path.Base(path.Dir(p)) == ".cargo" {
+			return "cargo"
+		}
 	case "Cargo.toml", "Cargo.lock":
 		return "cargo"
 	case "go.mod", "go.sum", "go.work", "go.work.sum":
@@ -326,7 +330,7 @@ func AdapterManifest(p string) bool {
 	}
 	ext := strings.ToLower(path.Ext(p))
 	_, requirements := resolutionrules.RequirementsPath(p)
-	return strings.EqualFold(b, "flyway.conf") || strings.EqualFold(b, "liquibase.properties") || terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
+	return MigrationAnchorKind(p) != "" || terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
 }
 func (a *adapterInventory) charge() bool { return a.spend(1) }
 func (a *adapterInventory) spend(steps int) bool {

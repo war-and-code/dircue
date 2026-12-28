@@ -194,3 +194,53 @@ func TestCargoDefaultFeaturesDoesNotImplyFeaturesList(t *testing.T) {
 		t.Fatalf("default-features misidentified as a features list: %+v", u.Conditions)
 	}
 }
+
+func TestCargoBuildAndRegistryConditions(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml": `[package]
+name = "app"
+version = "1.0.0"
+build = "build.rs"
+[dependencies]
+serde = { version="1", optional=true, features=["derive"] }
+other = { version="1", optional=true }
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+`,
+		"build.rs":   "fn main() {}",
+		"Cargo.lock": "version = 3\n",
+	}
+	u := adapterUnit(t, files, "cargo:Cargo.toml")
+	if u.Fingerprint.Status != "complete" || hasAdapterInput(u, "build.rs") {
+		t.Fatal(u)
+	}
+	for _, code := range []string{"cargo_dependency_target", "cargo_dependency_features", "cargo_dependency_optional"} {
+		if !slices.Contains(u.Conditions, mapdoc.ResolutionCondition{Path: "Cargo.toml", Code: code, State: "unevaluated"}) {
+			t.Fatalf("missing %s: %+v", code, u)
+		}
+	}
+	if len(u.Conditions) != 3 {
+		t.Fatalf("duplicate conditions: %v", u.Conditions)
+	}
+	delete(files, "build.rs")
+	if v := adapterUnit(t, files, "cargo:Cargo.toml"); v.Fingerprint != u.Fingerprint {
+		t.Fatal("source-only build script affected local dependency inputs")
+	}
+}
+
+func TestCargoPathInputRoleIndependentOfVisitOrder(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml":          "[workspace]\nmembers=['app','shared']\nexclude=['external']\n",
+		"app/Cargo.toml":      "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nshared={path='../shared'}\nexternal={path='../external'}\n",
+		"shared/Cargo.toml":   "[package]\nname='shared'\nversion='1.0.0'\n",
+		"external/Cargo.toml": "[package]\nname='external'\nversion='1.0.0'\n",
+	}
+	u := adapterUnit(t, files, "cargo:Cargo.toml")
+	roles := map[string][]string{}
+	for _, in := range u.Inputs {
+		roles[in.Path] = in.Roles
+	}
+	if !slices.Equal(roles["external/Cargo.toml"], []string{"dependency-input"}) || !slices.Equal(roles["shared/Cargo.toml"], []string{"dependency-input", "manifest"}) || slices.Contains(u.Members, "external/Cargo.toml") || u.Fingerprint.Status != "complete" {
+		t.Fatalf("%+v", u)
+	}
+}

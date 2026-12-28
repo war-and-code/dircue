@@ -1,28 +1,58 @@
 package resolution
 
 import (
+	"maps"
 	"path"
+	"slices"
 	"strings"
 )
 
-func migrationCandidate(name string) bool {
-	b := strings.ToLower(path.Base(name))
-	if b == "flyway.conf" || b == "liquibase.properties" {
-		return true
+// MigrationAnchorKind identifies the configuration that establishes a unit.
+func MigrationAnchorKind(name string) string {
+	b := path.Base(name)
+	switch {
+	case strings.EqualFold(b, "flyway.conf"):
+		return "flyway"
+	case strings.EqualFold(b, "liquibase.properties"):
+		return "liquibase"
 	}
-	p := "/" + strings.ToLower(name)
-	return strings.HasSuffix(p, ".sql") && (strings.Contains(p, "/db/migration/") || strings.Contains(p, "/migrations/")) || strings.HasPrefix(b, "db.changelog") && (strings.HasSuffix(b, ".xml") || strings.HasSuffix(b, ".yaml") || strings.HasSuffix(b, ".yml") || strings.HasSuffix(b, ".json"))
+	return ""
 }
+
+// MigrationInputKind identifies conventional inputs. Their bytes are only
+// needed when a matching configuration is selected in an ancestor directory.
+func MigrationInputKind(name string) string {
+	b := path.Base(name)
+	switch strings.ToLower(path.Ext(b)) {
+	case ".sql":
+		dir := "/" + strings.ToLower(path.Dir(name)) + "/"
+		if strings.Contains(dir, "/db/migration/") || strings.Contains(dir, "/migrations/") {
+			return "flyway"
+		}
+	case ".xml", ".yaml", ".yml", ".json":
+		if strings.HasPrefix(strings.ToLower(b), "db.changelog") {
+			return "liquibase"
+		}
+	}
+	return ""
+}
+
 func (a *adapterInventory) migrationPlans() []*adapterPlan {
+	// a.paths is sorted. Restrict each walk to the matching subtree so that
+	// independent configurations do not consume one another's traversal budget.
+	inputs := map[string][]string{}
+	for _, name := range a.paths {
+		if kind := MigrationInputKind(name); kind != "" {
+			inputs[kind] = append(inputs[kind], name)
+		}
+	}
+	omitted := map[string][]string{}
+	for kind, dirs := range a.limits.MigrationOmitted {
+		omitted[kind] = slices.Sorted(maps.Keys(dirs))
+	}
 	var plans []*adapterPlan
 	for _, name := range a.paths {
-		b := strings.ToLower(path.Base(name))
-		eco := ""
-		if b == "flyway.conf" {
-			eco = "flyway"
-		} else if b == "liquibase.properties" {
-			eco = "liquibase"
-		}
+		eco := MigrationAnchorKind(name)
 		if eco == "" {
 			continue
 		}
@@ -31,20 +61,22 @@ func (a *adapterInventory) migrationPlans() []*adapterPlan {
 		p.unit.Coverage.LocalMembership = "partial"
 		a.partial(p, "migration_configuration_unevaluated")
 		root := path.Dir(name)
-		for _, candidate := range a.paths {
-			if !a.charge() {
+		prefix := ""
+		if root != "." {
+			prefix = root + "/"
+		}
+		dirs := a.limits.MigrationOmitted[eco]
+		i, _ := slices.BinarySearch(omitted[eco], prefix)
+		if dirs[""] || dirs[root] || i < len(omitted[eco]) && strings.HasPrefix(omitted[eco][i], prefix) {
+			a.partial(p, "migration_input_limit")
+		}
+		paths := inputs[eco]
+		start, _ := slices.BinarySearch(paths, prefix)
+		for _, candidate := range paths[start:] {
+			if !strings.HasPrefix(candidate, prefix) || !a.charge() {
 				break
 			}
-			if candidate == name || !migrationCandidate(candidate) {
-				continue
-			}
-			rel, ok := relativeUnder(root, candidate)
-			if !ok {
-				continue
-			}
-			if strings.Contains("/"+strings.ToLower(rel), "/db/migration/") || strings.Contains("/"+strings.ToLower(rel), "/migrations/") || strings.HasPrefix(strings.ToLower(path.Base(rel)), "db.changelog") {
-				a.add(p, candidate, "migration-input")
-			}
+			a.add(p, candidate, "migration-input")
 		}
 		plans = append(plans, p)
 	}

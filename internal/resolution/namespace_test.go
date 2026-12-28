@@ -16,6 +16,8 @@ func TestNamespaceFamilies(t *testing.T) {
 		{"npm:lodash", "lodash", "lodash-extra"}, {"npm:LegacyName", "LegacyName", "legacyname"}, {"npm:@Legacy/*", "@Legacy/core", "@legacy/core"}, {"pypi:Example_Pkg.*", "example-pkg-core", "example-pkg"},
 		{"go:github.com/org/*", "github.com/org/pkg", "github.com/org"}, {"cargo:example.*", "example-core", "example"},
 		{"cargo:example.*", "example_core", "examples_core"},
+		{"cargo:example-*", "example_core", "example"},
+		{"cargo:example-*", "example-core", "examples-core"},
 		{"cargo:example_core", "example-core", "example-core-extra"},
 	}
 	for _, tc := range tests {

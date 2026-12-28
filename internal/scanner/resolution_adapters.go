@@ -42,8 +42,8 @@ func (h adapterHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *adapterHeap) Push(x any)        { *h = append(*h, x.(*adapterObservation)) }
 func (h *adapterHeap) Pop() any          { v := (*h)[len(*h)-1]; *h = (*h)[:len(*h)-1]; return v }
 
-// An arbitrary text file can become an input only through a requirements
-// include. Retain selected jobs, allocating observations only for reached files.
+// Retain deferred jobs for Python includes, Gradle catalogs and migrations.
+// Allocate observations only for inputs reached from selected manifests.
 type textHeap []*job
 
 func (h textHeap) Len() int           { return len(h) }
@@ -96,6 +96,10 @@ func (a *resolutionInventory) observeAdapter(v result) {
 		group = "gradle"
 	}
 	if !resolution.ValidPath(v.path) {
+		if group == "migration" && resolution.MigrationInputKind(v.path) != "" {
+			a.omitMigration(v.path)
+			return
+		}
 		a.omitAdapter(group, v.path)
 		return
 	}
@@ -108,8 +112,11 @@ func (a *resolutionInventory) observeAdapter(v result) {
 		p = &adapterPool{}
 		a.pools[group] = p
 	}
-	if group == "python" || group == "gradle" {
+	if group == "python" || group == "gradle" || group == "migration" {
 		text, root := resolutionrules.RequirementsPath(v.path)
+		if group == "migration" {
+			text, root = resolution.MigrationInputKind(v.path) != "", false
+		}
 		if group == "gradle" {
 			text = strings.HasSuffix(v.path, ".toml") && !strings.HasSuffix(v.path, ".versions.toml")
 			root = false
@@ -133,6 +140,8 @@ func (a *resolutionInventory) observeAdapter(v result) {
 				}
 				if group == "python" {
 					a.omitText(j.path)
+				} else if group == "migration" {
+					a.omitMigration(j.path)
 				}
 			}
 			return
@@ -208,6 +217,51 @@ func (a *resolutionInventory) omitText(name string) {
 	}
 }
 
+// Keep a bounded index of discarded candidate directories by ecosystem.
+// Overflow is represented conservatively without depending on arrival order.
+func (a *resolutionInventory) omitMigration(name string) {
+	kind := resolution.MigrationInputKind(name)
+	if kind == "" {
+		return
+	}
+	if a.adapterLimits.MigrationOmitted == nil {
+		a.adapterLimits.MigrationOmitted = make(map[string]map[string]bool)
+	}
+	dirs := a.adapterLimits.MigrationOmitted[kind]
+	if dirs == nil {
+		dirs = make(map[string]bool)
+		a.adapterLimits.MigrationOmitted[kind] = dirs
+	}
+	if dirs[""] {
+		return
+	}
+	dir := path.Dir(name)
+	if !resolution.ValidPath(name) || !dirs[dir] && len(dirs) >= a.adapterLimits.MaxFiles {
+		// The empty key cannot be a selected directory. It denotes unknown scope.
+		clear(dirs)
+		dirs[""] = true
+		return
+	}
+	dirs[dir] = true
+}
+
+func migrationUnder(roots map[string]bool, name string) bool {
+	if roots["."] {
+		return true
+	}
+	for len(roots) > 0 {
+		i := strings.LastIndexByte(name, '/')
+		if i < 0 {
+			break
+		}
+		name = name[:i]
+		if roots[name] {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *adapterPool) fits(name string, size int64, limits resolution.AdapterLimits) bool {
 	if resolution.IsAdapterLock(name) {
 		// Lock syntax and digests survive only as compact facts. Bound total
@@ -274,8 +328,30 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 		p := a.pools[group]
 		slices.SortFunc(p.adapters, func(x, y *adapterObservation) int { return strings.Compare(x.file.Path, y.file.Path) })
 		queue := p.adapters
+		if group == "migration" && len(p.adapters) > 0 && len(p.text) > 0 {
+			roots := map[string]map[string]bool{}
+			for _, anchor := range p.adapters {
+				kind := resolution.MigrationAnchorKind(anchor.file.Path)
+				if roots[kind] == nil {
+					roots[kind] = map[string]bool{}
+				}
+				roots[kind][path.Dir(anchor.file.Path)] = true
+			}
+			slices.SortFunc(p.text, func(x, y *job) int { return strings.Compare(x.path, y.path) })
+			for _, candidate := range p.text {
+				kind := resolution.MigrationInputKind(candidate.path)
+				if !migrationUnder(roots[kind], candidate.path) {
+					continue
+				}
+				if len(queue) >= a.adapterLimits.MaxFiles {
+					a.omitMigration(candidate.path)
+					continue
+				}
+				queue = append(queue, &adapterObservation{file: resolution.AdapterFile{Path: candidate.path}, selected: candidate})
+			}
+		}
 		var pending map[string]*job
-		if (group == "gradle" || a.hasRequirementsRoot) && len(p.text) > 0 {
+		if (group == "gradle" || group == "python" && a.hasRequirementsRoot) && len(p.text) > 0 {
 			remaining := a.adapterLimits.MaxFiles - len(queue)
 			// A full text pool is already a heap. A shorter one can still
 			// overflow once primary manifests take their slots.
@@ -329,7 +405,11 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 				}
 			}
 			if f.Status == "adapter_limit" {
-				a.omitAdapter(group, f.Path)
+				if group == "migration" && resolution.MigrationInputKind(f.Path) != "" {
+					a.omitMigration(f.Path)
+				} else {
+					a.omitAdapter(group, f.Path)
+				}
 			}
 			if f.Status == "complete" {
 				if len(pending) > 0 {

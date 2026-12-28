@@ -15,3 +15,12 @@ func TestMigrationCandidatesRemainQualified(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrationInputsSeparatedByEcosystem(t *testing.T) {
+	files := map[string]string{"flyway.conf": "", "liquibase.properties": "", "db/migration/V1.sql": "sql", "db.changelog-master.xml": "<x/>"}
+	fly := adapterUnit(t, files, "flyway:flyway.conf")
+	liq := adapterUnit(t, files, "liquibase:liquibase.properties")
+	if !hasAdapterInput(fly, "db/migration/V1.sql") || hasAdapterInput(fly, "db.changelog-master.xml") || !hasAdapterInput(liq, "db.changelog-master.xml") || hasAdapterInput(liq, "db/migration/V1.sql") {
+		t.Fatalf("flyway=%+v liquibase=%+v", fly.Inputs, liq.Inputs)
+	}
+}
