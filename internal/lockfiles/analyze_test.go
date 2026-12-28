@@ -1507,7 +1507,7 @@ func TestNuGetMSBuildReservedPathAnchors(t *testing.T) {
 			}
 		}
 	}
-	if got := nugetDefaultName("src/My App/My App.csproj"); got != "packages.My_App.lock.json" {
+	if got := NuGetProjectLockName("src/My App/My App.csproj"); got != "packages.My_App.lock.json" {
 		t.Errorf("default name with spaces = %q", got)
 	}
 }

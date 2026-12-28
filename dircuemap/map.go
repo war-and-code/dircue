@@ -28,20 +28,24 @@ import (
 // uses the default 16 GiB limit. Set it to -1 to remove the limit.
 // DisableTreeSummary opts out of directory tree summarization.
 // ResolutionWork bounds traversal when ResolutionUnits is enabled.
-// Zero selects the default traversal budget.
+// Zero selects the default traversal budget. ResolutionMaxFiles and
+// ResolutionMaxBytes bound selected non-Maven adapter files and retained manifest
+// bytes per adapter family; ResolutionLockfileBytes bounds each lockfile.
+// Zero selects the default for each bound.
 // NamespacePatterns is a list of up to 64 Maven group
 // expressions (for example maven:org.example.*). It implies ResolutionUnits.
 type Options struct {
-	Source, Revision, Tree, ErrorPolicy string
-	Workers, MaxFiles                   int
-	MaxFileBytes, GitCacheBytes         int64
-	DigestScope, DigestFormat           string
-	DigestBytes                         int64
-	DisableTreeSummary                  bool
-	IntentObservations                  int
-	ResolutionUnits                     bool
-	ResolutionWork                      int
-	NamespacePatterns                   []string
+	Source, Revision, Tree, ErrorPolicy         string
+	Workers, MaxFiles                           int
+	MaxFileBytes, GitCacheBytes                 int64
+	DigestScope, DigestFormat                   string
+	DigestBytes                                 int64
+	DisableTreeSummary                          bool
+	IntentObservations                          int
+	ResolutionUnits                             bool
+	ResolutionWork, ResolutionMaxFiles          int
+	ResolutionMaxBytes, ResolutionLockfileBytes int64
+	NamespacePatterns                           []string
 }
 
 // DefaultOptions returns settings equivalent to the CLI's balanced preset.
@@ -49,7 +53,8 @@ func DefaultOptions() Options {
 	return Options{
 		Source: "auto", ErrorPolicy: "fail", MaxFiles: scanner.DefaultMaxTreeSize,
 		GitCacheBytes: 96 << 20, DigestScope: "git", DigestFormat: "sha1", DigestBytes: 16 << 30,
-		ResolutionWork: resolution.DefaultWork,
+		ResolutionWork: resolution.DefaultWork, ResolutionMaxFiles: resolution.DefaultAdapterFiles,
+		ResolutionMaxBytes: resolution.DefaultAdapterBytes, ResolutionLockfileBytes: resolution.DefaultLockfileBytes,
 	}
 }
 
@@ -86,6 +91,15 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	if opts.ResolutionWork == 0 {
 		opts.ResolutionWork = defaults.ResolutionWork
 	}
+	if opts.ResolutionMaxFiles == 0 {
+		opts.ResolutionMaxFiles = defaults.ResolutionMaxFiles
+	}
+	if opts.ResolutionMaxBytes == 0 {
+		opts.ResolutionMaxBytes = defaults.ResolutionMaxBytes
+	}
+	if opts.ResolutionLockfileBytes == 0 {
+		opts.ResolutionLockfileBytes = defaults.ResolutionLockfileBytes
+	}
 	if opts.DigestScope == "" {
 		opts.DigestScope = defaults.DigestScope
 	}
@@ -121,6 +135,12 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		return mapdoc.Document{}, fmt.Errorf("revision and tree require Git source")
 	case opts.IntentObservations < 0 || opts.IntentObservations > intentmap.MaxObservations:
 		return mapdoc.Document{}, fmt.Errorf("IntentObservations must be between 0 and %d", intentmap.MaxObservations)
+	case opts.ResolutionMaxFiles < 1 || opts.ResolutionMaxFiles > resolution.MaxAdapterFiles:
+		return mapdoc.Document{}, fmt.Errorf("ResolutionMaxFiles must be between 0 and %d", resolution.MaxAdapterFiles)
+	case opts.ResolutionMaxBytes < 1 || opts.ResolutionMaxBytes > resolution.MaxAdapterBytes:
+		return mapdoc.Document{}, fmt.Errorf("ResolutionMaxBytes must be between 0 and %d", resolution.MaxAdapterBytes)
+	case opts.ResolutionLockfileBytes < 1 || opts.ResolutionLockfileBytes > resolution.MaxLockfileBytes:
+		return mapdoc.Document{}, fmt.Errorf("ResolutionLockfileBytes must be between 0 and %d", resolution.MaxLockfileBytes)
 	case opts.ResolutionWork < 1 || opts.ResolutionWork > resolution.MaxWork:
 		return mapdoc.Document{}, fmt.Errorf("ResolutionWork must be between 0 and %d", resolution.MaxWork)
 	}
@@ -165,7 +185,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
 		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
 		SummarizeTrees: !opts.DisableTreeSummary, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
-		Availability: true, Environments: true, Registries: true, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork,
+		Availability: true, Environments: true, Registries: true, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
 	}
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {

@@ -13,7 +13,7 @@ func TestUnitRegroupingAndPartialEvidence(t *testing.T) {
 		return mapdoc.ResolutionInput{Path: path, Roles: []string{"manifest"}, Status: "complete", SHA256: path}
 	}
 	unit := func(root string, members ...string) mapdoc.ResolutionUnit {
-		u := mapdoc.ResolutionUnit{ID: "maven:" + root, Members: members, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet}}
+		u := mapdoc.ResolutionUnit{Ecosystem: "maven", ID: "maven:" + root, Members: members, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet}}
 		for _, p := range members {
 			u.Inputs = append(u.Inputs, input(p))
 		}
@@ -67,7 +67,7 @@ func TestUnitRegroupingAndPartialEvidence(t *testing.T) {
 
 func TestUnitRemovalUsesBothInventories(t *testing.T) {
 	unit := func(id string) mapdoc.ResolutionUnit {
-		return mapdoc.ResolutionUnit{ID: id, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", Digest: id, Algorithm: "sha256", RuleSet: mapdoc.ResolutionFingerprintRuleSet}, Inputs: []mapdoc.ResolutionInput{{Path: id, Status: "complete", Roles: []string{"parent"}}}}
+		return mapdoc.ResolutionUnit{Ecosystem: "maven", ID: id, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", Digest: id, Algorithm: "sha256", RuleSet: mapdoc.ResolutionFingerprintRuleSet}, Inputs: []mapdoc.ResolutionInput{{Path: id, Status: "complete", Roles: []string{"parent"}}}}
 	}
 	a, b := &mapdoc.ResolutionReport{InventoryComplete: true, Version: "1", RuleSet: "maven-local-inputs-v1"}, &mapdoc.ResolutionReport{InventoryComplete: true, Version: "1", RuleSet: "maven-local-inputs-v1"}
 	a.Units = []mapdoc.ResolutionUnit{unit("old/pom.xml")}
@@ -84,7 +84,7 @@ func TestUnitRemovalUsesBothInventories(t *testing.T) {
 }
 
 func TestUnitComparisonQualifications(t *testing.T) {
-	complete := mapdoc.ResolutionUnit{ID: "maven:a/pom.xml", Members: []string{"a/pom.xml"}, Inputs: []mapdoc.ResolutionInput{{Path: "a/pom.xml", Roles: []string{"manifest"}, Status: "complete"}}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", Algorithm: "sha256", RuleSet: mapdoc.ResolutionFingerprintRuleSet}}
+	complete := mapdoc.ResolutionUnit{Ecosystem: "maven", ID: "maven:a/pom.xml", Members: []string{"a/pom.xml"}, Inputs: []mapdoc.ResolutionInput{{Path: "a/pom.xml", Roles: []string{"manifest"}, Status: "complete"}}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", Algorithm: "sha256", RuleSet: mapdoc.ResolutionFingerprintRuleSet}}
 	report := func() *mapdoc.ResolutionReport {
 		return &mapdoc.ResolutionReport{Version: "1", RuleSet: "maven-local-inputs-v1", InventoryComplete: true}
 	}
@@ -136,4 +136,58 @@ func TestMarkdownResolutionInputEvidence(t *testing.T) {
 	if strings.Contains(text, "old`") || strings.ContainsAny(text, "\x1b") || !strings.Contains(text, "old‵  /pom.xml") || !strings.Contains(text, "base roles `manifest`, head roles `parent`") || !strings.Contains(text, "External state is unknown") {
 		t.Fatalf("unsafe or missing input evidence: %q", text)
 	}
+}
+
+func TestUnitComparisonRequiresKnownAdapterOnBothSides(t *testing.T) {
+	report := func() *mapdoc.ResolutionReport {
+		return &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v1", InventoryComplete: true, Units: []mapdoc.ResolutionUnit{{
+			ID: "go:go.mod", Ecosystem: "go", AdapterVersion: "go-local-inputs-v1", Members: []string{"go.mod"},
+			Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: "same"},
+		}}}
+	}
+	left, right := report(), report()
+	if got := compareUnits(left, right); got.Uncertain || got.Units[0].Status != "unchanged" {
+		t.Fatalf("supported inputs: %+v", got)
+	}
+	right.Units[0].Fingerprint.Digest = "changed"
+	if got := compareUnits(left, right); got.Uncertain || got.Units[0].Status != "changed" {
+		t.Fatalf("edit: %+v", got)
+	}
+	for _, version := range []string{"", "go-local-inputs-v2"} {
+		for _, side := range []string{"old", "both", "removal", "addition"} {
+			left, right = report(), report()
+			left.Units[0].AdapterVersion = version
+			switch side {
+			case "both":
+				right.Units[0].AdapterVersion = version
+			case "removal":
+				right.Units = nil
+			case "addition":
+				right.Units = nil
+				left, right = right, left
+			}
+			if got := compareUnits(left, right); !got.Uncertain || got.Units[0].Status != "unmappable" || got.Units[0].Reason != "incompatible_rules" {
+				t.Errorf("%s %q: %+v", side, version, got)
+			}
+		}
+	}
+}
+
+func TestIncompleteInventoryStillComparesPresentCompleteUnits(t *testing.T) {
+	unit := mapdoc.ResolutionUnit{ID: "go:go.mod", Ecosystem: "go", AdapterVersion: "go-local-inputs-v1", Members: []string{"go.mod"}, Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: "before"}}
+	a := &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v1", Units: []mapdoc.ResolutionUnit{unit}}
+	b := &mapdoc.ResolutionReport{Version: a.Version, RuleSet: a.RuleSet, InventoryComplete: true, Units: []mapdoc.ResolutionUnit{unit}}
+	check := func(left, right *mapdoc.ResolutionReport, want string) {
+		t.Helper()
+		got := compareUnits(left, right)
+		if !got.Uncertain || got.Reason != "incomplete_inventory" || len(got.Units) != 1 || got.Units[0].Status != want || want != "unmappable" && got.Units[0].Reason != "" {
+			t.Fatalf("want %s, got %+v", want, got)
+		}
+	}
+	check(a, b, "unchanged")
+	b.Units[0].Fingerprint.Digest = "after"
+	check(a, b, "changed")
+	a.Units = nil
+	check(a, b, "unmappable")
+	check(b, a, "unmappable")
 }

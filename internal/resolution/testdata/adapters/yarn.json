@@ -1,0 +1,12 @@
+{
+  "files": {
+    "package.json": "{\"name\":\"root\",\"packageManager\":\"yarn@4.0.0\",\"workspaces\":[\"packages/*\"]}",
+    "yarn.lock": "__metadata:\n  version: 8\n",
+    "packages/a/package.json": "{\"name\":\"a\"}",
+    "packages/b/package.json": "{\"name\":\"b\"}"
+  },
+  "roots": [
+    "yarn:package.json"
+  ],
+  "shared": "package.json"
+}

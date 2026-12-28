@@ -142,14 +142,14 @@ func nugetMSBuildStructuralCaseMismatch(name string) bool {
 	return false
 }
 
-// isNuGetModeledSDK lists project SDKs bundled with the .NET SDK whose props
+// IsNuGetModeledSDK lists project SDKs bundled with the .NET SDK whose props
 // and targets import Microsoft.Common.props and Microsoft.Common.targets and
 // never assign NuGetLockFilePath (SDK 10.0.401 Sdks directory). Other SDKs
 // resolve from NuGet feeds or global.json and are outside the static model.
-func isNuGetModeledSDK(sdk string) bool {
+func IsNuGetModeledSDK(sdk string) bool {
 	sdk = strings.TrimSpace(sdk)
-	name, version, versioned := strings.Cut(sdk, "/")
-	if versioned || version != "" {
+	name, _, versioned := strings.Cut(sdk, "/")
+	if versioned {
 		return false
 	}
 	switch strings.ToLower(name) {
@@ -194,7 +194,7 @@ func (w *nugetWalker) nugetGlobalSDKOverride(e *nugetEval, manifest string, sdkN
 			continue
 		}
 		for _, sdk := range sdkNames {
-			if !isNuGetModeledSDK(sdk) {
+			if !IsNuGetModeledSDK(sdk) {
 				continue
 			}
 			if version, exists := parsed.overrides[strings.ToLower(sdk)]; exists {
@@ -641,7 +641,7 @@ func (w *nugetWalker) evaluate(manifest string) (*nugetEval, error) {
 	slices.Sort(sdks)
 	var modeledSDKs []string
 	for _, sdk := range sdks {
-		if isNuGetModeledSDK(sdk) {
+		if IsNuGetModeledSDK(sdk) {
 			modeledSDKs = append(modeledSDKs, sdk)
 		} else {
 			e.addUnmodeled(manifest, "project SDK "+sdk)
@@ -1258,7 +1258,7 @@ func (w *nugetWalker) importElement(e *nugetEval, file string, node *nugetMSNode
 	if sdk := strings.TrimSpace(node.attrs["sdk"]); sdk != "" {
 		modeled := true
 		for _, name := range strings.Split(sdk, ";") {
-			if strings.TrimSpace(name) != "" && !isNuGetModeledSDK(name) {
+			if strings.TrimSpace(name) != "" && !IsNuGetModeledSDK(name) {
 				modeled = false
 			}
 		}
@@ -1656,10 +1656,10 @@ func nugetPatternFromExpressions(raw, definedIn, manifest string) string {
 	return pattern
 }
 
-// nugetDefaultName returns NuGet's project-specific lock file name. NuGet
+// NuGetProjectLockName returns NuGet's project-specific lock file name. NuGet
 // replaces spaces in the project name with underscores (SDK 10.0.401 restore
 // check).
-func nugetDefaultName(manifest string) string {
+func NuGetProjectLockName(manifest string) string {
 	name := strings.TrimSuffix(path.Base(manifest), path.Ext(manifest))
 	return "packages." + strings.ReplaceAll(name, " ", "_") + ".lock.json"
 }
@@ -1736,9 +1736,9 @@ func (c *nugetClaims) others(self, lockPath string) []string {
 	}
 	dir, base := path.Dir(lockPath), path.Base(lockPath)
 	for _, m := range c.byDir[dir] {
-		specific := path.Join(dir, nugetDefaultName(m))
+		specific := path.Join(dir, NuGetProjectLockName(m))
 		switch {
-		case strings.EqualFold(base, nugetDefaultName(m)):
+		case strings.EqualFold(base, NuGetProjectLockName(m)):
 			add(m)
 		case strings.EqualFold(base, "packages.lock.json") && !c.index.regular(specific) && len(c.index.caseVariants(specific)) == 0:
 			// NuGet prefers an existing project-specific file over

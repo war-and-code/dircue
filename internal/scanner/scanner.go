@@ -40,8 +40,10 @@ const DefaultMaxTreeSize = 100_000
 const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
-	ResolutionUnits bool
-	ResolutionWork  int
+	ResolutionUnits                             bool
+	ResolutionWork                              int
+	ResolutionMaxFiles                          int
+	ResolutionMaxBytes, ResolutionLockfileBytes int64
 	// Assessment aggregates factual repository measurements without external tools.
 	Assessment bool
 	// Lockfiles performs named static checks on selected manifest/lockfile pairs.
@@ -161,6 +163,7 @@ type result struct {
 	formatFile          *formats.Candidate
 	declarationFile     *declarations.Candidate
 	legacyInput         *resolution.InputObservation
+	legacyAdapter       []byte
 	declarationSelected bool
 	registryFile        *registries.Candidate
 	registrySource      *registries.Candidate
@@ -326,7 +329,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	defer root.Close()
 	environmentCollector := newEnvironmentAccumulator(opts)
 	lockfileCollector := newLockfileAccumulator(opts)
-	unitFiles := resolutionInventory{work: opts.ResolutionWork}
+	unitFiles := resolutionInventory{work: opts.ResolutionWork, adapterLimits: resolution.AdapterLimits{
+		Work: opts.ResolutionWork, MaxFiles: opts.ResolutionMaxFiles, MaxBytes: opts.ResolutionMaxBytes, LockfileBytes: opts.ResolutionLockfileBytes,
+	}.Normalized()}
 	availabilityCollector := newAvailabilityAccumulator(opts, snapshot)
 	focusCollector, err := newFocusAccumulator(opts, snapshot)
 	if err != nil {
@@ -667,6 +672,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		}
 		declarationCollector = declarations.New(source, tree, opts.MaxFileBytes)
 		declarationCollector.SetErrorPolicy(string(opts.ErrorPolicy))
+		if opts.ResolutionUnits {
+			declarationCollector.EnablePythonInputFacts()
+		}
 		if opts.Focus != nil || opts.Environments || opts.Lockfiles {
 			declarationCollector.EnableProjectRecords()
 		}
@@ -951,6 +959,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	}
 	if declarationCollector != nil {
 		report.Declarations, err = declarationCollector.Finish(ctx)
+		unitFiles.pythonFacts = declarationCollector.PythonInputFacts()
 		if err != nil {
 			return nil, err
 		}
@@ -966,6 +975,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	}
 	if opts.ResolutionUnits {
 		report.ResolutionUnits = unitFiles.finish(report.Declarations)
+		if err := unitFiles.extend(ctx, root, opts, report); err != nil {
+			return nil, err
+		}
 	}
 	if formatCollector != nil {
 		report.Formats, err = formatCollector.Finish(ctx)
@@ -1402,31 +1414,41 @@ func readBounded(root *os.Root, filename string, limit int64) ([]byte, bool, err
 	return content, tooLarge, err
 }
 
-func readBoundedSize(root *os.Root, filename string, limit int64) ([]byte, bool, int64, error) {
+func openSelectedRegular(root *os.Root, filename string) (*os.File, int64, error) {
 	info, err := root.Lstat(filename)
 	if err != nil {
-		return nil, false, 0, recoverable(fmt.Errorf("inspect %s: %w", filename, err))
+		return nil, 0, recoverable(fmt.Errorf("inspect %s: %w", filename, err))
 	}
 	if !info.Mode().IsRegular() {
-		return nil, false, 0, recoverable(fmt.Errorf("read %s: not a regular file", filename))
+		return nil, 0, recoverable(fmt.Errorf("read %s: not a regular file", filename))
 	}
 	file, err := openRegular(root, filename)
 	if err != nil {
-		return nil, false, 0, recoverable(fmt.Errorf("open %s: %w", filename, err))
+		return nil, 0, recoverable(fmt.Errorf("open %s: %w", filename, err))
 	}
-	defer file.Close()
 	info, err = file.Stat()
 	if err != nil {
-		return nil, false, 0, recoverable(fmt.Errorf("stat %s: %w", filename, err))
+		file.Close()
+		return nil, 0, recoverable(fmt.Errorf("stat %s: %w", filename, err))
 	}
 	if !info.Mode().IsRegular() {
-		return nil, false, 0, recoverable(fmt.Errorf("read %s: file changed to a non-regular file", filename))
+		file.Close()
+		return nil, 0, recoverable(fmt.Errorf("read %s: file changed to a non-regular file", filename))
 	}
-	content, err := readAllBounded(file, limit+1, info.Size())
+	return file, info.Size(), nil
+}
+
+func readBoundedSize(root *os.Root, filename string, limit int64) ([]byte, bool, int64, error) {
+	file, size, err := openSelectedRegular(root, filename)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	defer file.Close()
+	content, err := readAllBounded(file, limit+1, size)
 	if err != nil {
 		return nil, false, 0, recoverable(fmt.Errorf("read %s: %w", filename, err))
 	}
-	return content, int64(len(content)) > limit, info.Size(), nil
+	return content, int64(len(content)) > limit, size, nil
 }
 
 func validateFinding(finding profile.Finding) error {

@@ -1,0 +1,16 @@
+{
+  "version": "1.0.0",
+  "descriptors": [
+    {
+      "id": "example-dependency-analyzer",
+      "version": "1.0.0",
+      "tool": "example-analyzer",
+      "tool_version": "2.3.0",
+      "ecosystems": ["npm", "nuget"],
+      "prerequisites": ["local_membership", "local_inputs"],
+      "expected_coverage": "runtime",
+      "output_kind": "example-json",
+      "argv": ["example-analyzer", "--source={source}", "--unit={unit_root}", "--output={report}"]
+    }
+  ]
+}

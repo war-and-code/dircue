@@ -1,0 +1,109 @@
+{
+  "units": [
+    {
+      "adapter_version": "npm-local-inputs-v1",
+      "id": "npm:packages/excluded/package.json",
+      "ecosystem": "npm",
+      "root": "packages/excluded",
+      "members": [
+        "packages/excluded/package.json"
+      ],
+      "inputs": [
+        {
+          "path": "packages/excluded/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "852cd6af8693dbaf5485e7ec22af14483f745af6f2888d1b0fea1d8201ee41f1",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "ed099dcaca5420dd35b533733483219c076b59d378dd78e2a8cd84cf28101b36",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "pnpm-local-inputs-v1",
+      "id": "pnpm:package.json",
+      "ecosystem": "pnpm",
+      "root": ".",
+      "members": [
+        "package.json",
+        "packages/a/package.json"
+      ],
+      "inputs": [
+        {
+          "path": "package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "292b34748a43a82a85f0791d75f89b7d076b65b3705a0a86c108a8c73107e6d6",
+          "status": "complete"
+        },
+        {
+          "path": "packages/a/package.json",
+          "roles": [
+            "manifest"
+          ],
+          "sha256": "d9d719b27480b55cd4918020e7473e716ed3569c8adafe926cf9b10b4f8ef064",
+          "status": "complete"
+        },
+        {
+          "path": "pnpm-lock.yaml",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "e74b62c5192eb2ef722c43422f2a030491082daaf84011e583d0126717ce837c",
+          "status": "complete"
+        },
+        {
+          "path": "pnpm-workspace.yaml",
+          "roles": [
+            "workspace-config"
+          ],
+          "sha256": "8ba975b8c197d64b9694e67744e2bc2f3a5497802f7eb1398b6f81658d297858",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [
+        {
+          "from": "package.json",
+          "to": "packages/excluded/package.json",
+          "kind": "workspace-excluded",
+          "evidence": "package.json"
+        },
+        {
+          "from": "package.json",
+          "to": "packages/a/package.json",
+          "kind": "workspace-member",
+          "evidence": "package.json"
+        }
+      ],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "82d5ced093f79320b598cce485fde05d76ec81562c19c878302bfc426edb3c47",
+        "status": "complete"
+      }
+    }
+  ],
+  "unassigned": []
+}

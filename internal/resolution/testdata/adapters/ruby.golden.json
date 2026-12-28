@@ -1,0 +1,81 @@
+{
+  "units": [
+    {
+      "adapter_version": "ruby-local-inputs-v1",
+      "id": "ruby:a/Gemfile",
+      "ecosystem": "ruby",
+      "root": "a",
+      "members": [
+        "a/Gemfile"
+      ],
+      "inputs": [
+        {
+          "path": "a/Gemfile",
+          "roles": [
+            "manifest-or-gemspec"
+          ],
+          "sha256": "e4b4db0625c8b1ceadb66068909cacc184d84e80428ffbe878dfd81a20bb39c3",
+          "status": "complete"
+        },
+        {
+          "path": "a/Gemfile.lock",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "1fd4b7c6547e2653e000deed98684e5bbe4ba41bbc9b8a775596dd85b4fd3e95",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "partial",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [
+        "ruby_evaluation_unevaluated"
+      ],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "status": "partial"
+      }
+    },
+    {
+      "adapter_version": "ruby-local-inputs-v1",
+      "id": "ruby:a/a.gemspec",
+      "ecosystem": "ruby",
+      "root": "a",
+      "members": [
+        "a/a.gemspec"
+      ],
+      "inputs": [
+        {
+          "path": "a/a.gemspec",
+          "roles": [
+            "manifest-or-gemspec"
+          ],
+          "sha256": "17e954057fea2cf8349d9f0adafc6bb4ac6390ea3709c23de4aafaa1e110fe9a",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "partial",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [
+        "ruby_evaluation_unevaluated"
+      ],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "status": "partial"
+      }
+    }
+  ],
+  "unassigned": []
+}

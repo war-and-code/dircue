@@ -269,3 +269,15 @@ func TestGuideListsMapLocate(t *testing.T) {
 		t.Fatalf("guide does not mention SARIF in locate section")
 	}
 }
+
+func TestGuideIncludesUnitRoutingFlags(t *testing.T) {
+	out, _, err := invoke("capabilities", "--guide", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--descriptor", "--expect-unit-input", "--resolution-units"} {
+		if !strings.Contains(out, flag) {
+			t.Errorf("guide lacks %s", flag)
+		}
+	}
+}

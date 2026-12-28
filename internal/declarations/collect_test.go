@@ -433,3 +433,20 @@ func TestMavenQualifierUnsafeTextWithheldWithoutMutation(t *testing.T) {
 		t.Fatalf("unsafe qualifier handling: %+v / %+v", got, q)
 	}
 }
+
+func TestLegacyReferenceOnlyPreservesKnownGradleCondition(t *testing.T) {
+	for _, tc := range []struct{ kind, evidence, condition, want string }{
+		{"gradle-module", "settings.gradle", "Gradle script evaluation", "Gradle script evaluation"},
+		{"gradle-module", "nested/settings.gradle.kts", "Gradle script evaluation", "Gradle script evaluation"},
+		{"gradle-module", "settings.gradle", "secret condition", "condition-present; expression-withheld"},
+		{"gradle-module", "build.gradle", "Gradle script evaluation", "condition-present; expression-withheld"},
+		{"module", "settings.gradle", "Gradle script evaluation", "condition-present; expression-withheld"},
+		{"gradle-module", "settings.gradle", "", ""},
+	} {
+		d := &Document{Project: &Project{}}
+		addLegacyReference(d, Reference{Kind: tc.kind, Evidence: tc.evidence, Condition: tc.condition, Target: "child", Value: "child"})
+		if len(d.Project.References) != 1 || d.Project.References[0].Condition != tc.want {
+			t.Errorf("%+v: references %+v", tc, d.Project.References)
+		}
+	}
+}

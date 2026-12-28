@@ -1,0 +1,14 @@
+{
+  "files": {
+    "a/requirements.txt": "-r ../shared/base.txt\n-c ../shared/constraints.txt\nrequests[security]==2.0; python_version >= \"3.9\"\n",
+    "b/requirements.txt": "-r ../shared/base.txt\n",
+    "shared/base.txt": "urllib3==2.0\n",
+    "shared/constraints.txt": "urllib3<3\n"
+  },
+  "roots": [
+    "python:a/requirements.txt",
+    "python:b/requirements.txt",
+    "python:shared/constraints.txt"
+  ],
+  "shared": "shared/base.txt"
+}

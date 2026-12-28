@@ -1,0 +1,15 @@
+{
+  "files": {
+    "a/package.json": "{\"name\":\"a\",\"dependencies\":{\"shared\":\"file:../shared\"}}",
+    "b/package.json": "{\"name\":\"b\",\"dependencies\":{\"shared\":\"file:../shared\"}}",
+    "shared/package.json": "{\"name\":\"shared\",\"version\":\"1.0.0\"}",
+    "a/package-lock.json": "{\"lockfileVersion\":3,\"packages\":{\"\":{}}}",
+    "b/package-lock.json": "{\"lockfileVersion\":3,\"packages\":{\"\":{}}}"
+  },
+  "roots": [
+    "npm:a/package.json",
+    "npm:b/package.json",
+    "npm:shared/package.json"
+  ],
+  "shared": "shared/package.json"
+}

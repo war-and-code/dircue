@@ -1,0 +1,14 @@
+{
+  "files": {
+    "package.json": "{\"name\":\"root\",\"packageManager\":\"pnpm@10.0.0\"}",
+    "pnpm-workspace.yaml": "packages:\n  - packages/*\n  - \"!packages/excluded\"\n",
+    "pnpm-lock.yaml": "lockfileVersion: \"9.0\"\nimporters: {}\n",
+    "packages/a/package.json": "{\"name\":\"a\"}",
+    "packages/excluded/package.json": "{\"name\":\"excluded\"}"
+  },
+  "roots": [
+    "npm:packages/excluded/package.json",
+    "pnpm:package.json"
+  ],
+  "shared": "pnpm-workspace.yaml"
+}

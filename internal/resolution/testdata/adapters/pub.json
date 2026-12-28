@@ -1,0 +1,15 @@
+{
+  "files": {
+    "a/pubspec.yaml": "name: a\ndependencies:\n  shared:\n    path: ../shared\n",
+    "b/pubspec.yaml": "name: b\ndependencies:\n  shared:\n    path: ../shared\n",
+    "shared/pubspec.yaml": "name: shared\nversion: 1.0.0\n",
+    "a/pubspec.lock": "packages: {}\n",
+    "b/pubspec.lock": "packages: {}\n"
+  },
+  "roots": [
+    "pub:a/pubspec.yaml",
+    "pub:b/pubspec.yaml",
+    "pub:shared/pubspec.yaml"
+  ],
+  "shared": "shared/pubspec.yaml"
+}

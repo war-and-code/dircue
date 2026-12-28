@@ -1,19 +1,17 @@
 package mapdoc
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/war-and-code/dircue/internal/jsonorder"
+	"github.com/war-and-code/dircue/internal/jsontext"
 )
 
 var ErrInvalid = errors.New("invalid map document")
@@ -214,24 +212,9 @@ func Marshal(d Document) ([]byte, error) {
 }
 
 func UnmarshalStrict(data []byte) (Document, error) {
-	if !utf8.Valid(data) {
-		return Document{}, fmt.Errorf("%w: invalid UTF-8", ErrInvalid)
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var d Document
-	if err := dec.Decode(&d); err != nil {
+	if err := jsontext.DecodeRecord(data, &d); err != nil {
 		return Document{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	if err := ensureEOF(dec); err != nil {
-		return Document{}, err
-	}
 	return normalizeOwned(d)
-}
-func ensureEOF(dec *json.Decoder) error {
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return fmt.Errorf("%w: trailing JSON value", ErrInvalid)
-	}
-	return nil
 }

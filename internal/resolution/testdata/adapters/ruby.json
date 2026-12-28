@@ -1,0 +1,12 @@
+{
+  "files": {
+    "a/Gemfile": "source \"https://rubygems.org\"\ngem \"rake\", \"13.0\"\n",
+    "a/Gemfile.lock": "GEM\n  specs:\n    rake (13.0)\n",
+    "a/a.gemspec": "Gem::Specification.new do |s|\n s.name = \"a\"\n s.version = \"1.0.0\"\nend\n"
+  },
+  "roots": [
+    "ruby:a/Gemfile",
+    "ruby:a/a.gemspec"
+  ],
+  "shared": "a/Gemfile.lock"
+}

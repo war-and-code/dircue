@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dircue.invalid/examples/unit-route-descriptor-v1.schema.json",
+  "title": "Dircue unit route descriptor 1.0.0",
+  "$comment": "The parser also enforces unique object keys and descriptor IDs, valid Unicode, at most 1024 UTF-8 bytes per argument and 1 MiB total.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "descriptors"
+  ],
+  "properties": {
+    "version": {
+      "const": "1.0.0"
+    },
+    "descriptors": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/descriptor"
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "tool",
+        "tool_version",
+        "ecosystems",
+        "prerequisites",
+        "expected_coverage",
+        "output_kind",
+        "argv"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "tool": {
+          "$ref": "#/$defs/identifier"
+        },
+        "tool_version": {
+          "$ref": "#/$defs/version"
+        },
+        "ecosystems": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        },
+        "prerequisites": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "local_membership",
+              "local_inputs",
+              "external_inputs",
+              "source_binding",
+              "tool_available"
+            ]
+          }
+        },
+        "expected_coverage": {
+          "$ref": "#/$defs/identifier"
+        },
+        "output_kind": {
+          "$ref": "#/$defs/identifier"
+        },
+        "argv": {
+          "$ref": "#/$defs/argv"
+        }
+      }
+    },
+    "argument": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^([^{}\u0000\\r\\n]|\\{(source|unit_root|report)\\})+$",
+      "not": {
+        "pattern": "^-[^=]*\\{"
+      }
+    },
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "prefixItems": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/argument"
+            },
+            {
+              "not": {
+                "pattern": "[{}]|^\\s*$"
+              }
+            }
+          ]
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/argument"
+      }
+    }
+  }
+}

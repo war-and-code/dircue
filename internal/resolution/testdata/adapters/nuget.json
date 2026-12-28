@@ -1,0 +1,14 @@
+{
+  "files": {
+    "a/A.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>net8.0;net9.0</TargetFrameworks></PropertyGroup></Project>",
+    "b/B.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"/>",
+    "Directory.Packages.props": "<Project><ItemGroup><PackageVersion Include=\"Example\" Version=\"1\"/></ItemGroup></Project>",
+    "a/packages.lock.json": "{\"version\":1,\"dependencies\":{\"net8.0\":{}}}",
+    "b/packages.lock.json": "{\"version\":1,\"dependencies\":{\"net8.0\":{}}}"
+  },
+  "roots": [
+    "nuget:a/A.csproj",
+    "nuget:b/B.csproj"
+  ],
+  "shared": "Directory.Packages.props"
+}

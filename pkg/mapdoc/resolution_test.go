@@ -2,6 +2,7 @@ package mapdoc_test
 
 import (
 	"bytes"
+	"path"
 	"strings"
 	"testing"
 
@@ -155,5 +156,76 @@ func TestStrictReaderRejectsLossyUTF8(t *testing.T) {
 	data = bytes.Replace(data, []byte("directory"), []byte("d\xffrectory"), 1)
 	if _, err := mapdoc.UnmarshalStrict(data); err == nil {
 		t.Fatal("invalid UTF-8 was silently replaced")
+	}
+}
+
+func TestAdapterEvidenceValidation(t *testing.T) {
+	build := func() mapdoc.Document {
+		d := resolutionDoc()
+		r := d.ResolutionUnits
+		r.RuleSet = "multi-ecosystem-local-inputs-v1"
+		u := &r.Units[0]
+		u.Ecosystem, u.AdapterVersion, u.ID = "npm", "npm-local-inputs-v1", "npm:package.json"
+		u.Members = []string{"package.json", "a/package.json"}
+		for i := range u.Inputs {
+			u.Inputs[i].Path = u.Members[i]
+			u.Inputs[i].Roles = []string{"manifest"}
+		}
+		u.Relationships = []mapdoc.ResolutionRelationship{{From: "package.json", To: "a/package.json", Kind: "workspace-member", Evidence: "package.json"}}
+		u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+		return d
+	}
+	if _, err := mapdoc.Normalize(build()); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*mapdoc.ResolutionUnit){
+		"root mismatch":         func(u *mapdoc.ResolutionUnit) { u.Root = "elsewhere" },
+		"wrong ecosystem":       func(u *mapdoc.ResolutionUnit) { u.ID = "pnpm:package.json" },
+		"missing root":          func(u *mapdoc.ResolutionUnit) { u.Members = u.Members[1:] },
+		"unobserved evidence":   func(u *mapdoc.ResolutionUnit) { u.Relationships[0].Evidence = "unselected/package.json" },
+		"unobserved workspace":  func(u *mapdoc.ResolutionUnit) { u.Relationships[0].To = "unselected/package.json" },
+		"unsupported certainty": func(u *mapdoc.ResolutionUnit) { u.Coverage.ExternalInputs = "complete" },
+		"unqualified reason":    func(u *mapdoc.ResolutionUnit) { u.ReasonCodes = []string{"adapter_limit"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := build()
+			mutate(&d.ResolutionUnits.Units[0])
+			if _, err := mapdoc.Normalize(d); err == nil {
+				t.Fatal("accepted inconsistent saved adapter evidence")
+			}
+		})
+	}
+}
+
+func TestAdapterMemberIdentityUsesManifestAndRole(t *testing.T) {
+	for _, tc := range []struct{ ecosystem, file, role string }{
+		{"npm", "App.csproj", "manifest"},
+		{"nuget", "app.csproj", "lockfile"},
+		{"gradle", "gradle/libs.versions.toml", "version-catalog"},
+		{"go", "go.sum", "checksum"},
+		{"python", "helper.txt", "manifest-or-include"},
+		{"pub", "pubspec.lock", "lockfile"},
+	} {
+		d := resolutionDoc()
+		r := d.ResolutionUnits
+		r.RuleSet = "multi-ecosystem-local-inputs-v1"
+		u := &r.Units[0]
+		u.Ecosystem = tc.ecosystem
+		u.AdapterVersion = tc.ecosystem + "-local-inputs-v1"
+		u.ID = tc.ecosystem + ":" + tc.file
+		u.Root = path.Dir(tc.file)
+		u.Members = []string{tc.file}
+		u.Inputs = u.Inputs[:1]
+		u.Inputs[0].Path = tc.file
+		u.Inputs[0].Roles = []string{tc.role}
+		u.Relationships = []mapdoc.ResolutionRelationship{}
+		u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+		if _, err := mapdoc.Marshal(d); err == nil {
+			t.Errorf("accepted %s with role %q", u.ID, tc.role)
+		}
+		u.AdapterVersion = "future"
+		if _, err := mapdoc.Marshal(d); err != nil {
+			t.Errorf("applied current semantics to unknown adapter: %v", err)
+		}
 	}
 }

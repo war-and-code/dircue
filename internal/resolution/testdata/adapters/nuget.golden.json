@@ -1,0 +1,103 @@
+{
+  "units": [
+    {
+      "adapter_version": "nuget-local-inputs-v1",
+      "id": "nuget:a/A.csproj",
+      "ecosystem": "nuget",
+      "root": "a",
+      "members": [
+        "a/A.csproj"
+      ],
+      "inputs": [
+        {
+          "path": "Directory.Packages.props",
+          "roles": [
+            "manifest-or-import"
+          ],
+          "sha256": "520835fc3741a61af1a50c891db674a2b942fbcb9db8b53ceca8ca2ddafe1a46",
+          "status": "complete"
+        },
+        {
+          "path": "a/A.csproj",
+          "roles": [
+            "manifest-or-import"
+          ],
+          "sha256": "c982eb61c39b4ee783b889d4286d7df4dbbfd394ace74df233f0b77c65766bcb",
+          "status": "complete"
+        },
+        {
+          "path": "a/packages.lock.json",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "4d5475b58cacbc3619b6ebed4eb54b808e4758762fd153479e3b95c6ed7a68a5",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "2ce18037e9c7a8cd06ff9ebcd55e153422340f91ae16f97fef60ae5c49dd7d9f",
+        "status": "complete"
+      }
+    },
+    {
+      "adapter_version": "nuget-local-inputs-v1",
+      "id": "nuget:b/B.csproj",
+      "ecosystem": "nuget",
+      "root": "b",
+      "members": [
+        "b/B.csproj"
+      ],
+      "inputs": [
+        {
+          "path": "Directory.Packages.props",
+          "roles": [
+            "manifest-or-import"
+          ],
+          "sha256": "520835fc3741a61af1a50c891db674a2b942fbcb9db8b53ceca8ca2ddafe1a46",
+          "status": "complete"
+        },
+        {
+          "path": "b/B.csproj",
+          "roles": [
+            "manifest-or-import"
+          ],
+          "sha256": "da51678911cfa8ce7ad6b934558d2092f3fc11ba4f430ff0bd83620a5d86f21a",
+          "status": "complete"
+        },
+        {
+          "path": "b/packages.lock.json",
+          "roles": [
+            "lockfile"
+          ],
+          "sha256": "4d5475b58cacbc3619b6ebed4eb54b808e4758762fd153479e3b95c6ed7a68a5",
+          "status": "complete"
+        }
+      ],
+      "external_references": [],
+      "relationships": [],
+      "coverage": {
+        "local_membership": "complete",
+        "local_inputs": "complete",
+        "external_inputs": "unknown"
+      },
+      "reason_codes": [],
+      "fingerprint": {
+        "algorithm": "sha256",
+        "rule_set": "path-content-sha256-v1",
+        "digest": "98ea415bf083e273ff2922291c5dbe9d66552bff5a7c1f69fcb8bf0e8c94181a",
+        "status": "complete"
+      }
+    }
+  ],
+  "unassigned": []
+}

@@ -16,6 +16,13 @@ import (
 // Capture the exact bytes the declaration reader accepts. A second lookup
 // could bind a newly edited file to facts from the old one in directory mode.
 type resolutionInventory struct {
+	pythonFacts           map[string]declarations.PythonInputFacts
+	pools                 map[string]*adapterPool
+	adapterLimits         resolution.AdapterLimits
+	buildSrc              map[string]bool
+	buildSrcLimit         bool
+	hasRequirementsRoot   bool
+	adapterOmitted        int
 	work, omitted         int
 	observations          manifestHeap
 	configRoots           map[string]bool
@@ -55,6 +62,7 @@ func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 			a.codes[v.path] = nil
 		}
 	}
+	a.observeAdapter(v)
 	if !resolution.IsInput(v.path) {
 		a.observeConfig(v.path)
 		return

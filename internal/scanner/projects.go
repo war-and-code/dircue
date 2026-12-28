@@ -134,6 +134,8 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 		if opts.ResolutionUnits && resolution.IsInput(item.path) {
 			input := observedInput(item.path, item.size, data, size)
 			value.legacyInput = &input
+		} else if opts.ResolutionUnits && (resolution.IsAdapterInput(item.path) || resolution.IsGradleInput(item.path)) {
+			value.legacyAdapter = data
 		}
 	}
 	return value, nil
