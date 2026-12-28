@@ -255,7 +255,7 @@ func readPythonManifest(name string, data []byte) pythonManifest {
 	var doc *declarations.Document
 	switch {
 	case text:
-		doc = declarations.ParsePython(path.Join(path.Dir(name), "requirements.txt"), data)
+		doc = declarations.ParsePythonRequirements(name, data)
 	case path.Base(name) == "Pipfile":
 		doc = declarations.ParsePipfile(name, data)
 	default:

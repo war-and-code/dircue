@@ -18,7 +18,7 @@ func RequirementsLinks(name string, data []byte) iter.Seq2[string, string] {
 			if len(line) < 2 || line[0] != '-' {
 				continue
 			}
-			kind, raw := requirementsDirective(string(line))
+			kind, raw := declarations.PythonRequirementsDirective(string(line))
 			if kind == "" {
 				continue
 			}
@@ -41,24 +41,4 @@ func RequirementsLinks(name string, data []byte) iter.Seq2[string, string] {
 			}
 		}
 	}
-}
-
-func requirementsDirective(line string) (string, string) {
-	for _, opt := range []struct{ short, long, kind string }{
-		{"-r", "--requirement", "python-requirements-include"},
-		{"-c", "--constraint", "python-constraint"},
-	} {
-		if raw, ok := strings.CutPrefix(line, opt.short); ok {
-			return opt.kind, strings.TrimPrefix(raw, "=")
-		}
-		if raw, ok := strings.CutPrefix(line, opt.long); ok {
-			if raw == "" {
-				return opt.kind, ""
-			}
-			if raw[0] == ' ' || raw[0] == '\t' || raw[0] == '=' {
-				return opt.kind, raw[1:]
-			}
-		}
-	}
-	return "", ""
 }

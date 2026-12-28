@@ -60,8 +60,10 @@ type ResolutionFingerprint struct {
 
 // ResolutionUnit groups related local manifests, inputs, relationships, and their coverage.
 type ResolutionUnit struct {
-	AdapterVersion     string             `json:"adapter_version,omitempty"`
-	GradleDependencies []GradleDependency `json:"gradle_dependencies,omitempty"`
+	MavenManagement    *MavenManagementObservation `json:"maven_management,omitempty"`
+	NuGetLinks         *NuGetLinks                 `json:"nuget_links,omitempty"`
+	AdapterVersion     string                      `json:"adapter_version,omitempty"`
+	GradleDependencies []GradleDependency          `json:"gradle_dependencies,omitempty"`
 
 	Conditions         []ResolutionCondition         `json:"conditions,omitempty"`
 	NamespaceEvidence  *NamespaceEvidence            `json:"namespace_evidence,omitempty"`
@@ -136,6 +138,8 @@ func compareInputPath(a, b ResolutionInput) int { return strings.Compare(a.Path,
 func normalizeResolution(r *ResolutionReport) {
 	for i := range r.Units {
 		u := &r.Units[i]
+		normalizeMavenManagement(u.MavenManagement)
+		normalizeNuGetLinks(u.NuGetLinks)
 		slices.Sort(u.Members)
 		u.Members = slices.Compact(u.Members)
 		slices.Sort(u.ReasonCodes)
@@ -203,6 +207,7 @@ func validateResolution(r *ResolutionReport) error {
 	ids := map[string]bool{}
 	owners := map[string]bool{}
 	digests := map[string]string{}
+	var namespaceDigest string
 	legacy := r.Version == resolutionrules.Version && r.RuleSet == resolutionrules.Legacy
 	for _, u := range r.Units {
 		if u.ID == "" || ids[u.ID] || u.Ecosystem == "" || validatePath(u.Root) != nil || u.Members == nil || u.Inputs == nil || u.ReasonCodes == nil || u.Relationships == nil || u.ExternalReferences == nil {
@@ -299,16 +304,26 @@ func validateResolution(r *ResolutionReport) error {
 				return fmt.Errorf("invalid package source evidence")
 			}
 		}
+		if err := validateMavenManagement(u, rolesByPath); err != nil {
+			return err
+		}
+		if err := validateNuGetLinks(u, rolesByPath); err != nil {
+			return err
+		}
 		localComplete := (r.InventoryComplete || known && !legacy) && u.Coverage.LocalInputs == "complete" && u.Coverage.LocalMembership == "complete"
 		if ns := u.NamespaceEvidence; ns != nil {
+			if namespaceDigest != "" && namespaceDigest != ns.RulesSHA256 {
+				return fmt.Errorf("inconsistent namespace rule sets")
+			}
+			namespaceDigest = ns.RulesSHA256
 			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
 				return fmt.Errorf("invalid namespace evidence")
 			}
-			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && !localComplete {
+			if ns.Status != "unsupported" && !slices.Contains([]string{"maven", "nuget", "gradle", "npm", "pnpm", "yarn", "python", "go", "cargo"}, u.Ecosystem) || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && !localComplete {
 				return fmt.Errorf("inconsistent namespace coverage")
 			}
 			for _, m := range ns.Matches {
-				if rolesByPath[m.Manifest] == nil || m.Kind == "" || m.Coordinate == "" || len(m.RuleID) != 32 || strings.Trim(m.RuleID, "0123456789abcdef") != "" {
+				if rolesByPath[m.Manifest] == nil || m.Kind == "" || known && !namespaceKind(u.Ecosystem, m.Kind) || m.Coordinate == "" || len(m.RuleID) != 32 || strings.Trim(m.RuleID, "0123456789abcdef") != "" {
 					return fmt.Errorf("invalid namespace match")
 				}
 			}
@@ -319,7 +334,7 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		switch fp.Status {
 		case "complete":
-			if !localComplete || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
+			if known && u.Ecosystem == "cargo" || !localComplete || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
 				return fmt.Errorf("unqualified fingerprint")
 			}
 			for _, member := range u.Members {
@@ -462,4 +477,25 @@ func filterSettingsScopes(settings map[string]bool, inputs []ResolutionInput) {
 			delete(settings, name)
 		}
 	}
+}
+
+// namespaceKind ties each known adapter to the declaration kinds it can emit.
+func namespaceKind(ecosystem, kind string) bool {
+	switch ecosystem {
+	case "maven":
+		return kind == "maven-parent" || kind == "maven-dependency" || kind == "maven-managed-dependency" || kind == "maven-bom-import"
+	case "gradle":
+		return kind == "gradle-catalog-library" || kind == "gradle-dependency" || kind == "gradle-platform" || kind == "gradle-constraint" || kind == "gradle-constraint_platform"
+	case "nuget":
+		return kind == "package-reference" || kind == "package-version" || kind == "global-package-reference" || kind == "package-download"
+	case "npm", "pnpm", "yarn":
+		return kind == "npm-dependency" || kind == "npm-local-dependency" || kind == "npm-workspace-dependency"
+	case "python":
+		return kind == "python-dependency" || kind == "python-build-requirement"
+	case "go":
+		return kind == "go-require" || kind == "go-remote-replacement" || kind == "tool"
+	case "cargo":
+		return kind == "cargo-dependency" || kind == "cargo-workspace-dependency"
+	}
+	return false
 }

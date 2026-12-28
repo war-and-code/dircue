@@ -32,7 +32,7 @@ import (
 // ResolutionMaxBytes bound selected non-Maven adapter files and retained manifest
 // bytes per adapter family; ResolutionLockfileBytes bounds each lockfile.
 // Zero selects the default for each bound.
-// NamespacePatterns is a list of up to 64 Maven group
+// NamespacePatterns is a list of up to 64 package namespace
 // expressions (for example maven:org.example.*). It implies ResolutionUnits.
 type Options struct {
 	Source, Revision, Tree, ErrorPolicy         string
@@ -185,7 +185,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
 		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
 		SummarizeTrees: !opts.DisableTreeSummary, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
-		Availability: true, Environments: true, Registries: true, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
+		Availability: true, Environments: true, Registries: true, NamespaceRules: rules, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
 	}
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {
@@ -226,7 +226,6 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	if err := ctx.Err(); err != nil {
 		return mapdoc.Document{}, err
 	}
-	rules.Apply(report.ResolutionUnits, report.Declarations)
 	return mapbuild.Build(report, buildOpts)
 }
 

@@ -211,3 +211,60 @@ func TestConfigurableLockfileLimitEndToEnd(t *testing.T) {
 		t.Fatalf("raising lockfile limit did not restore fingerprint: %+v", npm)
 	}
 }
+
+func TestLinkBudgetsAlwaysProduceReadableMaps(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"pom.xml":                  `<project><groupId>g</groupId><artifactId>p</artifactId><version>1</version><packaging>pom</packaging><modules><module>child</module></modules><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>bom</artifactId><type>pom</type><scope>import</scope><version>1</version></dependency></dependencies></dependencyManagement></project>`,
+		"child/pom.xml":            `<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version></parent><artifactId>child</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies></project>`,
+		"bom/pom.xml":              `<project><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><packaging>pom</packaging><dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId><version>2</version></dependency></dependencies></dependencyManagement></project>`,
+		"app/App.csproj":           `<Project><ItemGroup><PackageReference Include="Example.Lib"/></ItemGroup></Project>`,
+		"Directory.Packages.props": `<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Example.Lib" Version="1.0.0"/></ItemGroup></Project>`,
+		"app/packages.lock.json":   `{"version":2,"dependencies":{"net8.0":{"Example.Lib":{"type":"Direct","requested":"[1.0.0, )","resolved":"1.1.0"}}}}`,
+	})
+	for work := 1; work <= 40; work++ {
+		t.Run(fmt.Sprint(work), func(t *testing.T) {
+			doc := buildInventory(t, root, dircuemap.Options{Source: "directory", ResolutionWork: work, NamespacePatterns: []string{"maven:g", "nuget:example.*"}})
+			if work == 40 {
+				u := inventoryUnit(t, doc, "maven:pom.xml")
+				if u.MavenManagement == nil || len(u.MavenManagement.Declarations) != 1 || len(u.MavenManagement.Declarations[0].Candidates) != 1 || len(u.MavenManagement.Declarations[0].Candidates[0].Chain) != 2 {
+					t.Fatalf("expected parent and BOM chain: %+v", u.MavenManagement)
+				}
+			}
+		})
+	}
+}
+
+func TestCargoManifestOmissionsAndWorkers(t *testing.T) {
+	root := t.TempDir()
+	const manifest = "[package]\nname='x'\nversion='1.0.0'\n[dependencies]\nexample='1'\n"
+	writeInventoryFiles(t, root, map[string]string{"a/Cargo.toml": manifest, "z/Cargo.toml": manifest})
+	for _, workers := range []int{1, 8} {
+		doc := buildInventory(t, root, dircuemap.Options{Source: "directory", Workers: workers, NamespacePatterns: []string{"cargo:example"}, ResolutionMaxFiles: 1})
+		r := doc.ResolutionUnits
+		if r.InventoryComplete || r.OmittedManifests != 1 || len(r.Units) != 1 || r.Units[0].ID != "cargo:a/Cargo.toml" || r.Units[0].NamespaceEvidence.Status != "partial" {
+			t.Fatalf("workers %d: %+v", workers, r)
+		}
+	}
+}
+
+func TestNuGetNamespacePreservesItemRoleAndSource(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"App.csproj":          `<Project><ItemGroup><PackageReference Include="Example.Real"/><PackageVersion Include="Example.Managed" Version="1.0.0"/><PackageReference Include="Example.False@bad"/><PackageReference Remove="Example.Removed"/></ItemGroup></Project>`,
+		"packages.App.config": `<packages><package id="Example.Legacy" version="1.0.0"/></packages>`,
+	})
+	doc := buildInventory(t, root, dircuemap.Options{Source: "directory", NamespacePatterns: []string{"nuget:Example.*"}})
+	ns := inventoryUnit(t, doc, "nuget:App.csproj").NamespaceEvidence
+	if ns == nil || ns.Status != "partial" || len(ns.Matches) != 3 {
+		t.Fatalf("unexpected matches: %+v", ns)
+	}
+	got := make(map[string]string)
+	for _, m := range ns.Matches {
+		got[m.Coordinate] = m.Manifest + " " + m.Kind
+	}
+	want := map[string]string{"Example.Real": "App.csproj package-reference", "Example.Managed": "App.csproj package-version", "Example.Legacy": "packages.App.config package-reference"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

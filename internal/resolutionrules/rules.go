@@ -19,7 +19,7 @@ func Supported(version, ruleSet, ecosystem, adapterVersion string) bool {
 		return false
 	}
 	switch ecosystem {
-	case "maven", "gradle", "npm", "pnpm", "yarn", "nuget", "go", "python", "ruby", "pub":
+	case "maven", "gradle", "npm", "pnpm", "yarn", "nuget", "go", "python", "ruby", "pub", "cargo":
 		return true
 	}
 	return false

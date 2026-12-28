@@ -10,6 +10,8 @@ type Requirement struct {
 	Evidence            string                     `json:"evidence"`
 	Condition           string                     `json:"condition,omitempty"`
 	Maven               *MavenDependencyQualifiers `json:"maven,omitempty"`
+	MavenVersionPresent bool                       `json:"-"` // Distinguishes an empty element from an absent version.
+	MavenLiteralVersion string                     `json:"-"` // Bounded literal version for local evidence.
 	MavenGroupUncertain bool                       `json:"-"` // Interpolation cannot establish a single group ID.
 	PotentialBOM        bool                       `json:"-"` // Managed dependency may be an import after interpolation.
 	ScopeUncertain      bool                       `json:"-"` // Maven scope may resolve to test.
@@ -21,7 +23,7 @@ type Requirement struct {
 
 // TextFields lists every retained requirement string for parser and report limits.
 func (r Requirement) TextFields() []string {
-	fields := []string{r.Kind, r.Value, r.State, r.Evidence, r.Condition}
+	fields := []string{r.Kind, r.Value, r.State, r.Evidence, r.Condition, r.MavenLiteralVersion}
 	if q := r.Maven; q != nil {
 		for _, v := range []*string{q.Scope, q.Optional, q.Type, q.Classifier} {
 			if v != nil {
@@ -52,6 +54,7 @@ type Reference struct {
 	Evidence         string `json:"evidence"`
 	Condition        string `json:"condition,omitempty"`
 	TargetBytes      int64  `json:"-"` // Selected-source size used by map assembly; never serialized.
+	NPMAlias         bool   `json:"-"` // The dependency key names an alias, not the source package.
 	ImplicitParent   bool   `json:"-"` // Maven parent relativePath was omitted.
 	AspireResource   string `json:"-"` // default, true, false, or unresolved.
 	AspireCustomName bool   `json:"-"` // A custom name can change generated Projects identifiers.

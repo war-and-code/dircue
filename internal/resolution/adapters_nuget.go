@@ -23,7 +23,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	if len(projects) == 0 {
 		return nil
 	}
-	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}, directories: map[string][]nugetConfig{}}
+	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}, directories: map[string][]nugetConfig{}, links: map[string]nugetSource{}, linkWork: a.limits.Work, linkText: a.textRemaining, redirects: map[string]bool{}}
 	for _, name := range a.paths {
 		key := strings.ToLower(name)
 		index.paths[key] = append(index.paths[key], name)
@@ -42,28 +42,71 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 			}
 		}
 	}
+	// Explicit literal lock paths may claim another project's lock. A value
+	// in a shared import can be relative to any consuming project.
+	for _, name := range a.paths {
+		if !nugetXMLInput(name) {
+			continue
+		}
+		if a.files[name].Status != "complete" {
+			index.unknownLockRedirect = true
+			continue
+		}
+		if index.linkWork <= 0 {
+			index.unknownLockRedirect = true
+			break
+		}
+		source := a.nugetLinkSource(&index, name)
+		if source.truncated {
+			index.unknownLockRedirect = true
+			break
+		}
+		for _, raw := range source.lockPaths {
+			owners := projects
+			if nugetProject(name) {
+				owners = []string{name}
+			}
+			for _, owner := range owners {
+				if !index.spendLink(1) {
+					index.unknownLockRedirect = true
+					break
+				}
+				target, ok := msbuildTarget(owner, raw)
+				if !ok {
+					index.unknownLockRedirect = true
+					break
+				}
+				index.redirects[strings.ToLower(target)] = true
+			}
+		}
+	}
 	plans := make([]*adapterPlan, 0, len(projects))
 	for _, name := range projects {
 		p := a.newPlan("nuget", name)
 		a.nugetProjectInputs(p, name, map[string]bool{}, 0, &index)
+		a.observeNuGetLinks(p, name, &index)
 		plans = append(plans, p)
 	}
 	return plans
 }
 
 type nugetIndex struct {
-	hasProjectConfigs bool
-	paths             map[string][]string
-	owners            map[string]int
-	parsed            map[string]msbuildFile
-	directories       map[string][]nugetConfig
+	hasProjectConfigs   bool
+	unknownLockRedirect bool
+	redirects           map[string]bool
+	paths               map[string][]string
+	owners              map[string]int
+	parsed              map[string]msbuildFile
+	directories         map[string][]nugetConfig
+	links               map[string]nugetSource
+	linkWork, linkText  int
 }
 
 // Keep the generic fallback when only a case variant of a specific lock
 // exists. Both ownership counting and input selection use the same candidates.
 func (i *nugetIndex) locks(project string) []string {
 	var locks []string
-	for _, base := range []string{lockfiles.NuGetProjectLockName(project), "packages.lock.json"} {
+	for _, base := range []string{resolutionrules.NuGetProjectLockName(project), "packages.lock.json"} {
 		candidate := path.Join(path.Dir(project), base)
 		variants := i.paths[strings.ToLower(candidate)]
 		if len(variants) > 0 {
@@ -460,6 +503,15 @@ func readMSBuild(input []byte, remaining int) (file msbuildFile) {
 		record("reason", "unsupported_msbuild_xml")
 	}
 	return
+}
+
+// nugetXMLInput selects MSBuild sources already retained by the NuGet adapter.
+func nugetXMLInput(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".props", ".targets", ".user":
+		return true
+	}
+	return nugetProject(name)
 }
 
 func nugetProject(name string) bool {

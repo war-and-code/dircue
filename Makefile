@@ -1,4 +1,4 @@
-VERSION ?= 1.8.0
+VERSION ?= 1.9.0
 REFERENCE_IMAGE ?= dircue-linguist:9.7.0
 RELEASE_DIR ?= dist
 WHEEL_DIR ?= $(RELEASE_DIR)/wheels
@@ -148,7 +148,7 @@ fetch-receipts: ## Restore archived evidence receipts from GitHub release eviden
 # formats, targeted analysis, context) against a version-stamped build. The release
 # workflow runs them on packaged artifacts; running them here catches drift
 # before a release. Offline.
-RELEASE_SMOKE_VERSION ?= 1.8.0-rc.1
+RELEASE_SMOKE_VERSION ?= 1.9.0-rc.1
 RELEASE_SMOKE_DIR ?= .cache/release-smoke
 .PHONY: release-smoke
 release-smoke: ## Run the offline core release smokes against a stamped binary

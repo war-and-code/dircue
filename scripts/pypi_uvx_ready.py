@@ -48,46 +48,95 @@ def redact_diagnostic(data):
     return encoded
 
 
+def public_pypi_url(value):
+    """Accept only an uncredentialed URL on a public PyPI HTTPS host."""
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        return (parsed.scheme.lower() == 'https'
+                and host in {'pypi.org', 'files.pythonhosted.org'}
+                and parsed.username is None and parsed.password is None
+                and parsed.netloc.lower() in (host, host + ':443'))
+    except ValueError:
+        return False
+
+
+def native_transport_failure(output):
+    """Recognize a complete uv network error chain, never arbitrary causes."""
+    if 'hash' in output.lower():
+        return False
+    lines = output.strip().splitlines()
+    if not lines or len(lines) > 24:
+        return False
+    while lines and re.fullmatch(
+            r'WARN Retry attempt #\d+\. Sleeping \d+(?:\.\d+)?s before the next attempt', lines[0]):
+        lines.pop(0)
+    if not lines:
+        return False
+    retry = r'Request failed after \d+ retries(?: in \d+(?:\.\d+)?s)?'
+    fetch_message = r'Failed to fetch:? (?P<quote>`?)(?P<url>https://[^`\s<>"\']+)(?P=quote)'
+    header = re.fullmatch('error: ' + retry, lines[0])
+    fetch = re.fullmatch('error: ' + fetch_message, lines[0])
+    if not header and not fetch:
+        return False
+    urls = [fetch.group("url")] if fetch else []
+    network = bool(header)
+    for line in lines[1:]:
+        cause = re.fullmatch(r'  Caused by: (.+)', line)
+        if not cause:
+            return False
+        value = cause.group(1)
+        fetch = re.fullmatch(fetch_message, value)
+        request = re.fullmatch(r'error sending request for url \((?P<url>[^\s()]+)\)', value)
+        if fetch or request:
+            urls.append((fetch or request).group("url"))
+        elif re.fullmatch(retry, value):
+            network = True
+        elif value in {'client error (Connect)', 'tunnel error: failed to create underlying connection',
+                       'tcp connect error'}:
+            continue
+        elif re.fullmatch(r'(?:Connection refused|Connection reset by peer|Network is unreachable|'
+                          r'Name or service not known|Temporary failure in name resolution|'
+                          r'dns lookup failed|operation timed out|timed out|TLS handshake failed)'
+                          r'(?: \(os error \d+\))?', value, re.IGNORECASE):
+            network = True
+        else:
+            return False
+    return network and bool(urls) and all(public_pypi_url(url) for url in urls) and len(set(urls)) == 1
+
+
 def classify_uv_failure(version, returncode, stdout, stderr):
     """Recognize retryable-looking uv stderr; merged output cannot prove pre-execution."""
     # stdout means the command may have started the package executable. Never
     # retry it, even when stderr also contains a uv-looking diagnostic.
-    if returncode != 2 or stdout:
+    if returncode not in (1, 2) or stdout:
         return
     output = stderr.decode('utf-8', errors='replace')
-    lowered = output.lower()
-    resolver_header = re.search(
-        r'(?im)^\s*(?:×\s*)?(?:error:\s*)?no solution found when resolving dependencies\s*:',
-        output)
-    exact_missing = re.compile(
-        r'\bno version of\s+dircue\s*==\s*' + re.escape(version) + r'(?![A-Za-z0-9_.+-])',
-        re.IGNORECASE)
-    if resolver_header and exact_missing.search(output) and 'hash' not in lowered:
+    pin = re.escape(version)
+    if returncode == 1:
+        # Only the tool resolver's pinned-version diagnostic is known to
+        # use exit 1. Do not extend transport retries to application errors.
+        if re.fullmatch(
+                r'\s*×\s*No solution found when resolving tool dependencies:\s*'
+                rf'╰─▶\s*Because there is no version of dircue=={pin} and you require\s+'
+                rf'dircue=={pin}, we can conclude that your requirements are unsatisfiable\.\s*',
+                output):
+            raise RetryableUvFailure('uv could not resolve the pinned dircue tool version')
+        return
+    # A mixed diagnostic can include unrelated application errors.
+    if re.fullmatch(
+            r'\s*(?:×\s*)?(?:error:\s*)?No solution found when resolving dependencies\s*:\s*'
+            rf'Because there is no version of dircue\s*==\s*{pin} and you require it\.\s*',
+            output, re.IGNORECASE):
         raise RetryableUvFailure('uv could not resolve the exact dircue version from its public index')
 
-    # A resolver envelope or failed-download header alone can also describe a
-    # bad hash. Require a transport cause and a parsed HTTPS URL on a public
-    # PyPI host. uv forwards native stderr into the same stream, so even these
-    # signatures remain text heuristics rather than proof of pre-execution.
-    transport_cause = re.search(
-        r'(?i)(?:request failed after\s+\d+\s+retries|dns lookup failed|name or service not known|'
-        r'temporary failure in name resolution|connection refused|connection reset by peer|'
-        r'network is unreachable|tls handshake failed|timed out|timeout)', output)
-    uv_error_header = re.search(r'(?im)^\s*error:\s*', output)
-    public_hosts = {'pypi.org', 'files.pythonhosted.org'}
-    has_public_url = False
-    for candidate in re.findall(r'https?://[^\s<>"\']+', output, re.IGNORECASE):
-        try:
-            parsed = urlsplit(candidate)
-            host = parsed.hostname
-            if (parsed.scheme.lower() == 'https' and host in public_hosts
-                    and parsed.username is None and parsed.password is None
-                    and parsed.netloc.lower() in (host, host + ':443')):
-                has_public_url = True
-                break
-        except ValueError:
-            continue
-    if uv_error_header and transport_cause and has_public_url and 'hash' not in lowered:
+    # Accept only complete uv transport diagnostics on public PyPI hosts.
+    match = re.fullmatch(
+        r'\s*error:\s*Request failed after\s+\d+\s+retries:\s*(https://[^\s<>"\']+)\s*',
+        output, re.IGNORECASE)
+    if match and 'hash' not in output.lower() and public_pypi_url(match.group(1)):
+        raise RetryableUvFailure('uv could not connect to public PyPI')
+    if native_transport_failure(output):
         raise RetryableUvFailure('uv could not connect to public PyPI')
 
 

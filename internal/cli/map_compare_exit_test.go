@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/mapdiff"
@@ -276,6 +277,56 @@ func TestBuiltMapComparisonExits(t *testing.T) {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 3 || stderr.Len() == 0 {
 			t.Fatalf("output error should exit 3 with diagnostic: err=%v stderr=%q", err, stderr.String())
+		}
+	}
+}
+
+func TestPartialLegacyInputEvidenceDoesNotChangeOutcome(t *testing.T) {
+	saved := func(digest, rule string) string {
+		d := mapComparisonFixture("unchanged", "aaa", true)
+		d.ResolutionUnits = &mapdoc.ResolutionReport{
+			Version: "1", RuleSet: "maven-local-inputs-v1", InventoryComplete: false,
+			Unassigned: []mapdoc.ResolutionUnassigned{},
+			Units: []mapdoc.ResolutionUnit{{
+				ID: "maven:pom.xml", Root: ".", Ecosystem: "maven", Members: []string{"pom.xml"},
+				Relationships: []mapdoc.ResolutionRelationship{}, ExternalReferences: []mapdoc.ResolutionExternalReference{},
+				Inputs:      []mapdoc.ResolutionInput{{Path: "pom.xml", Roles: []string{"manifest"}, Status: "complete", SHA256: strings.Repeat(digest, 64)}},
+				Coverage:    mapdoc.ResolutionCoverage{LocalMembership: "partial", LocalInputs: "partial", ExternalInputs: "unknown"},
+				ReasonCodes: []string{"inventory_incomplete"},
+				Fingerprint: mapdoc.ResolutionFingerprint{Algorithm: "sha256", RuleSet: rule, Status: "partial"},
+			}},
+		}
+		return writeComparisonMapFixture(t, "saved.json", d)
+	}
+	a := saved("a", mapdoc.ResolutionFingerprintRuleSet)
+	for _, tc := range []struct{ head, want string }{
+		{a, "equal"},
+		{saved("b", mapdoc.ResolutionFingerprintRuleSet), "different"},
+		{saved("b", "unknown-format"), "unavailable"},
+	} {
+		for _, format := range []string{"text", "markdown", "json"} {
+			args := []string{"map", "compare", "--exit-code"}
+			if format == "json" {
+				args = append(args, "--json")
+			} else {
+				args = append(args, "--format", format)
+			}
+			out, stderr, err := invoke(append(args, a, tc.head)...)
+			var e *comparisonExit
+			if !errors.As(err, &e) || e.code != 2 || stderr != "" {
+				t.Fatalf("%s %s: %v %q", format, tc.want, err, stderr)
+			}
+			if format == "json" {
+				var r mapdiff.Report
+				if err := json.Unmarshal([]byte(out), &r); err != nil {
+					t.Fatal(err)
+				}
+				if r.Status != "indeterminate" || r.Counts.Material != 0 || !r.ResolutionUnits.Uncertain || r.ResolutionUnits.Units[0].Reason != "incomplete_inventory" || r.ResolutionUnits.Units[0].Inputs[0].ObservedBytes != tc.want {
+					t.Fatal(out)
+				}
+			} else if !strings.Contains(out, "observed bytes "+tc.want) || !strings.Contains(out, "unmappable") {
+				t.Fatal(out)
+			}
 		}
 	}
 }

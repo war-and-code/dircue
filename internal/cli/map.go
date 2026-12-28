@@ -214,7 +214,7 @@ func newMapCommand(opts *options) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&summary, "summary", false, "Print a compact human-readable map summary")
-	cmd.Flags().StringArrayVar(&namespaces, "namespace", nil, "Match a declared Maven namespace, e.g. maven:org.example.* (repeatable, implies --resolution-units)")
+	cmd.Flags().StringArrayVar(&namespaces, "namespace", nil, "Match a declared package namespace (maven, gradle, nuget, npm, pypi, go, cargo) (repeatable, implies --resolution-units)")
 	cmd.Flags().BoolVar(&resolutionUnits, "resolution-units", false, "Include dependency resolution units")
 	cmd.Flags().BoolVar(&forestMode, "forest", false, "Discover nested Git roots and produce a forest document instead of a single map")
 	cmd.Flags().IntVar(&budgetFiles, "budget-files", scanner.DefaultMaxTreeSize, "Maximum source entries to inventory; a hit returns partial coverage and exit 0")

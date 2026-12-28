@@ -86,6 +86,11 @@ func IsAdapterInput(p string) bool { return AdapterGroup(p) != "" }
 func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) {
 	for i := range r.Units {
 		r.Units[i].AdapterVersion = resolutionrules.Legacy
+		if limits.SourceIncomplete && r.Units[i].MavenManagement != nil {
+			m := r.Units[i].MavenManagement
+			m.Status = "partial"
+			m.Reasons = unique(append(m.Reasons, "resolution_incomplete"))
+		}
 	}
 	limits = limits.Normalized()
 	g, gu, gl := buildGradle(files, limits)
@@ -104,6 +109,13 @@ func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.Pyth
 func qualifyInventory(units []Unit) {
 	for i := range units {
 		u := &units[i]
+		if u.NuGetLinks != nil {
+			u.NuGetLinks.Status = "partial"
+			for j := range u.NuGetLinks.Links {
+				u.NuGetLinks.Links[j].State = "indeterminate"
+				u.NuGetLinks.Links[j].Reason = "inventory_incomplete"
+			}
+		}
 		u.Coverage.LocalMembership = "partial"
 		u.Coverage.LocalInputs = "partial"
 		u.ReasonCodes = unique(append(u.ReasonCodes, "inventory_incomplete"))

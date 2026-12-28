@@ -11,23 +11,22 @@ import (
 
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"golang.org/x/mod/module"
 )
 
 var groupPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
 
 type Rule struct {
-	ID, Group   string
-	Descendants bool
+	ID, Group, Ecosystem string
+	Descendants          bool
 }
 type NamespaceRules struct {
 	rules  []Rule
 	digest string
 }
 
-// ParseNamespaces accepts repeatable maven:org.example.* expressions. Only
-// the final whole segment can be a wildcard, which excludes the bare prefix.
+// ParseNamespaces parses bounded caller-supplied literal namespace rules.
 func ParseNamespaces(values []string) (NamespaceRules, error) {
 	if len(values) == 0 {
 		return NamespaceRules{}, nil
@@ -45,94 +44,42 @@ func ParseNamespaces(values []string) (NamespaceRules, error) {
 	sorted = slices.Compact(sorted)
 	var out NamespaceRules
 	for _, v := range sorted {
-		prefix, ok := strings.CutPrefix(v, "maven:")
-		group, wild := strings.CutSuffix(prefix, ".*")
-		if !ok || !groupPattern.MatchString(group) {
-			return NamespaceRules{}, fmt.Errorf("expected a Maven namespace such as maven:org.example.*")
+		eco, p, ok := strings.Cut(v, ":")
+		if !ok {
+			return NamespaceRules{}, fmt.Errorf("invalid namespace pattern %q", v)
+		}
+		suffix := ".*"
+		if eco == "npm" || eco == "go" {
+			suffix = "/*"
+		}
+		name, wild := strings.CutSuffix(p, suffix)
+		valid := false
+		switch eco {
+		case "maven", "gradle":
+			valid = groupPattern.MatchString(name)
+		case "cargo":
+			valid = namespaceID.MatchString(name) && !strings.Contains(name, ".")
+		case "nuget":
+			valid = len(name) <= 100 && namespaceID.MatchString(name)
+		case "pypi":
+			valid = namespaceID.MatchString(name)
+		case "npm":
+			valid = npmName.MatchString(name)
+			if wild {
+				valid = npmScope.MatchString(name)
+			}
+		case "go":
+			valid = module.CheckImportPath(name) == nil
+		}
+		if !valid {
+			return NamespaceRules{}, fmt.Errorf("invalid %s namespace pattern %q", eco, v)
 		}
 		id := sha256.Sum256([]byte(v))
-		out.rules = append(out.rules, Rule{ID: hex.EncodeToString(id[:16]), Group: group, Descendants: wild})
+		out.rules = append(out.rules, Rule{ID: hex.EncodeToString(id[:16]), Group: normalizeNamespace(eco, name), Ecosystem: eco, Descendants: wild})
 	}
 	sum := sha256.Sum256([]byte("namespace-v1\x00" + strings.Join(sorted, "\x00")))
 	out.digest = hex.EncodeToString(sum[:])
 	return out, nil
-}
-
-func (rules NamespaceRules) Apply(r *mapdoc.ResolutionReport, decl *declarations.Report) {
-	if r == nil || len(rules.rules) == 0 {
-		return
-	}
-	byID := map[string][]declarations.Requirement{}
-	if decl != nil {
-		for _, p := range decl.Projects {
-			if p.Kind == "maven" {
-				byID[p.ID] = p.Requirements
-			}
-		}
-	}
-	budget, textBudget := 100000, declarations.MaxOutputBytes
-	for i := range r.Units {
-		u := &r.Units[i]
-		ns := &mapdoc.NamespaceEvidence{RulesSHA256: rules.digest, Status: "complete", Matches: []mapdoc.NamespaceMatch{}}
-		u.NamespaceEvidence = ns
-		if u.Ecosystem != "maven" {
-			ns.Status = "unsupported"
-			continue
-		}
-		// Current adapters qualify affected units when their own inventory
-		// is truncated. A different family's limit cannot hide Maven inputs.
-		isolated := r.RuleSet == RuleSet && resolutionrules.Supported(r.Version, r.RuleSet, u.Ecosystem, u.AdapterVersion)
-		if !r.InventoryComplete && !isolated || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete" {
-			ns.Status = "partial"
-		}
-		seen := make(map[mapdoc.NamespaceMatch]bool)
-		for _, input := range u.Inputs {
-			manifest := input.Path
-			if _, ok := byID[manifest]; !ok || input.Status != "complete" {
-				ns.Status = "partial"
-				continue
-			}
-			for _, d := range byID[manifest] {
-				if budget <= 0 {
-					ns.Status = "partial"
-					break
-				}
-				budget--
-				switch d.Kind {
-				case "maven-parent", "maven-dependency", "maven-managed-dependency", "maven-bom-import":
-				default:
-					continue
-				}
-				group, rest, found := strings.Cut(d.Value, ":")
-				if !found || d.MavenGroupUncertain || strings.Count(rest, ":") > 1 || !groupPattern.MatchString(group) {
-					ns.Status = "partial"
-					continue
-				}
-				for _, rule := range rules.rules {
-					matches := group == rule.Group
-					if rule.Descendants {
-						matches = strings.HasPrefix(group, rule.Group+".")
-					}
-					if !matches {
-						continue
-					}
-					match := mapdoc.NamespaceMatch{RuleID: rule.ID, Manifest: manifest, Kind: d.Kind, Coordinate: d.Value}
-					if seen[match] {
-						continue
-					}
-					cost := len(rule.ID) + len(manifest) + len(d.Kind) + len(d.Value)
-					if len(ns.Matches) >= 1024 || budget <= 0 || cost > textBudget {
-						ns.Status = "partial"
-						break
-					}
-					seen[match] = true
-					ns.Matches = append(ns.Matches, match)
-					textBudget -= cost
-					budget--
-				}
-			}
-		}
-	}
 }
 
 // markerScope associates selected files with a directory, without inspecting
@@ -277,6 +224,13 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit
 			}
 		}
 		if limited {
+			if ns := u.NamespaceEvidence; ns != nil && ns.Status == "complete" {
+				ns.Status = "partial"
+			}
+			if m := u.MavenManagement; m != nil {
+				m.Status = "partial"
+				m.Reasons = unique(append(m.Reasons, "resolution_incomplete"))
+			}
 			u.ReasonCodes = unique(append(u.ReasonCodes, "context_limit"))
 			u.Coverage.LocalInputs = "partial"
 			u.Fingerprint.Status = "partial"
