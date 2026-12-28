@@ -15,6 +15,7 @@
 - Add the supported Go entry point `dircuemap.Build` and share map construction with the CLI. The supported document model stays in `pkg/mapdoc`. The other 32 previously unsupported implementation packages have moved from `pkg/` to `internal/`. External code importing them must migrate.
 - Preserve declared Maven scope, optionality and type. Report managed dependencies and imported BOMs separately from direct dependencies.
 - Add opt-in `map --resolution-units` for Maven projects, shared local inputs, SHA-256 fingerprints, external references and explicit uncertainty. Compare saved inventories with `map compare`. Existing maps remain readable. Older strict readers may reject new fields.
+- Update the release compiler and source build minimum to Go 1.26.12 and refresh the optional structural worker’s locked dependencies.
 
 ## 1.5.0 (2026-10-07)
 
