@@ -268,3 +268,29 @@ func TestNuGetNamespacePreservesItemRoleAndSource(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestBunPackageNamespaceAndCargoFingerprintVersions(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"package.json": `{"packageManager":"bun@1.2.0","dependencies":{"@example/core":"1"}}`,
+		"bun.lock":     "{}",
+		"Cargo.toml":   "[package]\nname='app'\nversion='1.0.0'\n",
+	})
+	d := buildInventory(t, root, dircuemap.Options{Source: "directory", NamespacePatterns: []string{"npm:@example/*"}})
+	bun := inventoryUnit(t, d, "bun:package.json")
+	if ns := bun.NamespaceEvidence; ns == nil || len(ns.Matches) != 1 || ns.Matches[0].Manifest != "package.json" {
+		t.Fatalf("Bun namespace evidence: %+v", ns)
+	}
+	cargo := inventoryUnit(t, d, "cargo:Cargo.toml")
+	if cargo.Fingerprint.Status != "complete" {
+		t.Fatalf("Cargo v2 fingerprint: %+v", cargo)
+	}
+	cargo.AdapterVersion = "cargo-local-inputs-v1"
+	d.ResolutionUnits.Units = []mapdoc.ResolutionUnit{cargo}
+	for _, rules := range []string{"multi-ecosystem-local-inputs-v1", "multi-ecosystem-local-inputs-v2"} {
+		d.ResolutionUnits.RuleSet = rules
+		if err := mapdoc.Validate(d); err == nil || !strings.Contains(err.Error(), "legacy Cargo") {
+			t.Fatalf("%s: expected rejection of legacy Cargo fingerprint, got %v", rules, err)
+		}
+	}
+}

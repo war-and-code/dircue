@@ -15,10 +15,10 @@ func parseMake(src string, r *Result) {
 	scanner.Buffer(make([]byte, 4096), MaxBytes)
 	phony := map[string]bool{}
 	lines := []string{}
-	var pending string
+	var pending strings.Builder
 	for scanner.Scan() {
 		raw := scanner.Text()
-		if strings.HasPrefix(raw, "\t") && pending == "" {
+		if strings.HasPrefix(raw, "\t") && pending.Len() == 0 {
 			continue
 		}
 		line := strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
@@ -26,12 +26,13 @@ func parseMake(src string, r *Result) {
 		if continued {
 			line = strings.TrimSuffix(line, "\\")
 		}
-		pending += line + " "
+		pending.WriteString(line)
+		pending.WriteByte(' ')
 		if continued {
 			continue
 		}
-		line = strings.TrimSpace(pending)
-		pending = ""
+		line = strings.TrimSpace(pending.String())
+		pending.Reset()
 		if strings.HasPrefix(line, ".PHONY:") {
 			for _, n := range strings.Fields(strings.TrimPrefix(line, ".PHONY:")) {
 				phony[n] = true
@@ -39,7 +40,7 @@ func parseMake(src string, r *Result) {
 		}
 		lines = append(lines, line)
 	}
-	if pending != "" {
+	if pending.Len() != 0 {
 		r.reason("incomplete_continuation")
 	}
 
@@ -57,6 +58,8 @@ func parseMake(src string, r *Result) {
 		if strings.HasPrefix(line, "include ") || strings.HasPrefix(line, "-include ") {
 			if strings.ContainsAny(line, "$%*") {
 				r.reason("computed_include")
+			} else {
+				r.reason("unresolved_include")
 			}
 			continue
 		}

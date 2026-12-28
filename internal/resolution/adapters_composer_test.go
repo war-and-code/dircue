@@ -36,3 +36,15 @@ func TestComposerDeterministicInputOrder(t *testing.T) {
 		t.Fatalf("nondeterministic: %+v / %+v", a, b)
 	}
 }
+
+func TestComposerIgnoresDependencyRepositories(t *testing.T) {
+	files := map[string]string{
+		"composer.json":       `{"repositories":[{"type":"path","url":"lib"}]}`,
+		"lib/composer.json":   `{"repositories":[{"type":"path","url":"../other"}]}`,
+		"other/composer.json": `{}`,
+	}
+	u := adapterUnit(t, files, "composer:composer.json")
+	if !hasAdapterInput(u, "lib/composer.json") || hasAdapterInput(u, "other/composer.json") || len(u.Relationships) != 1 {
+		t.Fatalf("dependency repositories should not be loaded: %+v", u)
+	}
+}

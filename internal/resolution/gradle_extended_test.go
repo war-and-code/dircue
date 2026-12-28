@@ -28,3 +28,19 @@ dependencyResolutionManagement { versionCatalogs { create("libs") { from(files("
 		t.Fatal("dynamic settings should remain partial")
 	}
 }
+
+func TestGradleBuildSrcCustomCatalogInput(t *testing.T) {
+	files := []AdapterFile{gradleFile("settings.gradle.kts", ""), gradleFile("build.gradle.kts", ""), gradleFile("buildSrc/settings.gradle.kts", `dependencyResolutionManagement { versionCatalogs { create("corp") { from(files("catalogs/custom.toml")) } } }`), gradleFile("buildSrc/catalogs/custom.toml", "[versions]\nx='1'\n")}
+	units, _ := Gradle(files)
+	for _, u := range units {
+		if u.ID == "gradle:settings.gradle.kts" {
+			if !slices.ContainsFunc(u.Inputs, func(i Input) bool {
+				return i.Path == "buildSrc/catalogs/custom.toml" && slices.Contains(i.Roles, "version-catalog")
+			}) {
+				t.Fatalf("missing buildSrc custom catalog: %+v", u.Inputs)
+			}
+			return
+		}
+	}
+	t.Fatal("missing root unit")
+}

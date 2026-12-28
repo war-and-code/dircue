@@ -26,6 +26,8 @@ type Collector struct {
 	files   []file
 	bytes   int
 	partial bool
+	seen    bool
+	cutoff  string
 }
 
 func New() *Collector           { return &Collector{} }
@@ -46,7 +48,12 @@ func (c *Collector) Detect(ctx context.Context, f profile.File) ([]profile.Findi
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.seen = true
 	if f.Size < 0 || f.Size > maxFileBytes || int64(len(f.Content)) != f.Size {
+		c.partial = true
+		return nil, nil
+	}
+	if c.cutoff != "" && f.Path >= c.cutoff {
 		c.partial = true
 		return nil, nil
 	}
@@ -57,6 +64,7 @@ func (c *Collector) Detect(ctx context.Context, f profile.File) ([]profile.Findi
 	}
 	if i == len(c.files) && (len(c.files) >= maxFiles || c.bytes+len(f.Content) > maxBytes) {
 		c.partial = true
+		c.cutoff = f.Path
 		return nil, nil
 	}
 	item := file{f.Path, append([]byte(nil), f.Content...)}
@@ -65,6 +73,9 @@ func (c *Collector) Detect(ctx context.Context, f profile.File) ([]profile.Findi
 	for len(c.files) > maxFiles || c.bytes > maxBytes {
 		last := len(c.files) - 1
 		c.bytes -= len(c.files[last].data)
+		if c.cutoff == "" || c.files[last].name < c.cutoff {
+			c.cutoff = c.files[last].name
+		}
 		c.files[last] = file{}
 		c.files = c.files[:last]
 		c.partial = true
@@ -84,7 +95,8 @@ type reference struct {
 	dynamic    bool
 }
 
-func (c *Collector) Finish(sourceIncomplete bool) ([]mapdoc.Node, []mapdoc.Edge) {
+// Finish returns selected graph evidence and whether inventory gaps prevented linking.
+func (c *Collector) Finish(sourceIncomplete bool) ([]mapdoc.Node, []mapdoc.Edge, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var all []declaration
@@ -109,5 +121,7 @@ func (c *Collector) Finish(sourceIncomplete bool) ([]mapdoc.Node, []mapdoc.Edge)
 		}
 		all = append(all, parsed...)
 	}
-	return graph(all, c.partial || sourceIncomplete)
+	incomplete := c.partial || sourceIncomplete && c.seen
+	nodes, edges := graph(all, incomplete)
+	return nodes, edges, incomplete
 }

@@ -63,7 +63,7 @@ func (a *adapterInventory) scriptedLiteralPaths(p *adapterPlan, name, ecosystem,
 		return
 	}
 	text := string(f.Data)
-	if strings.Contains(text, "/*") || strings.Contains(text, "*/") || strings.Contains(text, `"""`) || strings.Contains(text, "~S") || strings.Contains(text, "~s") {
+	if strings.Contains(text, "/*") || strings.Contains(text, "*/") || strings.Contains(text, `"""`) || strings.Contains(text, "'''") || strings.Contains(text, "~S") || strings.Contains(text, "~s") {
 		return
 	}
 	pattern := swiftLiteralPath

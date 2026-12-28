@@ -77,6 +77,16 @@ func validateSolutionGroups(groups []SolutionGroup, units []ResolutionUnit) erro
 			if g.Status == "complete" && (m.Status != "observed" || m.Kind == "mixed" || m.Kind == "managed" && m.Unit == "" || ext == ".slnf" && !bases[g.Base][m.Path]) {
 				return fmt.Errorf("unconfirmed solution membership")
 			}
+			expectedKind := "other"
+			switch strings.ToLower(path.Ext(m.Path)) {
+			case ".csproj", ".fsproj", ".vbproj":
+				expectedKind = "managed"
+			case ".vcxproj":
+				expectedKind = "mixed"
+			}
+			if m.Kind != expectedKind {
+				return fmt.Errorf("invalid solution member kind")
+			}
 			seenMembers[m.Path] = true
 			if m.Unit != "" {
 				u, ok := known[m.Unit]

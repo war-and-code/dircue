@@ -18,6 +18,13 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 	}
 	nodes := []mapdoc.Node{}
 	edges := []mapdoc.Edge{}
+	edgeIDs := map[string]bool{}
+	addEdge := func(e mapdoc.Edge) {
+		if !edgeIDs[e.ID] {
+			edgeIDs[e.ID] = true
+			edges = append(edges, e)
+		}
+	}
 	byDir := map[string][]string{}
 	dirs := map[string]int{}
 	dirRoots := map[string]int{}
@@ -74,14 +81,14 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 			}
 			ensureDir(p)
 			kind := strings.TrimPrefix(q.Kind, "buildsys-")
-			if kind == "project" || kind == "build-link" || kind == "external-dependency" {
+			if kind == "build-link" {
 				continue
 			}
 			if len(nodes) >= 8192 {
 				unresolved = true
 				break
 			}
-			if kind == "kbuild-subdir" || kind == "build-subdir" || kind == "kconfig-symbol" || kind == "unresolved" {
+			if kind == "kbuild-subdir" || kind == "build-subdir" || kind == "kconfig-symbol" || kind == "unresolved" || kind == "project" || kind == "external-dependency" {
 				i := ensureDir(p)
 				nodes[i].Facts = append(nodes[i].Facts, mapdoc.Fact{Kind: "declared_build_" + strings.ReplaceAll(kind, "-", "_"), Name: q.Value, State: q.State, Condition: q.Condition, Coverage: cov, Evidence: []mapdoc.Evidence{ev(p.ID)}})
 				continue
@@ -90,7 +97,9 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 			k := p.ID + "\x00" + q.Value
 			if i, ok := targetIndex[k]; ok {
 				duplicate[k] = true
-				nodes[i].Coverage.Reasons = append(nodes[i].Coverage.Reasons, "duplicate_target")
+				if !slices.Contains(nodes[i].Coverage.Reasons, "duplicate_target") {
+					nodes[i].Coverage.Reasons = append(nodes[i].Coverage.Reasons, "duplicate_target")
+				}
 				unresolved = true
 				continue
 			}
@@ -110,6 +119,7 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 				}
 				if _, exists := bazelTargets[label]; exists {
 					duplicate[label] = true
+					unresolved = true
 				}
 				bazelTargets[label] = len(nodes)
 			}
@@ -119,7 +129,7 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 			e.Coverage = cov
 			e.Evidence = []mapdoc.Evidence{ev(p.ID)}
 			e.Properties = map[string]string{"state": q.State, "condition": q.Condition, "declaration_kind": "native-target"}
-			edges = append(edges, e)
+			addEdge(e)
 		}
 		if (hasNative || p.Kind == "native-build") && !hasTarget {
 			unresolved = true
@@ -137,15 +147,15 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 			}
 			target := path.Clean(path.Join(p.Root, q.Value))
 			ids := byDir[target]
-			if target == ".." || strings.HasPrefix(target, "../") || len(ids) != 1 {
+			if target == ".." || strings.HasPrefix(target, "../") || len(ids) != 1 || ids[0] == nodes[from].ID {
 				unresolved = true
 				continue
 			}
-			e := mapdoc.NewEdge(mapdoc.EdgeContains, nodes[from].ID, ids[0], p.ID+"\x00"+q.Kind+"\x00"+q.Value)
+			e := mapdoc.NewEdge(mapdoc.EdgeContains, nodes[from].ID, ids[0], p.ID+"\x00"+q.Kind+"\x00"+q.Value+"\x00"+q.State+"\x00"+q.Condition)
 			e.Coverage = cov
 			e.Evidence = []mapdoc.Evidence{ev(p.ID)}
 			e.Properties = map[string]string{"state": q.State, "condition": q.Condition, "declaration_kind": q.Kind}
-			edges = append(edges, e)
+			addEdge(e)
 		}
 		for _, ref := range p.References {
 			if ref.Kind != "buildsys-build-link" {
@@ -163,11 +173,11 @@ func nativeBuildFacts(report *declarations.Report) ([]mapdoc.Node, []mapdoc.Edge
 				unresolved = true
 				continue
 			}
-			e := mapdoc.NewEdge(mapdoc.EdgeDependsOnLocal, nodes[from].ID, nodes[to].ID, p.ID+"\x00"+ref.Value+"\x00"+ref.Target)
+			e := mapdoc.NewEdge(mapdoc.EdgeDependsOnLocal, nodes[from].ID, nodes[to].ID, p.ID+"\x00"+ref.Value+"\x00"+ref.Target+"\x00"+ref.State+"\x00"+ref.Condition)
 			e.Coverage = cov
 			e.Evidence = []mapdoc.Evidence{ev(p.ID)}
 			e.Properties = map[string]string{"state": ref.State, "condition": ref.Condition, "declaration_kind": "literal-target-link"}
-			edges = append(edges, e)
+			addEdge(e)
 		}
 	}
 	return nodes, edges, unresolved

@@ -2,6 +2,9 @@ package formats
 
 import (
 	"encoding/json"
+	"mime"
+	"strings"
+
 	"github.com/war-and-code/dircue/internal/declarations"
 )
 
@@ -33,6 +36,9 @@ func inspectNotebook(data []byte, complete bool) *NotebookSignals {
 		if !ok {
 			return &NotebookSignals{Status: "partial"}
 		}
+		if _, exists := cell["outputs"]; typ != "code" && exists {
+			return &NotebookSignals{Status: "partial"}
+		}
 		switch typ {
 		case "code":
 			out.CodeCells++
@@ -49,17 +55,63 @@ func inspectNotebook(data []byte, complete bool) *NotebookSignals {
 				if !ok {
 					return &NotebookSignals{Status: "partial"}
 				}
-				out.OutputItems++
-				if _, ok := item["data"]; ok {
-					out.EmbeddedDataItems++
+				kind, ok := item["output_type"].(string)
+				if !ok {
+					return &NotebookSignals{Status: "partial"}
 				}
+				switch kind {
+				case "display_data", "execute_result":
+					if !validMIMEBundle(item["data"]) {
+						return &NotebookSignals{Status: "partial"}
+					}
+					out.EmbeddedDataItems++
+				case "stream", "error":
+					if _, exists := item["data"]; exists {
+						return &NotebookSignals{Status: "partial"}
+					}
+				default:
+					return &NotebookSignals{Status: "partial"}
+				}
+				out.OutputItems++
 			}
 		case "markdown":
 			out.MarkdownCells++
-		default:
+		case "raw":
 			out.OtherCells++
+		default:
+			return &NotebookSignals{Status: "partial"}
 		}
 	}
 	out.Status = "complete"
 	return out
+}
+
+// JSON MIME payloads may be arbitrary JSON; other payloads must be text or
+// lists of text fragments. This inspects shape only, never payload content.
+func validMIMEBundle(value any) bool {
+	bundle, ok := value.(map[string]any)
+	if !ok || len(bundle) == 0 {
+		return false
+	}
+	for key, value := range bundle {
+		mediaType, params, err := mime.ParseMediaType(key)
+		if err != nil || len(params) != 0 || !strings.Contains(mediaType, "/") {
+			return false
+		}
+		if strings.HasSuffix(mediaType, "/json") || strings.HasSuffix(mediaType, "+json") {
+			continue
+		}
+		switch v := value.(type) {
+		case string:
+		case []any:
+			for _, fragment := range v {
+				if _, ok := fragment.(string); !ok {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

@@ -14,18 +14,59 @@ func scanCalls(src string, r *Result) []call {
 	out := []call{}
 	for i := 0; i < len(src); {
 		if src[i] == '#' {
-			if strings.HasPrefix(src[i:], "#[[") {
-				if end := strings.Index(src[i+3:], "]]"); end >= 0 {
-					i += 3 + end + 2
-					continue
+			j := i + 1
+			if j < len(src) && src[j] == '[' {
+				k := j + 1
+				for k < len(src) && src[k] == '=' {
+					k++
 				}
-				r.reason("unterminated_comment")
-				break
+				if k < len(src) && src[k] == '[' {
+					close := "]" + strings.Repeat("=", k-j-1) + "]"
+					if end := strings.Index(src[k+1:], close); end >= 0 {
+						i = k + 1 + end + len(close)
+						continue
+					}
+					r.reason("unterminated_comment")
+					break
+				}
 			}
 			for i < len(src) && src[i] != '\n' {
 				i++
 			}
 			continue
+		}
+		// Do not interpret text inside standalone strings or CMake bracket arguments.
+		if src[i] == '"' || src[i] == '\'' {
+			quote := src[i]
+			i++
+			for i < len(src) && src[i] != quote {
+				if src[i] == '\\' && i+1 < len(src) {
+					i++
+				}
+				i++
+			}
+			if i < len(src) {
+				i++
+			} else {
+				r.reason("unterminated_string")
+			}
+			continue
+		}
+		if src[i] == '[' {
+			j := i + 1
+			for j < len(src) && src[j] == '=' {
+				j++
+			}
+			if j < len(src) && src[j] == '[' {
+				close := "]" + strings.Repeat("=", j-i-1) + "]"
+				if end := strings.Index(src[j+1:], close); end >= 0 {
+					i = j + 1 + end + len(close)
+				} else {
+					r.reason("unterminated_bracket_argument")
+					break
+				}
+				continue
+			}
 		}
 		if !isIdent(src[i]) || src[i] >= '0' && src[i] <= '9' {
 			i++
@@ -36,6 +77,10 @@ func scanCalls(src string, r *Result) []call {
 			i++
 		}
 		name := src[start:i]
+		// Method calls are not top-level build-system commands.
+		if start > 0 && (src[start-1] == '.' || isIdent(src[start-1])) {
+			continue
+		}
 		j := i
 		for j < len(src) && unicode.IsSpace(rune(src[j])) {
 			j++
@@ -64,6 +109,21 @@ func scanCalls(src string, r *Result) []call {
 				quote = c
 				j++
 				continue
+			}
+			if c == '[' {
+				k := j + 1
+				for k < len(src) && src[k] == '=' {
+					k++
+				}
+				if k < len(src) && src[k] == '[' {
+					close := "]" + strings.Repeat("=", k-j-1) + "]"
+					if end := strings.Index(src[k+1:], close); end >= 0 {
+						j = k + 1 + end + len(close)
+						continue
+					}
+					r.reason("unterminated_bracket_argument")
+					return out
+				}
 			}
 			if c == '#' {
 				for j < len(src) && src[j] != '\n' {
@@ -169,6 +229,10 @@ func parseCMake(src string, r *Result) {
 				r.reason("computed_target")
 				continue
 			}
+			if len(a) > 1 && (strings.EqualFold(a[1], "ALIAS") || strings.EqualFold(a[1], "IMPORTED") || len(a) > 2 && strings.EqualFold(a[2], "IMPORTED")) {
+				r.reason("alias_or_imported_target")
+				continue
+			}
 			kind := "cmake-executable"
 			if c.name == "add_library" {
 				kind = "cmake-library"
@@ -205,6 +269,8 @@ func parseCMake(src string, r *Result) {
 		case "include":
 			if !safe(a[0]) {
 				r.reason("computed_include")
+			} else {
+				r.reason("unresolved_include")
 			}
 		case "project":
 			if safe(a[0]) {
@@ -222,7 +288,13 @@ func parseMeson(src string, r *Result) {
 			continue
 		}
 		raw := strings.TrimSpace(c.body)
-		quoted := len(raw) > 0 && (raw[0] == '\'' || raw[0] == '"')
+		quoted := false
+		if len(raw) > 1 && (raw[0] == '\'' || raw[0] == '"') {
+			if end := strings.IndexByte(raw[1:], raw[0]); end >= 0 {
+				rest := strings.TrimSpace(raw[end+2:])
+				quoted = rest == "" || strings.HasPrefix(rest, ",")
+			}
+		}
 		if !quoted || !safe(a[0]) {
 			switch c.name {
 			case "project", "executable", "library", "static_library", "shared_library", "subdir", "dependency":
@@ -274,7 +346,14 @@ func parseAutomake(src string, r *Result) {
 	}
 }
 func parseAutoconf(src string, r *Result) {
-	for _, c := range scanCalls(src, r) {
+	// m4's dnl discards the rest of a line. Do not discover calls in it.
+	lines := strings.Split(src, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "dnl ") || strings.TrimSpace(line) == "dnl" {
+			lines[i] = ""
+		}
+	}
+	for _, c := range scanCalls(strings.Join(lines, "\n"), r) {
 		if c.name != "ac_init" {
 			continue
 		}

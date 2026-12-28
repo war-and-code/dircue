@@ -222,8 +222,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	if opts.Tree != "" {
 		revision = "tree:" + opts.Tree
 	}
-	buildOpts := mapbuild.Options{Revision: revision, Commit: report.Discovery.Source.Commit, Deployables: deploy.Finish(), Intent: intentReport}
-	buildOpts.ExtraNodes, buildOpts.ExtraEdges = mainframeCollector.Finish(report.Discovery.Status != "complete" || report.Summary.SkippedFiles > 0)
+	buildOpts := mapbuild.Options{Revision: revision, Commit: report.Discovery.Source.Commit, Deployables: deploy.Finish(), Intent: intentReport, Mainframe: mainframeCollector}
 	if report.Discovery.Source.Mode == "directory" {
 		if parallel {
 			walk.Wait()

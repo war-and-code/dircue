@@ -166,6 +166,9 @@ func (c *Collector) Finish(ctx context.Context) (report *Report, err error) {
 			observation.Diagnostics = append(observation.Diagnostics, "source_changed_or_incomplete_read")
 			c.report.Status = "partial"
 			// A live source that changed size cannot establish whole-file validation.
+			if observation.Notebook != nil {
+				observation.Notebook = &NotebookSignals{Status: "partial"}
+			}
 			for i := range observation.Evidence {
 				if observation.Evidence[i].Basis == "complete_validation" {
 					observation.Evidence[i].Basis = "parsed_prefix"

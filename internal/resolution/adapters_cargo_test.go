@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func cargoFiles() map[string]string {
@@ -128,8 +130,11 @@ func TestCargoOwnershipAndWorkLimits(t *testing.T) {
 	files := map[string]string{"Cargo.toml": "[workspace]\nmembers=['pkg']\n", "other/Cargo.toml": "[workspace]\nmembers=['../pkg']\n", "pkg/Cargo.toml": "[package]\nname='pkg'\nversion='1.0.0'\n"}
 	units, _ := Adapters(adapterFiles(files), nil)
 	for _, u := range units {
-		if u.Ecosystem == "cargo" && u.Fingerprint.Status == "complete" {
+		if u.Ecosystem == "cargo" && (u.Fingerprint.Status == "complete" || u.Coverage.LocalMembership != "partial") {
 			t.Fatalf("competing roots accepted: %+v", u)
+		}
+		if u.Ecosystem == "cargo" && u.ID != "cargo:pkg/Cargo.toml" && slices.Contains(u.Members, "pkg/Cargo.toml") {
+			t.Fatalf("ambiguous member assigned to root: %+v", u)
 		}
 	}
 	files = cargoFiles()
@@ -142,5 +147,50 @@ func TestCargoOwnershipAndWorkLimits(t *testing.T) {
 		if u.Ecosystem == "cargo" && u.Fingerprint.Status == "complete" {
 			t.Fatal("bounded work accepted complete fingerprint")
 		}
+	}
+}
+
+func TestCargoUnlistedNestedMembershipIsPartial(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml":          "[workspace]\nmembers=[]\nexclude=['excluded']\n",
+		"unlisted/Cargo.toml": "[package]\nname='unlisted'\nversion='1.0.0'\n",
+		"excluded/Cargo.toml": "[package]\nname='excluded'\nversion='1.0.0'\n",
+	}
+	u := adapterUnit(t, files, "cargo:unlisted/Cargo.toml")
+	if u.Coverage.LocalMembership != "partial" || u.Fingerprint.Status != "partial" {
+		t.Fatalf("unlisted package has complete membership: %+v", u)
+	}
+	excluded := adapterUnit(t, files, "cargo:excluded/Cargo.toml")
+	if excluded.Coverage.LocalMembership != "complete" {
+		t.Fatalf("explicitly excluded package should remain independent: %+v", excluded)
+	}
+}
+
+func TestCargoConditionalPathDependencyEvidence(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml":       "[package]\nname='app'\nversion='1.0.0'\n[target.'cfg(unix)'.dependencies]\nlocal={path='local',optional=true,features=['x']}\n",
+		"local/Cargo.toml": "[package]\nname='local'\nversion='1.0.0'\n",
+	}
+	u := adapterUnit(t, files, "cargo:Cargo.toml")
+	for _, code := range []string{"cargo_dependency_optional", "cargo_dependency_target", "cargo_dependency_features"} {
+		if !slices.ContainsFunc(u.Conditions, func(c mapdoc.ResolutionCondition) bool {
+			return c.Path == "Cargo.toml" && c.Code == code && c.State == "unevaluated"
+		}) {
+			t.Errorf("missing %s: %+v", code, u.Conditions)
+		}
+	}
+	if !slices.ContainsFunc(u.Relationships, func(r Relationship) bool { return r.Kind == "local-path-dependency" && r.To == "local/Cargo.toml" }) {
+		t.Fatalf("missing dependency relationship: %+v", u.Relationships)
+	}
+}
+
+func TestCargoDefaultFeaturesDoesNotImplyFeaturesList(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml":       "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nlocal={path='local',default-features=false}\n",
+		"local/Cargo.toml": "[package]\nname='local'\nversion='1.0.0'\n",
+	}
+	u := adapterUnit(t, files, "cargo:Cargo.toml")
+	if slices.ContainsFunc(u.Conditions, func(c mapdoc.ResolutionCondition) bool { return c.Code == "cargo_dependency_features" }) {
+		t.Fatalf("default-features misidentified as a features list: %+v", u.Conditions)
 	}
 }

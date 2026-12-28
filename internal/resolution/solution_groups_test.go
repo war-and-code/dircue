@@ -29,3 +29,18 @@ func TestSolutionFilter(t *testing.T) {
 		t.Fatal(r.SolutionGroups)
 	}
 }
+
+func TestMixedSolutionQualifiesManagedUnit(t *testing.T) {
+	files := adapterFiles(map[string]string{"App.sln": "Microsoft Visual Studio Solution File, Format Version 12.00\nProject(\"{GUID}\") = \"App\", \"App.csproj\", \"{A}\"\nProject(\"{GUID}\") = \"Native\", \"Native.vcxproj\", \"{B}\"\n", "App.csproj": "<Project/>", "Native.vcxproj": "<Project/>"})
+	r := &mapdoc.ResolutionReport{}
+	Extend(r, files, nil, AdapterLimits{})
+	for _, u := range r.Units {
+		if u.ID == "nuget:App.csproj" {
+			if u.Coverage.LocalInputs != "partial" || u.Fingerprint.Status != "partial" || u.Fingerprint.Digest != "" || !slices.Contains(u.ReasonCodes, "solution_mixed_project_unmodeled") {
+				t.Fatalf("unqualified mixed solution unit: %+v", u)
+			}
+			return
+		}
+	}
+	t.Fatal("missing managed unit")
+}

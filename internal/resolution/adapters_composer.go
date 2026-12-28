@@ -20,32 +20,16 @@ func (a *adapterInventory) composerPlans() []*adapterPlan {
 			continue
 		}
 		p := a.newPlan("composer", name)
-		a.composerInputs(p, name, map[string]bool{}, 0)
-		if _, ok := a.files[path.Join(path.Dir(name), "composer.lock")]; ok {
-			a.optional(p, path.Join(path.Dir(name), "composer.lock"), "lockfile")
-		}
+		a.composerInputs(p, name)
+		a.optional(p, path.Join(path.Dir(name), "composer.lock"), "lockfile")
 		plans = append(plans, p)
 	}
 	return plans
 }
-func (a *adapterInventory) composerInputs(p *adapterPlan, name string, active map[string]bool, depth int) {
-	if depth > 64 {
-		a.partial(p, "input_depth_limit")
-		return
-	}
-	if active[name] {
-		a.partial(p, "input_cycle")
-		return
-	}
+func (a *adapterInventory) composerInputs(p *adapterPlan, name string) {
 	if !a.add(p, name, "manifest") {
 		return
 	}
-	if p.visited[name] {
-		return
-	}
-	p.visited[name] = true
-	active[name] = true
-	defer delete(active, name)
 	raw, err := declarations.ValidateJSON(a.files[name].Data)
 	if err != nil {
 		a.partial(p, "unsupported_composer_json")
@@ -111,6 +95,6 @@ func (a *adapterInventory) composerInputs(p *adapterPlan, name string, active ma
 			continue
 		}
 		a.relation(p, name, target, "composer-path-repository")
-		a.composerInputs(p, target, active, depth+1)
+		a.add(p, target, "dependency-input")
 	}
 }

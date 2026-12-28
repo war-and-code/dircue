@@ -46,9 +46,10 @@ func (a *adapterInventory) infrastructurePlans(group string) []*adapterPlan {
 		case "helm":
 			a.optional(p, path.Join(dir, "Chart.lock"), "lockfile")
 		case "dbt":
-			for _, base := range []string{"packages.yml", "dependencies.yml", "package-lock.yml"} {
+			for _, base := range []string{"packages.yml", "dependencies.yml"} {
 				a.optional(p, path.Join(dir, base), "dependency-input")
 			}
+			a.optional(p, path.Join(dir, "package-lock.yml"), "lockfile")
 		}
 		plans = append(plans, p)
 	}

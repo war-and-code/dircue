@@ -15,6 +15,7 @@ import (
 	"github.com/war-and-code/dircue/internal/discovery"
 	"github.com/war-and-code/dircue/internal/formats"
 	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/mainframe"
 	"github.com/war-and-code/dircue/internal/pathrole"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
@@ -31,8 +32,7 @@ type Options struct {
 	SourceBinding *mapdoc.Coverage
 	Deployables   *deployables.Report
 	Intent        *intentmap.Report
-	ExtraNodes    []mapdoc.Node
-	ExtraEdges    []mapdoc.Edge
+	Mainframe     *mainframe.Collector
 }
 
 func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
@@ -212,6 +212,22 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 	// successful pass is not proof that every project in the tree was found.
 	componentStatus := mapdoc.CoveragePartial
 	componentReasons := []string{"bounded_declaration_catalog"}
+	if opts.Mainframe != nil {
+		nodes, edges, incomplete := opts.Mainframe.Finish(r.Discovery.Status != "complete" || r.Summary.SkippedFiles > 0)
+		d.Nodes = append(d.Nodes, nodes...)
+		d.Edges = append(d.Edges, edges...)
+		if incomplete {
+			componentReasons = append(componentReasons, "mainframe_inventory_incomplete")
+		}
+	}
+	if len(nativeNodes) == 0 {
+		for _, lang := range r.Languages {
+			if lang.Name == "C" || lang.Name == "C++" {
+				nativeUnresolved = true
+				break
+			}
+		}
+	}
 	if nativeUnresolved {
 		componentReasons = append(componentReasons, "unrecognized_build_declarations")
 	}
@@ -252,8 +268,6 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 	if opts.Intent != nil {
 		addIntent(&d, opts.Intent)
 	}
-	d.Nodes = append(d.Nodes, opts.ExtraNodes...)
-	d.Edges = append(d.Edges, opts.ExtraEdges...)
 	coverageledger.Reconcile(&d)
 	d.Status = mapdoc.CoverageComplete
 	for _, q := range d.Coverage {

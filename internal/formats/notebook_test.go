@@ -23,3 +23,31 @@ func TestNotebookSignalsSeparateCodeAndOutput(t *testing.T) {
 		t.Fatal("duplicate keys accepted")
 	}
 }
+
+func TestNotebookUnsupportedStructuresClearCounts(t *testing.T) {
+	for _, cell := range []string{
+		`{"cell_type":"unknown"}`,
+		`{"cell_type":"markdown","outputs":[]}`,
+		`{"cell_type":"code","outputs":[{"output_type":"display_data","data":{}}]}`,
+		`{"cell_type":"code","outputs":[{"output_type":"unknown"}]}`,
+		`{"cell_type":"code","outputs":[{"output_type":"display_data","data":null}]}`,
+		`{"cell_type":"code","outputs":[{"output_type":"display_data","data":{"image/png":42}}]}`,
+		`{"cell_type":"code","outputs":[{"output_type":"display_data","data":{"image/png":["ok",3]}}]}`,
+		`{"cell_type":"code","outputs":[{"output_type":"display_data","data":{"not-mime":"x"}}]}`,
+		`{"cell_type":"code","outputs":[{"output_type":"stream","data":{}}]}`,
+	} {
+		data := []byte(`{"nbformat":4,"cells":[{"cell_type":"markdown"},` + cell + `]}`)
+		got := inspectNotebook(data, true)
+		if *got != (NotebookSignals{Status: "partial"}) {
+			t.Fatalf("%s: %+v", cell, got)
+		}
+	}
+}
+
+func TestNotebookMIMEBundleShapes(t *testing.T) {
+	data := []byte(`{"nbformat":4,"cells":[{"cell_type":"raw"},{"cell_type":"code","outputs":[{"output_type":"execute_result","data":{"application/json":{"ok":[1]},"image/png":["a","b"]}}]}]}`)
+	got := inspectNotebook(data, true)
+	if got.Status != "complete" || got.OtherCells != 1 || got.EmbeddedDataItems != 1 {
+		t.Fatalf("%+v", got)
+	}
+}

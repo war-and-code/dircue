@@ -1,0 +1,73 @@
+[
+  {
+    "file": "fs/ext4/Makefile",
+    "repository": "https://github.com/torvalds/linux",
+    "revision": "0c3836482481200ead7b416ca80c68a29cfdaabd",
+    "tag": "v6.10",
+    "license": "GPL-2.0",
+    "declarations": [
+      "obj-$(CONFIG_EXT4_FS) += ext4.o",
+      "obj-$(CONFIG_EXT4_KUNIT_TESTS) += ext4-inode-test.o"
+    ],
+    "labels": [
+      {
+        "kind": "kbuild-object",
+        "name": "ext4.o",
+        "condition": "CONFIG_EXT4_FS"
+      },
+      {
+        "kind": "kbuild-object",
+        "name": "ext4-inode-test.o",
+        "condition": "CONFIG_EXT4_KUNIT_TESTS"
+      }
+    ]
+  },
+  {
+    "file": "CMakeLists.txt",
+    "repository": "https://github.com/abseil/abseil-cpp",
+    "revision": "4447c7562e3bc702ade25105912dce503f0c4010",
+    "tag": "20240722.0",
+    "license": "Apache-2.0",
+    "declarations": [
+      "project(absl LANGUAGES CXX VERSION 20240722)"
+    ],
+    "labels": [
+      {
+        "kind": "project",
+        "name": "absl"
+      }
+    ]
+  },
+  {
+    "file": "meson.build",
+    "repository": "https://github.com/systemd/systemd",
+    "revision": "5c79cdec10a547a866764a66e1e14898112a00cd",
+    "tag": "v256",
+    "license": "LGPL-2.1-or-later",
+    "declarations": [
+      "project('systemd', 'c',\n        version : files('meson.version'),\n        license : 'LGPLv2+',\n        default_options: [\n                'c_std=gnu11',\n                'prefix=/usr',\n                'sysconfdir=/etc',\n                'localstatedir=/var',\n                'warning_level=2',\n        ],\n        meson_version : '>= 0.60.0',\n       )"
+    ],
+    "labels": [
+      {
+        "kind": "project",
+        "name": "systemd"
+      }
+    ]
+  },
+  {
+    "file": "absl/base/BUILD.bazel",
+    "repository": "https://github.com/abseil/abseil-cpp",
+    "revision": "4447c7562e3bc702ade25105912dce503f0c4010",
+    "tag": "20240722.0",
+    "license": "Apache-2.0",
+    "declarations": [
+      "cc_library(\n    name = \"atomic_hook\",\n    hdrs = [\"internal/atomic_hook.h\"],\n    copts = ABSL_DEFAULT_COPTS,\n    linkopts = ABSL_DEFAULT_LINKOPTS,\n    visibility = [\n        \"//absl:__subpackages__\",\n    ],\n    deps = [\n        \":config\",\n        \":core_headers\",\n    ],\n)"
+    ],
+    "labels": [
+      {
+        "kind": "bazel-cc_library",
+        "name": "atomic_hook"
+      }
+    ]
+  }
+]

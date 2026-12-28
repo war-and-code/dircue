@@ -1,6 +1,7 @@
 package resolution
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"path"
@@ -34,7 +35,7 @@ func buildSolutionGroups(files []AdapterFile, units []Unit, limits AdapterLimits
 		if !ValidPath(f.Path) {
 			continue
 		}
-		if old, ok := byPath[f.Path]; ok && (old.Status != f.Status || old.SHA256 != f.SHA256) {
+		if old, ok := byPath[f.Path]; ok && (old.Status != f.Status || old.SHA256 != f.SHA256 || !bytes.Equal(old.Data, f.Data)) {
 			f.Status = "changed"
 			f.SHA256 = ""
 			f.Data = nil
@@ -53,18 +54,18 @@ func buildSolutionGroups(files []AdapterFile, units []Unit, limits AdapterLimits
 	}
 	var out []mapdoc.SolutionGroup
 	work := 0
-	bytes := int64(0)
+	var inspectedBytes int64
+	verified := make(map[string]bool)
 	for _, name := range paths {
 		f := byPath[name]
 		g := mapdoc.SolutionGroup{Version: "1", Path: name, Status: "complete", Members: []mapdoc.SolutionMember{}, Reasons: []string{}}
-		sum := sha256.Sum256(f.Data)
-		if f.Status != "complete" || int64(len(f.Data)) > projects.MaxManifestBytes || f.SHA256 != hex.EncodeToString(sum[:]) || bytes+int64(len(f.Data)) > limits.MaxBytes {
+		if int64(len(f.Data)) > projects.MaxManifestBytes || inspectedBytes+int64(len(f.Data)) > limits.MaxBytes || !validSolutionMemberFile(f) {
 			g.Status = "partial"
 			g.Reasons = append(g.Reasons, "solution_uninspected")
 			out = append(out, g)
 			continue
 		}
-		bytes += int64(len(f.Data))
+		inspectedBytes += int64(len(f.Data))
 		g.SHA256 = f.SHA256
 		d := projects.ParseDotnet(name, f.Data)
 		if len(d.Diagnostics) > 0 || len(d.Projects) != 1 {
@@ -123,7 +124,10 @@ func buildSolutionGroups(files []AdapterFile, units []Unit, limits AdapterLimits
 					kind = "mixed"
 				}
 				m := mapdoc.SolutionMember{Path: ref.Target, Kind: kind, Status: "uninspected", Unit: unitByMember[ref.Target]}
-				if f, ok := byPath[ref.Target]; ok && f.Status == "complete" {
+				if _, checked := verified[ref.Target]; !checked {
+					verified[ref.Target] = validSolutionMemberFile(byPath[ref.Target])
+				}
+				if verified[ref.Target] {
 					m.Status = "observed"
 				} else {
 					g.Status = "partial"
@@ -172,6 +176,14 @@ func buildSolutionGroups(files []AdapterFile, units []Unit, limits AdapterLimits
 	return out
 }
 
+func validSolutionMemberFile(f AdapterFile) bool {
+	if f.Status != "complete" {
+		return false
+	}
+	sum := sha256.Sum256(f.Data)
+	return f.SHA256 == hex.EncodeToString(sum[:])
+}
+
 func annotateMixedSolutionUnits(units []Unit, groups []mapdoc.SolutionGroup) {
 	byID := map[string]*Unit{}
 	for i := range units {
@@ -191,6 +203,10 @@ func annotateMixedSolutionUnits(units []Unit, groups []mapdoc.SolutionGroup) {
 		for _, m := range g.Members {
 			if u := byID[m.Unit]; u != nil {
 				u.Conditions = append(u.Conditions, mapdoc.ResolutionCondition{Path: g.Path, Code: "solution_mixed_project_unmodeled", State: "observed"})
+				u.Coverage.LocalInputs = "partial"
+				u.ReasonCodes = unique(append(u.ReasonCodes, "solution_mixed_project_unmodeled"))
+				u.Fingerprint.Status = "partial"
+				u.Fingerprint.Digest = ""
 			}
 		}
 	}

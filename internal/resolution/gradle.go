@@ -387,8 +387,22 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			break
 		}
 	}
+	// Custom catalog files wired by buildSrc settings are also inputs of the
+	// owning build, even when their names do not end in .versions.toml.
+	for owner := range buildSrcRoots {
+		for _, name := range []string{"settings.gradle", "settings.gradle.kts"} {
+			settingsPath := path.Join(owner, "buildSrc", name)
+			if f, ok := byPath[settingsPath]; ok && f.Status == "complete" {
+				for _, target := range GradleCatalogPaths(settingsPath, f.Data) {
+					if _, ok := byPath[target]; ok {
+						buildSrcInputs[owner] = append(buildSrcInputs[owner], target)
+					}
+				}
+			}
+		}
+	}
 	for owner := range buildSrcInputs {
-		sort.Strings(buildSrcInputs[owner])
+		buildSrcInputs[owner] = unique(buildSrcInputs[owner])
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].key < candidates[j].key })
 	units := []mapdoc.ResolutionUnit{}
@@ -436,7 +450,11 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 				truncated = true
 				break
 			}
-			roles[p] = gradleRole(p)
+			role := gradleRole(p)
+			if strings.HasSuffix(p, ".toml") {
+				role = "version-catalog"
+			}
+			roles[p] = role
 			u.Relationships = append(u.Relationships, Relationship{From: c.key, To: p, Kind: "gradle-buildsrc", Evidence: c.key})
 		}
 

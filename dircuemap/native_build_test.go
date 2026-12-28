@@ -61,3 +61,75 @@ func TestBazelLocalLabels(t *testing.T) {
 	}
 	t.Fatalf("missing selected label edge: %+v", d.Edges)
 }
+
+func TestNativeBuildIgnoresCommentedProjectAndSelfDescent(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"CMakeLists.txt": "#[=[\nproject(fake)\nadd_library(fake STATIC x.c)\n]=]\nadd_subdirectory(.)\nadd_library(real STATIC x.c)\n",
+	})
+	d := buildInventory(t, root, dircuemap.Options{Source: "directory"})
+	for _, n := range d.Nodes {
+		if n.Name == "fake" {
+			t.Fatalf("comment became component: %+v", n)
+		}
+	}
+	for _, e := range d.Edges {
+		if e.Type == mapdoc.EdgeContains && e.From == e.To {
+			t.Fatalf("self containment: %+v", e)
+		}
+	}
+}
+
+func TestNativeRepeatedEdgesAndCoexistingSystems(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"CMakeLists.txt":     "project(demo)\nadd_subdirectory(lib)\nadd_subdirectory(lib)\nadd_library(core STATIC core.c)\nadd_executable(app main.c)\ntarget_link_libraries(app core core)\ntarget_link_libraries(app core)\n",
+		"meson.build":        "project('meson-demo', 'c')\ndependency('zlib')\nexecutable('app', 'main.c')\n",
+		"lib/CMakeLists.txt": "add_library(lib STATIC lib.c)\n",
+	})
+	d := buildInventory(t, root, dircuemap.Options{Source: "directory"})
+	ids := map[string]bool{}
+	for _, e := range d.Edges {
+		if ids[e.ID] {
+			t.Fatalf("duplicate edge ID: %+v", e)
+		}
+		ids[e.ID] = true
+	}
+	var project, external bool
+	for _, n := range d.Nodes {
+		for _, f := range n.Facts {
+			project = project || f.Kind == "declared_build_project" && f.Name == "meson-demo"
+			external = external || f.Kind == "declared_build_external_dependency" && f.Name == "zlib"
+		}
+	}
+	if !project || !external {
+		t.Fatalf("missing project or dependency facts: %+v", d.Nodes)
+	}
+}
+
+func TestNativeAmbiguousBazelLabelsDoNotLink(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"app/BUILD": `cc_binary(name="app", deps=["//lib:helper"])`,
+		"lib/BUILD": `cc_library(name="helper")`,
+		"lib/BUCK":  `cc_library(name="helper")`,
+	})
+	d := buildInventory(t, root, dircuemap.Options{Source: "directory"})
+	for _, e := range d.Edges {
+		if e.Type == mapdoc.EdgeDependsOnLocal && e.Properties["declaration_kind"] == "literal-target-link" {
+			t.Fatalf("ambiguous label linked: %+v", e)
+		}
+	}
+}
+
+func TestNativeSourcesWithoutBuildTargets(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{"main.c": "int main(void) { return 0; }\n"})
+	d := buildInventory(t, root, dircuemap.Options{Source: "directory"})
+	for _, q := range d.Coverage {
+		if q.Question == "components" && slices.Contains(q.Reasons, "unrecognized_build_declarations") {
+			return
+		}
+	}
+	t.Fatal("missing native build coverage qualification")
+}

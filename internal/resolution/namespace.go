@@ -29,7 +29,7 @@ func normalizeNamespace(eco, name string) string {
 }
 func namespaceFamily(eco string) string {
 	switch eco {
-	case "npm", "pnpm", "yarn":
+	case "npm", "pnpm", "yarn", "bun":
 		return "npm"
 	case "python":
 		return "pypi"

@@ -42,6 +42,7 @@ func TestNamespaceFamiliesEndToEnd(t *testing.T) {
 func TestNamespaceSharedInputsEndToEnd(t *testing.T) {
 	tests := []struct{ name, manifest, content, shared, sharedContent, pattern string }{
 		{"nuget", "App.csproj", `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageReference Include="Example.Core" /></ItemGroup></Project>`, "Directory.Packages.props", `<Project><ItemGroup><PackageVersion Include="Example.Core" Version="1" /></ItemGroup></Project>`, "nuget:example.*"},
+		{"custom Gradle catalog", "settings.gradle.kts", `dependencyResolutionManagement { versionCatalogs { create("deps") { from(files("versions/custom.toml")) } } }`, "versions/custom.toml", "[libraries]\ncore = { module = 'org.example:core', version = '1' }\n", "gradle:org.example"},
 		{"gradle", "build.gradle", `dependencies { implementation(libs.core) }`, "gradle/libs.versions.toml", "[libraries]\ncore = { module = 'org.example:core', version = '1' }\n", "gradle:org.example"},
 	}
 	for _, tc := range tests {

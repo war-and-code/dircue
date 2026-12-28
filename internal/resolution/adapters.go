@@ -34,7 +34,7 @@ type adapterPlan struct {
 }
 
 // AdapterGroup identifies inputs that can affect one another's ownership.
-// npm, Yarn and pnpm share manifests and must compete within the same budget.
+// npm, Yarn, Bun and pnpm share manifests and must compete within the same budget.
 func AdapterGroup(p string) string {
 	if strings.Contains(p, "node_modules") && declarations.InstalledNPM(p) {
 		return ""
@@ -321,12 +321,12 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 func AdapterManifest(p string) bool {
 	b := path.Base(p)
 	switch b {
-	case "flyway.conf", "liquibase.properties", "Chart.yaml", "dbt_project.yml", "Package.swift", "mix.exs", "build.sbt", "composer.json", "Cargo.toml", "package.json", "pnpm-workspace.yaml", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "pubspec.yaml":
+	case "Chart.yaml", "dbt_project.yml", "Package.swift", "mix.exs", "build.sbt", "composer.json", "Cargo.toml", "package.json", "pnpm-workspace.yaml", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "pubspec.yaml":
 		return true
 	}
 	ext := strings.ToLower(path.Ext(p))
 	_, requirements := resolutionrules.RequirementsPath(p)
-	return terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
+	return strings.EqualFold(b, "flyway.conf") || strings.EqualFold(b, "liquibase.properties") || terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
 }
 func (a *adapterInventory) charge() bool { return a.spend(1) }
 func (a *adapterInventory) spend(steps int) bool {

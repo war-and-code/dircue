@@ -138,10 +138,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 		if count > 1 {
 			n.partial = true
 		}
-		if pnpm {
-			if n.explicitManager && n.manager != "pnpm" {
-				n.partial = true
-			}
+		if pnpm && (!n.explicitManager || n.manager == "pnpm") {
 			n.manager = "pnpm"
 			n.workspace = true
 			var config map[string]any
@@ -254,7 +251,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			if child.manager != n.manager && (child.explicitManager || child.manager != "npm") {
 				a.partial(p, "conflicting_package_manager")
 			}
-			for _, lock := range []string{"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"} {
+			for _, lock := range []string{"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"} {
 				target := path.Join(path.Dir(candidate), lock)
 				if _, ok := a.files[target]; ok {
 					a.add(p, target, "nested-lock")
@@ -318,7 +315,10 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 		if !a.charge() {
 			return
 		}
-		for _, base := range []string{".npmrc", ".yarnrc", ".yarnrc.yml", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json", "bun.lock", "bun.lockb"} {
+		for _, base := range []string{".npmrc", ".yarnrc", ".yarnrc.yml", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json", "bun.lock", "bun.lockb", "pnpm-workspace.yaml"} {
+			if base == "pnpm-workspace.yaml" && (d != p.unit.Root || p.unit.Ecosystem == "pnpm") {
+				continue
+			}
 			if (base == "bun.lock" || base == "bun.lockb") && d == p.unit.Root && p.unit.Ecosystem == "bun" {
 				continue
 			}
@@ -328,7 +328,7 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 			target := path.Join(d, base)
 			if _, ok := a.files[target]; ok {
 				a.add(p, target, "manager-config")
-				if base == "rush.json" || base == "lerna.json" || base == "turbo.json" || base == "nx.json" || base == "project.json" {
+				if base == "rush.json" || base == "lerna.json" || base == "turbo.json" || base == "nx.json" || base == "project.json" || base == "pnpm-workspace.yaml" {
 					p.unit.Coverage.LocalMembership = "partial"
 				}
 				if base != ".npmrc" || npmrcUnmodeled[target] {

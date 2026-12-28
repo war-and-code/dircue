@@ -192,3 +192,18 @@ func TestCollectorOutputBudget(t *testing.T) {
 		t.Fatalf("output cap not used: %+v", r.Coverage)
 	}
 }
+
+func TestChangedNotebookClearsCounts(t *testing.T) {
+	c := New("directory", "", 0)
+	v := candidate("a.ipynb", []byte(`{"nbformat":4,"cells":[{"cell_type":"markdown"}]}`))
+	v.Size++
+	c.Add(v)
+	r, err := c.Finish(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Observations[0]
+	if got.Notebook == nil || *got.Notebook != (NotebookSignals{Status: "partial"}) || got.ReadScope != "prefix" || !hasDiagnostic(got, "source_changed_or_incomplete_read") {
+		t.Fatalf("%+v", got)
+	}
+}

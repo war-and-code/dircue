@@ -71,6 +71,11 @@ func (a *adapterInventory) cargoPlans() []*adapterPlan {
 		}
 		a.optional(p, path.Join(path.Dir(root), "Cargo.lock"), "lockfile")
 		for _, ref := range d.Project.References {
+			if !a.charge() {
+				p.unit.Coverage.LocalMembership = "partial"
+				a.partial(p, "adapter_limit")
+				break
+			}
 			if ref.Kind != "cargo-workspace-member" && ref.Kind != "cargo-workspace-path-member" {
 				continue
 			}
@@ -124,6 +129,9 @@ func cargoWorkspace(d *declarations.Document) bool {
 }
 
 func (a *adapterInventory) cargoManifest(p *adapterPlan, name string, docs map[string]*declarations.Document) {
+	if p.visited[name] {
+		return
+	}
 	if !a.charge() {
 		a.partial(p, "adapter_limit")
 		p.unit.Coverage.LocalMembership = "partial"
@@ -131,9 +139,6 @@ func (a *adapterInventory) cargoManifest(p *adapterPlan, name string, docs map[s
 	}
 	if !a.add(p, name, "manifest") {
 		p.unit.Coverage.LocalMembership = "partial"
-		return
-	}
-	if p.visited[name] {
 		return
 	}
 	p.visited[name] = true
@@ -148,16 +153,25 @@ func (a *adapterInventory) cargoManifest(p *adapterPlan, name string, docs map[s
 		case "cargo-target-unavailable": // Source targets do not determine dependency inputs.
 		default:
 			a.partial(p, "cargo_declaration_incomplete")
-			if strings.Contains(diag.Code, "workspace") || strings.Contains(diag.Code, "member") || strings.Contains(diag.Code, "resolution-limit") || strings.HasPrefix(diag.Code, "invalid-cargo") {
+			if strings.Contains(diag.Code, "workspace") || strings.Contains(diag.Code, "member") || strings.Contains(diag.Code, "resolution-limit") || strings.HasPrefix(diag.Code, "invalid-cargo") || diag.Code == "cargo-unlisted-nested-package" {
 				p.unit.Coverage.LocalMembership = "partial"
 			}
 		}
 	}
 	for _, ref := range d.Project.References {
+		if !a.charge() {
+			a.partial(p, "adapter_limit")
+			p.unit.Coverage.LocalMembership = "partial"
+			break
+		}
 		switch ref.Kind {
 		case "cargo-path-dependency", "cargo-workspace-path-dependency":
 			for _, c := range []struct{ marker, code string }{{"optional=true", "cargo_dependency_optional"}, {"target=", "cargo_dependency_target"}, {"features=", "cargo_dependency_features"}} {
-				if strings.Contains(ref.Condition, c.marker) {
+				if strings.Contains(ref.Condition, "; "+c.marker) {
+					if !a.retain(len(name) + len(c.code) + 96) {
+						a.partial(p, "adapter_limit")
+						break
+					}
 					p.unit.Conditions = append(p.unit.Conditions, mapdoc.ResolutionCondition{Path: name, Code: c.code, State: "unevaluated"})
 				}
 			}

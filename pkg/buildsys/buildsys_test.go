@@ -92,3 +92,47 @@ func TestLinuxExt4ObservedObjects(t *testing.T) {
 		t.Fatalf("unexpected ext4 labels: %+v", r)
 	}
 }
+
+func TestCallsIgnoreNonDeclarations(t *testing.T) {
+	cmake := `#[=[
+add_library(commented STATIC x.c)
+]=]
+[=[add_library(bracketed STATIC x.c)]=]
+"add_library(quoted STATIC x.c)"
+add_library(alias ALIAS real)
+add_library(imported STATIC IMPORTED)
+add_library(real STATIC x.c)
+`
+	r := Parse("CMakeLists.txt", []byte(cmake))
+	for _, name := range []string{"commented", "bracketed", "quoted", "alias", "imported"} {
+		if slices.ContainsFunc(r.Facts, func(f Fact) bool { return f.Name == name }) {
+			t.Fatalf("false target %s: %+v", name, r)
+		}
+	}
+	if !has(r, "cmake-library-static", "real") || !slices.Contains(r.Reasons, "alias_or_imported_target") {
+		t.Fatal(r)
+	}
+	meson := Parse("meson.build", []byte("object.executable('method', 'x.c')\nexecutable('prefix' + suffix, 'x.c')\nexecutable('real', 'x.c')"))
+	if has(meson, "meson-executable", "method") || has(meson, "meson-executable", "prefix") || !has(meson, "meson-executable", "real") {
+		t.Fatal(meson)
+	}
+}
+
+func TestAutoconfDnlIsNotProject(t *testing.T) {
+	r := Parse("configure.ac", []byte("dnl AC_INIT([fake], [1])\nAC_INIT([real], [1])\n"))
+	if has(r, "project", "fake") || !has(r, "project", "real") {
+		t.Fatal(r)
+	}
+}
+
+func TestIncludesRemainUnresolved(t *testing.T) {
+	for _, tc := range []struct{ file, source string }{
+		{"CMakeLists.txt", "include(cmake/helpers.cmake)"},
+		{"Makefile", "include common.mk\n"},
+	} {
+		r := Parse(tc.file, []byte(tc.source))
+		if !slices.Contains(r.Reasons, "unresolved_include") {
+			t.Fatalf("%s: %+v", tc.file, r)
+		}
+	}
+}

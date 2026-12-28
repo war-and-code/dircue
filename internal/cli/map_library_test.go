@@ -141,6 +141,7 @@ func TestMapLibraryCLIGitParity(t *testing.T) {
 func TestForestResidualObservations(t *testing.T) {
 	root := t.TempDir()
 	for name, data := range map[string]string{
+		"RUN.jcl":      "//JOB1 JOB (ACCT)\n",
 		"Dockerfile":   "FROM scratch\n",
 		"package.json": `{"name":"app","dependencies":{"pg":"8.0.0"}}`,
 		"app.js":       "console.log('app');\n",
@@ -160,12 +161,13 @@ func TestForestResidualObservations(t *testing.T) {
 	if forest.Residual == nil {
 		t.Fatal("missing residual map")
 	}
-	deployed, capable := false, false
+	deployed, capable, job := false, false, false
 	for _, n := range forest.Residual.Nodes {
+		job = job || n.Properties["role"] == "mainframe_job"
 		deployed = deployed || n.Kind == mapdoc.NodeDeployable
 		capable = capable || n.Kind == mapdoc.NodeCapability
 	}
-	if !deployed || !capable {
-		t.Fatalf("deployable=%v capability=%v", deployed, capable)
+	if !deployed || !capable || !job {
+		t.Fatalf("deployable=%v capability=%v job=%v", deployed, capable, job)
 	}
 }

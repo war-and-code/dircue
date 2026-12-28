@@ -1,8 +1,7 @@
 package declarations
 
 import (
-	"regexp"
-	"strings"
+	"github.com/war-and-code/dircue/pkg/buildsys"
 	"unicode/utf8"
 )
 
@@ -37,15 +36,7 @@ func parseCMakeLists(name string, content []byte) *Document {
 		return d
 	}
 	AddRequirement(d, Requirement{Kind: "declaration-semantics", Value: "cmake-lists-static-v1", State: "declared", Evidence: name})
-	if m := cmakeProjectRE.FindSubmatch(content); m != nil {
-		n := strings.TrimSpace(string(m[1]))
-		if cmakeNameOK(n) {
-			d.Project.Name = n
-			AddRequirement(d, Requirement{Kind: "cmake-project-name", Value: n, State: "declared", Evidence: name})
-		}
-	} else {
-		AddDiagnostic(d, "missing-cmake-project-name", "A static project() call was not found in CMakeLists.txt; the file was not executed.")
-	}
+	setNativeProjectName(d, name, content, "cmake-project-name", "missing-cmake-project-name", "A static project() call was not found in CMakeLists.txt; the file was not executed.")
 	return d
 }
 
@@ -57,15 +48,7 @@ func parseMesonBuild(name string, content []byte) *Document {
 		return d
 	}
 	AddRequirement(d, Requirement{Kind: "declaration-semantics", Value: "meson-build-static-v1", State: "declared", Evidence: name})
-	if m := mesonProjectRE.FindSubmatch(content); m != nil {
-		n := strings.TrimSpace(string(m[1]))
-		if cmakeNameOK(n) {
-			d.Project.Name = n
-			AddRequirement(d, Requirement{Kind: "meson-project-name", Value: n, State: "declared", Evidence: name})
-		}
-	} else {
-		AddDiagnostic(d, "missing-meson-project-name", "A static project() call was not found in meson.build; the file was not executed.")
-	}
+	setNativeProjectName(d, name, content, "meson-project-name", "missing-meson-project-name", "A static project() call was not found in meson.build; the file was not executed.")
 	return d
 }
 
@@ -77,27 +60,18 @@ func parseConfigureAC(name string, content []byte) *Document {
 		return d
 	}
 	AddRequirement(d, Requirement{Kind: "declaration-semantics", Value: "autoconf-ac-static-v1", State: "declared", Evidence: name})
-	if m := acInitRE.FindSubmatch(content); m != nil {
-		n := strings.TrimSpace(string(m[1]))
-		if cmakeNameOK(n) {
-			d.Project.Name = n
-			AddRequirement(d, Requirement{Kind: "autoconf-project-name", Value: n, State: "declared", Evidence: name})
-		}
-	} else {
-		AddDiagnostic(d, "missing-autoconf-project-name", "A static AC_INIT call was not found in configure.ac; the file was not executed.")
-	}
+	setNativeProjectName(d, name, content, "autoconf-project-name", "missing-autoconf-project-name", "A static AC_INIT call was not found in configure.ac; the file was not executed.")
 	return d
 }
 
-// CMake project() first argument is an unquoted name.
-var cmakeProjectRE = regexp.MustCompile(`(?im)^\s*project\s*\(\s*([A-Za-z0-9][A-Za-z0-9_.-]{0,127})`)
-
-// Meson project() first argument is a quoted string.
-var mesonProjectRE = regexp.MustCompile(`(?im)^\s*project\s*\(\s*['"]([^'"]{1,128})['"]`)
-
-// AC_INIT([name], ...) or AC_INIT(name, ...)
-var acInitRE = regexp.MustCompile(`(?im)\bAC_INIT\s*\(\s*\[?([A-Za-z0-9][A-Za-z0-9_. -]{0,127})\]?`)
-
-func cmakeNameOK(s string) bool {
-	return s != "" && len(s) <= MaxStringBytes
+// Project identities use the same bounded lexical analysis as build observations.
+func setNativeProjectName(d *Document, name string, content []byte, kind, missingCode, missingMessage string) {
+	for _, f := range buildsys.Parse(name, content).Facts {
+		if f.Kind == "project" && f.Condition == "" && f.Name != "" && len(f.Name) <= MaxStringBytes {
+			d.Project.Name = f.Name
+			AddRequirement(d, Requirement{Kind: kind, Value: f.Name, State: f.State, Evidence: name})
+			return
+		}
+	}
+	AddDiagnostic(d, missingCode, missingMessage)
 }

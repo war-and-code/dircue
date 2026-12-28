@@ -32,3 +32,11 @@ func TestScriptedLiteralPathReferences(t *testing.T) {
 		})
 	}
 }
+
+func TestMixSingleQuotedHeredocDoesNotDeclareDependency(t *testing.T) {
+	body := "text = '''\n{:lib, path: \"../lib\"},\n'''\n"
+	u := adapterUnit(t, map[string]string{"app/mix.exs": body, "lib/mix.exs": ""}, "mix:app/mix.exs")
+	if hasAdapterInput(u, "lib/mix.exs") || len(u.Relationships) != 0 {
+		t.Fatalf("heredoc inferred as dependency: %+v", u)
+	}
+}
