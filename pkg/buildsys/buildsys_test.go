@@ -139,7 +139,7 @@ func TestIncludesRemainUnresolved(t *testing.T) {
 
 func TestMakeAssignmentAndPhonyForms(t *testing.T) {
 	for _, name := range []string{"Makefile", "makefile", "GNUmakefile"} {
-		r := Parse(name, []byte("FOO ::= bar\nBAR :::= baz\n.PHONY : clean\nclean:\n.SUFFIXES: .c .o\n%.o: %.c\napp: main.o\n"))
+		r := Parse(name, []byte("FOO ::= bar\nexport FLAGS ::= debug\nBAR :::= baz\n.PHONY : clean\nclean:\n.SUFFIXES: .c .o\n%.o: %.c\napp:: main.o\n"))
 		if has(r, "make-target", "FOO") || has(r, "make-target", "BAR") || has(r, "make-target", "clean") || !has(r, "make-target", "app") || len(r.Facts) != 1 {
 			t.Fatalf("%s: %+v", name, r)
 		}
@@ -151,6 +151,19 @@ func TestBazelTripleQuotedStrings(t *testing.T) {
 		r := Parse("BUILD.bazel", []byte(s+"\ncc_library(name=\"core\", srcs=[\"core.cc\"])\n"))
 		if !has(r, "bazel-cc_library", "core") || slices.Contains(r.Reasons, "syntax_depth_limit") {
 			t.Fatal(r)
+		}
+	}
+}
+
+func TestMakeContinuationAndRuleBoundaries(t *testing.T) {
+	r := Parse("Makefile", []byte("build:\r\ntest:\r\n.PHONY : build \\\r\n\ttest\r\napp:: app.o\r\nobj-m += ext.o \\\r\n\tother.o\r\noverride FLAGS ::= 1\nprivate VAR :::= ok\n"))
+	if len(r.Facts) != 3 || !has(r, "make-target", "app") || !has(r, "kbuild-object", "ext.o") || !has(r, "kbuild-object", "other.o") {
+		t.Fatalf("unexpected rules: %+v", r)
+	}
+	for _, suffix := range []string{"", "\n", "\r\n"} {
+		incomplete := Parse("Makefile", []byte("obj-y += bad.o \\"+suffix))
+		if !slices.Contains(incomplete.Reasons, "incomplete_continuation") || len(incomplete.Facts) != 0 {
+			t.Errorf("lost continuation at EOF %q: %+v", suffix, incomplete)
 		}
 	}
 }

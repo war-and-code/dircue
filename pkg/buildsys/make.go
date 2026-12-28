@@ -3,42 +3,53 @@ package buildsys
 import (
 	"bufio"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 var objectLine = regexp.MustCompile(`^obj-(y|m|\$\(CONFIG_([A-Za-z0-9_]+)\))\s*\+?=\s*(.*)$`)
-var makeTarget = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.+/-]*(?:\s+[A-Za-z0-9_][A-Za-z0-9_.+/-]*)*)\s*:(?:[^=]|$)`)
-var makeAssignment = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+/-]*\s*:{1,3}=`)
-var makePhony = regexp.MustCompile(`^\.PHONY\s*:\s*(.*)$`)
 var configLine = regexp.MustCompile(`^(?:menuconfig|config)\s+([A-Za-z0-9_]+)(?:\s|$)`)
 
+// A rule can use one or two colons. Exclude :=, ::= and :::= assignments,
+// including those prefixed by modifiers such as export or override.
+func makeRule(line string) (string, string, bool) {
+	targets, rest, found := strings.Cut(line, ":")
+	rest = strings.TrimLeft(rest, ":")
+	return strings.TrimSpace(targets), rest, found && !strings.HasPrefix(rest, "=")
+}
+
 func parseMake(src string, r *Result) {
-	scanner := bufio.NewScanner(strings.NewReader(src))
-	scanner.Buffer(make([]byte, 4096), MaxBytes)
 	phony := map[string]bool{}
-	lines := []string{}
+	var lines []string
 	var pending strings.Builder
-	for scanner.Scan() {
-		raw := scanner.Text()
+	// A .PHONY declaration can follow the target. Keep slices of the input
+	// for the second pass and only copy lines that span a continuation.
+	for raw := range strings.Lines(src) {
 		if strings.HasPrefix(raw, "\t") && pending.Len() == 0 {
 			continue
 		}
-		line := strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
-		continued := strings.HasSuffix(line, "\\")
-		if continued {
-			line = strings.TrimSuffix(line, "\\")
-		}
-		pending.WriteString(line)
-		pending.WriteByte(' ')
-		if continued {
+		line, _, _ := strings.Cut(raw, "#")
+		line = strings.TrimSpace(line)
+		if part, continued := strings.CutSuffix(line, "\\"); continued {
+			pending.WriteString(part)
+			pending.WriteByte(' ')
 			continue
 		}
-		line = strings.TrimSpace(pending.String())
-		pending.Reset()
-		if m := makePhony.FindStringSubmatch(line); m != nil {
-			for _, n := range strings.Fields(m[1]) {
-				phony[n] = true
+		if pending.Len() != 0 {
+			pending.WriteString(line)
+			line = strings.TrimSpace(pending.String())
+			pending.Reset()
+		}
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, ".PHONY") {
+			if left, names, ok := makeRule(line); ok && left == ".PHONY" {
+				for n := range strings.FieldsSeq(names) {
+					phony[n] = true
+				}
 			}
+			continue
 		}
 		lines = append(lines, line)
 	}
@@ -46,16 +57,10 @@ func parseMake(src string, r *Result) {
 		r.reason("incomplete_continuation")
 	}
 
-	if scanner.Err() != nil {
-		r.reason("line_limit")
-	}
 	for _, line := range lines {
 		if len(r.Facts) >= MaxFacts {
 			r.reason("observation_limit")
 			break
-		}
-		if line == "" {
-			continue
 		}
 		if strings.HasPrefix(line, "include ") || strings.HasPrefix(line, "-include ") {
 			if strings.ContainsAny(line, "$%*") {
@@ -66,11 +71,18 @@ func parseMake(src string, r *Result) {
 			continue
 		}
 		if m := objectLine.FindStringSubmatch(line); m != nil {
-			condition := m[1]
-			if m[2] != "" {
+			// Retained facts must not pin the entire source buffer.
+			condition := "y"
+			if m[1] == "m" {
+				condition = "m"
+			} else if m[2] != "" {
 				condition = "CONFIG_" + m[2]
 			}
-			for _, s := range strings.Fields(m[3]) {
+			for s := range strings.FieldsSeq(m[3]) {
+				if len(r.Facts) >= MaxFacts {
+					r.reason("observation_limit")
+					return
+				}
 				if !safe(s) {
 					r.reason("computed_object")
 					continue
@@ -83,7 +95,7 @@ func parseMake(src string, r *Result) {
 					r.reason("unsupported_object")
 					continue
 				}
-				r.add(Fact{Kind: kind, Name: s, Condition: condition, State: "conditional"})
+				r.add(Fact{Kind: kind, Name: strings.Clone(s), Condition: condition, State: "conditional"})
 			}
 			continue
 		}
@@ -91,14 +103,21 @@ func parseMake(src string, r *Result) {
 			r.reason("unsupported_assignment")
 			continue
 		}
-		if makeAssignment.MatchString(line) || strings.ContainsAny(line, "$%") {
+		targets, _, ok := makeRule(line)
+		if !ok || strings.ContainsAny(line, "$%") {
 			continue
 		}
-		if m := makeTarget.FindStringSubmatch(line); m != nil {
-			for _, n := range strings.Fields(m[1]) {
-				if safe(n) && !phony[n] && !strings.HasPrefix(n, ".") {
-					r.add(Fact{Kind: "make-target", Name: n, State: "conditional"})
+		names := strings.Fields(targets)
+		if slices.ContainsFunc(names, func(name string) bool { return !safe(name) }) {
+			continue
+		}
+		for _, name := range names {
+			if !phony[name] {
+				if len(r.Facts) >= MaxFacts {
+					r.reason("observation_limit")
+					return
 				}
+				r.add(Fact{Kind: "make-target", Name: strings.Clone(name), State: "conditional"})
 			}
 		}
 	}
