@@ -202,3 +202,24 @@ func TestLiteralProcedureIsNamedButNeverResolved(t *testing.T) {
 		t.Fatalf("procedures %q, edges %+v", values, edges)
 	}
 }
+
+func TestAlphanumericSequenceCommentsAndJCLNames(t *testing.T) {
+	cobol := "       PROGRAM-ID. PROG1.\nCHG001* CALL 'PHANTOM'.\nV1.0-A* CALL 'FALSE'.\nV1R2  / COPY BAD.\n       CALL 'REAL'.\n"
+	ds := parseCOBOL("A.cbl", cobol, false)
+	if len(ds) != 1 || len(ds[0].refs) != 1 || ds[0].refs[0].name != "REAL" {
+		t.Fatalf("comment interpreted: %+v", ds)
+	}
+	jcl := "//JOB JOB X\n//STEP EXEC MYPROC,PARM=X\n//MEM DD DSN=CORP.PAY.PARMLIB(CFG01),DISP=SHR\n//DYN DD DSN=&PREFIX(CFG01)\n"
+	nodes, _ := graph(parseJCL("J.jcl", jcl), false)
+	var proc, member, dynamic bool
+	for _, n := range nodes {
+		for _, f := range n.Facts {
+			proc = proc || f.Kind == "mainframe_proc" && f.Value == "MYPROC" && f.State == "unresolved"
+			member = member || f.Kind == "jcl_dd" && f.Name == "MEM" && f.Value == "CORP.PAY.PARMLIB(CFG01)" && f.State == "declared"
+			dynamic = dynamic || f.Kind == "jcl_dd" && f.Name == "DYN" && f.Value == "" && f.State == "unresolved"
+		}
+	}
+	if !proc || !member || !dynamic {
+		t.Fatalf("missing literal or unresolved evidence: %+v", nodes)
+	}
+}

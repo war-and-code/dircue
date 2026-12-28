@@ -10,7 +10,9 @@ var cobolToken = regexp.MustCompile(`'[^'\r\n]*'|"[^"\r\n]*"|[A-Za-z][A-Za-z0-9_
 var jclStatement = regexp.MustCompile(`(?i)^//([A-Za-z0-9@$#_-]+)\s+(JOB|EXEC|DD)\b(.*)$`)
 
 var literalName = regexp.MustCompile(`^[A-Za-z0-9@$#_-]{1,128}$`)
-var datasetName = regexp.MustCompile(`^[A-Za-z0-9@$#_.-]{1,256}$`)
+var datasetName = regexp.MustCompile(`^[A-Za-z0-9@$#_.-]+(?:\([A-Za-z0-9@$#_-]{1,8}\))?$`)
+
+func literalDataset(s string) bool { return len(s) <= 256 && datasetName.MatchString(s) }
 
 func parse(name string, data []byte) []declaration {
 	ext := strings.ToLower(path.Ext(name))
@@ -32,9 +34,13 @@ func parseCOBOL(name, src string, copybook bool) []declaration {
 			break
 		}
 		line = strings.TrimSuffix(line, "\r")
-		if len(line) >= 7 && fixedPrefix(line[:6]) && strings.ContainsRune(" */Dd-", rune(line[6])) {
+		// Fixed-format sequence columns can contain change identifiers, not just digits.
+		if len(line) >= 7 && (line[6] == '*' || line[6] == '/') && sequenceColumns(line[:6]) {
+			continue
+		}
+		if len(line) >= 7 && fixedPrefix(line[:6]) && strings.ContainsRune(" Dd-", rune(line[6])) {
 			indicator := line[6]
-			if indicator == '*' || indicator == '/' || indicator == 'D' || indicator == 'd' {
+			if indicator == 'D' || indicator == 'd' {
 				continue
 			}
 			if indicator == '-' {
@@ -135,6 +141,14 @@ func cobolTokens(s string) []string {
 	return tokens
 }
 
+func sequenceColumns(s string) bool {
+	for _, c := range s {
+		if c < ' ' || c > '~' {
+			return false
+		}
+	}
+	return true
+}
 func fixedPrefix(s string) bool {
 	for _, r := range s {
 		if r != ' ' && (r < '0' || r > '9') {
@@ -300,7 +314,7 @@ func parseJCL(name, src string) []declaration {
 					if value != "" {
 						r := &out[step].refs[len(refs)-1]
 						r.name = strings.SplitN(r.name, ":", 2)[0] + ":" + strings.ToUpper(value)
-						r.dynamic = !datasetName.MatchString(value)
+						r.dynamic = !literalDataset(value)
 						r.endLine = i + 1
 						continue
 					}
@@ -325,6 +339,12 @@ func parseJCL(name, src string) []declaration {
 			typ, value := "PGM", ops["PGM"]
 			if value == "" {
 				typ, value = "PROC", ops["PROC"]
+			}
+			if value == "" {
+				positional := strings.TrimSpace(strings.SplitN(tail, ",", 2)[0])
+				if literalName.MatchString(positional) {
+					typ, value = "PROC", positional
+				}
 			}
 			if value == "" {
 				out[step].refs = append(out[step].refs, reference{kind: "proc", line: i + 1, dynamic: true})
@@ -359,7 +379,7 @@ func parseJCL(name, src string) []declaration {
 			}
 			if value != "" {
 				ref.name = id + ":" + strings.ToUpper(value)
-				ref.dynamic = !datasetName.MatchString(value)
+				ref.dynamic = !literalDataset(value)
 			}
 			out[step].refs = append(out[step].refs, ref)
 		}
