@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -83,19 +84,38 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 	manifest := 0
 	web, enterprise := false, false
 	o.Status = "complete"
+	// Classify the entire bounded index independently of metadata admission.
+	for _, f := range z.File {
+		web = web || strings.HasPrefix(f.Name, "WEB-INF/") && len(f.Name) > len("WEB-INF/")
+		enterprise = enterprise || f.Name == "META-INF/application.xml"
+		if f.Name == "META-INF/MANIFEST.MF" {
+			manifest++
+		}
+	}
+	if manifest == 0 {
+		o.Status = "unsupported"
+		o.Diagnostics = append(o.Diagnostics, "jar_manifest_absent")
+		return
+	}
+	hasMavenMetadata := false
 	for _, f := range z.File {
 		if ctx.Err() != nil {
 			o.Status = "partial"
 			o.Diagnostics = append(o.Diagnostics, "cancelled")
 			return
 		}
-		web = web || strings.HasPrefix(f.Name, "WEB-INF/") && len(f.Name) > len("WEB-INF/")
-		enterprise = enterprise || f.Name == "META-INF/application.xml"
 		kind := ""
 		if f.Name == "META-INF/MANIFEST.MF" {
 			kind = "manifest"
-			manifest++
-		} else if strings.HasPrefix(f.Name, "META-INF/maven/") && strings.HasSuffix(f.Name, "/pom.properties") && len(strings.Split(f.Name, "/")) == 5 {
+		} else if strings.HasPrefix(f.Name, "META-INF/maven/") && strings.HasSuffix(f.Name, "/pom.properties") {
+			hasMavenMetadata = true
+			if !validMavenPath(f.Name) {
+				o.Status = "partial"
+				if !slices.Contains(o.Diagnostics, "unsupported_maven_metadata_path") {
+					o.Diagnostics = append(o.Diagnostics, "unsupported_maven_metadata_path")
+				}
+				continue
+			}
 			kind = "maven"
 		}
 		if kind == "" {
@@ -138,11 +158,6 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 			parseProperties(content, f.Name, o)
 		}
 	}
-	if manifest == 0 {
-		o.Status = "unsupported"
-		o.Diagnostics = append(o.Diagnostics, "jar_manifest_absent")
-		return
-	}
 	o.Format = "jar"
 	if manifest > 1 {
 		o.Status = "partial"
@@ -156,10 +171,23 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 	} else if enterprise {
 		o.Format = "ear"
 	}
-	if selected == 1 {
+	if !hasMavenMetadata && selected <= maxMetadataEntries {
 		o.Diagnostics = append(o.Diagnostics, "maven_metadata_absent")
 	}
 }
+func validMavenPath(s string) bool {
+	parts := strings.Split(s, "/")
+	if len(parts) != 5 {
+		return false
+	}
+	for _, p := range parts[2:4] {
+		if p == "" || p == "." || p == ".." || !safeValue(p) {
+			return false
+		}
+	}
+	return true
+}
+
 func parseManifest(b []byte, o *Observation) {
 	// Only the main section, with spec continuation lines, is inspected.
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
@@ -183,21 +211,31 @@ func parseManifest(b []byte, o *Observation) {
 			break
 		}
 	}
+	seenKeys := map[string]bool{}
 	for _, line := range logical {
 		k, v, ok := strings.Cut(line, ": ")
 		if !ok {
 			o.WithheldFields++
 			continue
 		}
-		switch strings.ToLower(k) {
+		k = strings.ToLower(k)
+		if seenKeys[k] {
+			o.Status = "partial"
+			if !slices.Contains(o.Diagnostics, "duplicate_metadata_key") {
+				o.Diagnostics = append(o.Diagnostics, "duplicate_metadata_key")
+			}
+		}
+		seenKeys[k] = true
+		switch k {
 		case "implementation-title", "implementation-version", "specification-title", "specification-version", "main-class", "automatic-module-name":
-			o.add("jar_manifest", strings.ToLower(k), v, "META-INF/MANIFEST.MF")
+			o.add("jar_manifest", k, v, "META-INF/MANIFEST.MF")
 		default:
 			o.WithheldFields++
 		}
 	}
 }
 func parseProperties(b []byte, source string, o *Observation) {
+	seenKeys := map[string]bool{}
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
@@ -210,12 +248,15 @@ func parseProperties(b []byte, source string, o *Observation) {
 		}
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		if k == "groupId" || k == "artifactId" || k == "version" {
-			if safeValue(source) {
-				o.add("maven_property", k, v, source)
-			} else {
-				o.WithheldFields++
+		if seenKeys[k] {
+			o.Status = "partial"
+			if !slices.Contains(o.Diagnostics, "duplicate_metadata_key") {
+				o.Diagnostics = append(o.Diagnostics, "duplicate_metadata_key")
 			}
+		}
+		seenKeys[k] = true
+		if (k == "groupId" || k == "artifactId" || k == "version") && safeValue(source) && v != "" {
+			o.add("maven_property", k, v, source)
 		} else {
 			o.WithheldFields++
 		}

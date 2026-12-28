@@ -10,7 +10,9 @@ import (
 )
 
 func inspectXML(ctx context.Context, data []byte, eof bool, a *accumulator) {
-	d := xml.NewDecoder(bytes.NewReader(data))
+	body := bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	bom := len(data) - len(body)
+	d := xml.NewDecoder(bytes.NewReader(body))
 	d.Strict = true
 	stack := []string{}
 	var record map[item]int
@@ -53,6 +55,14 @@ func inspectXML(ctx context.Context, data []byte, eof bool, a *accumulator) {
 			if len(t.Attr) > 64 {
 				a.stop("attribute_limit")
 				return
+			}
+			seen := make(map[xml.Name]bool, len(t.Attr))
+			for _, attr := range t.Attr {
+				if seen[attr.Name] {
+					a.stop("invalid_syntax")
+					return
+				}
+				seen[attr.Name] = true
 			}
 			if len(stack) == 0 {
 				rootSeen = true
@@ -121,7 +131,7 @@ func inspectXML(ctx context.Context, data []byte, eof bool, a *accumulator) {
 		case xml.ProcInst, xml.Comment:
 			a.o.Events++
 		}
-		a.o.ConsumedBytes = int(d.InputOffset())
+		a.o.ConsumedBytes = bom + int(d.InputOffset())
 	}
 }
 func xmlName(a *accumulator, n xml.Name) (string, bool) {

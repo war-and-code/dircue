@@ -63,3 +63,47 @@ func TestEnterpriseJavaLayoutEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestCompleteJarRequiresCentralDirectory(t *testing.T) {
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	if _, err := z.Create("META-INF/MANIFEST.MF"); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := b.Bytes()
+	end := bytes.Index(data, []byte{'P', 'K', 1, 2})
+	if end < 0 {
+		t.Fatal("missing central directory")
+	}
+	if hasEvidence(inspect("x.jar", data[:end], true), "jar", "parsed_prefix") {
+		t.Fatal("complete malformed zip classified as jar")
+	}
+	if !hasEvidence(inspect("x.jar", data[:end], false), "jar", "parsed_prefix") {
+		t.Fatal("prefix header evidence missing")
+	}
+}
+
+func TestDockerManifestRootPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{{"./manifest.json", true}, {"nested/manifest.json", false}} {
+		var b bytes.Buffer
+		tw := tar.NewWriter(&b)
+		if err := tw.WriteHeader(&tar.Header{Name: tc.name, Mode: 0600, Size: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte("[]")); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := hasEvidence(inspect("x.tar", b.Bytes(), true), "docker_save", "parsed_prefix"); got != tc.want {
+			t.Errorf("%s: got %v", tc.name, got)
+		}
+	}
+}

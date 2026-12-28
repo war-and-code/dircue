@@ -105,7 +105,7 @@ func executableFormat(b []byte) string {
 	return ""
 }
 func safeValue(v string) bool {
-	if len(v) == 0 || len(v) > maxValue || !utf8.ValidString(v) || strings.Contains(v, "://") {
+	if len(v) == 0 || len(v) > maxValue || !utf8.ValidString(v) || strings.ContainsAny(v, "?@#&=") || strings.Contains(v, "://") || strings.Contains(v, "..") {
 		return false
 	}
 	for _, r := range v {

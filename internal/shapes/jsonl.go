@@ -5,7 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/internal/jsontext"
 )
 
 func inspectJSONL(ctx context.Context, data []byte, eof bool, a *accumulator) {
@@ -26,7 +27,7 @@ func inspectJSONL(ctx context.Context, data []byte, eof bool, a *accumulator) {
 				return
 			}
 		}
-		line := bytes.TrimSpace(data[offset:end])
+		line := bytes.Trim(data[offset:end], " \t\r")
 		next := end
 		if terminated {
 			next++
@@ -40,7 +41,7 @@ func inspectJSONL(ctx context.Context, data []byte, eof bool, a *accumulator) {
 			a.stop("record_limit")
 			return
 		}
-		if !utf8.Valid(line) {
+		if !jsontext.ValidUnicode(line) {
 			a.stop("invalid_syntax")
 			return
 		}

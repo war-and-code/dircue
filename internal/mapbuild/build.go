@@ -212,6 +212,21 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 	if status(fragment.Coverage.Status) != mapdoc.CoverageComplete {
 		componentReasons = append(componentReasons, "declarations_incomplete_or_local_references_unresolved")
 	}
+	// Keep the affected reader, ecosystem and bound visible in portable maps.
+	addBudgetReasons := func(reader string, omissions map[string]map[string]int64) {
+		for ecosystem, budgets := range omissions {
+			for budget := range budgets {
+				componentReasons = append(componentReasons, reader+"_"+ecosystem+"_"+budget+"_limit")
+			}
+		}
+	}
+	if r.Declarations != nil {
+		addBudgetReasons("declarations", r.Declarations.BudgetOmissions)
+	}
+	if r.Registries != nil {
+		addBudgetReasons("registries", r.Registries.OmissionsByEcosystem)
+	}
+	slices.Sort(componentReasons)
 	d.Coverage = append(d.Coverage, mapdoc.QuestionCoverage{Question: "components", Scope: ".", Coverage: mapdoc.Coverage{Status: componentStatus, Reasons: componentReasons}})
 
 	for _, q := range []string{"deployables", "interfaces", "capabilities"} {
@@ -310,25 +325,50 @@ func contentNodes(r *profile.Report) []mapdoc.Node {
 	for _, role := range roles {
 		nodes = append(nodes, population(role, roleCounts[role]))
 	}
-	enhancedFormats := map[string]bool{}
+	// Prefer inspected format evidence over filename-only discovery. Keep
+	// distinct PEM headers even when they occur in the same bundle.
+	inspected := map[string]bool{}
+	var hints []mapdoc.Node
 	if r.Formats != nil {
 		for _, o := range r.Formats.Observations {
-			role, format, basis := formatRole(o)
-			if format == "jar" || format == "war" || format == "ear" || format == "docker_save" || format == "bzip2" || format == "xz" || format == "zstd" || format == "rar" || strings.HasPrefix(format, "pem_") {
-				enhancedFormats[o.Path] = true
-				nodes = append(nodes, fileNode(o.Path, role, format, basis, o.Bytes))
-			}
 			for _, e := range o.Evidence {
-				if e.Format == "oci_layout_marker" {
+				switch e.Format {
+				case "oci_layout_marker":
 					n := fileNode(path.Dir(o.Path), "oci_image_layout", "oci_image_layout_candidate", "extension_hint", 0)
 					n.Evidence[0].Path = o.Path
 					nodes = append(nodes, n)
+				case "pem_certificate", "pem_private_key", "pem_public_key":
+					role := "key_material"
+					if e.Format == "pem_certificate" {
+						role = "certificate"
+					}
+					nodes = append(nodes, fileNode(o.Path, role, e.Format, e.Basis, o.Bytes))
+					inspected[o.Path] = true
 				}
 			}
+			role, format, basis := formatRole(o)
+			if role == "" {
+				continue
+			}
+			if basis == "extension_hint" {
+				if !inspected[o.Path] {
+					hints = append(hints, fileNode(o.Path, role, format, basis, o.Bytes))
+				}
+				continue
+			}
+			// Preserve more specific package hints for ZIP-based formats
+			// outside the Java detector (wheels, NuGet packages, etc.).
+			ext := strings.ToLower(path.Ext(o.Path))
+			if format == "zip" && ext != ".jar" && ext != ".war" && ext != ".ear" && ext != ".zip" {
+				hints = append(hints, fileNode(o.Path, role, format, basis, o.Bytes))
+				continue
+			}
+			inspected[o.Path] = true
+			nodes = append(nodes, fileNode(o.Path, role, format, basis, o.Bytes))
 		}
 	}
 	for _, c := range r.Discovery.Candidates {
-		if enhancedFormats[c.Path] {
+		if inspected[c.Path] {
 			continue
 		}
 		role := ""
@@ -343,17 +383,7 @@ func contentNodes(r *profile.Report) []mapdoc.Node {
 		}
 		nodes = append(nodes, fileNode(c.Path, role, c.Format, c.Basis, c.Bytes))
 	}
-	if r.Formats != nil {
-		for _, o := range r.Formats.Observations {
-			if enhancedFormats[o.Path] {
-				continue
-			}
-			role, format, basis := formatRole(o)
-			if role != "" {
-				nodes = append(nodes, fileNode(o.Path, role, format, basis, o.Bytes))
-			}
-		}
-	}
+	nodes = append(nodes, hints...)
 	return uniqueNodes(nodes)
 }
 
@@ -386,7 +416,11 @@ func population(role string, counts discovery.Counts) mapdoc.Node {
 }
 
 func fileNode(filename, role, format, basis string, size int64) mapdoc.Node {
-	n := mapdoc.NewNode(mapdoc.NodeContent, []string{filename}, "role:"+role)
+	discriminator := "role:" + role
+	if role == "key_material" && strings.HasPrefix(format, "pem_") {
+		discriminator += ":" + format
+	}
+	n := mapdoc.NewNode(mapdoc.NodeContent, []string{filename}, discriminator)
 	n.Name = path.Base(filename)
 	n.Properties = map[string]string{"role": role, "format": format, "bytes": strconv.FormatInt(size, 10)}
 	n.Coverage = mapdoc.Coverage{Status: mapdoc.CoverageComplete}
@@ -410,10 +444,6 @@ func formatRole(o formats.Observation) (role, format, basis string) {
 			if e.Basis == "parsed_prefix" {
 				return "archive", e.Format, e.Basis
 			}
-		case "pem_certificate":
-			return "certificate", e.Format, e.Basis
-		case "pem_private_key", "pem_public_key":
-			return "key_material", e.Format, e.Basis
 		}
 	}
 	filename := strings.ToLower(o.Path)

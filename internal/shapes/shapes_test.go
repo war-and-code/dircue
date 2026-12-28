@@ -140,3 +140,23 @@ func TestLargeFileUsesOnlyProvidedPrefix(t *testing.T) {
 		t.Fatalf("%+v / %+v", a, b)
 	}
 }
+
+func TestRejectInconsistentExtentBeforeTruncation(t *testing.T) {
+	data := make([]byte, MaxBytes+1)
+	o := Inspect(context.Background(), "x.jsonl", MaxBytes, data)
+	if o.Status != "uninspected" || o.StopReason != "inconsistent_size" {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestUnicodeAndDuplicateAttributes(t *testing.T) {
+	for _, data := range []string{`{"\ud800":1}`, "\u00a0{}"} {
+		if o := inspect("test.jsonl", data); o.Status != "partial" || o.Records != 0 {
+			t.Fatal(o)
+		}
+	}
+	xml := "\ufeff<root><ok/><bad a='1' a='2'/></root>"
+	if o := inspect("test.xml", xml); o.StopReason != "invalid_syntax" || o.Records != 1 || o.ConsumedBytes != len("\ufeff<root><ok/>") {
+		t.Fatal(o)
+	}
+}

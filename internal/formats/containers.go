@@ -33,10 +33,10 @@ func inspectContainers(name string, data []byte, complete bool) []Evidence {
 						break
 					}
 				}
-				if len(out) > 0 {
-					return out
-				}
 			}
+			// A complete ZIP needs an index. Local headers alone can
+			// also occur in truncated or fabricated files.
+			return out
 		}
 		off := 0
 		for n := 0; n < 1024 && off+30 <= len(data); n++ {
@@ -69,7 +69,7 @@ func inspectContainers(name string, data []byte, complete bool) []Evidence {
 			if err != nil {
 				break
 			}
-			if h.Name == "manifest.json" && h.Typeflag == tar.TypeReg {
+			if (h.Name == "manifest.json" || h.Name == "./manifest.json") && h.Typeflag == tar.TypeReg {
 				out = append(out, Evidence{"docker_save", "parsed_prefix", "root_manifest_tar_header_only"})
 				break
 			}
@@ -95,11 +95,11 @@ func inspectPEM(data []byte) []Evidence {
 		line := strings.TrimSuffix(string(l), "\r")
 		var kind string
 		switch line {
-		case "-----BEGIN CERTIFICATE-----":
+		case "-----BEGIN CERTIFICATE-----", "-----BEGIN TRUSTED CERTIFICATE-----", "-----BEGIN X509 CERTIFICATE-----":
 			kind = "pem_certificate"
-		case "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN ENCRYPTED PRIVATE KEY-----":
+		case "-----BEGIN PRIVATE KEY-----", "-----BEGIN DSA PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN ENCRYPTED PRIVATE KEY-----":
 			kind = "pem_private_key"
-		case "-----BEGIN PUBLIC KEY-----", "-----BEGIN RSA PUBLIC KEY-----":
+		case "-----BEGIN PUBLIC KEY-----", "-----BEGIN EC PUBLIC KEY-----", "-----BEGIN RSA PUBLIC KEY-----":
 			kind = "pem_public_key"
 		}
 		if kind != "" && !seen[kind] {

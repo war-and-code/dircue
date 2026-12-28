@@ -111,3 +111,38 @@ func BenchmarkJAR(b *testing.B) {
 		Inspect(context.Background(), "a.jar", int64(len(data)), data)
 	}
 }
+
+func TestJarIndexClassificationPastMetadataLimit(t *testing.T) {
+	entries := make([][2]string, 0, maxMetadataEntries+2)
+	for i := 0; i < maxMetadataEntries+1; i++ {
+		entries = append(entries, [2]string{fmt.Sprintf("META-INF/maven/g/a%d/pom.properties", i), "version=1\n"})
+	}
+	entries = append(entries, [2]string{"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n\n"}, [2]string{"WEB-INF/classes/A.class", "x"})
+	data := jarFixture(t, entries)
+	o := Inspect(context.Background(), "x", int64(len(data)), data)
+	if o.Format != "war" || o.Status != "partial" || strings.Contains(strings.Join(o.Diagnostics, ","), "jar_manifest_absent") {
+		t.Fatalf("%+v", o)
+	}
+}
+func TestDuplicateAndUnsafeMetadata(t *testing.T) {
+	data := jarFixture(t, [][2]string{{"META-INF/MANIFEST.MF", "Main-Class: a.A\nMain-Class: b.B\nImplementation-Version: secret?token=x\n\n"}, {"META-INF/maven/../a/pom.properties", "version=secret\n"}, {"META-INF/maven/g/a/pom.properties", "version=1\nversion=2\n"}})
+	o := Inspect(context.Background(), "x", int64(len(data)), data)
+	if o.Status != "partial" || !strings.Contains(strings.Join(o.Diagnostics, ","), "duplicate_metadata_key") || strings.Contains(fmt.Sprint(o.Facts), "secret") {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestJarMetadataRequiresManifestAndQualifiedPath(t *testing.T) {
+	member := [2]string{"META-INF/maven/g/a/pom.properties", "version=1\n"}
+	data := jarFixture(t, [][2]string{member})
+	o := Inspect(context.Background(), "x.zip", int64(len(data)), data)
+	if o.Status != "unsupported" || len(o.Facts) != 0 {
+		t.Fatalf("ordinary ZIP produced JAR facts: %+v", o)
+	}
+	member[0] = "META-INF/maven/g/a/b/pom.properties"
+	data = jarFixture(t, [][2]string{{"META-INF/MANIFEST.MF", "Main-Class: a.A\n\n"}, member})
+	o = Inspect(context.Background(), "x.jar", int64(len(data)), data)
+	if o.Status != "partial" || len(o.Facts) != 1 || strings.Join(o.Diagnostics, ",") != "unsupported_maven_metadata_path" {
+		t.Fatalf("unread Maven metadata reported as absent: %+v", o)
+	}
+}

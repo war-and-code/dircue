@@ -77,13 +77,13 @@ func InspectWithOptions(ctx context.Context, path string, size int64, data []byt
 		o.StopReason = "unknown_size"
 		return o
 	}
-	if len(data) > MaxBytes {
-		data = data[:MaxBytes]
-	}
 	if int64(len(data)) > size {
 		o.Status = "uninspected"
 		o.StopReason = "inconsistent_size"
 		return o
+	}
+	if len(data) > MaxBytes {
+		data = data[:MaxBytes]
 	}
 	o.AdmittedBytes = len(data)
 	if err := ctx.Err(); err != nil {
