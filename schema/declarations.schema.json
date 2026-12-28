@@ -3,7 +3,17 @@
   "title": "dircue static project declarations",
   "type": "object",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"required": ["ecosystem_budgets"], "properties": {"ecosystem_budgets": {"const": true}}},
+      "then": {"properties": {"limits": {"properties": {"documents": {"maximum": 16384}, "input_bytes": {"maximum": 268435456}}}}},
+      "else": {"properties": {"projects": {"maxItems": 4096}}, "not": {"required": ["budget_omissions"]}}
+    },
+    {"if": {"required": ["budget_omissions"]}, "then": {"properties": {"status": {"const": "partial"}}}}
+  ],
   "properties": {
+    "ecosystem_budgets": {"type":"boolean"},
+    "budget_omissions": {"type":"object","additionalProperties":{"type":"object","additionalProperties":{"type":"integer","minimum":1}}},
     "provider": {
       "const": "dircue"
     },
@@ -359,7 +369,7 @@
           "interfaces"
         ]
       },
-      "maxItems": 4096
+      "maxItems": 200000
     },
     "diagnostics": {
       "type": "array",

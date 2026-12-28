@@ -11,6 +11,8 @@ import (
 )
 
 const maxPipIncludes = 128
+const maxAncestorCandidates = 63
+const maxTotalAncestorCandidates = 32768
 
 type Collector struct {
 	report          Report
@@ -40,7 +42,7 @@ func (c *Collector) SetErrorPolicy(policy string) { c.errorPolicy = policy }
 func (c *Collector) ReadErrors() []string { return c.readErrors }
 
 func New(source Source, opts Options) (*Collector, error) {
-	if opts.MaxFileBytes < 0 || source.Mode != "git" && source.Mode != "directory" {
+	if opts.MaxFileBytes < 0 || opts.MaxConfigurations < 0 || opts.MaxConfigurations > MaxConfigurableConfigurations || source.Mode != "git" && source.Mode != "directory" {
 		return nil, ErrOptions
 	}
 	if source.Mode == "git" {
@@ -58,6 +60,10 @@ func New(source Source, opts Options) (*Collector, error) {
 	if opts.MaxFileBytes > 0 {
 		limit = min(limit, opts.MaxFileBytes)
 	}
+	maxConfigs := opts.MaxConfigurations
+	if maxConfigs == 0 {
+		maxConfigs = MaxConfigurationsPerEcosystem
+	}
 	return &Collector{
 		pending: map[string][]Candidate{},
 		report: Report{
@@ -67,7 +73,7 @@ func New(source Source, opts Options) (*Collector, error) {
 				Population:                      "selected_regular_files_including_vendor_and_data",
 				Evaluation:                      "declarations_only_no_effective_source_set",
 				IdentifierDisclosure:            "qualified_identifiers_and_origins_may_reveal_internal_names_not_secret_detection",
-				MaxConfigurationsPerEcosystem:   MaxConfigurationsPerEcosystem,
+				MaxConfigurationsPerEcosystem:   maxConfigs,
 				MaxFileBytes:                    limit,
 				MaxDeclarationsPerConfiguration: MaxDeclarationsPerConfiguration,
 				MaxDeclarationsPerEcosystem:     MaxDeclarationsPerEcosystem,
@@ -103,7 +109,8 @@ func (c *Collector) Add(file Candidate) error {
 	if exists {
 		return ErrCandidate
 	}
-	if len(files) == MaxConfigurationsPerEcosystem {
+	if len(files) == c.report.Scope.MaxConfigurationsPerEcosystem {
+		c.omitConfigurationBudget(eco)
 		if err := c.Omit("configuration_limit", 1); err != nil {
 			return err
 		}
@@ -117,9 +124,19 @@ func (c *Collector) Add(file Candidate) error {
 	return nil
 }
 
+func (c *Collector) omitConfigurationBudget(eco string) {
+	if c.report.OmissionsByEcosystem == nil {
+		c.report.OmissionsByEcosystem = map[string]map[string]int64{}
+	}
+	if c.report.OmissionsByEcosystem[eco] == nil {
+		c.report.OmissionsByEcosystem[eco] = map[string]int64{}
+	}
+	c.report.OmissionsByEcosystem[eco]["max_configurations_per_ecosystem"]++
+}
+
 // Maven settings and shallow POMs carry shared configuration for many modules.
 func compareConfigurationCandidate(a, b Candidate) int {
-	if path.Base(a.Path) == "settings.xml" || path.Base(a.Path) == "pom.xml" {
+	if path.Base(a.Path) == "settings.xml" || path.Base(a.Path) == "pom.xml" || path.Base(b.Path) == "settings.xml" || path.Base(b.Path) == "pom.xml" {
 		priority := func(p string) int {
 			if p == "settings.xml" {
 				return 0
@@ -325,7 +342,8 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 						}
 						continue
 					}
-					if len(c.pending["python"])+included >= MaxConfigurationsPerEcosystem {
+					if len(c.pending["python"])+included >= c.report.Scope.MaxConfigurationsPerEcosystem {
+						c.omitConfigurationBudget("python")
 						cfg.omit("pip_include_limit")
 						cfg.DeclarationCountComplete = false
 						continue
@@ -408,6 +426,13 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 		}
 	}
 	slices.SortFunc(c.report.Configurations, func(a, b Configuration) int { return strings.Compare(a.Path, b.Path) })
+	byDir := map[string][]string{}
+	for _, cfg := range c.report.Configurations {
+		if cfg.Ecosystem == "nuget" {
+			byDir[path.Dir(cfg.Path)] = append(byDir[path.Dir(cfg.Path)], cfg.Path)
+		}
+	}
+	totalAncestors := 0
 	for i := range c.report.Configurations {
 		cfg := &c.report.Configurations[i]
 		if cfg.DeclarationCountComplete {
@@ -416,15 +441,26 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 		if cfg.Ecosystem != "nuget" {
 			continue
 		}
-		for _, other := range c.report.Configurations {
-			if other.Ecosystem != "nuget" || other.Path == cfg.Path {
-				continue
+		limit := min(maxAncestorCandidates, maxTotalAncestorCandidates-totalAncestors)
+		count := 0
+		for dir := path.Dir(cfg.Path); dir != "."; {
+			dir = path.Dir(dir)
+			for _, candidate := range byDir[dir] {
+				count++
+				pos, _ := slices.BinarySearch(cfg.AncestorCandidates, candidate)
+				if pos < limit {
+					cfg.AncestorCandidates = slices.Insert(cfg.AncestorCandidates, pos, candidate)
+					if len(cfg.AncestorCandidates) > limit {
+						cfg.AncestorCandidates = cfg.AncestorCandidates[:limit]
+					}
+				}
 			}
-			parent := path.Dir(other.Path)
-			child := path.Dir(cfg.Path)
-			if parent == "." && child != "." || strings.HasPrefix(child, parent+"/") {
-				cfg.AncestorCandidates = append(cfg.AncestorCandidates, other.Path)
-			}
+		}
+		totalAncestors += len(cfg.AncestorCandidates)
+		if count > len(cfg.AncestorCandidates) {
+			cfg.Omissions["ancestor_candidates_limit"] += int64(count - len(cfg.AncestorCandidates))
+			cfg.Status = "partial"
+			c.report.Status = "partial"
 		}
 	}
 	if !c.report.Coverage.EnumerationComplete && len(files) == 0 {

@@ -17,11 +17,11 @@ import (
 // lockfileAccumulator retains selected configuration readers, never paths
 // to reopen through a different source selection.
 type lockfileAccumulator struct {
+	limits            lockfiles.Limits
 	jobs              map[string]job
 	files             map[string]lockfiles.File
 	selected          map[string]lockfiles.File
 	selectedComplete  bool
-	maxFileBytes      int64
 	inventoryComplete bool
 	inventoryOmission string
 	errorPolicy       string
@@ -32,7 +32,11 @@ func newLockfileAccumulator(opts Options) *lockfileAccumulator {
 	if !opts.Lockfiles {
 		return nil
 	}
-	return &lockfileAccumulator{jobs: make(map[string]job), files: make(map[string]lockfiles.File), selected: make(map[string]lockfiles.File), selectedComplete: true, maxFileBytes: opts.MaxFileBytes, inventoryComplete: true, errorPolicy: string(opts.ErrorPolicy), workspaceLocks: opts.NPMWorkspaceLocks || opts.Assessment}
+	limits := opts.LockfileLimits
+	if opts.MaxFileBytes > 0 && (limits.FileBytes == 0 && opts.MaxFileBytes < lockfiles.DefaultMaxFileBytes || limits.FileBytes > opts.MaxFileBytes) {
+		limits.FileBytes = opts.MaxFileBytes
+	}
+	return &lockfileAccumulator{limits: limits, jobs: make(map[string]job), files: make(map[string]lockfiles.File), selected: make(map[string]lockfiles.File), selectedComplete: true, inventoryComplete: true, errorPolicy: string(opts.ErrorPolicy), workspaceLocks: opts.NPMWorkspaceLocks || opts.Assessment}
 }
 
 func (a *lockfileAccumulator) add(value result) error {
@@ -104,7 +108,7 @@ func (a *lockfileAccumulator) finish(ctx context.Context, root *os.Root, collect
 		if reason == "" {
 			reason = "inventory_incomplete"
 		}
-		report.Lockfiles = lockfiles.Skip(source, tree, reason)
+		report.Lockfiles = lockfiles.Skip(source, tree, reason, a.limits)
 		return nil
 	}
 	if collector == nil || report.Declarations == nil {
@@ -128,10 +132,6 @@ func (a *lockfileAccumulator) finish(ctx context.Context, root *os.Root, collect
 	for _, name := range selectedPaths {
 		selectedFiles = append(selectedFiles, a.selected[name])
 	}
-	limits := lockfiles.Limits{}
-	if a.maxFileBytes > 0 && a.maxFileBytes < lockfiles.DefaultMaxFileBytes {
-		limits.FileBytes = a.maxFileBytes
-	}
 	omitted, trees, attributed := collector.OmittedPaths()
 	input := lockfiles.Input{
 		WorkspaceLocks: a.workspaceLocks,
@@ -150,7 +150,7 @@ func (a *lockfileAccumulator) finish(ctx context.Context, root *os.Root, collect
 		},
 	}
 	var err error
-	report.Lockfiles, err = lockfiles.Analyze(ctx, input, limits)
+	report.Lockfiles, err = lockfiles.Analyze(ctx, input, a.limits)
 	if err != nil {
 		return fmt.Errorf("analyze lockfiles: %w", err)
 	}

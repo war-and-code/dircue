@@ -2,6 +2,7 @@ package packfile
 
 import (
 	"bytes"
+	"compress/zlib"
 	"errors"
 	"io"
 	"sync/atomic"
@@ -438,4 +439,30 @@ func (reader *trackedNonSeekableDeltaReader) Read(p []byte) (int, error) {
 func (reader *trackedNonSeekableDeltaReader) Close() error {
 	reader.closed <- reader.id
 	return nil
+}
+
+func TestDeltaSizeConsumesOnlyHeader(t *testing.T) {
+	for _, tc := range []struct {
+		data []byte
+		want int64
+	}{
+		{append([]byte{1, 0x81, 1}, make([]byte, 1<<20)...), 129},
+		{[]byte{1, 0x81}, -1},
+		{[]byte{1}, -1},
+	} {
+		var buf bytes.Buffer
+		w := zlib.NewWriter(&buf)
+		if _, err := w.Write(tc.data); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		m := new(ReadMetrics)
+		p := Packfile{s: NewScanner(bytes.NewReader(buf.Bytes())), readMetrics: m}
+		got, err := p.getObjectSize(&ObjectHeader{Type: plumbing.OFSDeltaObject, Length: int64(len(tc.data))})
+		if tc.want < 0 && err == nil || tc.want >= 0 && (err != nil || got != tc.want) || m.Snapshot().InflatedBytes > 20 {
+			t.Fatalf("size=%d error=%v metrics=%+v", got, err, m.Snapshot())
+		}
+	}
 }

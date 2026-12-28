@@ -165,7 +165,7 @@ func newMapCommand(opts *options) *cobra.Command {
 				Workers: settings.Workers, MaxFiles: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes,
 				GitCacheBytes: settings.GitCacheBytes, DigestScope: settings.DigestScope, DigestFormat: settings.DigestFormat,
 				DigestBytes: digestBytes, DisableTreeSummary: !settings.SummarizeTrees,
-				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, ResolutionWork: settings.ResolutionWork, ResolutionMaxFiles: settings.ResolutionMaxFiles, ResolutionMaxBytes: settings.ResolutionMaxBytes, ResolutionLockfileBytes: settings.ResolutionLockfileBytes,
+				RegistryMaxConfigurations: settings.RegistryMaxConfigurations, DeclarationMaxDocuments: settings.DeclarationMaxDocuments, DeclarationMaxInputBytes: settings.DeclarationMaxInputBytes, IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, ResolutionWork: settings.ResolutionWork, ResolutionMaxFiles: settings.ResolutionMaxFiles, ResolutionMaxBytes: settings.ResolutionMaxBytes, ResolutionLockfileBytes: settings.ResolutionLockfileBytes,
 				NamespacePatterns: namespaces,
 			})
 			if err != nil {

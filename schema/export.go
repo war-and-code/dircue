@@ -16,6 +16,9 @@ import (
 //go:embed capabilities.schema.json
 var capabilitiesJSON []byte
 
+//go:embed content.schema.json
+var contentJSON []byte
+
 //go:embed comparison.schema.json
 var comparisonJSON []byte
 
@@ -56,6 +59,7 @@ var exportResources = map[string][]byte{
 	"capabilities":     capabilitiesJSON,
 	"cli-capabilities": cliCapabilitiesJSON,
 	"comparison":       comparisonJSON,
+	"content":          contentJSON,
 	"declarations":     declarationsJSON,
 	"environments":     environmentsJSON,
 	"explanation":      explanationJSON,

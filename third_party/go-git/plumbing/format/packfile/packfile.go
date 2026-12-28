@@ -1,9 +1,12 @@
 package packfile
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
 
 	billy "github.com/go-git/go-billy/v5"
@@ -170,14 +173,30 @@ func (p *Packfile) getObjectSize(h *ObjectHeader) (int64, error) {
 	case plumbing.CommitObject, plumbing.TreeObject, plumbing.BlobObject, plumbing.TagObject:
 		return h.Length, nil
 	case plumbing.REFDeltaObject, plumbing.OFSDeltaObject:
-		buf := sync.GetBytesBuffer()
-		defer sync.PutBytesBuffer(buf)
-
-		if _, _, err := p.nextObject(buf); err != nil {
+		// Only the two unsigned lengths precede the delta program. Size
+		// queries must not inflate and retain the instructions or literals.
+		rc, err := p.s.ReadObject()
+		if err != nil {
 			return 0, err
 		}
-
-		return p.getDeltaObjectSize(buf)
+		defer rc.Close()
+		if p.readMetrics != nil {
+			p.readMetrics.recordInflater()
+			rc = inflatedCountingReadCloser{ReadCloser: rc, metrics: p.readMetrics}
+		}
+		const headerBytes = 2 * binary.MaxVarintLen64
+		header := bufio.NewReaderSize(io.LimitReader(rc, min(h.Length, int64(headerBytes))), headerBytes)
+		if _, err := binary.ReadUvarint(header); err != nil {
+			return 0, err
+		}
+		size, err := binary.ReadUvarint(header)
+		if err != nil {
+			return 0, err
+		}
+		if size > math.MaxInt64 {
+			return 0, ErrLengthOverflow
+		}
+		return int64(size), nil
 	default:
 		return 0, ErrInvalidObject.AddDetails("type %q", h.Type)
 	}

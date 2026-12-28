@@ -10,11 +10,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/deployables"
 	"github.com/war-and-code/dircue/internal/detectors"
 	"github.com/war-and-code/dircue/internal/intentmap"
 	"github.com/war-and-code/dircue/internal/mapbuild"
 	"github.com/war-and-code/dircue/internal/maphooks"
+	"github.com/war-and-code/dircue/internal/registries"
 	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/internal/scanner"
 	"github.com/war-and-code/dircue/internal/treehash"
@@ -35,6 +37,9 @@ import (
 // NamespacePatterns is a list of up to 64 package namespace
 // expressions (for example maven:org.example.*). It implies ResolutionUnits.
 type Options struct {
+	RegistryMaxConfigurations                   int
+	DeclarationMaxDocuments                     int
+	DeclarationMaxInputBytes                    int64
 	Source, Revision, Tree, ErrorPolicy         string
 	Workers, MaxFiles                           int
 	MaxFileBytes, GitCacheBytes                 int64
@@ -113,6 +118,10 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		opts.Source = "git"
 	}
 	switch {
+	case opts.DeclarationMaxDocuments < 0 || opts.DeclarationMaxDocuments > declarations.MaxConfigurableDocuments || opts.DeclarationMaxInputBytes < 0 || opts.DeclarationMaxInputBytes > declarations.MaxConfigurableInputBytes:
+		return mapdoc.Document{}, fmt.Errorf("invalid declaration ecosystem budget")
+	case opts.RegistryMaxConfigurations < 0 || opts.RegistryMaxConfigurations > registries.MaxConfigurableConfigurations:
+		return mapdoc.Document{}, fmt.Errorf("RegistryMaxConfigurations must be between 0 and %d", registries.MaxConfigurableConfigurations)
 	case opts.Workers < 0 || opts.Workers > 1024:
 		return mapdoc.Document{}, fmt.Errorf("Workers must be between 0 and 1024")
 	case opts.MaxFiles < 1 || opts.MaxFiles > 10_000_000:
@@ -185,7 +194,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
 		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
 		SummarizeTrees: !opts.DisableTreeSummary, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
-		Availability: true, Environments: true, Registries: true, NamespaceRules: rules, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
+		Availability: true, Environments: true, Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
 	}
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {

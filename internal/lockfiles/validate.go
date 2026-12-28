@@ -30,16 +30,36 @@ func ValidateReport(r *Report) error {
 		return errors.New("lockfile report semantics are invalid")
 	}
 	l := r.Limits
-	if l.InventoryPaths < 1 || l.InventoryPaths > DefaultMaxInventoryPaths || l.Lockfiles < 1 || l.Lockfiles > DefaultMaxLockfiles ||
-		l.FileBytes < 1 || l.FileBytes > DefaultMaxFileBytes || l.InputBytes < 1 || l.InputBytes > DefaultMaxInputBytes ||
+	if !l.EcosystemPools && (l.Lockfiles > DefaultMaxLockfiles || l.FileBytes > DefaultMaxFileBytes || l.InputBytes > DefaultMaxInputBytes) {
+		return errors.New("lockfile report limits are invalid")
+	}
+	if l.InventoryPaths < 1 || l.InventoryPaths > DefaultMaxInventoryPaths || l.Lockfiles < 1 || l.Lockfiles > MaxLockfiles ||
+		l.FileBytes < 1 || l.FileBytes > MaxFileBytes || l.InputBytes < 1 || l.InputBytes > MaxInputBytes ||
 		l.PackageNames < 1 || l.PackageNames > DefaultMaxPackageNames || l.Contexts < 1 || l.Contexts > DefaultMaxContexts ||
 		l.OutputBytes < 1 || l.OutputBytes > DefaultMaxOutputBytes {
 		return errors.New("lockfile report limits are invalid")
 	}
+	pools := 1
+	if l.EcosystemPools {
+		if legacy {
+			return errors.New("legacy lockfile report contains ecosystem pools")
+		}
+		pools = 2
+	}
+	for family, omissions := range r.BudgetOmissions {
+		if !l.EcosystemPools || r.Status != "partial" || (family != "npm" && family != "nuget") || len(omissions) == 0 {
+			return errors.New("invalid lockfile budget attribution")
+		}
+		for budget, count := range omissions {
+			if count <= 0 || (budget != "lockfiles" && budget != "file_bytes" && budget != "input_bytes" && budget != "contexts") {
+				return errors.New("invalid lockfile budget omission")
+			}
+		}
+	}
 	c := r.Coverage
 	if c.InventoryPaths < 0 || c.InventoryPaths > l.InventoryPaths || c.ProjectRecords < 0 || c.ProjectRecords > DefaultMaxInventoryPaths ||
-		c.LockCandidates < 0 || c.LockCandidates > c.InventoryPaths || c.LockfilesRead < 0 || c.LockfilesRead > c.LockCandidates || c.LockfilesRead > l.Lockfiles ||
-		c.InputBytes < 0 || c.InputBytes > l.InputBytes || c.PackageNames < 0 || c.PackageNames > l.PackageNames ||
+		c.LockCandidates < 0 || c.LockCandidates > c.InventoryPaths || c.LockfilesRead < 0 || c.LockfilesRead > c.LockCandidates || c.LockfilesRead > l.Lockfiles*pools ||
+		c.InputBytes < 0 || c.InputBytes > l.InputBytes*int64(pools) || c.PackageNames < 0 || c.PackageNames > l.PackageNames ||
 		c.OmittedFiles < 0 || c.OmittedContexts < 0 || len(r.Contexts) > l.Contexts || c.OmittedContexts > c.ProjectRecords-len(r.Contexts) {
 		return errors.New("lockfile report coverage is inconsistent")
 	}

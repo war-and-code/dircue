@@ -275,6 +275,7 @@
             }
           ]
         },
+        "omissions_by_ecosystem": {"type":"object", "additionalProperties":{"type":"object", "additionalProperties":{"type":"integer", "minimum":1}}},
         "scope": {
           "type": "object",
           "additionalProperties": false,
@@ -314,7 +315,7 @@
               "enum": [["nuget_config_basename_case_insensitive", "npmrc_basename_exact"], ["cargo_dot_cargo_config_basename_exact", "cargo_dot_cargo_config_toml_basename_exact", "maven_settings_xml_basename_exact", "nuget_config_basename_case_insensitive", "npmrc_basename_exact"], ["cargo_dot_cargo_config_basename_exact", "cargo_dot_cargo_config_toml_basename_exact", "gradle_build_and_settings_scripts_basename_exact", "maven_pom_xml_basename_exact", "maven_settings_xml_basename_exact", "nuget_config_basename_case_insensitive", "npmrc_basename_exact", "python_pip_conf_and_requirements_basename_exact"]]
             },
             "max_configurations_per_ecosystem": {
-              "const": 64
+              "type": "integer", "minimum": 1, "maximum": 4096
             },
             "max_file_bytes": {
               "type": "integer",
@@ -351,32 +352,32 @@
             "admitted_files": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 256
+              "maximum": 24576
             },
             "read_files": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 256
+              "maximum": 24576
             },
             "parsed_files": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 256
+              "maximum": 24576
             },
             "bytes_read": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 67109120
+              "maximum": 6442475520
             },
             "observed_declarations": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 4194304
+              "maximum": 805306368
             },
             "retained_declarations": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 4096
+              "maximum": 6144
             },
             "enumeration_complete": {
               "type": "boolean"
@@ -385,7 +386,7 @@
         },
         "configurations": {
           "type": "array",
-          "maxItems": 256,
+          "maxItems": 24576,
           "items": {
             "$ref": "#/$defs/registry_configuration"
           }

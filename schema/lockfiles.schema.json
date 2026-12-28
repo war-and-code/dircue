@@ -15,6 +15,7 @@
     "diagnostics"
   ],
   "properties": {
+    "budget_omissions": {"type":"object", "additionalProperties":{"type":"object", "additionalProperties":{"type":"integer", "minimum":1}}},
     "provider": {
       "const": "dircue"
     },
@@ -71,6 +72,7 @@
         "output_bytes"
       ],
       "properties": {
+        "ecosystem_pools": {"type":"boolean"},
         "inventory_paths": {
           "type": "integer",
           "minimum": 1,
@@ -79,17 +81,17 @@
         "lockfiles": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 256
+          "maximum": 4096
         },
         "file_bytes": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 1048576
+          "maximum": 33554432
         },
         "input_bytes": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 16777216
+          "maximum": 134217728
         },
         "package_names": {
           "type": "integer",
@@ -140,12 +142,12 @@
         "lockfiles_read": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 256
+          "maximum": 8192
         },
         "input_bytes": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 16777216
+          "maximum": 268435456
         },
         "package_names": {
           "type": "integer",
@@ -330,6 +332,18 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"limits": {"required": ["ecosystem_pools"], "properties": {"ecosystem_pools": {"const": true}}}}},
+      "then": {"properties": {"provider_version": {"const": "1.1.0"}}},
+      "else": {
+        "not": {"required": ["budget_omissions"]},
+        "properties": {
+          "limits": {"properties": {"lockfiles": {"maximum": 256}, "file_bytes": {"maximum": 1048576}, "input_bytes": {"maximum": 16777216}}},
+          "coverage": {"properties": {"lockfiles_read": {"maximum": 256}, "input_bytes": {"maximum": 16777216}}}
+        }
+      }
+    },
+    {"if": {"required": ["budget_omissions"]}, "then": {"properties": {"status": {"const": "partial"}}}},
     {
       "if": {
         "properties": {

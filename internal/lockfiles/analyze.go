@@ -24,8 +24,8 @@ const (
 
 var ErrOutputLimit = errors.New("lockfile report exceeds output limit")
 
-func Skip(source, tree, reason string) *Report {
-	l := defaults(Limits{})
+func Skip(source, tree, reason string, limits Limits) *Report {
+	l := defaults(limits)
 	return &Report{Provider: Provider, ProviderVersion: ProviderVersion, Status: "skipped", Source: source, Tree: tree, Semantics: []string{npmSemantics, nugetSemantics}, Limits: l, Contexts: []Context{}, Diagnostics: []Diagnostic{{Path: ".", Code: reason, Message: "Lockfile observations were omitted because the selected source traversal did not complete."}}}
 }
 
@@ -53,9 +53,15 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 			return nil, errors.New("lockfile declaration source identity does not match selected input")
 		}
 	}
+	if limits.Lockfiles < 0 || limits.FileBytes < 0 || limits.InputBytes < 0 {
+		return nil, errors.New("lockfile limits cannot be negative")
+	}
 	limits = defaults(limits)
-	if limits.InventoryPaths > DefaultMaxInventoryPaths || limits.Lockfiles > DefaultMaxLockfiles ||
-		limits.FileBytes > DefaultMaxFileBytes || limits.InputBytes > DefaultMaxInputBytes ||
+	if !limits.EcosystemPools && (limits.Lockfiles > DefaultMaxLockfiles || limits.FileBytes > DefaultMaxFileBytes || limits.InputBytes > DefaultMaxInputBytes) {
+		return nil, errors.New("lockfile limits exceed the supported maximum")
+	}
+	if limits.InventoryPaths > DefaultMaxInventoryPaths || limits.Lockfiles > MaxLockfiles ||
+		limits.FileBytes > MaxFileBytes || limits.InputBytes > MaxInputBytes ||
 		limits.PackageNames > DefaultMaxPackageNames || limits.Contexts > DefaultMaxContexts ||
 		limits.OutputBytes > DefaultMaxOutputBytes {
 		return nil, errors.New("lockfile limits exceed the supported maximum")
@@ -147,6 +153,17 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 
 	locksByDir := map[string][]string{}
 	lockAllowed := map[string]bool{}
+	ecosystemCounts := map[string]int{}
+	ecosystemBytes := map[string]int64{}
+	budgetOmit := func(eco, budget string) {
+		if r.BudgetOmissions == nil {
+			r.BudgetOmissions = map[string]map[string]int64{}
+		}
+		if r.BudgetOmissions[eco] == nil {
+			r.BudgetOmissions[eco] = map[string]int64{}
+		}
+		r.BudgetOmissions[eco][budget]++
+	}
 	markersByDir := map[string][]string{}
 	for _, p := range paths {
 		base := path.Base(p)
@@ -156,11 +173,23 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 		if base == "package-lock.json" || base == "npm-shrinkwrap.json" || IsNuGetLockCandidateName(base) {
 			r.Coverage.LockCandidates++
 			locksByDir[path.Dir(p)] = append(locksByDir[path.Dir(p)], p)
-			if r.Coverage.LockCandidates <= limits.Lockfiles {
+			eco := "npm"
+			if IsNuGetLockCandidateName(base) {
+				eco = "nuget"
+			}
+			ecosystemCounts[eco]++
+			admitted := r.Coverage.LockCandidates <= limits.Lockfiles
+			if limits.EcosystemPools {
+				admitted = ecosystemCounts[eco] <= limits.Lockfiles
+			}
+			if admitted {
 				lockAllowed[p] = true
 			} else {
 				r.Status = "partial"
 				r.Coverage.OmittedFiles++
+				if limits.EcosystemPools {
+					budgetOmit(eco, "lockfiles")
+				}
 			}
 		}
 	}
@@ -219,7 +248,12 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 		nugetFiles[p] = f
 	}
 	nugetIndex := newNuGetFileIndex(nugetFiles, selectedComplete && inventoryComplete)
-	walker := &nugetWalker{ctx: ctx, in: in, index: nugetIndex, limits: limits, inputBytes: &r.Coverage.InputBytes, reads: selectedReadCache, parsed: map[string]*nugetParsed{}, globalSDKs: map[string]nugetGlobalSDKParse{}}
+	nugetBytes := int64(0)
+	nugetByteCounter := &r.Coverage.InputBytes
+	if limits.EcosystemPools {
+		nugetByteCounter = &nugetBytes
+	}
+	walker := &nugetWalker{ctx: ctx, in: in, index: nugetIndex, limits: limits, inputBytes: nugetByteCounter, reads: selectedReadCache, parsed: map[string]*nugetParsed{}, globalSDKs: map[string]nugetGlobalSDKParse{}}
 	nugetEvals := map[string]*nugetEval{}
 	for _, rec := range records {
 		if err := ctx.Err(); err != nil {
@@ -238,6 +272,19 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 		nugetEvals[rec.Project.ID] = e
 	}
 	nugetClaims := newNuGetClaims(nugetEvals, nugetIndex)
+	if limits.EcosystemPools {
+		r.Coverage.InputBytes += nugetBytes
+		for _, read := range selectedReadCache {
+			if read.fileBudget {
+				budgetOmit("nuget", "file_bytes")
+				r.Status = "partial"
+			}
+			if read.inputBudget {
+				budgetOmit("nuget", "input_bytes")
+				r.Status = "partial"
+			}
+		}
+	}
 	customLockCounted := map[string]bool{}
 	for _, rec := range records {
 		if err := ctx.Err(); err != nil {
@@ -257,6 +304,9 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 			continue
 		}
 		if len(r.Contexts) >= limits.Contexts {
+			if limits.EcosystemPools {
+				budgetOmit(ecosystem, "contexts")
+			}
 			r.Status = "partial"
 			r.Coverage.OmittedContexts++
 			continue
@@ -299,8 +349,16 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 			if !counted && !customLockCounted[a.lockPath] {
 				customLockCounted[a.lockPath] = true
 				r.Coverage.LockCandidates++
+				ecosystemCounts["nuget"]++
 			}
-			if r.Coverage.LockCandidates > limits.Lockfiles {
+			over := r.Coverage.LockCandidates > limits.Lockfiles
+			if limits.EcosystemPools {
+				over = ecosystemCounts["nuget"] > limits.Lockfiles
+			}
+			if over {
+				if limits.EcosystemPools && !counted {
+					budgetOmit("nuget", "lockfiles")
+				}
 				a.override("indeterminate", "lockfile-limit")
 			} else {
 				lockAllowed[a.lockPath] = true
@@ -352,14 +410,37 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 			if !selectedFile {
 				f, selectedFile = selectedFiles[lockPath]
 			}
-			if !selectedFile || f.NonRegular || f.Size < 0 || f.Size > limits.FileBytes || f.Size > limits.InputBytes-r.Coverage.InputBytes || in.ReadSelected == nil {
+			used := r.Coverage.InputBytes
+			if limits.EcosystemPools {
+				used = ecosystemBytes[ecosystem]
+				if ecosystem == "nuget" {
+					used += nugetBytes
+				}
+			}
+			if !selectedFile || f.NonRegular || f.Size < 0 || f.Size > limits.FileBytes || f.Size > limits.InputBytes-used || in.ReadSelected == nil {
+				if limits.EcosystemPools && selectedFile && !f.NonRegular {
+					if f.Size > limits.FileBytes {
+						budgetOmit(ecosystem, "file_bytes")
+					}
+					if f.Size > limits.InputBytes-used {
+						budgetOmit(ecosystem, "input_bytes")
+					}
+				}
 				parsed = parsedLock{state: "indeterminate", reason: "lockfile-unreadable"}
 			} else {
-				data, size, err := in.ReadSelected(ctx, lockPath, limits.FileBytes+1)
+				readLimit := limits.FileBytes + 1
+				if limits.EcosystemPools {
+					readLimit = min(readLimit, limits.InputBytes-used)
+				}
+				data, size, err := in.ReadSelected(ctx, lockPath, readLimit)
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				if err != nil {
+					if limits.EcosystemPools {
+						ecosystemBytes[ecosystem] += readLimit
+						r.Coverage.InputBytes += readLimit
+					}
 					if errors.Is(err, context.Canceled) {
 						return nil, context.Canceled
 					}
@@ -372,11 +453,25 @@ func Analyze(ctx context.Context, in Input, limits Limits) (*Report, error) {
 					parsed = parsedLock{state: "indeterminate", reason: "file-read-error"}
 					r.Coverage.OmittedFiles++
 					r.Diagnostics = append(r.Diagnostics, Diagnostic{Path: lockPath, Code: "file-read-error", Message: "Selected lockfile could not be read."})
-				} else if size != int64(len(data)) || size != f.Size || size > limits.FileBytes || size > limits.InputBytes-r.Coverage.InputBytes {
+				} else if size != int64(len(data)) || size != f.Size || size > limits.FileBytes || size > limits.InputBytes-used {
+					if limits.EcosystemPools {
+						if size > limits.FileBytes || int64(len(data)) > limits.FileBytes {
+							budgetOmit(ecosystem, "file_bytes")
+						}
+						if size > limits.InputBytes-used || int64(len(data)) > limits.InputBytes-used {
+							budgetOmit(ecosystem, "input_bytes")
+						}
+						charged := min(int64(len(data)), limits.InputBytes-used)
+						ecosystemBytes[ecosystem] += charged
+						r.Coverage.InputBytes += charged
+					}
 					parsed = parsedLock{state: "indeterminate", reason: "incomplete-lockfile-read"}
 					r.Diagnostics = append(r.Diagnostics, Diagnostic{Path: lockPath, Code: "incomplete-lockfile-read", Message: "Selected lockfile changed, was incomplete, or exceeded the read limit."})
 				} else {
 					r.Coverage.InputBytes += size
+					if limits.EcosystemPools {
+						ecosystemBytes[ecosystem] += size
+					}
 					r.Coverage.LockfilesRead++
 					parsed = parseLock(ecosystem, data)
 					if err := ctx.Err(); err != nil {
@@ -524,6 +619,9 @@ type parsedLock struct {
 
 func parseLock(ecosystem string, data []byte) parsedLock {
 	root, err := declarations.ValidateJSON(data)
+	if int64(len(data)) > DefaultMaxFileBytes {
+		root, err = declarations.ValidateLockJSON(data)
+	}
 	return inspectLockRoot(ecosystem, root, err)
 }
 

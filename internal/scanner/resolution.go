@@ -110,7 +110,7 @@ func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 		switch {
 		case err != nil:
 			o.Status = "unreadable"
-		case size >= limit:
+		case size > limit || size == limit && size != c.Size:
 			o.Status = "oversize"
 		default:
 			*o = observedInput(o.Path, c.Size, data, size)

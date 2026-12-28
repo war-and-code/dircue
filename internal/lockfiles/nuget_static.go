@@ -310,8 +310,9 @@ func stripNuGetJSONComments(data []byte) ([]byte, bool) {
 }
 
 type selectedFileRead struct {
-	data   []byte
-	reason string
+	data                    []byte
+	reason                  string
+	fileBudget, inputBudget bool
 }
 
 func readNuGetSelected(ctx context.Context, in Input, selected map[string]File, name string, limits Limits, inputBytes *int64, cache map[string]selectedFileRead) ([]byte, string, error) {
@@ -320,11 +321,18 @@ func readNuGetSelected(ctx context.Context, in Input, selected map[string]File, 
 	}
 	f, ok := selected[name]
 	if !ok || f.NonRegular || f.Size < 0 || f.Size > limits.FileBytes || f.Size > limits.InputBytes-*inputBytes || in.ReadSelected == nil {
-		cache[name] = selectedFileRead{reason: "nuget-selected-input-unavailable"}
+		cache[name] = selectedFileRead{reason: "nuget-selected-input-unavailable", fileBudget: ok && !f.NonRegular && f.Size > limits.FileBytes, inputBudget: ok && !f.NonRegular && f.Size > limits.InputBytes-*inputBytes}
 		return nil, "nuget-selected-input-unavailable", nil
 	}
-	data, size, err := in.ReadSelected(ctx, name, limits.FileBytes+1)
+	readLimit := limits.FileBytes + 1
+	if limits.EcosystemPools {
+		readLimit = min(readLimit, limits.InputBytes-*inputBytes)
+	}
+	data, size, err := in.ReadSelected(ctx, name, readLimit)
 	if err != nil {
+		if limits.EcosystemPools {
+			*inputBytes += readLimit
+		}
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
@@ -335,7 +343,12 @@ func readNuGetSelected(ctx context.Context, in Input, selected map[string]File, 
 		return nil, "file-read-error", nil
 	}
 	if size != int64(len(data)) || size != f.Size || size > limits.FileBytes || size > limits.InputBytes-*inputBytes {
-		cache[name] = selectedFileRead{reason: "incomplete-selected-input-read"}
+		fileBudget := size > limits.FileBytes || int64(len(data)) > limits.FileBytes
+		inputBudget := size > limits.InputBytes-*inputBytes || int64(len(data)) > limits.InputBytes-*inputBytes
+		if limits.EcosystemPools {
+			*inputBytes += min(int64(len(data)), limits.InputBytes-*inputBytes)
+		}
+		cache[name] = selectedFileRead{reason: "incomplete-selected-input-read", fileBudget: fileBudget, inputBudget: inputBudget}
 		return nil, "incomplete-selected-input-read", nil
 	}
 	*inputBytes += size

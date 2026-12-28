@@ -98,3 +98,7 @@ dircue compare before.json after.json --json
 ```
 
 Comparison checks source policy, provider version, scope and limits. Missing observations under incomplete coverage cannot prove removal. Files can change without changing their format observations; this is not a content diff. The comparison does not establish whether a package is usable, an archive is intact or a file is safe to execute.
+
+## Additional header evidence in 1.10
+
+Format observer 1.1.0 recognizes bzip2, xz, zstd and RAR signatures. PEM labels distinguish certificate, public-key and private-key headers without decoding their bodies. A bundle can supply all three labels for one path, including when the file starts with a UTF-8 byte order mark. An `oci-layout` file identifies a candidate layout directory. A regular root `manifest.json` tar header is a Docker export hint. ZIP metadata can qualify a matching Java filename when the inspected headers contain `META-INF/MANIFEST.MF` for JAR, a member under `WEB-INF/` for WAR, or `META-INF/application.xml` for EAR. For a complete selected ZIP the reader checks the central directory. In a prefix, the reader can follow ordinary signed 32-bit ZIP data descriptors when the compressed size and following header agree. It inspects up to 1,024 headers within 64 KiB without decompressing members. Unsigned or ZIP64 descriptors can prevent recognition of later entries. Missing evidence in a prefix is inconclusive. For separately selected metadata and storage totals see [content inventory](CONTENT.md).

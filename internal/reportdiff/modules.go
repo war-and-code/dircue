@@ -106,8 +106,8 @@ func moduleInputs(p profile.Report) map[string]moduleData {
 	if r := p.Declarations; r != nil {
 		m.present, m.status = true, r.Status
 		m.complete = r.Status == "complete" && r.Coverage.OmittedFiles == 0 && r.Coverage.OmittedDiagnostics == 0 && len(r.Diagnostics) == 0
-		m.policy = map[string]any{"provider": r.Provider, "provider_version": r.ProviderVersion, "source": r.Source, "selection": r.Selection, "supported_ecosystems": r.SupportedEcosystems, "limits": r.Limits}
-		m.metadata = map[string]any{"tree": r.Tree, "coverage": r.Coverage, "diagnostics": r.Diagnostics}
+		m.policy = map[string]any{"provider": r.Provider, "provider_version": r.ProviderVersion, "source": r.Source, "selection": r.Selection, "supported_ecosystems": r.SupportedEcosystems, "limits": r.Limits, "ecosystem_budgets": r.EcosystemBudgets}
+		m.metadata = map[string]any{"tree": r.Tree, "coverage": r.Coverage, "diagnostics": r.Diagnostics, "budget_omissions": r.BudgetOmissions}
 		if r.Provider == "" || r.ProviderVersion == "" || r.Selection == "" || len(r.SupportedEcosystems) == 0 {
 			m.observedOnly = true
 			m.complete = false
@@ -176,7 +176,7 @@ func moduleInputs(p profile.Report) map[string]moduleData {
 		m.present, m.status = true, r.Status
 		m.complete = r.Status == "complete" && r.Coverage.EnumerationComplete && zeroMap(r.Omissions)
 		m.policy = map[string]any{"engine": r.Engine, "rule_version": r.RuleVersion, "source_mode": r.Source.Mode, "source_consistency": r.Source.Consistency, "scope": r.Scope}
-		m.metadata = map[string]any{"tree": r.Source.Tree, "coverage": r.Coverage, "omissions": r.Omissions}
+		m.metadata = map[string]any{"tree": r.Source.Tree, "coverage": r.Coverage, "omissions": r.Omissions, "omissions_by_ecosystem": r.OmissionsByEcosystem}
 		if r.Engine == "" || r.RuleVersion == "" || r.Source.Consistency == "" || r.Scope.Population == "" || r.Scope.Evaluation == "" || len(r.Scope.SupportedConfigurations) == 0 || (r.Source.Mode == "git" && r.Source.Tree == "") {
 			m.observedOnly, m.complete = true, false
 			m.reasons = append(m.reasons, "registry_provenance_incomplete")
@@ -436,7 +436,7 @@ func lockfilesModule(r *lockfiles.Report) moduleData {
 	m := newModule()
 	m.present, m.status, m.observedOnly = true, r.Status, true
 	m.policy = map[string]any{"provider": r.Provider, "provider_version": r.ProviderVersion, "semantics": r.Semantics, "limits": r.Limits}
-	m.metadata = map[string]any{"source": r.Source, "tree": r.Tree, "coverage": r.Coverage, "diagnostics": r.Diagnostics}
+	m.metadata = map[string]any{"source": r.Source, "tree": r.Tree, "coverage": r.Coverage, "diagnostics": r.Diagnostics, "budget_omissions": r.BudgetOmissions}
 	m.complete = r.Status == "complete" && r.Coverage.OmittedFiles == 0 && r.Coverage.OmittedContexts == 0 && len(r.Diagnostics) == 0
 	m.reasons = append(m.reasons, "lockfile checks cover named static subsets; resolved dependency graphs and restore success were not evaluated")
 	for _, item := range r.Contexts {

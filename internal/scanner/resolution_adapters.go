@@ -218,7 +218,7 @@ func (p *adapterPool) capture(f *resolution.AdapterFile, data []byte, expected, 
 	switch {
 	case err != nil:
 		f.Status = "unreadable"
-	case size >= limit:
+	case size > limit || size == limit && size != expected:
 		f.Status = "oversize"
 	case size != expected || size != int64(len(data)):
 		f.Status = "changed"

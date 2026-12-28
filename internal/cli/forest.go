@@ -174,18 +174,22 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 	deployObserver := deployables.NewCollector(deployables.Options{})
 	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
 	residualReport, err := scanner.Scan(ctx, abs, scanner.Options{
-		Source:              "directory",
-		ErrorPolicy:         scanner.ErrorPolicy(opts.onError),
-		Workers:             settings.Workers,
-		MaxTreeSize:         settings.MaxFiles,
-		MaxFileBytes:        settings.MaxFileBytes,
-		GitObjectCacheBytes: settings.GitCacheBytes,
-		SummarizeTrees:      false, // env trees already discovered in phase 1
-		ExcludePaths:        excludedPaths,
-		Detectors:           append(detectors.Default(), deployObserver, intentObserver),
-		Discovery:           true,
-		Declarations:        true,
-		Formats:             true,
+		Source:                    "directory",
+		ErrorPolicy:               scanner.ErrorPolicy(opts.onError),
+		Workers:                   settings.Workers,
+		MaxTreeSize:               settings.MaxFiles,
+		MaxFileBytes:              settings.MaxFileBytes,
+		GitObjectCacheBytes:       settings.GitCacheBytes,
+		SummarizeTrees:            false, // env trees already discovered in phase 1
+		ExcludePaths:              excludedPaths,
+		Detectors:                 append(detectors.Default(), deployObserver, intentObserver),
+		Discovery:                 true,
+		Declarations:              true,
+		Registries:                settings.RegistryLimitExplicit,
+		RegistryMaxConfigurations: settings.RegistryMaxConfigurations,
+		DeclarationMaxDocuments:   settings.DeclarationMaxDocuments,
+		DeclarationMaxInputBytes:  settings.DeclarationMaxInputBytes,
+		Formats:                   true,
 	})
 	if err != nil {
 		return fmt.Errorf("forest residual scan: %w", err)
@@ -365,19 +369,22 @@ func buildRootMap(ctx context.Context, rootPath string, settings resolvedMapSett
 	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
 	hooks := append(detectors.Default(), deployObserver, intentObserver)
 	report, err := scanner.Scan(ctx, rootPath, scanner.Options{
-		Source:              "git",
-		ErrorPolicy:         scanner.ErrorPolicyContinue,
-		Workers:             settings.Workers,
-		MaxTreeSize:         settings.MaxFiles,
-		MaxFileBytes:        settings.MaxFileBytes,
-		GitObjectCacheBytes: settings.GitCacheBytes,
-		Detectors:           hooks,
-		Discovery:           true,
-		Declarations:        true,
-		Formats:             true,
-		Availability:        true,
-		Environments:        true,
-		Registries:          true,
+		Source:                    "git",
+		ErrorPolicy:               scanner.ErrorPolicyContinue,
+		Workers:                   settings.Workers,
+		MaxTreeSize:               settings.MaxFiles,
+		MaxFileBytes:              settings.MaxFileBytes,
+		GitObjectCacheBytes:       settings.GitCacheBytes,
+		Detectors:                 hooks,
+		Discovery:                 true,
+		Declarations:              true,
+		DeclarationMaxDocuments:   settings.DeclarationMaxDocuments,
+		DeclarationMaxInputBytes:  settings.DeclarationMaxInputBytes,
+		Formats:                   true,
+		Availability:              true,
+		Environments:              true,
+		Registries:                true,
+		RegistryMaxConfigurations: settings.RegistryMaxConfigurations,
 	})
 	if err != nil {
 		return rootMapResult{Status: "failed", Reason: classifyMapError(err)}

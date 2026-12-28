@@ -22,6 +22,11 @@ func TestMapLibraryCLIParity(t *testing.T) {
 		args    []string
 		options func(*dircuemap.Options)
 	}{
+		{name: "ecosystem_limits", files: map[string]string{"a/package.json": "{}", "b/package.json": "{}", "a/.npmrc": "", "b/.npmrc": ""}, args: []string{"--set", "declarations.documents=1", "--set", "declarations.input_bytes=1KiB", "--set", "registries.max_configurations=1"}, options: func(o *dircuemap.Options) {
+			o.DeclarationMaxDocuments = 1
+			o.DeclarationMaxInputBytes = 1024
+			o.RegistryMaxConfigurations = 1
+		}},
 		{name: "go", files: map[string]string{"go.mod": "module example.org/demo\n\ngo 1.22\n", "main.go": "package main\nfunc main() {}\n", "Dockerfile": "FROM scratch\n"}},
 		{name: "node_bounded", files: map[string]string{"package.json": "{\"name\":\"demo\",\"version\":\"1.0.0\"}", "app.js": "console.log('hello')\n"}, args: []string{"--budget-files", "1", "--set", "source.digest=off"}, options: func(o *dircuemap.Options) { o.MaxFiles = 1; o.DigestScope = "off" }},
 		{name: "raw_sha256_settings", files: map[string]string{"package.json": "{\"name\":\"demo\"}", "app.js": strings.Repeat("x", 1<<20+1)}, args: []string{"--workers", "1", "--set", "source.digest=raw", "--set", "source.digest_format=sha256", "--set", "source.digest_bytes=0", "--set", "content.summarize_trees=off"}, options: func(o *dircuemap.Options) {

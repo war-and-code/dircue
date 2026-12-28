@@ -3,7 +3,7 @@ package formats
 
 import "context"
 
-const ProviderVersion = "1.0.0"
+const ProviderVersion = "1.1.0"
 const MaxFiles = 4096
 const MaxFileBytes int64 = 64 << 10
 const MaxInputBytes int64 = 32 << 20
