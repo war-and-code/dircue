@@ -40,3 +40,11 @@ func TestMixSingleQuotedHeredocDoesNotDeclareDependency(t *testing.T) {
 		t.Fatalf("heredoc inferred as dependency: %+v", u)
 	}
 }
+
+func TestSbtMetaBuildIsNotStandalone(t *testing.T) {
+	files := map[string]string{"build.sbt": "name := \"app\"\n", "project/build.sbt": "name := \"meta\"\n"}
+	units, _ := Adapters(adapterFiles(files), nil)
+	if len(units) != 1 || units[0].ID != "sbt:build.sbt" || !hasAdapterInput(units[0], "project/build.sbt") {
+		t.Fatalf("expected exactly one sbt owner with its meta-build: %+v", units)
+	}
+}

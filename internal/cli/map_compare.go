@@ -193,6 +193,19 @@ func writeMapComparison(out io.Writer, report mapdiff.Report) error {
 				return err
 			}
 		}
+		for _, group := range c.Solutions {
+			reason := ""
+			if group.Reason != "" {
+				reason = " (" + terminalValue(group.Reason) + ")"
+			}
+			bytes := ""
+			if group.ObservedBytes != "" {
+				bytes = " (observed bytes " + terminalValue(group.ObservedBytes) + ")"
+			}
+			if _, err := fmt.Fprintf(out, "Solution group %s: %s%s%s\n", terminalValue(group.Path), group.Status, reason, bytes); err != nil {
+				return err
+			}
+		}
 		for _, u := range c.Units {
 			reason := terminalValue(u.Reason)
 			if reason != "" {

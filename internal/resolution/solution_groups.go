@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -114,6 +115,11 @@ func buildSolutionGroups(files []AdapterFile, units []Unit, limits AdapterLimits
 					g.Status = "partial"
 					g.Reasons = append(g.Reasons, "duplicate_solution_member")
 					continue
+				}
+				if len(g.Members) >= resolutionrules.MaxSolutionMembers {
+					g.Status = "partial"
+					g.Reasons = append(g.Reasons, "solution_limit")
+					break
 				}
 				seen[ref.Target] = true
 				kind := "other"

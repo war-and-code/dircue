@@ -11,11 +11,22 @@ import (
 // UnitComparison concerns observed local inputs. It makes no assertion about
 // the freshness of external artifacts or an effective dependency graph.
 type UnitComparison struct {
+	Solutions  []SolutionChange              `json:"solution_groups,omitempty"`
 	Units      []UnitChange                  `json:"units"`
 	Unmappable []mapdoc.ResolutionUnassigned `json:"unmappable"`
 	Uncertain  bool                          `json:"uncertain"`
 	Reason     string                        `json:"reason,omitempty"`
 }
+
+// SolutionChange compares declared solution associations, independently of restore units.
+type SolutionChange struct {
+	fields        []string
+	Path          string `json:"path"`
+	Status        string `json:"status"`
+	Reason        string `json:"reason,omitempty"`
+	ObservedBytes string `json:"observed_bytes,omitempty"`
+}
+
 type UnitChange struct {
 	ID     string        `json:"id"`
 	Status string        `json:"status"`
@@ -200,7 +211,69 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 		}
 		c.Units = append(c.Units, change)
 	}
+	c.Solutions = compareSolutions(a, b, c.Reason)
+	for _, change := range c.Solutions {
+		if change.Status == "unmappable" {
+			c.Uncertain = true
+		}
+	}
 	return c
+}
+
+// Solution groups were introduced with the current multi-ecosystem rules.
+// Older inventories cannot establish that a group is absent.
+func compareSolutions(a, b *mapdoc.ResolutionReport, reason string) []SolutionChange {
+	left, right := map[string]mapdoc.SolutionGroup{}, map[string]mapdoc.SolutionGroup{}
+	if a != nil {
+		for _, g := range a.SolutionGroups {
+			left[g.Path] = g
+		}
+	}
+	if b != nil {
+		for _, g := range b.SolutionGroups {
+			right[g.Path] = g
+		}
+	}
+	var changes []SolutionChange
+	compatible := a != nil && b != nil && a.Version == resolutionrules.Version && b.Version == resolutionrules.Version && a.RuleSet == resolutionrules.Current && b.RuleSet == resolutionrules.Current
+	for _, path := range unionKeys(left, right) {
+		old, had := left[path]
+		next, has := right[path]
+		change := SolutionChange{Path: path, Status: "unmappable"}
+		if compatible && had && has && old.Version == "1" && next.Version == "1" && old.SHA256 != "" && next.SHA256 != "" {
+			change.ObservedBytes = "different"
+			if old.SHA256 == next.SHA256 {
+				change.ObservedBytes = "equal"
+			}
+		}
+		switch {
+		case reason != "":
+			change.Reason = reason
+		case !compatible:
+			change.Reason = "incompatible_rules"
+		case had && old.Version != "1" || has && next.Version != "1":
+			change.Reason = "incompatible_rules"
+		case had && old.Status != "complete" || has && next.Status != "complete":
+			change.Reason = "incomplete_solution_group"
+		case !had:
+			change.Status = "added"
+		case !has:
+			change.Status = "removed"
+		default:
+			change.Status = "unchanged"
+			if old.SHA256 != next.SHA256 {
+				change.fields = append(change.fields, "solution_manifest")
+			}
+			if old.Base != next.Base || !slices.Equal(old.Members, next.Members) {
+				change.fields = append(change.fields, "solution_membership")
+			}
+			if len(change.fields) != 0 {
+				change.Status = "changed"
+			}
+		}
+		changes = append(changes, change)
+	}
+	return changes
 }
 
 func (r *Report) compareResolution(base, head mapdoc.Document) {
@@ -210,6 +283,18 @@ func (r *Report) compareResolution(base, head mapdoc.Document) {
 	}
 	if r.ResolutionUnits.Uncertain {
 		r.Caveats = append(r.Caveats, "dependency inputs cannot be compared completely")
+	}
+	for _, solution := range r.ResolutionUnits.Solutions {
+		switch solution.Status {
+		case "added", "removed", "changed":
+			fields := solution.fields
+			if solution.Status != "changed" {
+				fields = []string{"solution_group"}
+			}
+			r.add(Change{Entity: "solution_group", ID: solution.Path, Status: solution.Status, Fields: fields, Material: true, Certainty: "observed"})
+		case "unchanged":
+			r.Counts.Unchanged++
+		}
 	}
 	for _, unit := range r.ResolutionUnits.Units {
 		switch unit.Status {

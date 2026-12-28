@@ -1,13 +1,16 @@
 package dircuemap_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/internal/mapdiff"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -56,5 +59,39 @@ func TestUnrelatedTOMLDoesNotConsumeGradleSlots(t *testing.T) {
 	u := inventoryUnit(t, d, "gradle:settings.gradle.kts")
 	if u.Fingerprint.Status != "complete" || len(u.Inputs) != 2 {
 		t.Fatalf("unrelated files affected Gradle %+v", u)
+	}
+}
+
+func TestLargeSolutionInventoryRemainsValid(t *testing.T) {
+	root := t.TempDir()
+	var sln strings.Builder
+	sln.WriteString("Microsoft Visual Studio Solution File, Format Version 12.00\n")
+	for i := 0; i < 4097; i++ {
+		fmt.Fprintf(&sln, "Project(\"{GUID}\") = \"P%d\", \"P%d.csproj\", \"{A%d}\"\n", i, i, i)
+	}
+	writeInventoryFiles(t, root, map[string]string{"Large.sln": sln.String()})
+	d := buildInventory(t, root, dircuemap.Options{Source: "directory"})
+	if len(d.ResolutionUnits.SolutionGroups) != 1 {
+		t.Fatalf("groups: %+v", d.ResolutionUnits.SolutionGroups)
+	}
+	g := d.ResolutionUnits.SolutionGroups[0]
+	if len(g.Members) > 4096 || g.Status != "partial" || !slices.Contains(g.Reasons, "solution_limit") {
+		t.Fatalf("solution cap: %d %+v", len(g.Members), g.Reasons)
+	}
+}
+
+func TestSolutionOnlyChangeIsCompared(t *testing.T) {
+	root := t.TempDir()
+	baseSolution := "Microsoft Visual Studio Solution File, Format Version 12.00\nProject(\"{GUID}\") = \"A\", \"A.csproj\", \"{A}\"\n"
+	writeInventoryFiles(t, root, map[string]string{"App.sln": baseSolution, "A.csproj": "<Project/>", "B.csproj": "<Project/>"})
+	base := buildInventory(t, root, dircuemap.Options{Source: "directory"})
+	writeInventoryFiles(t, root, map[string]string{"App.sln": baseSolution + "Project(\"{GUID}\") = \"B\", \"B.csproj\", \"{B}\"\n"})
+	head := buildInventory(t, root, dircuemap.Options{Source: "directory"})
+	report, err := mapdiff.Compare(base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.ResolutionUnits == nil || len(report.ResolutionUnits.Solutions) != 1 || report.ResolutionUnits.Solutions[0].Status != "changed" || report.Status != "changed" {
+		t.Fatalf("solution change lost: %+v", report.ResolutionUnits)
 	}
 }

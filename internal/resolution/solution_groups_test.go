@@ -1,9 +1,12 @@
 package resolution
 
 import (
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func TestSolutionGroupsAndMixedProjects(t *testing.T) {
@@ -43,4 +46,32 @@ func TestMixedSolutionQualifiesManagedUnit(t *testing.T) {
 		}
 	}
 	t.Fatal("missing managed unit")
+}
+
+func TestSolutionGroupMemberCap(t *testing.T) {
+	for _, n := range []int{4096, 4097} {
+		var sln, xml, filter strings.Builder
+		sln.WriteString("Microsoft Visual Studio Solution File, Format Version 12.00\n")
+		xml.WriteString("<Solution>")
+		filter.WriteString(`{"solution":{"path":"Large.sln","projects":[`)
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&sln, "Project(\"{GUID}\") = \"P%d\", \"P%d.csproj\", \"{A%d}\"\n", i, i, i)
+			fmt.Fprintf(&xml, `<Project Path="P%d.csproj"/>`, i)
+			if i > 0 {
+				filter.WriteByte(',')
+			}
+			fmt.Fprintf(&filter, `"P%d.csproj"`, i)
+		}
+		xml.WriteString("</Solution>")
+		filter.WriteString("]}}")
+		groups := buildSolutionGroups(adapterFiles(map[string]string{"Large.sln": sln.String(), "Large.slnx": xml.String(), "Large.slnf": filter.String()}), nil, AdapterLimits{})
+		if len(groups) != 3 {
+			t.Fatalf("got %d groups", len(groups))
+		}
+		for _, g := range groups {
+			if len(g.Members) != 4096 || g.Status != "partial" || slices.Contains(g.Reasons, "solution_limit") != (n > 4096) {
+				t.Errorf("%s with %d entries: %d retained, %s %v", g.Path, n, len(g.Members), g.Status, g.Reasons)
+			}
+		}
+	}
 }

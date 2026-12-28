@@ -5,6 +5,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/war-and-code/dircue/internal/resolutionrules"
 )
 
 // SolutionGroup records static solution membership, separate from restore units.
@@ -55,7 +57,7 @@ func validateSolutionGroups(groups []SolutionGroup, units []ResolutionUnit) erro
 	seen := map[string]bool{}
 	for _, g := range groups {
 		ext := strings.ToLower(path.Ext(g.Path))
-		if seen[g.Path] || !resolutionFilePath(g.Path) || (ext != ".sln" && ext != ".slnx" && ext != ".slnf") || g.Version != "1" || (g.Status != "complete" && g.Status != "partial") || g.Members == nil || g.Reasons == nil || len(g.Members) > 4096 {
+		if seen[g.Path] || !resolutionFilePath(g.Path) || (ext != ".sln" && ext != ".slnx" && ext != ".slnf") || g.Version != "1" || (g.Status != "complete" && g.Status != "partial") || g.Members == nil || g.Reasons == nil || len(g.Members) > resolutionrules.MaxSolutionMembers {
 			return fmt.Errorf("invalid solution group")
 		}
 		seen[g.Path] = true

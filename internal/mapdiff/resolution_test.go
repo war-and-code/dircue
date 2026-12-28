@@ -3,6 +3,7 @@ package mapdiff
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -256,5 +257,80 @@ func TestCargoInventoryVersionCompatibility(t *testing.T) {
 	}
 	if got := compareUnits(old, old); got.Reason != "" || got.Uncertain {
 		t.Fatalf("previous rules no longer comparable: %+v", got)
+	}
+}
+
+func TestSolutionGroupComparison(t *testing.T) {
+	group := mapdoc.SolutionGroup{Version: "1", Path: "App.sln", SHA256: "a", Status: "complete", Members: []mapdoc.SolutionMember{{Path: "A.csproj", Kind: "managed", Status: "observed", Unit: "a"}}, Reasons: []string{}}
+	report := func(g ...mapdoc.SolutionGroup) *mapdoc.ResolutionReport {
+		return &mapdoc.ResolutionReport{Version: "1", RuleSet: resolutionrules.Current, InventoryComplete: true, SolutionGroups: g}
+	}
+	changed := group
+	changed.SHA256 = "b"
+	changed.Members = append(slices.Clone(group.Members), mapdoc.SolutionMember{Path: "B.csproj", Kind: "managed", Status: "observed", Unit: "b"})
+	partial := changed
+	partial.Status = "partial"
+	for _, tc := range []struct {
+		name                  string
+		a, b                  *mapdoc.ResolutionReport
+		status, reason, bytes string
+		uncertain             bool
+	}{
+		{"changed", report(group), report(changed), "changed", "", "different", false},
+		{"added", report(), report(group), "added", "", "", false},
+		{"removed", report(group), report(), "removed", "", "", false},
+		{"unchanged", report(group), report(group), "unchanged", "", "equal", false},
+		{"partial", report(group), report(partial), "unmappable", "incomplete_solution_group", "different", true},
+		{"incomplete inventory", report(group), &mapdoc.ResolutionReport{Version: "1", RuleSet: resolutionrules.Current}, "unmappable", "incomplete_inventory", "", true},
+		{"old inventory", &mapdoc.ResolutionReport{Version: "1", RuleSet: resolutionrules.Previous, InventoryComplete: true}, report(group), "unmappable", "incompatible_rules", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := compareUnits(tc.a, tc.b)
+			if len(c.Solutions) != 1 || c.Solutions[0].Status != tc.status || c.Solutions[0].Reason != tc.reason || c.Solutions[0].ObservedBytes != tc.bytes || c.Uncertain != tc.uncertain {
+				t.Fatalf("%+v", c)
+			}
+		})
+	}
+}
+
+func TestSolutionFilterAndMixedComparison(t *testing.T) {
+	old := mapdoc.SolutionGroup{Version: "1", Path: "Subset.slnf", SHA256: "a", Status: "complete", Base: "Old.sln", Members: []mapdoc.SolutionMember{}, Reasons: []string{}}
+	next := old
+	next.Base = "New.sln"
+	a := &mapdoc.ResolutionReport{Version: "1", RuleSet: resolutionrules.Current, InventoryComplete: true, SolutionGroups: []mapdoc.SolutionGroup{old}}
+	b := &mapdoc.ResolutionReport{Version: "1", RuleSet: resolutionrules.Current, InventoryComplete: true, SolutionGroups: []mapdoc.SolutionGroup{next}}
+	if c := compareUnits(a, b); len(c.Solutions) != 1 || c.Solutions[0].Status != "changed" {
+		t.Fatalf("base solution change lost: %+v", c)
+	}
+	next.Status = "partial"
+	next.Reasons = []string{"mixed_project_unmodeled"}
+	next.SHA256 = "b"
+	b.SolutionGroups = []mapdoc.SolutionGroup{next}
+	if c := compareUnits(a, b); !c.Uncertain || c.Solutions[0].Status != "unmappable" || c.Solutions[0].ObservedBytes != "different" {
+		t.Fatalf("mixed evidence overclaimed: %+v", c)
+	}
+}
+
+func TestSolutionChangeFieldsSeparateBytesAndMembership(t *testing.T) {
+	old := mapdoc.SolutionGroup{Version: "1", Path: "App.sln", SHA256: "a", Status: "complete", Members: []mapdoc.SolutionMember{}, Reasons: []string{}}
+	report := func(group mapdoc.SolutionGroup) mapdoc.Document {
+		return mapdoc.Document{ResolutionUnits: &mapdoc.ResolutionReport{Version: "1", RuleSet: resolutionrules.Current, InventoryComplete: true, SolutionGroups: []mapdoc.SolutionGroup{group}}}
+	}
+	for _, tc := range []struct {
+		name   string
+		next   mapdoc.SolutionGroup
+		fields []string
+	}{
+		{"bytes only", mapdoc.SolutionGroup{Version: "1", Path: "App.sln", SHA256: "b", Status: "complete", Members: []mapdoc.SolutionMember{}, Reasons: []string{}}, []string{"solution_manifest"}},
+		{"membership only", mapdoc.SolutionGroup{Version: "1", Path: "App.sln", SHA256: "a", Status: "complete", Members: []mapdoc.SolutionMember{{Path: "A.proj", Kind: "other", Status: "observed"}}, Reasons: []string{}}, []string{"solution_membership"}},
+		{"both", mapdoc.SolutionGroup{Version: "1", Path: "App.sln", SHA256: "b", Status: "complete", Members: []mapdoc.SolutionMember{{Path: "A.proj", Kind: "other", Status: "observed"}}, Reasons: []string{}}, []string{"solution_manifest", "solution_membership"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Report{}
+			r.compareResolution(report(old), report(tc.next))
+			if len(r.Changes) != 1 || !slices.Equal(r.Changes[0].Fields, tc.fields) {
+				t.Fatalf("changes: %+v", r.Changes)
+			}
+		})
 	}
 }

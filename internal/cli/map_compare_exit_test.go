@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/santhosh-tekuri/jsonschema/v5"
+
 	"github.com/war-and-code/dircue/internal/mapdiff"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -326,6 +328,63 @@ func TestPartialLegacyInputEvidenceDoesNotChangeOutcome(t *testing.T) {
 				}
 			} else if !strings.Contains(out, "observed bytes "+tc.want) || !strings.Contains(out, "unmappable") {
 				t.Fatal(out)
+			}
+		}
+	}
+}
+
+func TestMapCompareSolutionGroupsAcrossFormats(t *testing.T) {
+	fixture := func(digest string, partial bool) mapdoc.Document {
+		d := mapComparisonFixture("same", "aaa", true)
+		g := mapdoc.SolutionGroup{Version: "1", Path: "App.sln", SHA256: strings.Repeat(digest, 64), Status: "complete", Members: []mapdoc.SolutionMember{}, Reasons: []string{}}
+		if partial {
+			g.Status = "partial"
+			g.Reasons = []string{"solution_limit"}
+		}
+		d.ResolutionUnits = &mapdoc.ResolutionReport{Version: "1", RuleSet: "multi-ecosystem-local-inputs-v2", InventoryComplete: true, Units: []mapdoc.ResolutionUnit{}, Unassigned: []mapdoc.ResolutionUnassigned{}, SolutionGroups: []mapdoc.SolutionGroup{g}}
+		return d
+	}
+	schema, err := jsonschema.Compile("../../schema/map-compare.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := writeComparisonMapFixture(t, "solution-base.json", fixture("a", false))
+	changed := writeComparisonMapFixture(t, "solution-changed.json", fixture("b", false))
+	partial := writeComparisonMapFixture(t, "solution-partial.json", fixture("b", true))
+	for _, tc := range []struct {
+		head   string
+		code   int
+		status string
+	}{{changed, 1, "changed"}, {partial, 2, "unmappable"}} {
+		for _, format := range []string{"json", "text", "markdown"} {
+			args := []string{"map", "compare", "--exit-code"}
+			if format == "json" {
+				args = append(args, "--json")
+			} else {
+				args = append(args, "--format", format)
+			}
+			args = append(args, base, tc.head)
+			var out, stderr bytes.Buffer
+			err := ExecuteAs(context.Background(), "dircue", args, &out, &stderr)
+			var outcome *comparisonExit
+			if !errors.As(err, &outcome) || outcome.code != tc.code || stderr.Len() != 0 {
+				t.Fatalf("%s code: %v stderr=%s", format, err, stderr.String())
+			}
+			if !strings.Contains(out.String(), "App.sln") || !strings.Contains(out.String(), tc.status) {
+				t.Fatalf("%s missing solution: %s", format, out.String())
+			}
+			if format == "json" {
+				var report mapdiff.Report
+				if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.ResolutionUnits == nil || len(report.ResolutionUnits.Solutions) != 1 {
+					t.Fatalf("bad json: %s (%v)", out.String(), err)
+				}
+				var obj any
+				if err := json.Unmarshal(out.Bytes(), &obj); err != nil {
+					t.Fatal(err)
+				}
+				if err := schema.Validate(obj); err != nil {
+					t.Fatalf("comparison schema: %v", err)
+				}
 			}
 		}
 	}

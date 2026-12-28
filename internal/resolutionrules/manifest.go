@@ -5,6 +5,9 @@ import (
 	"strings"
 )
 
+// MaxSolutionMembers bounds both generated and saved solution groups.
+const MaxSolutionMembers = 4096
+
 // MemberRole is the input role a complete v1 unit must supply for a member.
 // A lockfile or a manifest from another ecosystem cannot identify a unit.
 func MemberRole(ecosystem, file string) string {

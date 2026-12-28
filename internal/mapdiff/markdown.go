@@ -153,6 +153,28 @@ func WriteMarkdown(out io.Writer, report Report) error {
 				return err
 			}
 		}
+		for _, group := range c.Solutions {
+			if group.Status == "unchanged" {
+				continue
+			}
+			hasSection = true
+			if _, err := fmt.Fprintf(out, "- Solution group `%s`: %s", markdownLabel(group.Path), group.Status); err != nil {
+				return err
+			}
+			if group.Reason != "" {
+				if _, err := fmt.Fprintf(out, " (%s)", markdownLabel(group.Reason)); err != nil {
+					return err
+				}
+			}
+			if group.ObservedBytes != "" {
+				if _, err := fmt.Fprintf(out, " (observed bytes %s)", markdownLabel(group.ObservedBytes)); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintln(out); err != nil {
+				return err
+			}
+		}
 		for _, unit := range c.Units {
 			if unit.Status != "unchanged" {
 				hasSection = true

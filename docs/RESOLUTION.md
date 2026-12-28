@@ -69,6 +69,8 @@ Since 1.9, each reported input can also carry `observed_bytes`. A pair of comple
 
 Optional [Maven management candidates](MAVEN_MANAGEMENT.md) and [NuGet direct links](NUGET_LINKS.md) retain local provenance in saved maps. Neither changes fingerprint semantics or identity-only package comparisons.
 
+[Solution groups](GRADLE_SOLUTION_INVENTORY.md) compare separately under `resolution_units.solution_groups`. A change to solution bytes appears as `solution_manifest`. Changes to declared associations or filter base appear as `solution_membership`. A partial group preserves any comparable file digest observation and makes the comparison uncertain.
+
 Version 1.11 uses `multi-ecosystem-local-inputs-v2` and records an `adapter_version` on each unit. Earlier Maven-only and `multi-ecosystem-local-inputs-v1` maps remain readable. Comparing one with a new inventory yields `incompatible_rules` even for unchanged POMs. To compare two revisions, generate both maps with the same rules. See [compatibility](COMPATIBILITY.md#18-dependency-adapters-and-routing).
 
 Conditions are observations. A nonempty string under an npm install or prepare lifecycle key yields `npm_lifecycle_script`, and a selected `setup.py` yields `python_setup_script`. Neither establishes that a build uses the script. Uninterpreted Gradle logic is attributed to its script, and selected wrapper properties record presence alone. Script text and wrapper URLs are omitted.

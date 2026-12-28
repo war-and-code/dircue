@@ -3,6 +3,7 @@ package resolution
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -30,6 +31,12 @@ func (a *adapterInventory) scriptedPlans(ecosystem string) []*adapterPlan {
 		if path.Base(name) != manifest {
 			continue
 		}
+		// project/build.sbt belongs to the immediately enclosing sbt build.
+		if ecosystem == "sbt" && path.Base(path.Dir(name)) == "project" {
+			if _, ok := a.files[path.Join(path.Dir(path.Dir(name)), "build.sbt")]; ok {
+				continue
+			}
+		}
 		p := a.newPlan(ecosystem, name)
 		a.add(p, name, "manifest")
 		a.partial(p, reason)
@@ -40,12 +47,13 @@ func (a *adapterInventory) scriptedPlans(ecosystem string) []*adapterPlan {
 			a.optional(p, path.Join(dir, lock), "lockfile")
 		}
 		if ecosystem == "sbt" {
-			projectDir := path.Join(dir, "project")
-			for _, candidate := range a.paths {
-				if !a.charge() {
+			prefix := path.Join(dir, "project") + "/"
+			start, _ := slices.BinarySearch(a.paths, prefix)
+			for _, candidate := range a.paths[start:] {
+				if !strings.HasPrefix(candidate, prefix) || !a.charge() {
 					break
 				}
-				if path.Dir(candidate) == projectDir && (path.Base(candidate) == "build.properties" || strings.HasSuffix(candidate, ".sbt") || strings.HasSuffix(candidate, ".scala")) {
+				if path.Base(candidate) == "build.properties" || strings.HasSuffix(candidate, ".sbt") || strings.HasSuffix(candidate, ".scala") {
 					a.optional(p, candidate, "build-input")
 				}
 			}

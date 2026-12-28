@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -63,6 +64,46 @@ func gradleRole(p string) string {
 var gradleAliasSeparators = strings.NewReplacer("-", ".", "_", ".")
 var gradleConfigName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 var gradleCoordinate = regexp.MustCompile(`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.+\-]+)?$`)
+
+// Only top-level settings and a direct pluginManagement block can supply
+// literal composite paths. Never infer composite ownership from nested calls.
+type settingsScope struct {
+	depth            int
+	pluginManagement bool
+}
+
+func (s *settingsScope) visit(tokens []gradlelexer.ScriptToken, i int) {
+	switch tokens[i].Value {
+	case "{", "(", "[":
+		s.depth++
+	case "}", ")", "]":
+		s.depth--
+		if s.depth == 0 {
+			s.pluginManagement = false
+		}
+	case "pluginManagement":
+		if s.depth == 0 && i+1 < len(tokens) && !tokens[i+1].Literal && tokens[i+1].Value == "{" && (i == 0 || tokens[i-1].Value != ".") {
+			s.pluginManagement = true
+		}
+	}
+}
+
+func (s settingsScope) composite(root string, tokens []gradlelexer.ScriptToken, i int) string {
+	if s.depth != 0 && !(s.depth == 1 && s.pluginManagement) || i > 0 && tokens[i-1].Value == "." {
+		return ""
+	}
+	args := gradleIncludeArgs(tokens, i)
+	if len(args) != 1 || !safeGradleRelative(args[0].Value) {
+		return ""
+	}
+	target := path.Join(root, args[0].Value)
+	if !ValidPath(target) || target == root {
+		return ""
+	}
+	return target
+}
+
+var compositeFiles = []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties", "gradle/libs.versions.toml"}
 
 // buildGradle builds bounded source-only candidates without evaluating Gradle.
 func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUnassigned, bool) {
@@ -140,6 +181,73 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		}
 		byPath[f.Path] = f
 	}
+	// A buildSrc settings file can include standalone composite builds, even
+	// when those builds have only a build script and no settings file.
+	buildSrcComposites := map[string][]string{}
+	compositeRoots := map[string]bool{}
+	work := 0
+	for _, name := range settings {
+		f := byPath[name]
+		if path.Base(path.Dir(name)) != "buildSrc" || f.Status != "complete" {
+			continue
+		}
+		tokens, ok := gradlelexer.Script(f.Data, strings.HasSuffix(name, ".kts"))
+		if !ok {
+			continue
+		}
+		var scope settingsScope
+		for i, tok := range tokens {
+			if tok.Literal {
+				continue
+			}
+			scope.visit(tokens, i)
+			if tok.Value != "includeBuild" {
+				continue
+			}
+			work++
+			if work > maxWork {
+				truncated = true
+				break
+			}
+			if target := scope.composite(path.Dir(name), tokens, i); target != "" {
+				owner := path.Dir(path.Dir(name))
+				buildSrcComposites[owner] = append(buildSrcComposites[owner], target)
+				compositeRoots[target] = true
+			}
+		}
+	}
+	// buildSrc manifests are inputs of an observed owning build, not separate
+	// top-level candidates. Keep their bytes available in byPath.
+	ownedBuildSrc := func(name string) bool {
+		if !strings.Contains(name, "buildSrc/") {
+			return false
+		}
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			if compositeRoots[dir] {
+				return false
+			}
+			if path.Base(dir) != "buildSrc" {
+				// A nested settings file establishes an independent build, including
+				// composite builds inside buildSrc. Preserve its unit and members.
+				for _, settings := range []string{"settings.gradle", "settings.gradle.kts"} {
+					if _, ok := byPath[path.Join(dir, settings)]; ok {
+						return false
+					}
+				}
+				continue
+			}
+			owner := path.Dir(dir)
+			for _, base := range []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"} {
+				if _, ok := byPath[path.Join(owner, base)]; ok {
+					return true
+				}
+			}
+			return false
+		}
+		return false
+	}
+	settings = slices.DeleteFunc(settings, ownedBuildSrc)
+	builds = slices.DeleteFunc(builds, ownedBuildSrc)
 	type candidate struct {
 		key, root     string
 		members       []string
@@ -159,7 +267,6 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 	for _, s := range settings {
 		settingsByRoot[path.Dir(s)]++
 	}
-	work := 0
 	for _, s := range settings {
 		c := &candidate{key: s, root: path.Dir(s), members: []string{s}}
 		candidates = append(candidates, c)
@@ -189,21 +296,20 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			c.reasons = append(c.reasons, "settings_unsupported")
 		}
 
-		depth, included := 0, 0
+		var scope settingsScope
+		included := 0
 		c.catalogs = literalCatalogs(c.root, tokens)
 		for i, t := range tokens {
 			if t.Literal {
 				continue
 			}
+			scope.visit(tokens, i)
 			switch t.Value {
-			case "{", "(", "[":
-				depth++
-			case "}", ")", "]":
-				depth--
-
+			case "pluginManagement":
+				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
 			case "include":
 				args := gradleIncludeArgs(tokens, i)
-				if depth != 0 || i > 0 && tokens[i-1].Line == t.Line || len(args) == 0 {
+				if scope.depth != 0 || i > 0 && tokens[i-1].Line == t.Line || len(args) == 0 {
 					c.reasons = append(c.reasons, "gradle_member_unresolved")
 				} else {
 					included += (len(args) + 1) / 2
@@ -236,12 +342,8 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 					}
 				}
 			case "includeBuild":
-				args := gradleIncludeArgs(tokens, i)
-				if len(args) == 1 && depth == 0 && safeGradleRelative(args[0].Value) {
-					target := path.Clean(path.Join(c.root, args[0].Value))
-					if ValidPath(target) {
-						c.composites = append(c.composites, target)
-					}
+				if target := scope.composite(c.root, tokens, i); target != "" {
+					c.composites = append(c.composites, target)
 				}
 				// Composite builds can apply substitutions and settings hooks.
 				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
@@ -387,15 +489,52 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			break
 		}
 	}
-	// Custom catalog files wired by buildSrc settings are also inputs of the
-	// owning build, even when their names do not end in .versions.toml.
-	for owner := range buildSrcRoots {
-		for _, name := range []string{"settings.gradle", "settings.gradle.kts"} {
-			settingsPath := path.Join(owner, "buildSrc", name)
-			if f, ok := byPath[settingsPath]; ok && f.Status == "complete" {
-				for _, target := range GradleCatalogPaths(settingsPath, f.Data) {
-					if _, ok := byPath[target]; ok {
-						buildSrcInputs[owner] = append(buildSrcInputs[owner], target)
+	catalogCache := map[string][]string{}
+	catalogPaths := func(name string, f AdapterFile) []string {
+		if paths, ok := catalogCache[name]; ok {
+			return paths
+		}
+		paths := GradleCatalogPaths(name, f.Data)
+		catalogCache[name] = paths
+		return paths
+	}
+	// Nested buildSrc settings may wire catalogs outside the default layout.
+	// Include their selected targets in the enclosing build's inputs too.
+	for settingsPath, f := range byPath {
+		if !gradleSettings(settingsPath) || f.Status != "complete" {
+			continue
+		}
+		for dir := path.Dir(settingsPath); dir != "."; dir = path.Dir(dir) {
+			if path.Base(dir) != "buildSrc" {
+				continue
+			}
+			owner := path.Dir(dir)
+			for _, target := range catalogPaths(settingsPath, f) {
+				if _, ok := byPath[target]; ok {
+					buildSrcInputs[owner] = append(buildSrcInputs[owner], target)
+				}
+			}
+			break
+		}
+	}
+composites:
+	for _, owner := range slices.Sorted(maps.Keys(buildSrcComposites)) {
+		for _, dir := range unique(buildSrcComposites[owner]) {
+			for _, name := range compositeFiles {
+				target := path.Join(dir, name)
+				if f, ok := byPath[target]; ok {
+					buildSrcInputs[owner] = append(buildSrcInputs[owner], target)
+					if gradleSettings(target) && f.Status == "complete" {
+						for _, catalog := range catalogPaths(target, f) {
+							work++
+							if work > maxWork {
+								truncated = true
+								break composites
+							}
+							if _, ok := byPath[catalog]; ok {
+								buildSrcInputs[owner] = append(buildSrcInputs[owner], catalog)
+							}
+						}
 					}
 				}
 			}
@@ -478,7 +617,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 				break
 			}
 			found := false
-			for _, name := range []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties", "gradle/libs.versions.toml"} {
+			for _, name := range compositeFiles {
 				target := path.Join(dir, name)
 				if _, ok := byPath[target]; ok {
 					found = true
@@ -755,7 +894,7 @@ func gradleIncludeArgs(tokens []gradlelexer.ScriptToken, i int) []gradlelexer.Sc
 			}
 			return tokens[start:j]
 		}
-		if !wrapped && (t.Line != tokens[i].Line || (!t.Literal && t.Value == ";")) {
+		if !wrapped && (t.Line != tokens[i].Line || (!t.Literal && (t.Value == ";" || t.Value == "}"))) {
 			break
 		}
 		if expectValue {
@@ -1030,14 +1169,28 @@ func literalCatalogs(root string, tokens []gradlelexer.ScriptToken) []string {
 				catalog = depth + 1
 			}
 		case "from":
-			if catalog < 0 || depth < catalog || i+6 >= len(tokens) {
+			if catalog < 0 || depth < catalog {
 				continue
 			}
-			a := tokens[i+1 : i+7]
-			if a[0].Value != "(" || a[1].Value != "files" || a[2].Value != "(" || !a[3].Literal || a[4].Value != ")" || a[5].Value != ")" || !safeGradleRelative(a[3].Value) {
+			j := i + 1
+			wrapped := j < len(tokens) && !tokens[j].Literal && tokens[j].Value == "("
+			if wrapped {
+				j++
+			}
+			if j+3 >= len(tokens) || tokens[j].Literal || tokens[j].Value != "files" || tokens[j+1].Literal || tokens[j+1].Value != "(" || !tokens[j+2].Literal || tokens[j+3].Literal || tokens[j+3].Value != ")" || !safeGradleRelative(tokens[j+2].Value) {
 				continue
 			}
-			target := path.Join(root, a[3].Value)
+			end := j + 4
+			if wrapped {
+				if end >= len(tokens) || tokens[end].Literal || tokens[end].Value != ")" {
+					continue
+				}
+				end++
+			}
+			if end < len(tokens) && tokens[end].Line == tokens[end-1].Line && (tokens[end].Literal || tokens[end].Value != "}" && tokens[end].Value != ";") {
+				continue
+			}
+			target := path.Join(root, tokens[j+2].Value)
 			if ValidPath(target) && strings.HasSuffix(target, ".toml") {
 				out = append(out, target)
 			}
