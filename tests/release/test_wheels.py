@@ -74,10 +74,10 @@ def fixture_release(directory, readme=b'# dircue\n'):
         records.append({'name': name, 'os': target[0], 'arch': target[1],
                         'sha256': wheels.sha((directory / name).read_bytes()),
                         'binary_sha256': wheels.sha(content)})
-    provenance = {'version': '0.1.0', 'toolchain': 'go version go1.26.6 test/host',
+    provenance = {'version': '0.1.0', 'toolchain': 'go version go1.26.12 test/host',
                   'clean_checkout': True, 'head_and_clean_state_verified_after_build': True,
                   'git_revision': '0' * 40, 'cgo_enabled': False,
-                  'controls': {'CGO_ENABLED': '0', 'GOAMD64': 'v1', 'GOARM64': 'v8.0', 'selected_toolchain': 'go1.26.6'},
+                  'controls': {'CGO_ENABLED': '0', 'GOAMD64': 'v1', 'GOARM64': 'v8.0', 'selected_toolchain': 'go1.26.12'},
                   'build_flags': ['-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', '-s -w -X github.com/war-and-code/dircue/internal/cli.Version=0.1.0'],
                   'archives': records}
     (directory / 'provenance.json').write_bytes(wheels.encoded(provenance))

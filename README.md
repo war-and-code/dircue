@@ -105,7 +105,7 @@ uvx dircue@1.0.1 map --summary /path/to/checkout
 ```
 
 ```sh
-# Go toolchain (1.26.6 or later): installs the module at the release tag
+# Go toolchain (1.26.12 or later): installs the module at the release tag
 go install github.com/war-and-code/dircue@v1.0.0           # dircue
 go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # dirq, the same program
 
@@ -158,7 +158,7 @@ Both checks confirm that the release workflow produced the files while running o
 
 ### Building from source
 
-Building needs **Go 1.26.6**, the version pinned in `go.mod` and used for release archives:
+Building needs **Go 1.26.12**, the version pinned in `go.mod` and used for release archives:
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o bin/dircue .
