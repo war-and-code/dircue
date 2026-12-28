@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/pkg/capabilities"
-	"github.com/war-and-code/dircue/pkg/planning"
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/capabilities"
+	"github.com/war-and-code/dircue/internal/planning"
+	"github.com/war-and-code/dircue/internal/profile"
 	git "github.com/war-and-code/dircue/third_party/go-git"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
 )

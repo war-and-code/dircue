@@ -19,12 +19,12 @@ hot path. No runtime optimization is justified merely by a large report size.
 Build an optimized, symbolized benchmark binary:
 
 ```sh
-go test -c -o /tmp/structure-profile.test ./pkg/structure
+go test -c -o /tmp/structure-profile.test ./internal/structure
 /tmp/structure-profile.test -test.run '^$' -test.bench '^BenchmarkFunctionResponse$' \
   -test.benchmem -test.benchtime 100ms -test.count 20 -test.cpu 1
 ```
 
-Run the test binary from `pkg/structure`, so it can find the retained inputs.
+Run the test binary from `internal/structure`, so it can find the retained inputs.
 `BenchmarkFunctionStages` separately measures the envelope validation and
 standalone function-block decoder. Stage costs overlap the full boundary; do not
 add a stage value to the full-boundary value.

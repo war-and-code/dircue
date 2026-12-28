@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/pkg/environments"
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/environments"
+	"github.com/war-and-code/dircue/internal/profile"
 	private "github.com/war-and-code/dircue/schema"
 )
 

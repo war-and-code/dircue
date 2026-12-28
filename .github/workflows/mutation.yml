@@ -10,10 +10,10 @@ on:
         required: false
         default: >-
           ./pkg/mapdoc
-          ./pkg/treehash
-          ./pkg/providerjoin
-          ./pkg/sariflocate
-          ./pkg/mapdiff
+          ./internal/treehash
+          ./internal/providerjoin
+          ./internal/sariflocate
+          ./internal/mapdiff
       timeout_coefficient:
         description: >
           Gremlins timeout coefficient (multiples of baseline test time).
@@ -61,12 +61,12 @@ jobs:
           root = Path.cwd().resolve()
           failed = []
           for package in packages:
-              if (not re.fullmatch(r'\./pkg/[A-Za-z0-9_/-]+', package)
+              if (not re.fullmatch(r'\./(?:dircuemap|(?:pkg|internal)/[A-Za-z0-9_/-]+)', package)
                       or not (root / package).is_dir()
-                      or not (root / package).resolve().is_relative_to(root / 'pkg')):
-                  raise SystemExit('packages must name existing local pkg/ directories')
+                      or not any((root / package).resolve().is_relative_to(root / base) for base in ('pkg', 'internal', 'dircuemap'))):
+                  raise SystemExit('select ./dircuemap or existing packages under ./pkg/ or ./internal/')
           for index, package in enumerate(packages):
-              output = root / 'tests/mutation/run' / f'{index:02d}-{package[6:].replace("/", "-")}.json'
+              output = root / 'tests/mutation/run' / f'{index:02d}-{package[2:].replace("/", "-")}.json'
               command = [str(Path(os.environ['RUNNER_TEMP']) / 'gremlins/gremlins'),
                          'unleash', '--timeout-coefficient', coefficient,
                          '--threshold-efficacy', '0', '--threshold-mcover', '0',

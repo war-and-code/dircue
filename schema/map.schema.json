@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "kind", "status", "source", "coverage", "coverage_ledger", "analyzer_coverage", "analyzer_blind_spots", "nodes", "edges"],
   "properties": {
+    "resolution_units": { "$ref": "#/$defs/resolution_report" },
     "schema_version": { "const": "1.0.0" },
     "kind": { "const": "map" },
     "status": { "$ref": "#/$defs/coverage_status" },
@@ -27,6 +28,14 @@
     }
   }],
   "$defs": {
+    "resolution_report": {"type": "object", "additionalProperties": false, "required": ["version", "rule_set", "inventory_complete", "units", "unassigned"], "properties": {"version": {"type": "string", "minLength": 1}, "rule_set": {"type": "string", "minLength": 1}, "inventory_complete": {"type": "boolean"}, "omitted_manifests": {"type": "integer", "minimum": 0}, "units": {"type": "array", "items": {"$ref": "#/$defs/resolution_unit"}}, "unassigned": {"type": "array", "items": {"$ref": "#/$defs/resolution_unassigned"}}}, "if": {"properties": {"inventory_complete": {"const": true}}}, "then": {"properties": {"omitted_manifests": {"const": 0}}}},
+    "resolution_unassigned": {"type": "object", "additionalProperties": false, "required": ["path", "reason"], "properties": {"path": {"$ref": "#/$defs/relative_path"}, "reason": {"type": "string", "minLength": 1}}},
+    "resolution_unit": {"type": "object", "additionalProperties": false, "required": ["id", "ecosystem", "root", "members", "inputs", "external_references", "relationships", "coverage", "reason_codes", "fingerprint"], "properties": {"id": {"type": "string", "minLength": 1}, "ecosystem": {"type": "string", "minLength": 1}, "root": {"$ref": "#/$defs/relative_path"}, "members": {"type": "array", "items": {"$ref": "#/$defs/relative_path"}}, "inputs": {"type": "array", "items": {"$ref": "#/$defs/resolution_input"}}, "external_references": {"type": "array", "items": {"$ref": "#/$defs/resolution_external"}}, "relationships": {"type": "array", "items": {"$ref": "#/$defs/resolution_relationship"}}, "coverage": {"$ref": "#/$defs/resolution_coverage"}, "reason_codes": {"type": "array", "items": {"type": "string", "minLength": 1}}, "fingerprint": {"$ref": "#/$defs/resolution_fingerprint"}}},
+    "resolution_input": {"type": "object", "additionalProperties": false, "required": ["path", "roles", "status"], "properties": {"path": {"$ref": "#/$defs/relative_path"}, "roles": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}, "status": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, "allOf": [{"if": {"properties": {"status": {"const": "complete"}}, "required": ["status"]}, "then": {"required": ["sha256"]}, "else": {"not": {"required": ["sha256"]}}}]},
+    "resolution_coverage": {"type": "object", "additionalProperties": false, "required": ["local_membership", "local_inputs", "external_inputs"], "properties": {"local_membership": {"enum": ["complete", "partial", "unknown"]}, "local_inputs": {"enum": ["complete", "partial", "unknown"]}, "external_inputs": {"enum": ["complete", "partial", "unknown"]}}},
+    "resolution_external": {"type": "object", "additionalProperties": false, "required": ["from", "kind", "value", "reason"], "properties": {"from": {"$ref": "#/$defs/relative_path"}, "kind": {"type": "string", "minLength": 1}, "value": {"type": "string"}, "reason": {"type": "string", "minLength": 1}}},
+    "resolution_relationship": {"type": "object", "additionalProperties": false, "required": ["from", "to", "kind", "evidence"], "properties": {"from": {"$ref": "#/$defs/relative_path"}, "to": {"$ref": "#/$defs/relative_path"}, "kind": {"type": "string", "minLength": 1}, "evidence": {"$ref": "#/$defs/relative_path"}}},
+    "resolution_fingerprint": {"type": "object", "additionalProperties": false, "required": ["algorithm", "rule_set", "status"], "properties": {"algorithm": {"const": "sha256"}, "rule_set": {"type": "string", "minLength": 1}, "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "status": {"enum": ["complete", "partial"]}}, "allOf": [{"if": {"properties": {"status": {"const": "complete"}}, "required": ["status"]}, "then": {"required": ["digest"]}, "else": {"not": {"required": ["digest"]}}}]},
     "nonempty": { "type": "string", "minLength": 1 },
     "relative_path": { "type": "string", "minLength": 1, "pattern": "^[^/\\\\]" },
     "coverage_status": { "enum": ["complete", "partial", "unknown"] },

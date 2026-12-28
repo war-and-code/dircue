@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/profile"
 )
 
 func TestDeclarationsOptIn(t *testing.T) {

@@ -3,7 +3,7 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/war-and-code/dircue/pkg/registries"
+	"github.com/war-and-code/dircue/internal/registries"
 	"os"
 )
 

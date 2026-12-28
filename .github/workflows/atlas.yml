@@ -21,6 +21,7 @@ on:
     paths:
       - 'tests/atlas/**'
       - '.github/workflows/atlas.yml'
+      - 'dircuemap/**'
       - 'internal/**'
       - 'pkg/**'
       - 'go.mod'

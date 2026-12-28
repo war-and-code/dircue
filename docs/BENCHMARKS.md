@@ -44,8 +44,8 @@ Run harness self-tests with `make test-bench`. Full Linux CI also compares two d
 `make bench` runs the existing scanner benchmarks. Package benchmarks isolate parsing, graph construction, structural responses and report comparison:
 
 ```sh
-go test ./pkg/scanner ./pkg/projects ./pkg/deployables ./pkg/declarations \
-  ./pkg/intentmap ./pkg/structure ./pkg/reportdiff ./pkg/packageevidence ./pkg/rules \
+go test ./internal/scanner ./internal/projects ./internal/deployables ./internal/declarations \
+  ./internal/intentmap ./internal/structure ./internal/reportdiff ./internal/packageevidence ./internal/rules \
   -run '^$' -bench . -benchmem -count=5
 ```
 

@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/war-and-code/dircue/pkg/packageevidence"
+	"github.com/war-and-code/dircue/internal/packageevidence"
 )
 
 func main() {

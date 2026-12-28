@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/war-and-code/dircue/pkg/scanner"
+	"github.com/war-and-code/dircue/internal/scanner"
 	enry "github.com/war-and-code/dircue/third_party/go-enry"
 )
 

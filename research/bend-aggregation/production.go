@@ -12,7 +12,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/war-and-code/dircue/pkg/structure"
+	"github.com/war-and-code/dircue/internal/structure"
 )
 
 func main() {

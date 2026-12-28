@@ -184,7 +184,7 @@ def main():
             if dim == 'composability' and kind not in ('env', 'schema', 'signal'):
                 evidence[dim] = {'file': 'main.go', 'line': 16, 'transcript': 'audit/evidence/baseline_probes.jsonl', 'note': 'Execute writers split data/diagnostics; captured processes use pipes and empty stdin.'}
             if dim == 'determinism_and_reproducibility' and kind in ('verb', 'flag'):
-                evidence[dim] = {'file': 'pkg/scanner/scanner.go', 'line': 147, 'transcript': 'audit/evidence/baseline_probes.jsonl', 'note': 'Documented deterministic report assembly; repeated representative command bytes match. Static help itself also uses stable registrations.'}
+                evidence[dim] = {'file': 'internal/scanner/scanner.go', 'line': 147, 'transcript': 'audit/evidence/baseline_probes.jsonl', 'note': 'Documented deterministic report assembly; repeated representative command bytes match. Static help itself also uses stable registrations.'}
             if dim == 'regression_resistance' and kind == 'exit':
                 evidence[dim] = {'file': 'internal/cli/process_test.go', 'line': 15, 'note': 'Built binary Git pipeline process contract assertions.'}
         row = dict(surface_id=s['surface_id'], pass_=1, rubric_version='1.0.0', scorer_id='A', scores=scores,

@@ -195,8 +195,8 @@ def main():
     add('exit', '1', None, 'main.go', 18, 'All handled CLI errors print diagnostics to stderr and exit 1.', value=1)
     for signal in ('SIGINT', 'SIGTERM'):
         add('signal', signal, None, 'main.go', 14, 'Cancel the shared context; handled cancellation follows the existing error/exit-1 path.', behavior='graceful_shutdown')
-    add('env', 'GOMAXPROCS', None, 'pkg/scanner/scanner.go', 210, 'Go runtime concurrency controls automatic file workers, capped at 16; --workers overrides.', applies_to=['scan commands'])
-    add('env', 'SystemRoot', None, 'pkg/structure/worker_process_windows.go', 23, 'Windows worker cancellation locates System32/taskkill.exe under SystemRoot, falling back to C:\\Windows. Source-reviewed only; no Windows runtime probe.', applies_to=['Windows structural worker cancellation'])
+    add('env', 'GOMAXPROCS', None, 'internal/scanner/scanner.go', 210, 'Go runtime concurrency controls automatic file workers, capped at 16; --workers overrides.', applies_to=['scan commands'])
+    add('env', 'SystemRoot', None, 'internal/structure/worker_process_windows.go', 23, 'Windows worker cancellation locates System32/taskkill.exe under SystemRoot, falling back to C:\\Windows. Source-reviewed only; no Windows runtime probe.', applies_to=['Windows structural worker cancellation'])
     if args.stage == 'post':
         add('env', 'GOMEMLIMIT', None, 'internal/cli/capability_cli.go', line_of('internal/cli/capability_cli.go', '"GOMEMLIMIT"'),
             'Existing Go runtime cooperative memory target, now documented in CLI; not a hard RSS limit or a native worker limit.',
@@ -213,7 +213,7 @@ def main():
         ('path-arguments', 'internal/cli/cli.go', 'expected at most one', 'More than one scan path is rejected with count only.'),
         ('plan-arguments', 'internal/cli/planning.go', 'Use: "plan', 'Generic Cobra ExactArgs error for missing saved report.'),
         ('compare-arguments', 'internal/cli/compare.go', 'Args:  cobra.ExactArgs', 'Generic Cobra ExactArgs error for missing saved reports.'),
-        ('plan-selection', 'pkg/planning/build.go', 'func validateInput', 'Invalid module/question/input/project returns an undifferentiated sentinel.'),
+        ('plan-selection', 'internal/planning/build.go', 'func validateInput', 'Invalid module/question/input/project returns an undifferentiated sentinel.'),
         ('saved-report-open', 'internal/cli/planning.go', 'cannot open saved report', 'Privacy-safe report read failure gives no remediation.'),
         ('scan-flag-scope', 'internal/cli/planning.go', 'does not apply to saved-report', 'Rejects incompatible inherited scan flags.'),
         ('structure-worker', 'internal/cli/cli.go', 'structure.New', 'Missing explicit worker path is rejected without naming CLI flag.'),

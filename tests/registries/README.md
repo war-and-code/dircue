@@ -2,7 +2,7 @@
 
 The module reads only bounded content supplied by the embedding scanner. It observes declarations in selected `NuGet.Config` and `.npmrc` files; it does not reproduce a package manager's effective configuration.
 
-Tests in `pkg/registries/registries_test.go` use independent expected origins, declarations, counters and failure outcomes. Credential sentinels appear in URL userinfo, paths, query strings, fragments, authentication fields, unknown sections and malformed input. Reports and fixed errors must omit those sentinel values. Validated feed labels, npm scopes, package patterns, origins and configuration paths can nevertheless identify internal infrastructure or projects. Syntax validation is not secret detection: arbitrary sensitive text deliberately placed in a permitted identifier or hostname cannot be distinguished from an ordinary name.
+Tests in `internal/registries/registries_test.go` use independent expected origins, declarations, counters and failure outcomes. Credential sentinels appear in URL userinfo, paths, query strings, fragments, authentication fields, unknown sections and malformed input. Reports and fixed errors must omit those sentinel values. Validated feed labels, npm scopes, package patterns, origins and configuration paths can nevertheless identify internal infrastructure or projects. Syntax validation is not secret detection: arbitrary sensitive text deliberately placed in a permitted identifier or hostname cannot be distinguished from an ordinary name.
 
 Declared source order, clear operations, disabled Booleans and mapping patterns remain observations. `remove` is retained with unsupported semantics. A mapping source container has a `map` row with no pattern, followed by its package pattern rows; this preserves empty mapping declarations without inventing a pattern. Indices follow document order and are not executable priorities. NuGet ancestor candidates are selected configuration paths in ancestor directories; npm files do not receive ancestor inheritance claims.
 
@@ -19,9 +19,9 @@ The collector selects at most 64 files per ecosystem by relative path, reads at 
 Run focused checks from the repository root:
 
 ```sh
-go test ./pkg/registries -count=1
-go test -race ./pkg/registries -count=1
-go test ./pkg/registries -run '^$' -fuzz FuzzParseDeterminismAndBounds -fuzztime 30s -parallel 2
+go test ./internal/registries -count=1
+go test -race ./internal/registries -count=1
+go test ./internal/registries -run '^$' -fuzz FuzzParseDeterminismAndBounds -fuzztime 30s -parallel 2
 python3 tests/registries/npm_conformance.py --output .cache/npm-conformance-new.json
 ```
 

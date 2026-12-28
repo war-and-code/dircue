@@ -89,7 +89,7 @@ freely available for implementation and testing use. See:
 
 Bifrost is not runnable offline in the hermetic container environment required
 by this oracle. The parser is tested with existing synthetic fixtures (labeled
-as such) in `pkg/providerjoin/` unit tests. See the CHANGES.md for details.
+as such) in `internal/providerjoin/` unit tests. See the CHANGES.md for details.
 
 ## Crashed run (executionSuccessful: false)
 
@@ -100,8 +100,8 @@ The exercised ruff 0.11.13 and Semgrep OSS 1.117.0 invocations did not produce
 
 This oracle has no pinned golangci-lint report fixture.
 
-This case is covered by Go unit tests in `pkg/coverageledger/` and
-`pkg/providerjoin/` with a hand-crafted minimal SARIF fixture.
+This case is covered by Go unit tests in `internal/coverageledger/` and
+`internal/providerjoin/` with a hand-crafted minimal SARIF fixture.
 
 ## Usage
 

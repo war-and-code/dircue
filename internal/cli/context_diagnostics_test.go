@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/lockfiles"
+	"github.com/war-and-code/dircue/internal/lockfiles"
 )
 
 func TestMalformedToolchainTextDisclosesDiagnosticAndNestedPath(t *testing.T) {

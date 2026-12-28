@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-STRUCTURAL_WORKER_TEST_VERSION = '1.5.0-rc.1'
+STRUCTURAL_WORKER_TEST_VERSION = '1.6.0-rc.1'
 sys.path.insert(0, str(ROOT / 'scripts'))
 import wheel_release_smoke as smoke
 

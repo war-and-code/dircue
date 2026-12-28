@@ -32,7 +32,7 @@ def main():
     if (directory / 'bench.txt').exists():
         raise SystemExit('choose a phase without existing measurements')
     binary = args.binary.resolve()
-    sources = {str(p.relative_to(ROOT)): digest(p) for p in sorted((ROOT / 'pkg/structure').glob('*.go'))}
+    sources = {str(p.relative_to(ROOT)): digest(p) for p in sorted((ROOT / 'internal/structure').glob('*.go'))}
     receipt = {'started_at_utc': datetime.now(timezone.utc).isoformat(), 'binary_sha256': digest(binary),
                'harness_sha256': digest(Path(__file__)), 'source_sha256': sources, 'commands': [],
                'method': '20 independent benchmark batch averages per case; optimized Go, GOMAXPROCS=1. Percentiles are of batch means, not request latencies. Extreme quantiles collapse to the maximum with 20 samples.'}
@@ -41,7 +41,7 @@ def main():
         command = ['/usr/bin/time', '-l', str(binary), '-test.run', '^$', '-test.cpu', '1', *options]
         start = time.perf_counter()
         with (directory / (name + '.txt')).open('wb') as out, (directory / (name + '.time')).open('wb') as err:
-            subprocess.run(command, cwd=ROOT / 'pkg/structure', stdout=out, stderr=err, check=True, timeout=180)
+            subprocess.run(command, cwd=ROOT / 'internal/structure', stdout=out, stderr=err, check=True, timeout=180)
         receipt['commands'].append({'command': command, 'elapsed_seconds': time.perf_counter() - start,
                                     'stdout_sha256': digest(directory / (name + '.txt')),
                                     'stderr_sha256': digest(directory / (name + '.time'))})
@@ -74,7 +74,7 @@ def main():
                                     'batch_mean_ns_max': max(values), 'median_ops_per_second': 1e9 / statistics.median(values),
                                     'median_bytes_per_op': statistics.median(s['bytes_per_op'] for s in samples),
                                     'median_allocs_per_op': statistics.median(s['allocs_per_op'] for s in samples)}
-    assert {str(p.relative_to(ROOT)): digest(p) for p in sorted((ROOT / 'pkg/structure').glob('*.go'))} == sources, 'source changed during profiling'
+    assert {str(p.relative_to(ROOT)): digest(p) for p in sorted((ROOT / 'internal/structure').glob('*.go'))} == sources, 'source changed during profiling'
     assert digest(binary) == receipt['binary_sha256'], 'binary changed during profiling'
     receipt.update(passed=True, completed_at_utc=datetime.now(timezone.utc).isoformat())
     (directory / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')

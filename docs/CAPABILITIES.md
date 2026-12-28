@@ -29,7 +29,7 @@ Version 0.8.0 adds [declared environment requirements](ENVIRONMENTS.md), a limit
 | Caller rules | Explicit bounded JSON ruleset | Factual filename/path/literal matches; no automatic configuration or execution. |
 | Imported package evidence | Existing supported native Syft JSON | Explicit source binding and coordinate mapping; does not run Syft. |
 | Language identification | Maintained Enry/Linguist catalog | Language and byte totals, selected file metadata, and Linguist attributes. The [compatibility notes](../tests/conformance/DISCREPANCIES.md) describe the pinned reference and deliberate differences. |
-| Line metrics | Explicit [Enry-to-scc mappings](../pkg/codemetrics/grammars.go) | Lines, code, comments, blanks, bytes, and lexical complexity. Unsupported mappings and read limits have omission reasons. See [metrics](METRICS.md). |
+| Line metrics | Explicit [Enry-to-scc mappings](../internal/codemetrics/grammars.go) | Lines, code, comments, blanks, bytes, and lexical complexity. Unsupported mappings and read limits have omission reasons. See [metrics](METRICS.md). |
 | Structural metrics | 20 source languages listed below | Per-file BCA metrics and syntax health from one Tree-sitter parse. Optional native worker; no compiler type resolution or cross-file call graph. |
 | Custom syntax declarations | Java and C# | Counts of selected declarations, imports, lambdas, and local functions. These additional fields are absent for other languages. |
 | Project declarations (opt-in) | Selected supported manifests | Bounded workspace, local dependency, requirement and interface declarations; no package-manager or build execution. |

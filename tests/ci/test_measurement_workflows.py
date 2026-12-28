@@ -29,7 +29,7 @@ class MeasurementWorkflowTests(unittest.TestCase):
         self.assertIn("python3 tests/bench/run.py --baseline", text)
         self.assertIn("-benchtime=1x", text)
         self.assertIn("discover -s tests/mutation", text)
-        self.assertIn('make fuzz-campaign FUZZ_COUNT=1000 FUZZ_PKG=./pkg/deployables FUZZ_CACHE="$RUNNER_TEMP/topology-fuzz"', text)
+        self.assertIn('make fuzz-campaign FUZZ_COUNT=1000 FUZZ_PKG=./internal/deployables FUZZ_CACHE="$RUNNER_TEMP/topology-fuzz"', text)
         self.assertIn("-fuzz '^FuzzReusableImportTokens$' -fuzztime=1000x", text)
         self.assertIn("-bench '^BenchmarkImportObservations$'", text)
         self.assertIn("discover -s tests/release -p 'test_smoke_process.py'", text)
@@ -70,6 +70,12 @@ class MeasurementWorkflowTests(unittest.TestCase):
                     self.assertIn("failed or produced no receipt", result.stderr)
 
     @unittest.skipIf(os.name == "nt", "the manually dispatched Linux job uses POSIX executable scripts")
+    def test_public_map_builder_is_a_mutation_target(self):
+        result, invoked = self.execute_mutation_step(packages="./dircuemap")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(invoked)
+
+    @unittest.skipIf(os.name == "nt", "the manually dispatched Linux job uses POSIX executable scripts")
     def test_invalid_package_and_timeout_do_not_start_the_tool(self):
         for packages, coefficient in (
             ("./pkg/example; touch UNEXPECTED", "20"),
@@ -89,6 +95,7 @@ class MeasurementWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "pkg/example").mkdir(parents=True)
+            (root / "dircuemap").mkdir()
             (root / "tests/mutation/run").mkdir(parents=True)
             (root / "gremlins").mkdir()
             fake = root / "gremlins/gremlins"

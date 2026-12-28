@@ -93,4 +93,4 @@ The optional `rules` object records:
 
 The top-level language summary keeps its existing meaning. Use `rules.inventory_files` for this module's population; excluded language files can contribute observations.
 
-The Go `pkg/rules` package provides an immutable compiled `Program` and a single-owner `Collector`. Embedding callers must deliver metadata once per selected path and report omissions. Compilation and evaluation perform no filesystem access. `pkg/scanner` supplies traversal, deterministic admission, bounded reads, and source identity.
+The Go `internal/rules` package provides an immutable compiled `Program` and a single-owner `Collector`. Embedding callers must deliver metadata once per selected path and report omissions. Compilation and evaluation perform no filesystem access. `internal/scanner` supplies traversal, deterministic admission, bounded reads, and source identity.

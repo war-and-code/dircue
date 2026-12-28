@@ -415,7 +415,7 @@ class TestCoverageLedger(unittest.TestCase):
 
     Note: 'crashed run' (executionSuccessful: false) could not be produced by
     any tested tool (ruff/semgrep/golangci-lint). See README.md for details.
-    The case is covered by Go unit tests in pkg/coverageledger and pkg/providerjoin.
+    The case is covered by Go unit tests in internal/coverageledger and internal/providerjoin.
     """
 
     def setUp(self) -> None:

@@ -17,7 +17,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 RUST_PATH = "prototypes/structural/worker/src/hotspots.rs"
-GO_PATH = "pkg/structure/hotspots.go"
+GO_PATH = "internal/structure/hotspots.go"
 PIN = {
     RUST_PATH: "2d7fb19f09b44e6fab3cbfa12a9e59710040877c4b9532d80f37ea7c8935a84f",
     GO_PATH: "c322067df881a28afbe723f17fc4aecf1c8ab6aee9b64905fa567ad20deb8737",
@@ -64,7 +64,7 @@ def rust_inputs(worker):
 
 def go_inputs(env):
     result = subprocess.run(
-        ["go", "list", "-mod=readonly", "-deps", "-test", "-json", "./pkg/structure"],
+        ["go", "list", "-mod=readonly", "-deps", "-test", "-json", "./internal/structure"],
         cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, timeout=60, check=True,
     )
@@ -182,7 +182,7 @@ def main():
         return status
 
     rust_command = [args.cargo, "test", "--manifest-path", str(isolated / "Cargo.toml"), "--locked", "--offline", "--bin", "dircue-structural-worker", "hotspots::tests::generated", "--", "--nocapture"]
-    go_args = ["-mod=readonly", "./pkg/structure", "-run", "TestHotspotGenerated|TestHotspotCounterOverflow", "-count=1"]
+    go_args = ["-mod=readonly", "./internal/structure", "-run", "TestHotspotGenerated|TestHotspotCounterOverflow", "-count=1"]
     for language, source_path, mutations in [("rust", RUST_PATH, RUST_MUTATIONS), ("go", GO_PATH, GO_MUTATIONS)]:
         source = original[source_path].decode()
         command = rust_command if language == "rust" else ["go", "test", *go_args]

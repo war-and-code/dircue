@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/structure"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/structure"
 	"github.com/war-and-code/dircue/schema"
 )
 

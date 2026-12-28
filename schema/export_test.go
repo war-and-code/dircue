@@ -14,14 +14,14 @@ import (
 	"testing"
 
 	upstream "github.com/santhosh-tekuri/jsonschema/v5"
+	"github.com/war-and-code/dircue/internal/capabilities"
 	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/pkg/capabilities"
-	"github.com/war-and-code/dircue/pkg/mapdiff"
+	"github.com/war-and-code/dircue/internal/mapdiff"
+	"github.com/war-and-code/dircue/internal/planning"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/reportdiff"
+	"github.com/war-and-code/dircue/internal/structure"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/pkg/planning"
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/reportdiff"
-	"github.com/war-and-code/dircue/pkg/structure"
 	"github.com/war-and-code/dircue/schema"
 )
 

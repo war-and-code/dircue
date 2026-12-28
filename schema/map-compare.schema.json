@@ -13,6 +13,7 @@
     "caveats"
   ],
   "properties": {
+    "resolution_units": { "$ref": "#/$defs/unit_comparison" },
     "schema_version": {
       "const": "1.0.0"
     },
@@ -124,6 +125,9 @@
     }
   },
   "$defs": {
+    "unit_comparison": {"type": "object", "additionalProperties": false, "required": ["units", "uncertain", "unmappable"], "properties": {"units": {"type": "array", "items": {"$ref": "#/$defs/unit_change"}}, "uncertain": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1}, "unmappable": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "reason"], "properties": {"path": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}}}}}},
+    "unit_change": {"type": "object", "additionalProperties": false, "required": ["id", "status", "inputs"], "properties": {"id": {"type": "string", "minLength": 1}, "status": {"enum": ["added", "removed", "changed", "unchanged", "unmappable"]}, "inputs": {"type": "array", "items": {"$ref": "#/$defs/input_change"}}, "reason": {"type": "string", "minLength": 1}}},
+    "input_change": {"type": "object", "additionalProperties": false, "required": ["path", "status"], "properties": {"path": {"type": "string", "minLength": 1}, "status": {"enum": ["added", "removed", "changed", "unmappable"]}, "base_roles": {"type": "array", "items": {"type": "string", "minLength": 1}}, "head_roles": {"type": "array", "items": {"type": "string", "minLength": 1}}}},
     "source": {
       "type": "object",
       "additionalProperties": false,
@@ -173,8 +177,8 @@
       "properties": {
         "entity": {
           "type": "string",
-          "enum": ["node", "edge"],
-          "description": "Whether this change is on a node or an edge."
+          "enum": ["node", "edge", "resolution_unit"],
+          "description": "The type of entity being compared."
         },
         "id": {
           "type": "string",

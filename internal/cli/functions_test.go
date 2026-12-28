@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/structure"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/structure"
 )
 
 func TestFunctionFlagsRequireExplicitStructuralAnalysis(t *testing.T) {

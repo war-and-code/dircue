@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/reportdiff"
+	"github.com/war-and-code/dircue/internal/reportdiff"
 	profileschema "github.com/war-and-code/dircue/schema"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"

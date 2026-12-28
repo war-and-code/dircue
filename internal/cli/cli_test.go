@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/profile"
 	git "github.com/war-and-code/dircue/third_party/go-git"
 )
 

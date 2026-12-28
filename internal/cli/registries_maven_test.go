@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/profile"
 )
 
 func TestMavenOnlyRegistryCLIHandlesXMLDeclaration(t *testing.T) {

@@ -40,7 +40,7 @@ def source_identity(commit):
     assert not command(['git','status','--porcelain','--untracked-files=all'],cwd=ROOT),'source must be committed and clean'
     files=command(['git','ls-files','-z'],cwd=ROOT).split('\0')
     selected=[n for n in files if n in ('go.mod','go.sum','main.go') or n.startswith(('internal/','pkg/','third_party/go-enry/'))]
-    assert selected and 'pkg/scanner/profiling_benchmark_test.go' in selected
+    assert selected and 'internal/scanner/profiling_benchmark_test.go' in selected
     return {n:sha(ROOT/n) for n in selected}
 
 
@@ -88,7 +88,7 @@ def prepare(args):
         env.update(GOCACHE=temp+'/build-cache',GOMODCACHE=temp+'/module-cache')
         version=command([args.go,'version'],env=env,cwd=ROOT)
         assert version.startswith('go version go1.26.6 '),version
-        build=[args.go,'test','-c','-trimpath','-buildvcs=false','-mod=readonly','-o',str(args.output/'scanner.test'),'./pkg/scanner']
+        build=[args.go,'test','-c','-trimpath','-buildvcs=false','-mod=readonly','-o',str(args.output/'scanner.test'),'./internal/scanner']
         with (args.output/'build.stdout').open('x') as out,(args.output/'build.stderr').open('x') as err:
             subprocess.run(build,env=env,cwd=ROOT,stdout=out,stderr=err,check=True)
         modules=command([args.go,'version','-m',str(args.output/'scanner.test')],env=env,cwd=ROOT)

@@ -2,7 +2,7 @@ package cli
 
 import (
 	"bytes"
-	"github.com/war-and-code/dircue/pkg/reportdiff"
+	"github.com/war-and-code/dircue/internal/reportdiff"
 	"strings"
 	"testing"
 )

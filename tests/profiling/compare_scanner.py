@@ -42,7 +42,7 @@ def build_flags(receipt):
     # Absolute compiler and output paths differ; all actual compile flags must match.
     assert argv[1:3]==['test','-c'],'expected direct go test -c build command'
     flags=argv[3:];output=flags.index('-o');flags=flags[:output]+flags[output+2:]
-    assert flags[-1]=='./pkg/scanner' and all(f.startswith('-') for f in flags[:-1])
+    assert flags[-1]=='./internal/scanner' and all(f.startswith('-') for f in flags[:-1])
     assert len(flags)==len(set(flags)),'duplicate compile flags are ambiguous'
     return sorted(flags[:-1])+flags[-1:]
 

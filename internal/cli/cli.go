@@ -15,13 +15,13 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-	"github.com/war-and-code/dircue/pkg/deployables"
-	"github.com/war-and-code/dircue/pkg/detectors"
-	"github.com/war-and-code/dircue/pkg/focus"
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/projects"
-	"github.com/war-and-code/dircue/pkg/scanner"
-	"github.com/war-and-code/dircue/pkg/structure"
+	"github.com/war-and-code/dircue/internal/deployables"
+	"github.com/war-and-code/dircue/internal/detectors"
+	"github.com/war-and-code/dircue/internal/focus"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/internal/structure"
 )
 
 // nameContextKey is the unexported context key for the display name.

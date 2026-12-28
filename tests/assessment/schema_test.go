@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/war-and-code/dircue/internal/assessment"
 	"github.com/war-and-code/dircue/internal/jsonschema"
-	"github.com/war-and-code/dircue/pkg/assessment"
-	"github.com/war-and-code/dircue/pkg/profile"
-	"github.com/war-and-code/dircue/pkg/reportdiff"
+	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/reportdiff"
 )
 
 func TestAssessmentGeneratedReports(t *testing.T) {

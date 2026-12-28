@@ -28,8 +28,8 @@ scc's lexical rules do not fully model every language construct. In v4.1.0, a Ja
 
 1. Select a released scc version and read its changes to `processor.CountStats`, initialization, globals, binary handling, callbacks, and language definitions.
 2. Update the module requirement with `go get github.com/boyter/scc/v4/processor@vX.Y.Z`, then run `go mod tidy`. Review transitive version changes as well.
-3. Update `EngineVersion` and review `pkg/codemetrics/grammars.go`. Add mappings deliberately; do not substitute extension guessing for unsupported languages. Update the inventory below when coverage changes.
-4. Run `go test -race ./pkg/codemetrics ./pkg/scanner ./internal/cli` and the metrics differential harness against the same standalone scc release. Retain Java and C# raw-string cases, unsupported encodings, cancellation, exclusions, and Git-versus-directory checks. Record known upstream differences rather than weakening checks to hide them.
+3. Update `EngineVersion` and review `internal/codemetrics/grammars.go`. Add mappings deliberately; do not substitute extension guessing for unsupported languages. Update the inventory below when coverage changes.
+4. Run `go test -race ./internal/codemetrics ./internal/scanner ./internal/cli` and the metrics differential harness against the same standalone scc release. Retain Java and C# raw-string cases, unsupported encodings, cancellation, exclusions, and Git-versus-directory checks. Record known upstream differences rather than weakening checks to hide them.
 5. Repeat the existing language-only comparison and metrics resource measurements. Report both the engine version and measured scope with results.
 6. Run `python3 scripts/notices.py` and review its output before packaging binaries.
 

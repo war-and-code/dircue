@@ -350,7 +350,7 @@ def swap_40_41(+value: Nat) -> Nat:
                    'production_bridge_sha256': digest((source / 'production.go').read_bytes()),
                    'production_inputs_sha256': production_hashes,
                    'executables_sha256': {name: digest((self.output / name).read_bytes()) for name in ('model.js', 'model-cpu', 'typed-model.js', 'typed-model-cpu', 'topk-model.js', 'topk-model-cpu', 'production-bridge')},
-                   'production_aggregator_sha256': digest((ROOT / 'pkg/structure/hotspots.go').read_bytes()),
+                   'production_aggregator_sha256': digest((ROOT / 'internal/structure/hotspots.go').read_bytes()),
                    'proof': verdict, 'typed_proof': typed_verdict, 'typed_cases': len(typed_certificate['cases']), 'typed_observations': typed_observations, 'counterexamples': negatives, 'cases': len(certificate['cases']), 'observations': observations,
                    'typed_singleton_bins': len(typed_certificate['singleton_histograms']),
                    'topk_proof': topk_verdict, 'topk_cases': len(topk_certificate['topk_cases']), 'production_top_ten_cases': 3,

@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/lockfiles"
-	"github.com/war-and-code/dircue/pkg/profile"
+	"github.com/war-and-code/dircue/internal/lockfiles"
+	"github.com/war-and-code/dircue/internal/profile"
 )
 
 func TestNPMWorkspaceLockFlagIsExplicitAndMatchesAssessment(t *testing.T) {

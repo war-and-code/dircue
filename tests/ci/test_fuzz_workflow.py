@@ -14,9 +14,9 @@ SPEC.loader.exec_module(workflow)
 
 class FuzzWorkflowTests(unittest.TestCase):
     def test_valid_input_preserves_literal_arguments(self):
-        result = workflow.command({"FUZZ_SECONDS_INPUT": "30", "FUZZ_PACKAGES_INPUT": "./pkg/mapdiff ./pkg/deployables/...", "RUNNER_TEMP": "/tmp/runner with spaces"})
+        result = workflow.command({"FUZZ_SECONDS_INPUT": "30", "FUZZ_PACKAGES_INPUT": "./internal/mapdiff ./internal/deployables/...", "RUNNER_TEMP": "/tmp/runner with spaces"})
         cache = str(Path("/tmp/runner with spaces").resolve() / "fuzz-cache")
-        self.assertEqual(result, ["make", "fuzz-campaign", "FUZZ_TIME=30", "FUZZ_PKG=./pkg/mapdiff ./pkg/deployables/...", "FUZZ_CACHE=" + cache])
+        self.assertEqual(result, ["make", "fuzz-campaign", "FUZZ_TIME=30", "FUZZ_PKG=./internal/mapdiff ./internal/deployables/...", "FUZZ_CACHE=" + cache])
 
     def test_unsafe_or_invalid_inputs_never_start_make(self):
         for seconds, packages in (("1; touch UNEXPECTED", "./..."), ("0", "./..."), ("1801", "./..."), ("10", "$(touch UNEXPECTED)"), ("10", "./pkg/../../outside"), ("10", "-C outside"), ("10", "")):

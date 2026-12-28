@@ -75,7 +75,7 @@ Use the same host/container and source revision as the accepted baseline. Build 
 ```sh
 PROFILE_ARTIFACTS="$PWD/.cache/profiling/java-git-w1"
 mkdir -p "$PROFILE_ARTIFACTS"
-go test -c -o "$PROFILE_ARTIFACTS/scanner.test" ./pkg/scanner
+go test -c -o "$PROFILE_ARTIFACTS/scanner.test" ./internal/scanner
 ```
 
 Do not use `-race`, `-gcflags='all=-N -l'`, or `-ldflags='-s -w'` for performance collection. Normal Go compiler optimization, inlining and debug information should remain enabled. Record the test binary's SHA-256, `go version -m` output, exact compiler flags, source commit, and any local diff in the build receipt before running. Commit or explicitly fingerprint newly added files too; `git diff` alone omits untracked files.

@@ -4,7 +4,7 @@ import gzip,json,os,subprocess,tarfile
 from pathlib import Path
 from benchmark import ROOT,OUT,CACHE,digest,save,utc
 
-FILES=['pkg/scanner/git.go','pkg/scanner/scanner.go','pkg/scanner/inspect.go','pkg/scanner/git_cache_test.go','third_party/go-git/storage/filesystem/object.go','third_party/go-git/storage/filesystem/packfile_cache_close_regression_test.go','third_party/go-git/PROVENANCE.json','third_party/patches/go-git-reader-delta.patch','third_party/README.md']
+FILES=['internal/scanner/git.go','internal/scanner/scanner.go','internal/scanner/inspect.go','internal/scanner/git_cache_test.go','third_party/go-git/storage/filesystem/object.go','third_party/go-git/storage/filesystem/packfile_cache_close_regression_test.go','third_party/go-git/PROVENANCE.json','third_party/patches/go-git-reader-delta.patch','third_party/README.md']
 def main():
  source=CACHE/'optimization-source';source.mkdir()
  bound=json.loads((OUT/'provenance-validation.json').read_text());archive=CACHE/'baseline/source.tar';assert digest(archive)==bound['frozen_source_archive']['sha256']

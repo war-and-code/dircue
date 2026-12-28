@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/pkg/declarations"
-	"github.com/war-and-code/dircue/pkg/scanner"
+	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/scanner"
 	git "github.com/war-and-code/dircue/third_party/go-git"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
 )
