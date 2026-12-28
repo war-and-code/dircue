@@ -1,13 +1,13 @@
 # Changelog
 
-## 1.8.0 (2026-12-20)
+## 1.8.0 (2026-12-28)
 
 - Extend the optional dependency input inventory to Gradle, npm, pnpm, Yarn, NuGet, Go, Python, Ruby and Pub. Track local ownership, shared files, observed conditions and uncertainty by adapter. Comparing inventories with incompatible rules reports uncertainty.
 - Preserve literal Gradle configuration names, catalog references, constraints and platform declarations. Record selected npm lifecycle and Python setup scripts without their contents.
 - Report simultaneous NuGet lockfile qualifications together. Multiple target groups remain visible when the same lockfile contains unexamined project or central transitive entries.
 - Accept explicit versioned descriptors in `map route` for unit-level proposals. Report prerequisites and source and input bindings. Proposals never execute commands.
 
-## 1.7.0 (2026-12-20)
+## 1.7.0 (2026-12-28)
 
 - Import bounded CycloneDX 1.5 and 1.6 JSON. Bind attached package reports to an explicit Git tree and exact report SHA-256. Compare direct Maven declarations by unit member and scope, retaining unmatched or uncertain evidence.
 - Separate Syft package IDs by attachment and artifact. IDs change from 1.6.0, but unrelated report edits no longer rename unchanged packages. Rebuild both sides of a map comparison with the same version.
@@ -17,7 +17,7 @@
 - Include applicable Maven settings origins in resolution units. Distinguish incomplete source extraction from repository metadata and recognize simple division in Groovy return expressions.
 - Advance registry rules to 1.2.0 with selected POM, Gradle and pip declarations. Four inherited registry JSON cases differ only in the observer version and the three added supported configuration labels. Exit statuses and diagnostics stay the same.
 
-## 1.6.0 (2026-12-20)
+## 1.6.0 (2026-12-28)
 
 - Add the supported Go entry point `dircuemap.Build` and share map construction with the CLI. The supported document model stays in `pkg/mapdoc`. The other 32 previously unsupported implementation packages have moved from `pkg/` to `internal/`. External code importing them must migrate.
 - Preserve declared Maven scope, optionality and type. Report managed dependencies and imported BOMs separately from direct dependencies.
