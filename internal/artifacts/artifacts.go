@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -63,14 +64,17 @@ func Inspect(ctx context.Context, path string, size int64, data []byte) Observat
 		} else {
 			inspectJar(ctx, data, &o)
 		}
-	} else if executable(data) {
-		o.Format = executableFormat(data)
+	} else if format := executableFormat(data); format != "" {
+		o.Format = format
 		addArchitecture(data, &o)
-		if ranges, ok := elfLoadRanges(data); ok {
+		if o.Format != "elf" || (len(data) >= 5 && data[4] == 1) {
+			o.Status = "uninspected"
+			o.Diagnostics = append(o.Diagnostics, "unsupported_executable_format")
+		} else if ranges, ok := elfLoadRanges(data, size); ok {
 			inspectGo(ctx, data, ranges, &o)
 		} else {
 			o.Status = "uninspected"
-			o.Diagnostics = append(o.Diagnostics, "unsupported_or_invalid_executable_headers")
+			o.Diagnostics = append(o.Diagnostics, "invalid_elf_headers")
 		}
 	}
 	if o.WithheldFields > 0 && o.Status == "complete" {
@@ -92,7 +96,7 @@ func Inspect(ctx context.Context, path string, size int64, data []byte) Observat
 	})
 	return o
 }
-func executable(b []byte) bool { return executableFormat(b) != "" }
+
 func executableFormat(b []byte) string {
 	switch {
 	case bytes.HasPrefix(b, []byte("\x7fELF")):
@@ -104,23 +108,40 @@ func executableFormat(b []byte) string {
 	}
 	return ""
 }
+
 func safeValue(v string) bool {
-	if len(v) == 0 || len(v) > maxValue || !utf8.ValidString(v) || strings.ContainsAny(v, "?@#&=") || strings.Contains(v, "://") || strings.Contains(v, "..") {
+	return !strings.Contains(v, " ") && safeDisplayValue(v)
+}
+
+func safeDisplayValue(v string) bool {
+	if len(v) == 0 || len(v) > maxValue || !utf8.ValidString(v) || v[0] == ' ' || v[len(v)-1] == ' ' {
+		return false
+	}
+	if strings.ContainsAny(v, "?@#&=") || strings.Contains(v, "://") || strings.Contains(v, "..") {
 		return false
 	}
 	for _, r := range v {
-		if r < 32 || r == 127 || r == '\\' || r == ' ' {
+		if r == '\\' || unicode.IsControl(r) || r != ' ' && unicode.IsSpace(r) {
 			return false
 		}
 	}
 	return true
 }
+
 func (o *Observation) add(kind, name, version, source string) {
-	if (name != "" && !safeValue(name)) || (version != "" && !safeValue(version)) || len(o.Facts) >= maxFacts {
+	if (name != "" && !safeValue(name)) || (version != "" && !safeValue(version)) {
 		o.WithheldFields++
 		return
 	}
-	o.Facts = append(o.Facts, Fact{kind, name, version, source})
+	o.retain(Fact{kind, name, version, source})
+}
+
+func (o *Observation) retain(f Fact) {
+	if len(o.Facts) >= maxFacts {
+		o.WithheldFields++
+		return
+	}
+	o.Facts = append(o.Facts, f)
 }
 
 // Modern inline build-info records can be decoded directly within bounded bytes.
@@ -314,7 +335,10 @@ func addArchitecture(b []byte, o *Observation) {
 
 // elfLoadRanges admits bounded, structurally valid ELF64 load segments. The
 // marker must lie inside a file-backed PT_LOAD; other formats are withheld.
-func elfLoadRanges(b []byte) ([][2]int, bool) {
+func elfLoadRanges(b []byte, fileSize int64) ([][2]int, bool) {
+	if fileSize < 0 || int64(len(b)) > fileSize {
+		return nil, false
+	}
 	if len(b) < 64 || !bytes.Equal(b[:4], []byte("\x7fELF")) || b[4] != 2 || (b[5] != 1 && b[5] != 2) || b[6] != 1 {
 		return nil, false
 	}
@@ -336,19 +360,21 @@ func elfLoadRanges(b []byte) ([][2]int, bool) {
 		return nil, false
 	}
 	var out [][2]int
+	hasLoad := false
 	for i := uint64(0); i < count; i++ {
 		p := b[off+i*size:]
 		if order.Uint32(p[:4]) != 1 {
 			continue
 		}
+		hasLoad = true
 		start := order.Uint64(p[8:16])
 		n := order.Uint64(p[32:40])
-		if start > uint64(len(b)) || n > uint64(len(b))-start {
+		if start > uint64(fileSize) || n > uint64(fileSize)-start {
 			return nil, false
 		}
-		if n > 0 {
-			out = append(out, [2]int{int(start), int(start + n)})
+		if n > 0 && start < uint64(len(b)) {
+			out = append(out, [2]int{int(start), int(min(start+n, uint64(len(b))))})
 		}
 	}
-	return out, len(out) > 0
+	return out, hasLoad
 }

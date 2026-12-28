@@ -65,6 +65,14 @@ func zipIndexBounds(b []byte) (int, bool) {
 	}
 	return count, p == e
 }
+
+func (o *Observation) partial(code string) {
+	o.Status = "partial"
+	if !slices.Contains(o.Diagnostics, code) {
+		o.Diagnostics = append(o.Diagnostics, code)
+	}
+}
+
 func inspectJar(ctx context.Context, b []byte, o *Observation) {
 	count, ok := zipIndexBounds(b)
 	if !ok {
@@ -80,7 +88,7 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 	}
 	seen := map[string]bool{}
 	selected := 0
-	expanded := 0
+	remaining := int64(maxExpandedBytes)
 	manifest := 0
 	web, enterprise := false, false
 	o.Status = "complete"
@@ -100,8 +108,7 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 	hasMavenMetadata := false
 	for _, f := range z.File {
 		if ctx.Err() != nil {
-			o.Status = "partial"
-			o.Diagnostics = append(o.Diagnostics, "cancelled")
+			o.partial("cancelled")
 			return
 		}
 		kind := ""
@@ -110,10 +117,7 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 		} else if strings.HasPrefix(f.Name, "META-INF/maven/") && strings.HasSuffix(f.Name, "/pom.properties") {
 			hasMavenMetadata = true
 			if !validMavenPath(f.Name) {
-				o.Status = "partial"
-				if !slices.Contains(o.Diagnostics, "unsupported_maven_metadata_path") {
-					o.Diagnostics = append(o.Diagnostics, "unsupported_maven_metadata_path")
-				}
+				o.partial("unsupported_maven_metadata_path")
 				continue
 			}
 			kind = "maven"
@@ -122,36 +126,37 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 			continue
 		}
 		if seen[f.Name] {
-			o.Status = "partial"
-			o.Diagnostics = append(o.Diagnostics, "duplicate_metadata_entry")
+			o.partial("duplicate_metadata_entry")
 		}
 		seen[f.Name] = true
 
 		selected++
 		if selected > maxMetadataEntries {
-			o.Status = "partial"
-			o.Diagnostics = append(o.Diagnostics, "metadata_entry_limit")
+			o.partial("metadata_entry_limit")
 			break
 		}
-		if f.UncompressedSize64 > maxMetadataBytes || f.CompressedSize64 > maxMetadataBytes || expanded+int(f.UncompressedSize64) > maxExpandedBytes || (f.Method != zip.Store && f.Method != zip.Deflate) {
-			o.Status = "partial"
-			o.Diagnostics = append(o.Diagnostics, "metadata_size_or_method_limit")
+		if remaining <= 0 || f.UncompressedSize64 > uint64(min(maxMetadataBytes, remaining)) ||
+			f.CompressedSize64 > maxMetadataBytes || (f.Method != zip.Store && f.Method != zip.Deflate) {
+			o.partial("metadata_size_or_method_limit")
 			continue
 		}
 		r, err := f.Open()
 		if err != nil {
-			o.Status = "partial"
-			o.Diagnostics = append(o.Diagnostics, "metadata_unreadable")
+			o.partial("metadata_unreadable")
 			continue
 		}
-		content, err := io.ReadAll(io.LimitReader(r, maxMetadataBytes+1))
+		// Limit even a dishonest member to its admitted size and one EOF
+		// probe. archive/zip can discard the last read on a size mismatch,
+		// so charge the full allowance on failure.
+		size := int64(f.UncompressedSize64)
+		content, err := io.ReadAll(io.LimitReader(r, size+1))
 		closeErr := r.Close()
-		expanded += len(content)
-		if err != nil || closeErr != nil || len(content) > maxMetadataBytes {
-			o.Status = "partial"
-			o.Diagnostics = append(o.Diagnostics, "metadata_invalid")
+		if err != nil || closeErr != nil || int64(len(content)) != size {
+			remaining -= size + 1
+			o.partial("metadata_invalid")
 			continue
 		}
+		remaining -= size
 		if kind == "manifest" {
 			parseManifest(content, o)
 		} else {
@@ -160,12 +165,10 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 	}
 	o.Format = "jar"
 	if manifest > 1 {
-		o.Status = "partial"
-		o.Diagnostics = append(o.Diagnostics, "duplicate_manifest")
+		o.partial("duplicate_manifest")
 	}
 	if web && enterprise {
-		o.Status = "partial"
-		o.Diagnostics = append(o.Diagnostics, "conflicting_archive_layouts")
+		o.partial("conflicting_archive_layouts")
 	} else if web {
 		o.Format = "war"
 	} else if enterprise {
@@ -175,6 +178,7 @@ func inspectJar(ctx context.Context, b []byte, o *Observation) {
 		o.Diagnostics = append(o.Diagnostics, "maven_metadata_absent")
 	}
 }
+
 func validMavenPath(s string) bool {
 	parts := strings.Split(s, "/")
 	if len(parts) != 5 {
@@ -206,8 +210,7 @@ func parseManifest(b []byte, o *Observation) {
 			logical = append(logical, line)
 		}
 		if len(logical) > 1024 {
-			o.Status = "partial"
-			o.Diagnostics = append(o.Diagnostics, "metadata_field_limit")
+			o.partial("metadata_field_limit")
 			break
 		}
 	}
@@ -220,20 +223,24 @@ func parseManifest(b []byte, o *Observation) {
 		}
 		k = strings.ToLower(k)
 		if seenKeys[k] {
-			o.Status = "partial"
-			if !slices.Contains(o.Diagnostics, "duplicate_metadata_key") {
-				o.Diagnostics = append(o.Diagnostics, "duplicate_metadata_key")
-			}
+			o.partial("duplicate_metadata_key")
 		}
 		seenKeys[k] = true
+		var allowed bool
 		switch k {
-		case "implementation-title", "implementation-version", "specification-title", "specification-version", "main-class", "automatic-module-name":
-			o.add("jar_manifest", k, v, "META-INF/MANIFEST.MF")
-		default:
+		case "implementation-title", "implementation-version", "specification-title", "specification-version":
+			allowed = safeDisplayValue(v)
+		case "main-class", "automatic-module-name":
+			allowed = safeValue(v)
+		}
+		if allowed {
+			o.retain(Fact{"jar_manifest", k, v, "META-INF/MANIFEST.MF"})
+		} else {
 			o.WithheldFields++
 		}
 	}
 }
+
 func parseProperties(b []byte, source string, o *Observation) {
 	seenKeys := map[string]bool{}
 	for _, line := range strings.Split(string(b), "\n") {
@@ -249,10 +256,7 @@ func parseProperties(b []byte, source string, o *Observation) {
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
 		if seenKeys[k] {
-			o.Status = "partial"
-			if !slices.Contains(o.Diagnostics, "duplicate_metadata_key") {
-				o.Diagnostics = append(o.Diagnostics, "duplicate_metadata_key")
-			}
+			o.partial("duplicate_metadata_key")
 		}
 		seenKeys[k] = true
 		if (k == "groupId" || k == "artifactId" || k == "version") && safeValue(source) && v != "" {
