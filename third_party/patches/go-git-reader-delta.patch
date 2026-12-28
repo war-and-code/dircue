@@ -291,10 +291,23 @@ index 0000000..92ec1e9
 +	return file.closeError
 +}
 diff --git a/plumbing/format/packfile/packfile.go b/plumbing/format/packfile/packfile.go
-index f7fb958..08a6bdf 100644
+index f7fb958..78059f4 100644
 --- a/plumbing/format/packfile/packfile.go
 +++ b/plumbing/format/packfile/packfile.go
-@@ -43,6 +43,7 @@ type Packfile struct {
+@@ -1,9 +1,12 @@
+ package packfile
+ 
+ import (
++	"bufio"
+ 	"bytes"
++	"encoding/binary"
+ 	"fmt"
+ 	"io"
++	"math"
+ 	"os"
+ 
+ 	billy "github.com/go-git/go-billy/v5"
+@@ -43,6 +46,7 @@ type Packfile struct {
  	deltaBaseCache       cache.Object
  	offsetToType         map[int64]plumbing.ObjectType
  	largeObjectThreshold int64
@@ -302,7 +315,7 @@ index f7fb958..08a6bdf 100644
  }
  
  // NewPackfileWithCache creates a new Packfile with the given object cache.
-@@ -55,15 +56,32 @@ func NewPackfileWithCache(
+@@ -55,15 +59,32 @@ func NewPackfileWithCache(
  	cache cache.Object,
  	largeObjectThreshold int64,
  ) *Packfile {
@@ -342,7 +355,7 @@ index f7fb958..08a6bdf 100644
  	}
  }
  
-@@ -126,6 +144,14 @@ func (p *Packfile) nextObjectHeader() (*ObjectHeader, error) {
+@@ -126,6 +147,14 @@ func (p *Packfile) nextObjectHeader() (*ObjectHeader, error) {
  	return h, err
  }
  
@@ -357,16 +370,44 @@ index f7fb958..08a6bdf 100644
  func (p *Packfile) getDeltaObjectSize(buf *bytes.Buffer) (int64, error) {
  	delta := buf.Bytes()
  	_, delta, err := decodeLEB128(delta) // skip src size
-@@ -147,7 +173,7 @@ func (p *Packfile) getObjectSize(h *ObjectHeader) (int64, error) {
- 		buf := sync.GetBytesBuffer()
- 		defer sync.PutBytesBuffer(buf)
- 
+@@ -144,14 +173,30 @@ func (p *Packfile) getObjectSize(h *ObjectHeader) (int64, error) {
+ 	case plumbing.CommitObject, plumbing.TreeObject, plumbing.BlobObject, plumbing.TagObject:
+ 		return h.Length, nil
+ 	case plumbing.REFDeltaObject, plumbing.OFSDeltaObject:
+-		buf := sync.GetBytesBuffer()
+-		defer sync.PutBytesBuffer(buf)
+-
 -		if _, _, err := p.s.NextObject(buf); err != nil {
-+		if _, _, err := p.nextObject(buf); err != nil {
++		// Only the two unsigned lengths precede the delta program. Size
++		// queries must not inflate and retain the instructions or literals.
++		rc, err := p.s.ReadObject()
++		if err != nil {
  			return 0, err
  		}
- 
-@@ -235,7 +261,7 @@ func (p *Packfile) getNextObject(h *ObjectHeader, hash plumbing.Hash) (plumbing.
+-
+-		return p.getDeltaObjectSize(buf)
++		defer rc.Close()
++		if p.readMetrics != nil {
++			p.readMetrics.recordInflater()
++			rc = inflatedCountingReadCloser{ReadCloser: rc, metrics: p.readMetrics}
++		}
++		const headerBytes = 2 * binary.MaxVarintLen64
++		header := bufio.NewReaderSize(io.LimitReader(rc, min(h.Length, int64(headerBytes))), headerBytes)
++		if _, err := binary.ReadUvarint(header); err != nil {
++			return 0, err
++		}
++		size, err := binary.ReadUvarint(header)
++		if err != nil {
++			return 0, err
++		}
++		if size > math.MaxInt64 {
++			return 0, ErrLengthOverflow
++		}
++		return int64(size), nil
+ 	default:
+ 		return 0, ErrInvalidObject.AddDetails("type %q", h.Type)
+ 	}
+@@ -235,7 +280,7 @@ func (p *Packfile) getNextObject(h *ObjectHeader, hash plumbing.Hash) (plumbing.
  		buf := sync.GetBytesBuffer()
  		defer sync.PutBytesBuffer(buf)
  
@@ -375,7 +416,7 @@ index f7fb958..08a6bdf 100644
  			return nil, err
  		}
  
-@@ -267,7 +293,7 @@ func (p *Packfile) getNextObject(h *ObjectHeader, hash plumbing.Hash) (plumbing.
+@@ -267,7 +312,7 @@ func (p *Packfile) getNextObject(h *ObjectHeader, hash plumbing.Hash) (plumbing.
  
  	p.offsetToType[h.Offset] = typ
  
@@ -384,7 +425,7 @@ index f7fb958..08a6bdf 100644
  		hash,
  		typ,
  		h.Offset,
-@@ -277,6 +303,7 @@ func (p *Packfile) getNextObject(h *ObjectHeader, hash plumbing.Hash) (plumbing.
+@@ -277,6 +322,7 @@ func (p *Packfile) getNextObject(h *ObjectHeader, hash plumbing.Hash) (plumbing.
  		p.file.Name(),
  		p.deltaBaseCache,
  		p.largeObjectThreshold,
@@ -392,7 +433,7 @@ index f7fb958..08a6bdf 100644
  	), nil
  }
  
-@@ -297,13 +324,18 @@ func (p *Packfile) getObjectContent(offset int64) (io.ReadCloser, error) {
+@@ -297,13 +343,18 @@ func (p *Packfile) getObjectContent(offset int64) (io.ReadCloser, error) {
  }
  
  func asyncReader(p *Packfile) (io.ReadCloser, error) {
@@ -414,7 +455,7 @@ index f7fb958..08a6bdf 100644
  		sync.PutZlibReader(zr)
  		return nil
  	}), nil
-@@ -373,7 +405,7 @@ func (p *Packfile) fillRegularObjectContent(obj plumbing.EncodedObject) (err err
+@@ -373,7 +424,7 @@ func (p *Packfile) fillRegularObjectContent(obj plumbing.EncodedObject) (err err
  
  	defer ioutil.CheckClose(w, &err)
  
@@ -423,7 +464,7 @@ index f7fb958..08a6bdf 100644
  	p.cachePut(obj)
  
  	return err
-@@ -383,7 +415,7 @@ func (p *Packfile) fillREFDeltaObjectContent(obj plumbing.EncodedObject, ref plu
+@@ -383,7 +434,7 @@ func (p *Packfile) fillREFDeltaObjectContent(obj plumbing.EncodedObject, ref plu
  	buf := sync.GetBytesBuffer()
  	defer sync.PutBytesBuffer(buf)
  
@@ -432,7 +473,7 @@ index f7fb958..08a6bdf 100644
  	if err != nil {
  		return err
  	}
-@@ -392,6 +424,7 @@ func (p *Packfile) fillREFDeltaObjectContent(obj plumbing.EncodedObject, ref plu
+@@ -392,6 +443,7 @@ func (p *Packfile) fillREFDeltaObjectContent(obj plumbing.EncodedObject, ref plu
  }
  
  func (p *Packfile) readREFDeltaObjectContent(h *ObjectHeader, deltaRC io.Reader) (io.ReadCloser, error) {
@@ -440,7 +481,7 @@ index f7fb958..08a6bdf 100644
  	var err error
  
  	base, ok := p.cacheGet(h.Reference)
-@@ -402,10 +435,11 @@ func (p *Packfile) readREFDeltaObjectContent(h *ObjectHeader, deltaRC io.Reader)
+@@ -402,10 +454,11 @@ func (p *Packfile) readREFDeltaObjectContent(h *ObjectHeader, deltaRC io.Reader)
  		}
  	}
  
@@ -453,7 +494,7 @@ index f7fb958..08a6bdf 100644
  	var err error
  
  	base, ok := p.cacheGet(ref)
-@@ -427,7 +461,7 @@ func (p *Packfile) fillOFSDeltaObjectContent(obj plumbing.EncodedObject, offset
+@@ -427,7 +480,7 @@ func (p *Packfile) fillOFSDeltaObjectContent(obj plumbing.EncodedObject, offset
  	buf := sync.GetBytesBuffer()
  	defer sync.PutBytesBuffer(buf)
  
@@ -462,7 +503,7 @@ index f7fb958..08a6bdf 100644
  	if err != nil {
  		return err
  	}
-@@ -436,6 +470,7 @@ func (p *Packfile) fillOFSDeltaObjectContent(obj plumbing.EncodedObject, offset
+@@ -436,6 +489,7 @@ func (p *Packfile) fillOFSDeltaObjectContent(obj plumbing.EncodedObject, offset
  }
  
  func (p *Packfile) readOFSDeltaObjectContent(h *ObjectHeader, deltaRC io.Reader) (io.ReadCloser, error) {
@@ -470,7 +511,7 @@ index f7fb958..08a6bdf 100644
  	hash, err := p.FindHash(h.OffsetReference)
  	if err != nil {
  		return nil, err
-@@ -446,10 +481,11 @@ func (p *Packfile) readOFSDeltaObjectContent(h *ObjectHeader, deltaRC io.Reader)
+@@ -446,10 +500,11 @@ func (p *Packfile) readOFSDeltaObjectContent(h *ObjectHeader, deltaRC io.Reader)
  		return nil, err
  	}
  
@@ -912,14 +953,15 @@ index 0000000..e3efc33
 +}
 diff --git a/plumbing/format/packfile/reader_delta_regression_test.go b/plumbing/format/packfile/reader_delta_regression_test.go
 new file mode 100644
-index 0000000..1fb1ed7
+index 0000000..198598d
 --- /dev/null
 +++ b/plumbing/format/packfile/reader_delta_regression_test.go
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,468 @@
 +package packfile
 +
 +import (
 +	"bytes"
++	"compress/zlib"
 +	"errors"
 +	"io"
 +	"sync/atomic"
@@ -1356,6 +1398,32 @@ index 0000000..1fb1ed7
 +func (reader *trackedNonSeekableDeltaReader) Close() error {
 +	reader.closed <- reader.id
 +	return nil
++}
++
++func TestDeltaSizeConsumesOnlyHeader(t *testing.T) {
++	for _, tc := range []struct {
++		data []byte
++		want int64
++	}{
++		{append([]byte{1, 0x81, 1}, make([]byte, 1<<20)...), 129},
++		{[]byte{1, 0x81}, -1},
++		{[]byte{1}, -1},
++	} {
++		var buf bytes.Buffer
++		w := zlib.NewWriter(&buf)
++		if _, err := w.Write(tc.data); err != nil {
++			t.Fatal(err)
++		}
++		if err := w.Close(); err != nil {
++			t.Fatal(err)
++		}
++		m := new(ReadMetrics)
++		p := Packfile{s: NewScanner(bytes.NewReader(buf.Bytes())), readMetrics: m}
++		got, err := p.getObjectSize(&ObjectHeader{Type: plumbing.OFSDeltaObject, Length: int64(len(tc.data))})
++		if tc.want < 0 && err == nil || tc.want >= 0 && (err != nil || got != tc.want) || m.Snapshot().InflatedBytes > 20 {
++			t.Fatalf("size=%d error=%v metrics=%+v", got, err, m.Snapshot())
++		}
++	}
 +}
 diff --git a/repository.go b/repository.go
 index 12af162..77a4887 100644

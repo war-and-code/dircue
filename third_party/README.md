@@ -59,6 +59,11 @@ regressions cover valid ownership transfer and cleanup after malformed input.
 A bounded packfile cache also closes a newly opened packfile when eviction of
 the previous entry fails; the original eviction error remains authoritative.
 
+For packed deltas, `EncodedObjectSize` reads the two header lengths through a
+20-byte limit on decompressed output. Size queries no longer buffer the entire
+delta program. A successful lookup says nothing about later instructions or
+payload integrity.
+
 The snapshot does not link go-git's transport client. dircue reads only local
 repositories, so `remote.go` no longer imports `plumbing/transport/client`, and
 fetch, push and clone report that no network transport is available. This keeps
