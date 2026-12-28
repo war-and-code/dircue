@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"io"
 	"strings"
+
+	"github.com/war-and-code/dircue/internal/xmlencoding"
 )
 
 const (
@@ -31,13 +33,23 @@ func newMavenEntry() *mavenEntry {
 }
 
 type mavenFrame struct {
-	name  string
-	entry *mavenEntry
+	name    string
+	xmlName xml.Name
+	entry   *mavenEntry
 }
 
 // parseMavenSettings retains only bounded, allowlisted declaration fields.
 // It deliberately ignores servers, proxies, localRepository and properties.
-func parseMavenSettings(c *Configuration, content []byte) {
+func parseMavenSettings(c *Configuration, content []byte) { parseMavenXML(c, content, false) }
+
+func parseMavenPOM(c *Configuration, content []byte) { parseMavenXML(c, content, true) }
+
+func parseMavenXML(c *Configuration, content []byte, pom bool) {
+	content, err := xmlencoding.Decode(content)
+	if err != nil {
+		c.fail("invalid_xml", "invalid")
+		return
+	}
 	decoder := xml.NewDecoder(bytes.NewReader(content))
 	stack := make([]mavenFrame, 0, 8)
 	rootSeen, closed := false, false
@@ -84,13 +96,13 @@ func parseMavenSettings(c *Configuration, content []byte) {
 				return
 			}
 			if len(stack) == 0 {
-				if rootSeen || node.Name.Local != "settings" || !supportedMavenNamespace(node.Name.Space) {
+				if rootSeen || (!pom && (node.Name.Local != "settings" || !supportedMavenNamespace(node.Name.Space))) || (pom && (node.Name.Local != "project" || (node.Name.Space != "" && node.Name.Space != "http://maven.apache.org/POM/4.0.0" && node.Name.Space != "http://maven.apache.org/POM/4.1.0"))) {
 					c.fail("unsupported_xml_root", "unsupported")
 					return
 				}
 				rootSeen = true
 				rootNS = node.Name.Space
-			} else if node.Name.Space != rootNS {
+			} else if node.Name.Space != rootNS && (!pom || mavenPOMRelevant(appendFrameNames(stack, node.Name.Local))) {
 				c.fail("unsupported_xml_namespace", "unsupported")
 				return
 			}
@@ -99,18 +111,30 @@ func parseMavenSettings(c *Configuration, content []byte) {
 				return
 			}
 			if len(node.Attr) > 0 {
+				seenAttrs := make(map[xml.Name]bool, len(node.Attr))
+				unsupportedAttr := false
 				for _, attr := range node.Attr {
-					if attr.Name.Space != "xmlns" && attr.Name.Local != "xmlns" && !(attr.Name.Space == xsiNamespace && attr.Name.Local == "schemaLocation") {
-						c.omit("unsupported_xml_attribute")
-						break
+					if seenAttrs[attr.Name] {
+						c.fail("invalid_xml", "invalid")
+						return
 					}
+					seenAttrs[attr.Name] = true
+					if attr.Name.Space != "xmlns" && attr.Name.Local != "xmlns" && !(attr.Name.Space == xsiNamespace && attr.Name.Local == "schemaLocation") {
+						unsupportedAttr = true
+					}
+				}
+				if unsupportedAttr && (!pom || mavenPOMRelevant(appendFrameNames(stack, node.Name.Local))) {
+					c.omit("unsupported_xml_attribute")
 				}
 			}
 			name := node.Name.Local
-			frame := mavenFrame{name: name}
+			if pom && node.Name.Space != rootNS {
+				name = ""
+			}
+			frame := mavenFrame{name: name, xmlName: node.Name}
 			pathNames := appendFrameNames(stack, name)
 			switch strings.Join(pathNames, "/") {
-			case "settings/mirrors/mirror", "settings/profiles/profile", "settings/profiles/profile/repositories/repository", "settings/profiles/profile/pluginRepositories/pluginRepository":
+			case "settings/mirrors/mirror", "settings/profiles/profile", "settings/profiles/profile/repositories/repository", "settings/profiles/profile/pluginRepositories/pluginRepository", "project/profiles/profile", "project/profiles/profile/repositories/repository", "project/profiles/profile/pluginRepositories/pluginRepository", "project/repositories/repository", "project/pluginRepositories/pluginRepository":
 				frame.entry = newMavenEntry()
 			}
 			if isMavenCapturePath(pathNames) {
@@ -119,29 +143,39 @@ func parseMavenSettings(c *Configuration, content []byte) {
 				captureOverflow = false
 				captureNested = false
 			}
-			if len(stack) == 1 && name != "mirrors" && name != "profiles" && name != "activeProfiles" && name != "localRepository" && name != "interactiveMode" && name != "offline" && name != "pluginGroups" && name != "servers" && name != "proxies" {
+			if !pom && len(stack) == 1 && name != "mirrors" && name != "profiles" && name != "activeProfiles" && name != "localRepository" && name != "interactiveMode" && name != "offline" && name != "pluginGroups" && name != "servers" && name != "proxies" {
 				c.omit("unsupported_maven_section")
 			}
-			if len(stack) == 1 && (name == "servers" || name == "proxies" || name == "localRepository" || name == "pluginGroups") {
+			if !pom && len(stack) == 1 && (name == "servers" || name == "proxies" || name == "localRepository" || name == "pluginGroups") {
 				c.omit("unsupported_maven_section")
 			}
 			if len(stack) == 2 && stack[1].name == "profiles" && name != "profile" {
 				c.omit("unsupported_maven_profile_entry")
 			}
-			if len(stack) == 3 && stack[1].name == "profiles" && stack[2].name == "profile" && name != "id" && name != "activation" && name != "properties" && name != "repositories" && name != "pluginRepositories" {
+			if !pom && len(stack) == 3 && stack[1].name == "profiles" && stack[2].name == "profile" && name != "id" && name != "activation" && name != "properties" && name != "repositories" && name != "pluginRepositories" {
 				c.omit("unsupported_maven_profile_entry")
 			}
 			if len(stack) == 3 && stack[1].name == "profiles" && stack[2].name == "profile" && (name == "activation" || name == "properties") {
 				c.omit("unsupported_maven_profile_entry")
 			}
-			if (len(stack) == 3 && stack[1].name == "mirrors" && stack[2].name == "mirror" && name != "id" && name != "mirrorOf" && name != "url") ||
-				(len(stack) == 5 && stack[1].name == "profiles" && stack[4].name == "repository" && name != "id" && name != "url") ||
-				(len(stack) == 5 && stack[1].name == "profiles" && stack[4].name == "pluginRepository" && name != "id" && name != "url") {
-				c.omit("unsupported_maven_registry_field")
+			if len(stack) > 0 && stack[len(stack)-1].entry != nil {
+				switch stack[len(stack)-1].name {
+				case "mirror":
+					if name != "id" && name != "mirrorOf" && name != "url" && name != "name" {
+						c.omit("unsupported_maven_registry_field")
+					}
+				case "repository", "pluginRepository":
+					// Display and policy fields do not change the declared endpoint.
+					switch name {
+					case "id", "url", "name", "layout", "releases", "snapshots":
+					default:
+						c.omit("unsupported_maven_registry_field")
+					}
+				}
 			}
 			stack = append(stack, frame)
 		case xml.EndElement:
-			if len(stack) == 0 || stack[len(stack)-1].name != node.Name.Local || node.Name.Space != rootNS {
+			if len(stack) == 0 || stack[len(stack)-1].xmlName != node.Name {
 				c.fail("invalid_xml", "invalid")
 				return
 			}
@@ -167,6 +201,7 @@ func parseMavenSettings(c *Configuration, content []byte) {
 				case len(pathNames) == 3 && pathNames[1] == "profiles" && pathNames[2] == "profile":
 					if frame.entry.duplicate {
 						c.omit("duplicate_maven_field")
+						c.DeclarationCountComplete = false
 					} else {
 						id := frame.entry.fields["id"]
 						c.add(qualify(c, Declaration{Section: "profiles", Operation: "add", Semantics: "declared", Applicability: "unresolved", Name: label(id, "name")}))
@@ -176,8 +211,12 @@ func parseMavenSettings(c *Configuration, content []byte) {
 						profileID = ""
 					}
 					for _, repo := range frame.entry.repositories {
-						emitMavenRepository(c, repo.entry, repo.section, profileID)
+						emitMavenRepository(c, repo.entry, repo.section, profileID, true)
 					}
+				case pom && len(pathNames) == 3 && pathNames[1] == "repositories" && pathNames[2] == "repository":
+					emitMavenRepository(c, frame.entry, "repositories", "", false)
+				case pom && len(pathNames) == 3 && pathNames[1] == "pluginRepositories" && pathNames[2] == "pluginRepository":
+					emitMavenRepository(c, frame.entry, "pluginRepositories", "", false)
 				case len(pathNames) == 5 && pathNames[1] == "profiles" && pathNames[2] == "profile" && pathNames[3] == "repositories":
 					queueMavenRepository(c, stack, frame.entry, "repositories")
 				case len(pathNames) == 5 && pathNames[1] == "profiles" && pathNames[2] == "profile" && pathNames[3] == "pluginRepositories":
@@ -253,7 +292,10 @@ func isMavenCapturePath(p []string) bool {
 	case "settings/mirrors/mirror/id", "settings/mirrors/mirror/mirrorOf", "settings/mirrors/mirror/url",
 		"settings/profiles/profile/id", "settings/profiles/profile/repositories/repository/id", "settings/profiles/profile/repositories/repository/url",
 		"settings/profiles/profile/pluginRepositories/pluginRepository/id", "settings/profiles/profile/pluginRepositories/pluginRepository/url",
-		"settings/activeProfiles/activeProfile":
+		"settings/activeProfiles/activeProfile",
+		"project/profiles/profile/id", "project/profiles/profile/repositories/repository/id", "project/profiles/profile/repositories/repository/url",
+		"project/profiles/profile/pluginRepositories/pluginRepository/id", "project/profiles/profile/pluginRepositories/pluginRepository/url",
+		"project/repositories/repository/id", "project/repositories/repository/url", "project/pluginRepositories/pluginRepository/id", "project/pluginRepositories/pluginRepository/url":
 		return true
 	default:
 		return false
@@ -263,6 +305,7 @@ func isMavenCapturePath(p []string) bool {
 func emitMavenMirror(c *Configuration, entry *mavenEntry) {
 	if entry.duplicate {
 		c.omit("duplicate_maven_field")
+		c.DeclarationCountComplete = false
 		return
 	}
 	d := Declaration{Section: "mirrors", Operation: "add", Semantics: "declared", Applicability: "unresolved", Name: label(entry.fields["id"], "name"), Pattern: label(entry.fields["mirrorOf"], "pattern"), Endpoint: endpoint(entry.fields["url"])}
@@ -279,14 +322,37 @@ func queueMavenRepository(c *Configuration, stack []mavenFrame, entry *mavenEntr
 	c.omit("unsupported_maven_repository_scope")
 }
 
-func emitMavenRepository(c *Configuration, entry *mavenEntry, section, profileID string) {
+func emitMavenRepository(c *Configuration, entry *mavenEntry, section, profileID string, profile bool) {
 	if entry.duplicate {
 		c.omit("duplicate_maven_field")
+		c.DeclarationCountComplete = false
 		return
 	}
 	d := Declaration{Section: section, Operation: "add", Semantics: "declared", Applicability: "unresolved", Name: label(entry.fields["id"], "name"), Endpoint: endpoint(entry.fields["url"])}
-	if profileID != "" {
+	if profile && profileID != "" {
 		d.Scope = label(profileID, "name")
+	} else if profile {
+		c.omit("unresolved_maven_profile_scope")
 	}
 	c.add(qualify(c, d))
+}
+
+// POM plugin and dependency configuration is opaque to registry extraction.
+func mavenPOMRelevant(p []string) bool {
+	if len(p) <= 1 {
+		return true
+	}
+	switch p[1] {
+	case "repositories", "pluginRepositories":
+		return true
+	case "profiles":
+		if len(p) <= 3 {
+			return true
+		}
+		switch p[3] {
+		case "id", "activation", "repositories", "pluginRepositories":
+			return true
+		}
+	}
+	return false
 }

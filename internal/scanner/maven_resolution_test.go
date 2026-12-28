@@ -171,3 +171,39 @@ func TestMavenPluginExtensionQualifiesConsumers(t *testing.T) {
 		})
 	}
 }
+
+func TestMavenConditionAttributionAcrossSharedInputs(t *testing.T) {
+	const parent = "<groupId>org</groupId><artifactId>base</artifactId><version>1</version>"
+	root, _, _ := gitFixture(t, map[string]string{
+		"base/pom.xml":                               "<project>" + parent + `<properties><load>true</load></properties><build><pluginManagement><plugins><plugin><artifactId>plug</artifactId><extensions>${load}</extensions></plugin></plugins></pluginManagement></build></project>`,
+		"base/.mvn/maven.config":                     "sentinel",
+		"base/.mvn/wrapper/maven-wrapper.properties": "sentinel",
+		"app/pom.xml":                                "<project><parent>" + parent + `<relativePath>../base/pom.xml</relativePath></parent><artifactId>app</artifactId><build><plugins><plugin><artifactId>plug</artifactId><extensions>${unknown}</extensions></plugin></plugins></build></project>`,
+		"mvnw":                                       "sentinel", "other/pom.xml": "<project><artifactId>other</artifactId></project>",
+	})
+	want := map[string][]string{
+		"app":   {"app/pom.xml maven_plugin_extensions_unresolved", "base/.mvn/maven.config maven_config", "base/.mvn/wrapper/maven-wrapper.properties maven_wrapper_properties", "base/pom.xml maven_plugin_extensions", "mvnw maven_wrapper"},
+		"base":  {"base/.mvn/maven.config maven_config", "base/.mvn/wrapper/maven-wrapper.properties maven_wrapper_properties", "base/pom.xml maven_plugin_extensions", "mvnw maven_wrapper"},
+		"other": {"mvnw maven_wrapper"},
+	}
+	for _, mode := range []string{"directory", "git"} {
+		for _, projects := range []bool{true, false} {
+			doc, err := Scan(t.Context(), root, Options{Source: mode, Projects: projects, Workers: 3, ResolutionUnits: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(doc.ResolutionUnits.Units) != len(want) {
+				t.Fatalf("unexpected units: %+v", doc.ResolutionUnits)
+			}
+			for _, u := range doc.ResolutionUnits.Units {
+				var got []string
+				for _, c := range u.Conditions {
+					got = append(got, c.Path+" "+c.Code)
+				}
+				if !slices.Equal(got, want[u.Root]) {
+					t.Errorf("%s projects=%t root=%s: got %v, want %v", mode, projects, u.Root, got, want[u.Root])
+				}
+			}
+		}
+	}
+}

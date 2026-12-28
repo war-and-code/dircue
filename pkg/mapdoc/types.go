@@ -70,17 +70,18 @@ const (
 )
 
 type Document struct {
-	ResolutionUnits    *ResolutionReport       `json:"resolution_units,omitempty"`
-	SchemaVersion      string                  `json:"schema_version"`
-	Kind               string                  `json:"kind"`
-	Status             CoverageStatus          `json:"status"`
-	Source             Source                  `json:"source"`
-	Coverage           []QuestionCoverage      `json:"coverage"`
-	CoverageLedger     []CoverageLedgerEntry   `json:"coverage_ledger"`
-	AnalyzerCoverage   []AnalyzerCoverageEntry `json:"analyzer_coverage"`
-	AnalyzerBlindSpots []AnalyzerBlindSpot     `json:"analyzer_blind_spots"`
-	Nodes              []Node                  `json:"nodes"`
-	Edges              []Edge                  `json:"edges"`
+	DependencyReconciliation *DependencyReconciliation `json:"dependency_reconciliation,omitempty"`
+	ResolutionUnits          *ResolutionReport         `json:"resolution_units,omitempty"`
+	SchemaVersion            string                    `json:"schema_version"`
+	Kind                     string                    `json:"kind"`
+	Status                   CoverageStatus            `json:"status"`
+	Source                   Source                    `json:"source"`
+	Coverage                 []QuestionCoverage        `json:"coverage"`
+	CoverageLedger           []CoverageLedgerEntry     `json:"coverage_ledger"`
+	AnalyzerCoverage         []AnalyzerCoverageEntry   `json:"analyzer_coverage"`
+	AnalyzerBlindSpots       []AnalyzerBlindSpot       `json:"analyzer_blind_spots"`
+	Nodes                    []Node                    `json:"nodes"`
+	Edges                    []Edge                    `json:"edges"`
 }
 
 // AnalyzerCoverageEntry accounts for one component, language, and analyzer.

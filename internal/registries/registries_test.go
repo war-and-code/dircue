@@ -334,7 +334,7 @@ func TestMavenUnsupportedCapturedDuplicateCannotPreserveFirstValue(t *testing.T)
 		`<settings><profiles><profile><id>p</id><pluginRepositories><pluginRepository><id>r</id><url>https://first.example</url><url><nested>https://second.example</nested></url></pluginRepository></pluginRepositories></profile></profiles></settings>`,
 	} {
 		cfg := mustParse(t, "settings.xml", input)
-		if cfg.Omissions["duplicate_maven_field"] == 0 || cfg.Status != "partial" {
+		if cfg.Omissions["duplicate_maven_field"] == 0 || cfg.Status != "partial" || cfg.DeclarationCountComplete {
 			t.Fatalf("unretained duplicate did not invalidate its containing entry: %+v", cfg)
 		}
 		encoded, _ := json.Marshal(cfg)

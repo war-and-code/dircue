@@ -30,6 +30,7 @@ type Interface struct {
 }
 
 type Project struct {
+	MavenConditions []string      `json:"-"`
 	MavenExtensions bool          `json:"-"` // Presence only. Extensions are never loaded.
 	ID              string        `json:"id"`
 	Root            string        `json:"root"`

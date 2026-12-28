@@ -1,6 +1,7 @@
 package registries
 
 import (
+	"container/heap"
 	"context"
 	"errors"
 	"math"
@@ -9,10 +10,14 @@ import (
 	"strings"
 )
 
+const maxPipIncludes = 128
+
 type Collector struct {
-	report   Report
-	pending  map[string][]Candidate
-	finished bool
+	report          Report
+	pending         map[string][]Candidate
+	sources         sourceHeap
+	sourceTruncated bool
+	finished        bool
 	// errorPolicy controls per-file read handling at Finish time. "continue"
 	// records a per-configuration "file_read_error" omission and keeps the
 	// remaining candidates; anything else fails hard, preserving the
@@ -94,7 +99,7 @@ func (c *Collector) Add(file Candidate) error {
 		return ErrCandidate
 	}
 	files := c.pending[eco]
-	i, exists := slices.BinarySearchFunc(files, file.Path, func(a Candidate, p string) int { return strings.Compare(a.Path, p) })
+	i, exists := slices.BinarySearchFunc(files, file, compareConfigurationCandidate)
 	if exists {
 		return ErrCandidate
 	}
@@ -109,6 +114,84 @@ func (c *Collector) Add(file Candidate) error {
 		files = files[:len(files)-1]
 	}
 	c.pending[eco] = slices.Insert(files, i, file)
+	return nil
+}
+
+// Maven settings and shallow POMs carry shared configuration for many modules.
+func compareConfigurationCandidate(a, b Candidate) int {
+	if path.Base(a.Path) == "settings.xml" || path.Base(a.Path) == "pom.xml" {
+		priority := func(p string) int {
+			if p == "settings.xml" {
+				return 0
+			}
+			if p == "pom.xml" {
+				return 1
+			}
+			if path.Base(p) == "settings.xml" {
+				return 2
+			}
+			return 3
+		}
+		if d := priority(a.Path) - priority(b.Path); d != 0 {
+			return d
+		}
+		if d := strings.Count(a.Path, "/") - strings.Count(b.Path, "/"); d != 0 {
+			return d
+		}
+	}
+	return strings.Compare(a.Path, b.Path)
+}
+
+// Pip include inventory supports common requirements extensions and extensionless files.
+func PipIncludePath(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case "", ".txt", ".in", ".pip", ".req":
+		return true
+	}
+	return false
+}
+
+// Retain a lexical prefix independently of worker arrival order. Delay heap
+// construction until overflow, and sort only if an include needs a lookup.
+type sourceHeap []Candidate
+
+func (h sourceHeap) Len() int           { return len(h) }
+func (h sourceHeap) Less(i, j int) bool { return h[i].Path > h[j].Path }
+func (h sourceHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *sourceHeap) Push(v any)        { *h = append(*h, v.(Candidate)) }
+func (h *sourceHeap) Pop() any {
+	n := len(*h) - 1
+	v := (*h)[n]
+	(*h)[n] = Candidate{}
+	*h = (*h)[:n]
+	return v
+}
+
+// AddSource is called once per selected regular file. Only a confined
+// literal include can trigger an additional read.
+func (c *Collector) AddSource(file Candidate) error {
+	if c.finished {
+		return ErrState
+	}
+	if !safePath(file.Path) || !PipIncludePath(file.Path) {
+		return nil
+	}
+	if file.Size < 0 || file.Read == nil {
+		return ErrCandidate
+	}
+	const maxSources = 4096
+	if len(c.sources) < maxSources {
+		c.sources = append(c.sources, file)
+		return nil
+	}
+	if !c.sourceTruncated {
+		heap.Init(&c.sources)
+		c.sourceTruncated = true
+	}
+	if file.Path < c.sources[0].Path {
+		c.sources[0] = file
+		heap.Fix(&c.sources, 0)
+	}
 	return nil
 }
 
@@ -147,7 +230,7 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 		return nil, err
 	}
 	c.finished = true
-	defer func() { clear(c.pending); c.pending = nil }()
+	defer func() { clear(c.pending); c.pending = nil; clear(c.sources); c.sources = nil }()
 	var files []Candidate
 	for _, group := range c.pending {
 		files = append(files, group...)
@@ -155,11 +238,22 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 	slices.SortFunc(files, func(a, b Candidate) int { return strings.Compare(a.Path, b.Path) })
 	retained := map[string]int{}
 	c.report.Coverage.AdmittedFiles = int64(len(files))
+	seen := map[string]string{}
+	depth := map[string]int{}
+	edges := map[string][]string{}
 	for _, file := range files {
+		eco, _ := MatchPath(file.Path)
+		seen[file.Path] = eco
+	}
+	included := 0
+	sourcesSorted := false
+	includeCount := 0
+	for fileIndex := 0; fileIndex < len(files); fileIndex++ {
+		file := files[fileIndex]
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		eco, _ := MatchPath(file.Path)
+		eco := seen[file.Path]
 		cfg := configuration(file.Path, eco)
 		if file.Size > c.report.Scope.MaxFileBytes {
 			cfg.fail("file_size_limit", "not_read")
@@ -194,15 +288,56 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 			if size != file.Size || int64(len(content)) != size || int64(len(content)) > c.report.Scope.MaxFileBytes {
 				cfg.fail("incomplete_content", "incomplete")
 			} else {
-				cfg, err = Parse(file.Path, content)
+				includes := parseConfiguration(&cfg, content)
+				for _, target := range includes {
+					includeCount++
+					if includeCount > maxPipIncludes || depth[file.Path] >= 16 {
+						cfg.omit("pip_include_limit")
+						cfg.DeclarationCountComplete = false
+						continue
+					}
+					edges[file.Path] = append(edges[file.Path], target)
+					if !PipIncludePath(target) {
+						cfg.omit("unsupported_pip_include_target")
+						cfg.DeclarationCountComplete = false
+						continue
+					}
+					if targetEco, known := MatchPath(target); known && (targetEco != "python" || path.Base(target) == "pip.conf") {
+						cfg.omit("unsupported_pip_include_target")
+						cfg.DeclarationCountComplete = false
+						continue
+					}
+					if _, ok := seen[target]; ok {
+						continue
+					}
+					if !sourcesSorted {
+						slices.SortFunc(c.sources, func(a, b Candidate) int { return strings.Compare(a.Path, b.Path) })
+						sourcesSorted = true
+					}
+					j, ok := slices.BinarySearchFunc(c.sources, target, func(a Candidate, p string) int { return strings.Compare(a.Path, p) })
+					if !ok {
+						if c.sourceTruncated {
+							cfg.omit("pip_include_inventory_limit")
+							cfg.DeclarationCountComplete = false
+						} else {
+							cfg.omit("pip_include_unavailable")
+							cfg.DeclarationCountComplete = false
+						}
+						continue
+					}
+					if len(c.pending["python"])+included >= MaxConfigurationsPerEcosystem {
+						cfg.omit("pip_include_limit")
+						cfg.DeclarationCountComplete = false
+						continue
+					}
+					c.report.Coverage.CandidateFiles++
+					seen[target] = "python"
+					included++
+					depth[target] = depth[file.Path] + 1
+					files = append(files, c.sources[j])
+				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
-				}
-				if err != nil {
-					return nil, ErrCandidate
-				}
-				if cfg.DeclarationCountComplete {
-					c.report.Coverage.ParsedFiles++
 				}
 			}
 		}
@@ -223,8 +358,61 @@ func (c *Collector) Finish(ctx context.Context) (*Report, error) {
 		}
 		c.report.Configurations = append(c.report.Configurations, cfg)
 	}
+	c.report.Coverage.AdmittedFiles = int64(len(files))
+	// Detect cycles without retaining include text or following an edge twice.
+	byPath := map[string]*Configuration{}
 	for i := range c.report.Configurations {
 		cfg := &c.report.Configurations[i]
+		byPath[cfg.Path] = cfg
+	}
+	colors := map[string]uint8{}
+	var visit func(string)
+	visit = func(name string) {
+		colors[name] = 1
+		for _, target := range edges[name] {
+			if colors[target] == 1 {
+				if cfg := byPath[name]; cfg != nil {
+					cfg.omit("pip_include_cycle")
+					cfg.DeclarationCountComplete = false
+					c.report.Status = "partial"
+				}
+			} else if colors[target] == 0 {
+				visit(target)
+			}
+		}
+		colors[name] = 2
+	}
+	for _, cfg := range c.report.Configurations {
+		if colors[cfg.Path] == 0 {
+			visit(cfg.Path)
+		}
+	}
+	// An included file with incomplete declarations also leaves its includer
+	// incomplete, including every member of a cycle and its consumers.
+	for changed := true; changed; {
+		changed = false
+		for source, targets := range edges {
+			cfg := byPath[source]
+			if cfg == nil || !cfg.DeclarationCountComplete {
+				continue
+			}
+			for _, target := range targets {
+				if child := byPath[target]; child != nil && !child.DeclarationCountComplete {
+					cfg.omit("pip_include_incomplete")
+					cfg.DeclarationCountComplete = false
+					c.report.Status = "partial"
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	slices.SortFunc(c.report.Configurations, func(a, b Configuration) int { return strings.Compare(a.Path, b.Path) })
+	for i := range c.report.Configurations {
+		cfg := &c.report.Configurations[i]
+		if cfg.DeclarationCountComplete {
+			c.report.Coverage.ParsedFiles++
+		}
 		if cfg.Ecosystem != "nuget" {
 			continue
 		}

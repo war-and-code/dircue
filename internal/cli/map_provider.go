@@ -2,29 +2,30 @@ package cli
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/internal/coverageledger"
+	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/providerjoin"
 	"github.com/war-and-code/dircue/internal/sariflocate"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
-func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs []string, callerAsserted bool, settings resolvedMapSettings) (mapdoc.Document, error) {
-	if len(specs) == 0 {
+func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, attachments []providerjoin.Attachment, assertions map[string]providerjoin.PackageAssertion, callerAsserted bool, settings resolvedMapSettings) (mapdoc.Document, error) {
+	if len(attachments) == 0 {
 		return doc, nil
-	}
-	attachments, err := parseAttachments(specs)
-	if err != nil {
-		return mapdoc.Document{}, err
 	}
 	input := providerInput(doc)
 	input.Snapshot.CallerAsserted = callerAsserted
-	result, err := providerjoin.Join(cmd.Context(), input, attachments, providerjoin.Options{MaxRecords: settings.AttachmentRecordLimit})
+	result, err := providerjoin.Join(cmd.Context(), input, attachments, providerjoin.Options{MaxRecords: settings.AttachmentRecordLimit, PackageAssertions: assertions})
 	if err != nil {
 		return mapdoc.Document{}, err
 	}
@@ -44,19 +45,22 @@ func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, specs []string,
 			return mapdoc.Document{}, err
 		}
 	}
-	return mapdoc.Normalize(doc)
+	return mapdoc.WithDependencyReconciliation(doc)
 }
 
 func parseAttachments(specs []string) ([]providerjoin.Attachment, error) {
+	if len(specs) > providerjoin.MaxAttachments {
+		return nil, fmt.Errorf("attachments exceed %d-report limit", providerjoin.MaxAttachments)
+	}
 	out := make([]providerjoin.Attachment, 0, len(specs))
 	for _, spec := range specs {
 		kind, filename, ok := strings.Cut(spec, "=")
 		kind, filename = strings.TrimSpace(kind), strings.TrimSpace(filename)
 		if !ok || kind == "" || filename == "" {
-			return nil, fmt.Errorf("--attach requires KIND=PATH; supported kinds: syft-json, sarif, noir-json, bifrost-code-query-json")
+			return nil, fmt.Errorf("--attach requires KIND=PATH; supported kinds: syft-json, cyclonedx-json, sarif, noir-json, bifrost-code-query-json")
 		}
-		if !slices.Contains([]string{"syft", "syft-json", "sarif", "noir", "noir-json", "bifrost", "bifrost-json", "bifrost-code-query-json"}, strings.ToLower(kind)) {
-			return nil, fmt.Errorf("unsupported --attach kind %q; expected syft-json, sarif, noir-json, or bifrost-code-query-json", kind)
+		if !slices.Contains([]string{"syft", "syft-json", "cyclonedx", "cyclonedx-json", "sarif", "noir", "noir-json", "bifrost", "bifrost-json", "bifrost-code-query-json"}, strings.ToLower(kind)) {
+			return nil, fmt.Errorf("unsupported --attach kind %q; expected syft-json, cyclonedx-json, sarif, noir-json, or bifrost-code-query-json", kind)
 		}
 		out = append(out, providerjoin.Attachment{Kind: kind, Path: filename})
 	}
@@ -261,4 +265,77 @@ func parseURIBases(values []string) (map[string]string, error) {
 		out[name] = uri
 	}
 	return out, nil
+}
+
+func parseAttachmentAssertions(identities, coverages []string) (map[string]providerjoin.PackageAssertion, error) {
+	entries := make(map[string]providerjoin.PackageAssertion)
+	for _, item := range identities {
+		hash, tree, ok := strings.Cut(item, "=")
+		hash = strings.ToLower(hash)
+		tree = strings.ToLower(tree)
+		if !ok || !validHexID(hash, 64) || !(validHexID(tree, 40) || validHexID(tree, 64)) {
+			return nil, fmt.Errorf("--attach-identity requires SHA256=GIT_TREE with full hexadecimal IDs")
+		}
+		if entries[hash].SourceTree != "" {
+			return nil, fmt.Errorf("duplicate --attach-identity report hash")
+		}
+		entries[hash] = providerjoin.PackageAssertion{SourceTree: tree}
+	}
+	for _, item := range coverages {
+		if len(item) > 65536 {
+			return nil, fmt.Errorf("--attach-coverage exceeds 64 KiB")
+		}
+		hash, raw, ok := strings.Cut(item, "=")
+		hash = strings.ToLower(hash)
+		a := entries[hash]
+		if !ok || !validHexID(hash, 64) || a.SourceTree == "" {
+			return nil, fmt.Errorf("--attach-coverage requires an associated --attach-identity")
+		}
+		if a.PackageScope != "" {
+			return nil, fmt.Errorf("duplicate --attach-coverage report hash")
+		}
+		var value struct {
+			Scope   string   `json:"scope"`
+			Status  string   `json:"status"`
+			Members []string `json:"members"`
+		}
+		fields, err := declarations.ValidateJSON([]byte(raw))
+		if err != nil || len(fields) != 3 || fields["scope"] == nil || fields["status"] == nil || fields["members"] == nil {
+			return nil, fmt.Errorf("invalid --attach-coverage JSON")
+		}
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			return nil, fmt.Errorf("invalid --attach-coverage JSON")
+		}
+		if (value.Scope != "runtime" && value.Scope != "all") || value.Status != "complete" || len(value.Members) == 0 || len(value.Members) > 1024 {
+			return nil, fmt.Errorf("--attach-coverage requires scope runtime or all, status complete, and nonempty members")
+		}
+		seen := map[string]bool{}
+		for _, member := range value.Members {
+			if !validCoverageMember(member) || seen[member] {
+				return nil, fmt.Errorf("--attach-coverage requires distinct, clean root-relative member paths")
+			}
+			seen[member] = true
+		}
+		slices.Sort(value.Members)
+		a.PackageScope, a.CoverageStatus, a.CoveredMemberIDs = value.Scope, value.Status, value.Members
+		entries[hash] = a
+	}
+	return entries, nil
+}
+func validHexID(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func validCoverageMember(p string) bool {
+	if p == "" || p == "." || len(p) > 1024 || !utf8.ValidString(p) || strings.ContainsRune(p, 0) || strings.Contains(p, "\\") || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
+		return false
+	}
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && p[2] == '/' {
+		return false
+	}
+	return true
 }

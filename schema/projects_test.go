@@ -266,7 +266,7 @@ func TestMavenRequirementsCLIConformToSchema(t *testing.T) {
 			pom := `<project>` + tc.coordinates + `<artifactId>app</artifactId>
 <dependencies><dependency><groupId>example</groupId><artifactId>system</artifactId><scope>system</scope><systemPath>${basedir}/lib/system.jar</systemPath></dependency></dependencies>
 <dependencyManagement><dependencies>
-<dependency><groupId>example</groupId><artifactId>lib</artifactId><version>1</version><scope>test</scope><optional>false</optional><type>jar</type></dependency>
+<dependency><groupId>example</groupId><artifactId>lib</artifactId><version>1</version><scope>test</scope><optional>false</optional><type>jar</type><classifier>tests</classifier></dependency>
 <dependency><groupId>example</groupId><artifactId>bom</artifactId><version>2</version><scope>import</scope><type>pom</type></dependency>
 </dependencies></dependencyManagement>
 <build><pluginManagement><plugins><plugin><artifactId>managed</artifactId><version>3</version></plugin></plugins></pluginManagement></build></project>`
@@ -301,7 +301,7 @@ func TestMavenRequirementsCLIConformToSchema(t *testing.T) {
 				}
 			}
 			managed, _ := byKind["maven-managed-dependency"]["maven"].(map[string]any)
-			if managed["scope"] != "test" || managed["optional"] != "false" || managed["type"] != "jar" {
+			if managed["scope"] != "test" || managed["optional"] != "false" || managed["type"] != "jar" || managed["classifier"] != "tests" {
 				t.Errorf("managed qualifiers: %v", managed)
 			}
 			bom, _ := byKind["maven-bom-import"]["maven"].(map[string]any)

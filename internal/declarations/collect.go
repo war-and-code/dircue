@@ -618,6 +618,7 @@ func fromLegacy(name string, legacy projects.Document) *Document {
 		}
 		d.Project.Kind = p.Kind
 		d.Project.MavenExtensions = p.MavenExtensions
+		d.Project.MavenConditions = p.MavenConditions
 		for _, r := range p.Requirements {
 			addLegacyRequirement(d, r)
 		}
@@ -762,7 +763,7 @@ func addLegacyRequirement(d *Document, r Requirement) {
 			}
 			return new(safeValue(*v))
 		}
-		r.Maven = &MavenDependencyQualifiers{Scope: safeQualifier(q.Scope), Optional: safeQualifier(q.Optional), Type: safeQualifier(q.Type)}
+		r.Maven = &MavenDependencyQualifiers{Scope: safeQualifier(q.Scope), Optional: safeQualifier(q.Optional), Type: safeQualifier(q.Type), Classifier: safeQualifier(q.Classifier)}
 	}
 	AddRequirement(d, r)
 }

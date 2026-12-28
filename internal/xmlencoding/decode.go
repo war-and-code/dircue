@@ -15,9 +15,8 @@ import (
 var declaration = regexp.MustCompile(`(?i)^\s*<\?xml\s+[^?]{0,512}?encoding\s*=\s*["']([^"']+)["']`)
 
 // Decode returns UTF-8 XML for UTF-8, BOM-marked UTF-16, ISO-8859-1 (including
-// the common XML-name alias ISO8859-1) and US-ASCII inputs. Single-byte
-// declarations are transcoded exactly and the declaration is rewritten so
-// encoding/xml sees the resulting UTF-8 bytes.
+// the common XML-name alias ISO8859-1) and US-ASCII inputs. Transcoded
+// declarations are rewritten so encoding/xml sees the resulting UTF-8 bytes.
 func Decode(content []byte) ([]byte, error) {
 	utf16BOM := bytes.HasPrefix(content, []byte{0xff, 0xfe}) || bytes.HasPrefix(content, []byte{0xfe, 0xff})
 	utf8BOM := bytes.HasPrefix(content, []byte{0xef, 0xbb, 0xbf})
@@ -36,7 +35,10 @@ func Decode(content []byte) ([]byte, error) {
 	if utf8BOM && encoding != "utf-8" {
 		return nil, errors.New("XML declaration and byte-order mark disagree")
 	}
-	if encoding == "utf-8" || encoding == "utf-16" {
+	if encoding == "utf-16" {
+		return rewriteDeclaration(decoded, match), nil
+	}
+	if encoding == "utf-8" {
 		return decoded, nil
 	}
 	latin1 := encoding == "iso-8859-1" || encoding == "iso8859-1" || encoding == "latin1"
@@ -53,9 +55,15 @@ func Decode(content []byte) ([]byte, error) {
 	}
 	match = declaration.FindSubmatchIndex(converted)
 	if match != nil {
-		converted = append(append(append([]byte(nil), converted[:match[2]]...), "UTF-8"...), converted[match[3]:]...)
+		converted = rewriteDeclaration(converted, match)
 	}
 	return converted, nil
+}
+
+func rewriteDeclaration(content []byte, match []int) []byte {
+	// Transcoded buffers are owned by Decode. Replace the encoding in place.
+	out := append(content[:match[2]], "UTF-8"...)
+	return append(out, content[match[3]:]...)
 }
 
 func decodeTextBOM(content []byte) ([]byte, error) {

@@ -3,6 +3,8 @@ package providerjoin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +19,10 @@ import (
 )
 
 const (
-	defaultMaxBytes       = 32 << 20
-	defaultMaxRecords     = 100_000
-	defaultMaxAttachments = 16
+	defaultMaxBytes   = 32 << 20
+	defaultMaxRecords = 100_000
+	// MaxAttachments bounds the number of reports accepted by Join.
+	MaxAttachments = 16
 )
 
 type reportIdentity struct {
@@ -27,8 +30,8 @@ type reportIdentity struct {
 }
 
 func join(ctx context.Context, in Input, attachments []Attachment, opts Options) (Result, error) {
-	if len(attachments) > defaultMaxAttachments {
-		return Result{}, fmt.Errorf("attachments exceed %d-report limit", defaultMaxAttachments)
+	if len(attachments) > MaxAttachments {
+		return Result{}, fmt.Errorf("attachments exceed %d-report limit", MaxAttachments)
 	}
 	if opts.MaxReportBytes <= 0 {
 		opts.MaxReportBytes = defaultMaxBytes
@@ -37,6 +40,8 @@ func join(ctx context.Context, in Input, attachments []Attachment, opts Options)
 		opts.MaxRecords = defaultMaxRecords
 	}
 	var out Result
+	usedAssertions := make(map[string]bool)
+	syftSlots := map[[sha256.Size]byte]string{}
 	for attachmentIndex, a := range attachments {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -45,27 +50,52 @@ func join(ctx context.Context, in Input, attachments []Attachment, opts Options)
 		if err != nil {
 			return Result{}, fmt.Errorf("attach %s: %w", a.Kind, err)
 		}
-		switch strings.ToLower(a.Kind) {
-		case "syft", "syft-json":
-			r, err := ingestSyft(data, in, opts.MaxRecords, fmt.Sprintf("attachment:%d", attachmentIndex))
-			if err != nil {
-				return Result{}, fmt.Errorf("attach syft-json: %w", err)
+		key := fmt.Sprintf("attachment:%d", attachmentIndex)
+		switch kind := strings.ToLower(a.Kind); kind {
+		case "syft", "syft-json", "cyclonedx", "cyclonedx-json":
+			// Bind the bytes actually parsed, with no second open or read.
+			sum := sha256.Sum256(data)
+			hash := hex.EncodeToString(sum[:])
+			assertion, asserted := opts.PackageAssertions[hash]
+			if asserted {
+				if usedAssertions[hash] {
+					return Result{}, fmt.Errorf("report hash identifies multiple attachments")
+				}
+				usedAssertions[hash] = true
 			}
+			attachmentInput := in
+			attachmentInput.reportTree = assertion.SourceTree
+			ingest := ingestSyft
+			if kind == "cyclonedx" || kind == "cyclonedx-json" {
+				ingest = ingestCycloneDX
+			} else {
+				// Preserve package sharing for byte-identical unasserted reports.
+				// Distinct reports get independent slots even for identical artifacts.
+				if _, seen := syftSlots[sum]; !seen {
+					syftSlots[sum] = key
+				}
+				attachmentInput.syftSlot = syftSlots[sum]
+			}
+			r, err := ingest(data, attachmentInput, opts.MaxRecords, key)
+			if err != nil {
+				return Result{}, fmt.Errorf("attach %s: %w", kind, err)
+			}
+			setPackageCoverage(&r, hash, assertion)
 			merge(&out, r)
 		case "sarif":
-			r, err := ingestSARIF(data, in, opts.MaxRecords, fmt.Sprintf("attachment:%d", attachmentIndex))
+			r, err := ingestSARIF(data, in, opts.MaxRecords, key)
 			if err != nil {
 				return Result{}, fmt.Errorf("attach sarif: %w", err)
 			}
 			merge(&out, r)
 		case "noir", "noir-json":
-			r, err := ingestNoir(data, in, opts.MaxRecords, fmt.Sprintf("attachment:%d", attachmentIndex))
+			r, err := ingestNoir(data, in, opts.MaxRecords, key)
 			if err != nil {
 				return Result{}, fmt.Errorf("attach noir-json: %w", err)
 			}
 			merge(&out, r)
 		case "bifrost", "bifrost-json", "bifrost-code-query-json":
-			r, err := ingestBifrost(data, in, opts.MaxRecords, fmt.Sprintf("attachment:%d", attachmentIndex))
+			r, err := ingestBifrost(data, in, opts.MaxRecords, key)
 			if err != nil {
 				return Result{}, fmt.Errorf("attach bifrost-code-query-json: %w", err)
 			}
@@ -73,6 +103,9 @@ func join(ctx context.Context, in Input, attachments []Attachment, opts Options)
 		default:
 			return Result{}, fmt.Errorf("unsupported attachment kind %q", a.Kind)
 		}
+	}
+	if len(usedAssertions) != len(opts.PackageAssertions) {
+		return Result{}, fmt.Errorf("--attach-identity does not match a Syft or CycloneDX attachment")
 	}
 	out.Plans = Route(in)
 	out.Coverage = coverageFor(out)
@@ -348,22 +381,25 @@ func coverageFor(r Result) []mapdoc.QuestionCoverage {
 	packageReasons := []string{"no_syft_report_attached"}
 	analyzerStatus := mapdoc.CoverageUnknown
 	analyzerReasons := []string{"no_provider_reports_attached"}
-	hasSyft := false
 	if len(r.Ledger) > 0 {
 		analyzerStatus = mapdoc.CoveragePartial
 		analyzerReasons = []string{"provider_artifacts_do_not_prove_complete_coverage"}
 	}
 	for _, x := range r.Ledger {
-		if x.ReportKind == "syft-json" {
-			hasSyft = true
-			// Syft's emitted package list is a bounded catalog snapshot; the
-			// report does not establish that every relevant cataloger ran.
+		if x.ReportKind == "syft-json" || x.ReportKind == "cyclonedx-json" {
+			if packageStatus == mapdoc.CoverageUnknown {
+				packageReasons = nil
+			}
 			packageStatus = mapdoc.CoveragePartial
-			packageReasons = []string{"syft_cataloger_scope_not_proven_exhaustive"}
+			if x.ReportKind == "syft-json" {
+				packageReasons = append(packageReasons, "syft_cataloger_scope_not_proven_exhaustive")
+			} else {
+				packageReasons = append(packageReasons, "cyclonedx_component_scope_not_exhaustive")
+			}
 		}
 		if x.Binding != BindingVerified {
 			analyzerReasons = append(analyzerReasons, x.Reason)
-			if x.ReportKind == "syft-json" {
+			if x.ReportKind == "syft-json" || x.ReportKind == "cyclonedx-json" {
 				packageStatus = mapdoc.CoveragePartial
 				packageReasons = append(packageReasons, x.Reason)
 			}
@@ -373,14 +409,11 @@ func coverageFor(r Result) []mapdoc.QuestionCoverage {
 		}
 		if x.Reason == "attachment_record_limit_reached" {
 			analyzerReasons = append(analyzerReasons, "attachment_record_limit_reached")
-			if x.ReportKind == "syft-json" {
+			if x.ReportKind == "syft-json" || x.ReportKind == "cyclonedx-json" {
 				packageStatus = mapdoc.CoveragePartial
 				packageReasons = append(packageReasons, "attachment_record_limit_reached")
 			}
 		}
-	}
-	if !hasSyft {
-		packageStatus = mapdoc.CoverageUnknown
 	}
 	packageReasons = compact(packageReasons)
 	analyzerReasons = compact(analyzerReasons)
@@ -412,4 +445,30 @@ func sortResult(r *Result) {
 	sort.Slice(r.Plans, func(i, j int) bool {
 		return r.Plans[i].Tool+r.Plans[i].ComponentID < r.Plans[j].Tool+r.Plans[j].ComponentID
 	})
+}
+
+// setPackageCoverage preserves explicit caller assertions separately from report contents.
+func setPackageCoverage(r *Result, hash string, a PackageAssertion) {
+	if len(r.Nodes) == 0 {
+		return
+	}
+	p := r.Nodes[0].Properties
+	p["report_kind"] = r.Ledger[0].ReportKind
+	p["package_scope"] = "unknown"
+	p["report_coverage"] = "partial"
+	p["report_sha256"] = hash
+	if a.SourceTree != "" {
+		p["reported_tree"] = a.SourceTree
+		p["source_binding_basis"] = "caller_supplied_report_sha256_and_tree"
+	}
+	if a.PackageScope != "" && a.SourceTree != "" {
+		p["package_scope"] = a.PackageScope
+		p["report_coverage"] = a.CoverageStatus
+		if r.Ledger[0].Reason == "attachment_record_limit_reached" {
+			p["report_coverage"] = "partial"
+		}
+		raw, _ := json.Marshal(a.CoveredMemberIDs)
+		p["covered_member_ids"] = string(raw)
+		p["coverage_basis"] = "caller_asserted"
+	}
 }

@@ -58,6 +58,9 @@ type ResolutionFingerprint struct {
 
 // ResolutionUnit groups related local manifests, inputs, relationships, and their coverage.
 type ResolutionUnit struct {
+	Conditions         []ResolutionCondition         `json:"conditions,omitempty"`
+	NamespaceEvidence  *NamespaceEvidence            `json:"namespace_evidence,omitempty"`
+	PackageSources     []PackageSource               `json:"package_sources,omitempty"`
 	ID                 string                        `json:"id"`
 	Ecosystem          string                        `json:"ecosystem"`
 	Root               string                        `json:"root"`
@@ -132,6 +135,20 @@ func normalizeResolution(r *ResolutionReport) {
 		u.Members = slices.Compact(u.Members)
 		slices.Sort(u.ReasonCodes)
 		u.ReasonCodes = slices.Compact(u.ReasonCodes)
+		slices.SortFunc(u.Conditions, func(a, b ResolutionCondition) int {
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State))
+		})
+		u.Conditions = slices.Compact(u.Conditions)
+		slices.SortFunc(u.PackageSources, func(a, b PackageSource) int {
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Section, b.Section), strings.Compare(a.Status, b.Status), strings.Compare(a.Origin, b.Origin))
+		})
+		u.PackageSources = slices.Compact(u.PackageSources)
+		if ns := u.NamespaceEvidence; ns != nil {
+			slices.SortFunc(ns.Matches, func(a, b NamespaceMatch) int {
+				return cmp.Or(strings.Compare(a.Manifest, b.Manifest), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Coordinate, b.Coordinate), strings.Compare(a.RuleID, b.RuleID))
+			})
+			ns.Matches = slices.Compact(ns.Matches)
+		}
 		for j := range u.Inputs {
 			slices.Sort(u.Inputs[j].Roles)
 			u.Inputs[j].Roles = slices.Compact(u.Inputs[j].Roles)
@@ -241,6 +258,42 @@ func validateResolution(r *ResolutionReport) error {
 		for _, ref := range u.ExternalReferences {
 			if !resolutionFilePath(ref.From) || ref.Kind == "" || ref.Reason == "" {
 				return fmt.Errorf("invalid external reference")
+			}
+		}
+		var settings map[string]bool
+		for _, c := range u.Conditions {
+			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) {
+				return fmt.Errorf("invalid resolution condition")
+			}
+			if u.Ecosystem == "maven" && c.Code == "maven_settings" && c.State == "observed" && path.Base(c.Path) == "settings.xml" {
+				if settings == nil {
+					settings = make(map[string]bool)
+				}
+				settings[c.Path] = true
+			}
+		}
+		if len(settings) > 0 && len(u.PackageSources) > 0 {
+			filterSettingsScopes(settings, u.Inputs)
+		}
+		for _, s := range u.PackageSources {
+			if rolesByPath[s.Path] == nil && (!settings[s.Path] || !slices.Contains([]string{"mirrors", "repositories", "pluginRepositories"}, s.Section)) {
+				return fmt.Errorf("invalid settings source evidence")
+			}
+			if s.Section == "" || !validPackageSource(s) {
+				return fmt.Errorf("invalid package source evidence")
+			}
+		}
+		if ns := u.NamespaceEvidence; ns != nil {
+			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
+				return fmt.Errorf("invalid namespace evidence")
+			}
+			if (ns.Status == "unsupported") != (u.Ecosystem != "maven") || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && (!r.InventoryComplete || u.Coverage.LocalInputs != "complete" || u.Coverage.LocalMembership != "complete") {
+				return fmt.Errorf("inconsistent namespace coverage")
+			}
+			for _, m := range ns.Matches {
+				if rolesByPath[m.Manifest] == nil || m.Kind == "" || m.Coordinate == "" || len(m.RuleID) != 32 || strings.Trim(m.RuleID, "0123456789abcdef") != "" {
+					return fmt.Errorf("invalid namespace match")
+				}
 			}
 		}
 		fp := u.Fingerprint
@@ -365,4 +418,30 @@ func cyclic(graph map[string][]string) bool {
 		}
 	}
 	return false
+}
+
+// Settings are observed markers, outside the fingerprint input set. A marker
+// must apply to at least one POM in this unit, including shared parents or BOMs.
+func filterSettingsScopes(settings map[string]bool, inputs []ResolutionInput) {
+	var manifests []string
+	for _, input := range inputs {
+		if path.Base(input.Path) == "pom.xml" {
+			manifests = append(manifests, input.Path)
+		}
+	}
+	slices.Sort(manifests)
+	for name := range settings {
+		dir := path.Dir(name)
+		if path.Base(dir) == ".mvn" {
+			dir = path.Dir(dir)
+		}
+		prefix := ""
+		if dir != "." {
+			prefix = dir + "/"
+		}
+		i, _ := slices.BinarySearch(manifests, prefix)
+		if i == len(manifests) || !strings.HasPrefix(manifests[i], prefix) {
+			delete(settings, name)
+		}
+	}
 }

@@ -372,3 +372,51 @@ func TestRegistriesMixedProfilerReadErrorsStaySafe(t *testing.T) {
 		t.Fatalf("classifier leaked registry read error: %v", err)
 	}
 }
+
+func TestRegistryPOMGitDirectoryParity(t *testing.T) {
+	pom := `<project xmlns="http://maven.apache.org/POM/4.0.0"><repositories><repository><id>public</id><url>https://user:secret@packages.example/private?token=secret</url></repository></repositories></project>`
+	dir, _, commit := gitFixture(t, map[string]string{"service/pom.xml": pom})
+	opts := registryOptions()
+	live, err := Scan(context.Background(), dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Source, opts.Revision = "git", commit.String()
+	selected, err := Scan(context.Background(), dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(live.Registries.Configurations) != 1 || !reflect.DeepEqual(live.Registries.Configurations, selected.Registries.Configurations) {
+		t.Fatalf("directory/git mismatch: %+v %+v", live.Registries, selected.Registries)
+	}
+	cfg := selected.Registries.Configurations[0]
+	if cfg.Path != "service/pom.xml" || len(cfg.Declarations) != 1 || cfg.Declarations[0].Endpoint.Origin != "https://packages.example" {
+		t.Fatalf("POM evidence: %+v", cfg)
+	}
+}
+
+func TestRegistryPipIncludesUseSelectedGitBytes(t *testing.T) {
+	files := map[string]string{"requirements.txt": "-r config/private.in\n", "config/private.in": "--index-url https://user:private-secret@git.example/hidden?key=secret\n"}
+	dir, _, commit := gitFixture(t, files)
+	if err := os.WriteFile(filepath.Join(dir, "config/private.in"), []byte("--index-url https://live.example\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := registryOptions()
+	opts.Source = "git"
+	opts.Revision = commit.String()
+	selected, err := Scan(context.Background(), dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Source = "directory"
+	opts.Revision = ""
+	live, err := Scan(context.Background(), dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _ := json.Marshal(selected.Registries)
+	d, _ := json.Marshal(live.Registries)
+	if !strings.Contains(string(g), "https://git.example") || strings.Contains(string(g), "private-secret") || strings.Contains(string(g), "https://live.example") || !strings.Contains(string(d), "https://live.example") {
+		t.Fatalf("wrong include source: git=%s live=%s", g, d)
+	}
+}

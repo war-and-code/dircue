@@ -106,6 +106,9 @@ jobs:
       - run: go test -race ./...
       - run: go test ./...
       - run: go build -trimpath -o bin/ .
+      - name: Exercise shared Maven inputs and attached package reports
+        if: runner.os == 'Linux'
+        run: DIRCUE_CANDIDATE="$PWD/bin/dircue" python -m unittest discover -s tests/reconciliation -v
       - name: Run offline core release smokes against a stamped binary
         if: runner.os == 'Linux'
         run: make release-smoke

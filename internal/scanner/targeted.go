@@ -69,7 +69,7 @@ func analyzeSelectedFile(ctx context.Context, root *os.Root, item job, opts Opti
 		return result{path: item.path, skipped: true, selectedJob: &item}, nil
 	}
 	value, err := analyzeFile(ctx, root, item, opts)
-	if opts.Availability || opts.Environments || opts.Lockfiles {
+	if opts.Availability || opts.Environments || opts.Lockfiles || opts.ResolutionUnits {
 		value.selectedJob = &item
 	}
 	return value, err

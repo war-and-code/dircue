@@ -3,6 +3,7 @@ package projects
 import (
 	"encoding/json"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -698,5 +699,37 @@ func TestMavenPluginExtensions(t *testing.T) {
 				t.Fatalf("diagnostics: %+v", d.Diagnostics)
 			}
 		})
+	}
+}
+
+func TestMavenUnresolvedPropertyConditions(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`<properties><g>org.first</g></properties><profiles><profile><id>other</id><properties><g>org.second</g></properties></profile></profiles><dependencies><dependency><groupId>${g}</groupId><artifactId>x</artifactId></dependency></dependencies>`, true},
+		{`<dependencies><dependency><groupId>g</groupId><artifactId>x</artifactId><scope>${s}</scope></dependency></dependencies>`, true},
+		{`<modules><module>${module}</module></modules>`, true},
+		{`<dependencies><dependency><groupId>g</groupId><artifactId>x</artifactId><classifier>${tests}</classifier></dependency></dependencies>`, true},
+		{`<groupId/><version/>`, false},
+		{`<properties><g>org.example</g></properties><groupId>${g}</groupId>`, false},
+	} {
+		d := ParseJVM("pom.xml", []byte("<project>"+tc.body+"</project>"))
+		if len(d.Projects) != 1 || slices.Contains(d.Projects[0].MavenConditions, "maven_unresolved_property") != tc.want {
+			t.Errorf("%s: %+v", tc.body, d.Projects)
+		}
+	}
+}
+
+func TestMavenGroupCannotSupplyASecondCoordinate(t *testing.T) {
+	for _, group := range []string{"g:lib", "${bad}"} {
+		d := ParseJVM("pom.xml", []byte("<project><properties><bad>g:lib</bad></properties><dependencies><dependency><groupId>"+group+"</groupId><artifactId>1</artifactId></dependency></dependencies></project>"))
+		if len(d.Projects) != 1 || len(d.Projects[0].Requirements) != 1 {
+			t.Fatal(d)
+		}
+		r := d.Projects[0].Requirements[0]
+		if !r.MavenGroupUncertain || r.State != "unresolved" {
+			t.Fatalf("ambiguous identity accepted: %+v", r)
+		}
 	}
 }

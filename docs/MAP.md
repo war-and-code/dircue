@@ -20,7 +20,7 @@ The top-level `source` identifies the input snapshot. Every observation is a nod
 | `deployable` | Container, Compose, Kubernetes, Helm, Terraform, serverless, CI definitions, root Procfile processes, Aspire projects, and Maven WAR/EAR archives recognized by the built-in observer. Maven `<packaging>war</packaging>` or `<packaging>ear</packaging>` in a pom.xml emits a deployable node of kind `archive` with provider `maven` and a `format` property (`war` or `ear`). The artifact name uses `<finalName>` when declared, or `${artifactId}-${version}.war` (Maven default) otherwise; coverage is `qualified` when static property expressions cannot be resolved. A `builds` edge connects the archive node to the co-located Maven component. |
 | `interface` | Supported declared or syntax-observed interfaces: protobuf services and their RPC operations; OpenAPI and Swagger documents (`interface_kind: api_document`, named by `info.title`) and their `METHOD /path` operations (`interface_kind: operation`, at most 500 per document, with `operations_omitted` beyond that); AsyncAPI documents and GraphQL schemas (`api_document`); Noir endpoints; Go, Rust, npm and Python entry points; statically declared .NET `OutputType` application projects (`Exe`/`WinExe`, with MSBuild conditions and expressions retained); Spring Boot applications and main classes; Flask application objects (`interface_kind: flask_application`, detected from module-level `variable = Flask(...)` assignments outside test paths); and declared ports from Dockerfile `EXPOSE`, Compose `ports`/`expose` and Kubernetes `containerPort` (`interface_kind: declared_port`). Python `[project.scripts]` and `[project.gui-scripts]` remain distinct (`python-console-script` and `python-gui-script`) and retain their targets. |
 | `capability` | Bounded code/configuration observations such as imported services. |
-| `package` | Packages imported from an explicitly attached Syft report. |
+| `package` | Packages imported from an explicitly attached Syft or CycloneDX report. |
 | `tool_run` | Metadata and snapshot binding for an explicitly attached provider report. |
 
 Relationships include containment and membership, local dependencies, build and run relationships, exposed interfaces, declared capabilities, package containment, and provider analysis. A relationship means only what its type and evidence establish. For example, a declaration can establish a local reference without proving that the project builds.
@@ -212,6 +212,7 @@ These bounds protect parser work and report size. They are separate from a memor
 ```sh
 dircue map --json \
   --attach syft-json=syft.json \
+  --attach cyclonedx-json=bom.cdx.json \
   --attach sarif=analysis.sarif \
   --attach noir-json=noir.json \
   /path/to/checkout > enriched-map.json
@@ -224,12 +225,27 @@ dircue map --json --attach-binding caller-asserted \
 
 Supported attachment kinds are:
 
-- `syft-json`: package nodes, supported package relationships, reported file locations, provider metadata, and snapshot binding.
+- `cyclonedx-json`: CycloneDX JSON 1.5 or 1.6 component nodes and nested components, safe package URLs and relative occurrence locations. Component scope is partial; a location is a candidate association, not proof of source identity. Duplicate references, conflicting identities and unavailable locations remain qualified. Raw properties, remote references and arbitrary query metadata are withheld. A Maven package URL can retain literal `type` and `classifier` qualifiers.
+- `syft-json` records package nodes, supported package relationships, reported file locations, provider metadata and snapshot binding. Different Syft reports retain separate package nodes. Repeating byte-identical reports without identity assertions shares package nodes across the separate tool runs. See [package ID compatibility](COMPATIBILITY.md#17-package-evidence). Legacy coordinate hints do not compare versions or establish absence.
 - `sarif`: run/tool metadata, reported artifact coverage, invocation state, ownership links, and snapshot binding. Findings, rules, severity, and verdicts are intentionally outside this importer.
 - `noir-json`: endpoint interfaces, supported parameters, ownership links, reported files, and snapshot binding.
 - `bifrost-code-query-json`: selected neutral CodeQuery structure facts and reported files. Finding, witness, conflict, severity, and source-snippet fields stay with Bifrost.
 
 An attachment without comparable source identity is retained with an `unknown` binding. For a plain directory whose source digest has `complete` coverage, `--attach-binding caller-asserted` records the caller's explicit assertion; it never becomes `verified`. An identity mismatch cannot be overridden by that flag and does not become complete repository evidence. SARIF's standard version-control revision is compared with the map's resolved commit when both are present. Dircue-specific keys in provider metadata are not treated as source identity. Provider coverage replaces the corresponding `packages`, `analyzer_coverage`, and `routing` question entries in the resulting document. Each attached run also receives a typed `coverage_ledger` entry with its tool, report kind, scope, binding, run state, and reported files. This ledger records only what the supplied report disclosed. An empty `covered_files` array means unknown coverage rather than a clean run. Attachments must be regular files. At most 16 attachments are accepted; each is bounded to 32 MiB and 100,000 records by default.
+
+A caller can bind a Syft or CycloneDX attachment to a Git tree with a repeatable `--attach-identity SHA256=GIT_TREE`: the first value is the SHA-256 of the exact attachment bytes and the second is the full Git tree object ID asserted by the caller. Dircue verifies the attachment hash and compares the asserted tree with the selected tree; the resulting `verified` binding means this comparison succeeded, not that dircue independently established the origin of the report. A mismatch stays mismatched. An unused, malformed, duplicate, or ambiguous assertion fails. Caller assertions must come from a trusted independent provenance process; report serial numbers, component names, paths and raw metadata do not establish binding.
+
+For reconciliation, `--attach-coverage 'SHA256={"scope":"runtime","status":"complete","members":["app/pom.xml"]}'` records a caller assertion about that exact report. It requires a matching `--attach-identity`. Scope can be `runtime` or `all`, and members are the map's resolution-member identifiers; use JSON quoting for spaces or punctuation. This does not demonstrate transitive completeness and is labeled `caller_asserted` in the tool node. Without this explicit assertion package scope remains unknown and report coverage partial. See the reconciliation documentation for how these claims are used.
+
+A package can have separate links to several members when its reported paths identify each one unambiguously. Each link carries evidence for its member. Importers discard arbitrary query metadata, including repository URLs. They retain validated Maven type and classifier values and safe non-Maven coordinates. They omit non-Maven fragments. For non-Maven versions with a numeric epoch or a recognized digest such as `sha256:…`, the map can retain the coordinate without the version. This keeps an OCI or Docker image distinguishable from a Maven artifact.
+
+For Syft entries inside JAR, WAR and EAR files, the importer uses the physical archive from `accessPath` when `path` identifies a nested entry beneath it with a `/` or `!/` separator. Both paths must be confined. A conflicting location stays uncertain. Dircue never opens the archive to infer its contents.
+
+Each Syft or CycloneDX tool node records the SHA-256 of the file bytes that were parsed. Attachments and assertions require a single map. A coverage assertion accepts up to 1,024 distinct root-relative member paths and 64 KiB of text. Repeated JSON keys and ambiguous field aliases are rejected.
+
+The retained record budget counts Syft artifacts, locations and relationships or CycloneDX components and occurrences. A truncated report stays partial, and its retained locations cannot establish member ownership. Separate input limits protect the decoder before it allocates the inventory. Syft and CycloneDX accept up to 64 nested JSON levels, 250,000 inventory records, 2,000,000 JSON values and 100,000 keys per object. Exceeding these bounds, malformed envelopes and unsupported CycloneDX versions produce bounded errors. To bind a report, include an explicit `artifacts` or `components` array, even for an empty inventory.
+
+Dircue never follows paths or remote references from the report and never invokes a generator. BOM identifiers and arbitrary metadata are omitted. Components without usable locations remain unassigned. For a complete, local two-project example, run `python3 -m unittest discover -s tests/reconciliation -v` from the repository root.
 
 ## Analyzer coverage and blind spots
 

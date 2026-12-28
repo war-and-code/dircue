@@ -4,24 +4,26 @@ package projects
 // Requirement preserves a declared value and the condition attached to it.
 // State is declared, conditional, or unresolved; it never asserts tool availability.
 type Requirement struct {
-	Kind            string                     `json:"kind"`
-	Value           string                     `json:"value"`
-	State           string                     `json:"state"`
-	Evidence        string                     `json:"evidence"`
-	Condition       string                     `json:"condition,omitempty"`
-	Maven           *MavenDependencyQualifiers `json:"maven,omitempty"`
-	PotentialBOM    bool                       `json:"-"` // Managed dependency may be an import after interpolation.
-	ScopeUncertain  bool                       `json:"-"` // Maven scope may resolve to test.
-	TestOnly        bool                       `json:"-"` // Maven test scope, including locally interpolated properties.
-	SystemScope     bool                       `json:"-"` // The declared scope resolves to system.
-	PotentialSystem bool                       `json:"-"` // A dependency may use a local system artifact.
+	Kind                string                     `json:"kind"`
+	Value               string                     `json:"value"`
+	State               string                     `json:"state"`
+	Evidence            string                     `json:"evidence"`
+	Condition           string                     `json:"condition,omitempty"`
+	Maven               *MavenDependencyQualifiers `json:"maven,omitempty"`
+	MavenGroupUncertain bool                       `json:"-"` // Interpolation cannot establish a single group ID.
+	PotentialBOM        bool                       `json:"-"` // Managed dependency may be an import after interpolation.
+	ScopeUncertain      bool                       `json:"-"` // Maven scope may resolve to test.
+	TestOnly            bool                       `json:"-"` // Maven test scope, including locally interpolated properties.
+	SystemScope         bool                       `json:"-"` // The declared scope resolves to system.
+	PotentialSystem     bool                       `json:"-"` // A dependency may use a local system artifact.
+	unresolvedProperty  bool
 }
 
 // TextFields lists every retained requirement string for parser and report limits.
 func (r Requirement) TextFields() []string {
 	fields := []string{r.Kind, r.Value, r.State, r.Evidence, r.Condition}
 	if q := r.Maven; q != nil {
-		for _, v := range []*string{q.Scope, q.Optional, q.Type} {
+		for _, v := range []*string{q.Scope, q.Optional, q.Type, q.Classifier} {
 			if v != nil {
 				fields = append(fields, *v)
 			}
@@ -33,9 +35,10 @@ func (r Requirement) TextFields() []string {
 // MavenDependencyQualifiers preserves the literal source text of dependency
 // qualifiers. Nil means omitted; an empty string means explicitly empty.
 type MavenDependencyQualifiers struct {
-	Scope    *string `json:"scope,omitempty"`
-	Optional *string `json:"optional,omitempty"`
-	Type     *string `json:"type,omitempty"`
+	Scope      *string `json:"scope,omitempty"`
+	Optional   *string `json:"optional,omitempty"`
+	Type       *string `json:"type,omitempty"`
+	Classifier *string `json:"classifier,omitempty"`
 }
 
 // Reference is an edge declared by a manifest. Target is root-relative when
@@ -75,6 +78,7 @@ type Project struct {
 	Requirements            []Requirement `json:"requirements"`
 	References              []Reference   `json:"references"`
 	Interfaces              []Interface   `json:"-"`
+	MavenConditions         []string      `json:"-"` // Fixed codes from the already parsed POM.
 	MavenExtensions         bool          `json:"-"` // Maven build extensions are declared.
 	Files                   int64         `json:"files"`
 	Bytes                   int64         `json:"bytes"`

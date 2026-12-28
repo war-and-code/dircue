@@ -209,6 +209,7 @@
                   "properties": {
                     "scope": {"type": "string", "maxLength": 8192},
                     "optional": {"type": "string", "maxLength": 8192},
+                    "classifier": {"type": "string", "maxLength": 8192},
                     "type": {"type": "string", "maxLength": 8192}
                   }
                 },

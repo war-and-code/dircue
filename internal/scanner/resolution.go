@@ -20,6 +20,8 @@ type resolutionInventory struct {
 	observations          manifestHeap
 	configRoots           map[string]bool
 	incomplete, heapReady bool
+	codes                 map[string][]string
+	markerLimit           bool
 }
 
 // Keep the same lexical prefix as declaration selection. Delay heap setup
@@ -39,6 +41,18 @@ func (a *resolutionInventory) observe(v result, maxFileBytes int64) {
 	for _, w := range v.warnings {
 		if w.Code == "tree_size_limit" {
 			a.incomplete = true
+		}
+	}
+	if !a.markerLimit && v.selectedJob != nil && resolution.Marker(v.path) {
+		if !resolution.ValidPath(v.path) || len(a.codes) >= declarations.MaxDocuments {
+			// Worker arrival order cannot decide which markers survive a cap.
+			a.markerLimit = true
+			a.codes = nil
+		} else {
+			if a.codes == nil {
+				a.codes = make(map[string][]string)
+			}
+			a.codes[v.path] = nil
 		}
 	}
 	if !resolution.IsInput(v.path) {

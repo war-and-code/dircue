@@ -250,7 +250,7 @@ func validReportRoot(value string) bool {
 	return relative(strings.TrimPrefix(value, "/"))
 }
 func mapPath(value string, mapping Mapping) (string, bool) {
-	if !utf8.ValidString(value) || safeText(strings.TrimPrefix(value, "/")) == "" {
+	if !utf8.ValidString(value) || SafeText(strings.TrimPrefix(value, "/")) == "" {
 		return "", false
 	}
 	for _, c := range value {

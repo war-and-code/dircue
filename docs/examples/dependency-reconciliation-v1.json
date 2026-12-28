@@ -1,0 +1,95 @@
+{
+  "version": "1",
+  "rule_set": "maven-direct-package-comparison-v1",
+  "coverage": {
+    "status": "partial",
+    "reasons": [
+      "indeterminate_comparisons"
+    ]
+  },
+  "truncated": false,
+  "comparisons": [
+    {
+      "unit_id": "maven:pom.xml",
+      "member": "a/pom.xml",
+      "component_id": "component:a/pom.xml",
+      "report_id": "tool:syft:attachment:0",
+      "report_kind": "syft-json",
+      "source_binding": "verified",
+      "report_scope": "all",
+      "report_coverage": "complete",
+      "declaration": {
+        "kind": "maven-dependency",
+        "value": "org.example:lib:1.0",
+        "state": "declared",
+        "evidence": [
+          {
+            "basis": "declared_config",
+            "path": "a/pom.xml",
+            "source_kind": "configuration",
+            "rule": {
+              "id": "componentmap",
+              "version": "1"
+            }
+          }
+        ]
+      },
+      "identity": {
+        "ecosystem": "maven",
+        "namespace": "org.example",
+        "name": "lib",
+        "version": "1.0",
+        "type": "jar",
+        "scope": "compile",
+        "optional": "false"
+      },
+      "state": "supported_match",
+      "reason_codes": [
+        "member_ecosystem_namespace_name_version_type_match"
+      ],
+      "package_ids": [
+        "package:attached-A"
+      ]
+    },
+    {
+      "unit_id": "maven:pom.xml",
+      "member": "b/pom.xml",
+      "component_id": "component:b/pom.xml",
+      "report_id": "tool:syft:attachment:0",
+      "report_kind": "syft-json",
+      "source_binding": "verified",
+      "report_scope": "all",
+      "report_coverage": "complete",
+      "declaration": {
+        "kind": "maven-dependency",
+        "value": "org.example:lib:1.0",
+        "state": "declared",
+        "evidence": [
+          {
+            "basis": "declared_config",
+            "path": "b/pom.xml",
+            "source_kind": "configuration",
+            "rule": {
+              "id": "componentmap",
+              "version": "1"
+            }
+          }
+        ]
+      },
+      "identity": {
+        "ecosystem": "maven",
+        "namespace": "org.example",
+        "name": "lib",
+        "version": "1.0",
+        "type": "jar",
+        "scope": "compile",
+        "optional": "false"
+      },
+      "state": "indeterminate",
+      "reason_codes": [
+        "member_report_coverage_not_attested"
+      ],
+      "package_ids": []
+    }
+  ]
+}

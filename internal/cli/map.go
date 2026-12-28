@@ -24,9 +24,12 @@ func newMapCommand(opts *options) *cobra.Command {
 	var summary bool
 	var budgetFiles int
 	var attachments []string
+	var attachIdentities []string
+	var attachCoverage []string
 	var attachBinding string
 	var forestMode bool
 	var resolutionUnits bool
+	var namespaces []string
 	var settingsFlags mapSettingsFlags
 	var statsJSONPath string
 	var cpuProfilePath string
@@ -42,6 +45,9 @@ func newMapCommand(opts *options) *cobra.Command {
 				if cmd.Flags().Changed(name) {
 					return fmt.Errorf("--%s applies to language output, not map", name)
 				}
+			}
+			if slices.Contains(namespaces, "") {
+				return fmt.Errorf("--namespace requires a nonempty pattern")
 			}
 			if opts.json && summary {
 				return fmt.Errorf("--json and --summary select different map output formats")
@@ -74,6 +80,32 @@ func newMapCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("attach-binding") && attachBinding != "caller-asserted" {
+				return fmt.Errorf("--attach-binding supports only caller-asserted")
+			}
+			if len(attachments) == 0 && (len(attachIdentities) > 0 || len(attachCoverage) > 0 || cmd.Flags().Changed("attach-binding")) {
+				return fmt.Errorf("attachment assertions require --attach")
+			}
+			parsedAttachments, err := parseAttachments(attachments)
+			if err != nil {
+				return err
+			}
+			assertions, err := parseAttachmentAssertions(attachIdentities, attachCoverage)
+			if err != nil {
+				return err
+			}
+			if len(assertions) > 0 {
+				reports := 0
+				for _, attachment := range parsedAttachments {
+					switch strings.ToLower(attachment.Kind) {
+					case "syft", "syft-json", "cyclonedx", "cyclonedx-json":
+						reports++
+					}
+				}
+				if len(assertions) > reports {
+					return fmt.Errorf("--attach-identity requires a separate Syft or CycloneDX attachment for each assertion")
+				}
+			}
 			// Start CPU profiling before the scan, if requested. The stop
 			// function is always safe to defer; it is a no-op when disabled.
 			stopCPU, err := startCPUProfile(cpuProfilePath)
@@ -96,7 +128,10 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			// Forest mode: discover nested roots and produce a forest document.
 			if forestMode {
-				if resolutionUnits {
+				if len(attachments) > 0 || len(attachIdentities) > 0 || len(attachCoverage) > 0 || attachBinding != "" {
+					return fmt.Errorf("attachments and assertions require a single map")
+				}
+				if resolutionUnits || len(namespaces) > 0 {
 					return fmt.Errorf("--resolution-units cannot be used with --forest")
 				}
 				if opts.source != "auto" && opts.source != "directory" {
@@ -131,14 +166,12 @@ func newMapCommand(opts *options) *cobra.Command {
 				GitCacheBytes: settings.GitCacheBytes, DigestScope: settings.DigestScope, DigestFormat: settings.DigestFormat,
 				DigestBytes: digestBytes, DisableTreeSummary: !settings.SummarizeTrees,
 				IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, ResolutionWork: settings.ResolutionWork,
+				NamespacePatterns: namespaces,
 			})
 			if err != nil {
 				return missingPathCommandHint(cmd, args, err)
 			}
-			if attachBinding != "" && attachBinding != "caller-asserted" {
-				return fmt.Errorf("--attach-binding supports only caller-asserted")
-			}
-			doc, err = joinMapAttachments(cmd, doc, attachments, attachBinding == "caller-asserted", settings)
+			doc, err = joinMapAttachments(cmd, doc, parsedAttachments, assertions, attachBinding == "caller-asserted", settings)
 			if err != nil {
 				return err
 			}
@@ -181,10 +214,13 @@ func newMapCommand(opts *options) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&summary, "summary", false, "Print a compact human-readable map summary")
+	cmd.Flags().StringArrayVar(&namespaces, "namespace", nil, "Match a declared Maven namespace, e.g. maven:org.example.* (repeatable, implies --resolution-units)")
 	cmd.Flags().BoolVar(&resolutionUnits, "resolution-units", false, "Include dependency resolution units")
 	cmd.Flags().BoolVar(&forestMode, "forest", false, "Discover nested Git roots and produce a forest document instead of a single map")
 	cmd.Flags().IntVar(&budgetFiles, "budget-files", scanner.DefaultMaxTreeSize, "Maximum source entries to inventory; a hit returns partial coverage and exit 0")
-	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "Join a saved provider report as KIND=PATH (repeatable: syft-json, sarif, noir-json, bifrost-code-query-json)")
+	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "Join a saved provider report as KIND=PATH (repeatable: syft-json, cyclonedx-json, sarif, noir-json, bifrost-code-query-json)")
+	cmd.Flags().StringArrayVar(&attachIdentities, "attach-identity", nil, "Bind a report by SHA256=GIT_TREE (repeatable; caller supplied)")
+	cmd.Flags().StringArrayVar(&attachCoverage, "attach-coverage", nil, "Assert package scope and member coverage as SHA256=JSON (repeatable)")
 	cmd.Flags().StringVar(&attachBinding, "attach-binding", "", "Assert saved reports belong to this fully digested plain directory: caller-asserted (never verified)")
 	cmd.Flags().StringVar(&statsJSONPath, "stats-json", "", "Write a run-statistics document (deterministic cost counters and timing) to this path; never enters the map payload")
 	cmd.Flags().StringVar(&cpuProfilePath, "cpuprofile", "", "Write a Go CPU profile to this path (off by default; for diagnostic use)")

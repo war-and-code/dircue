@@ -2,6 +2,7 @@ package registries
 
 import (
 	"bytes"
+	"path"
 	"unicode/utf8"
 )
 
@@ -13,27 +14,48 @@ func Parse(filename string, content []byte) (Configuration, error) {
 		return Configuration{}, ErrCandidate
 	}
 	c := configuration(filename, eco)
+	parseConfiguration(&c, content)
+	return c, nil
+}
+
+// The collector also parses unnamed requirements selected by a literal
+// include. Return their include edges in the same pass as the declarations.
+func parseConfiguration(c *Configuration, content []byte) []string {
 	if int64(len(content)) > MaxFileBytes {
 		c.fail("file_size_limit", "not_read")
-		return c, nil
+		return nil
 	}
-	if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
-		c.fail("unsupported_encoding", "unsupported")
-		return c, nil
+	if c.Ecosystem != "maven" {
+		if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
+			c.fail("unsupported_encoding", "unsupported")
+			return nil
+		}
+		content = bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf})
 	}
-	content = bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf})
 	// XML declarations can be validated before any endpoint or label sanitizer
 	// runs, so prepare the shared expressions on the registry opt-in path.
 	preparePatterns()
-	switch eco {
+	switch c.Ecosystem {
 	case "nuget":
-		parseXML(&c, content)
+		parseXML(c, content)
 	case "npm":
-		parseNPM(&c, content)
+		parseNPM(c, content)
 	case "maven":
-		parseMavenSettings(&c, content)
+		if path.Base(c.Path) == "pom.xml" {
+			parseMavenPOM(c, content)
+		} else {
+			parseMavenSettings(c, content)
+		}
+	case "python":
+		if path.Base(c.Path) == "pip.conf" {
+			parsePipConfig(c, content)
+		} else {
+			return pipRequirements(c, content)
+		}
+	case "gradle":
+		parseGradle(c, content)
 	case "cargo":
-		parseCargoConfig(&c, content)
+		parseCargoConfig(c, content)
 	}
-	return c, nil
+	return nil
 }

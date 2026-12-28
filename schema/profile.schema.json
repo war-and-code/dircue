@@ -214,7 +214,7 @@
           "const": "dircue-registry-declarations"
         },
         "rule_version": {
-          "enum": ["1.0.0", "1.1.0"]
+          "enum": ["1.0.0", "1.1.0", "1.2.0"]
         },
         "source": {
           "type": "object",
@@ -311,7 +311,7 @@
               "const": "qualified_identifiers_and_origins_may_reveal_internal_names_not_secret_detection"
             },
             "supported_configurations": {
-              "enum": [["nuget_config_basename_case_insensitive", "npmrc_basename_exact"], ["cargo_dot_cargo_config_basename_exact", "cargo_dot_cargo_config_toml_basename_exact", "maven_settings_xml_basename_exact", "nuget_config_basename_case_insensitive", "npmrc_basename_exact"]]
+              "enum": [["nuget_config_basename_case_insensitive", "npmrc_basename_exact"], ["cargo_dot_cargo_config_basename_exact", "cargo_dot_cargo_config_toml_basename_exact", "maven_settings_xml_basename_exact", "nuget_config_basename_case_insensitive", "npmrc_basename_exact"], ["cargo_dot_cargo_config_basename_exact", "cargo_dot_cargo_config_toml_basename_exact", "gradle_build_and_settings_scripts_basename_exact", "maven_pom_xml_basename_exact", "maven_settings_xml_basename_exact", "nuget_config_basename_case_insensitive", "npmrc_basename_exact", "python_pip_conf_and_requirements_basename_exact"]]
             },
             "max_configurations_per_ecosystem": {
               "const": 64
@@ -432,7 +432,9 @@
             "nuget",
             "npm",
             "maven",
-            "cargo"
+            "cargo",
+            "gradle",
+            "python"
           ]
         },
         "status": {
@@ -516,7 +518,7 @@
             "disabledPackageSources",
             "packageSourceMapping",
             "registry",
-            "mirrors", "profiles", "repositories", "pluginRepositories", "activeProfiles", "cargoRegistry", "cargoSource"
+            "mirrors", "profiles", "repositories", "pluginRepositories", "activeProfiles", "cargoRegistry", "cargoSource", "gradleRepositories", "pipIndex"
           ]
         },
         "operation": {
@@ -2648,7 +2650,7 @@
         },
         "evidence": {"type": "string", "minLength": 1},
         "condition": {"type": "string", "minLength": 1},
-        "maven": {"type": "object", "additionalProperties": false, "properties": {"scope": {"type": "string"}, "optional": {"type": "string"}, "type": {"type": "string"}}}
+        "maven": {"type": "object", "additionalProperties": false, "properties": {"scope": {"type": "string"}, "optional": {"type": "string"}, "type": {"type": "string"}, "classifier": {"type": "string"}}}
       },
       "if": {"properties": {"value": {"const": ""}}},
       "then": {

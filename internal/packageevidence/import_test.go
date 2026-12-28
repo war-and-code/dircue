@@ -279,15 +279,15 @@ func BenchmarkImportSyftFixture(b *testing.B) {
 
 func TestCredentialFormsAndScopedPURL(t *testing.T) {
 	for _, value := range []string{"user:password@host", "https%3A%2F%2Fuser%3Apassword%40host", "https%253A%252F%252Fhost", "%2FUsers%2Fprivate", "private\tvalue", "user%3Apassword%40host"} {
-		if safeText(value) != "" {
+		if SafeText(value) != "" {
 			t.Fatalf("unsafe text accepted: %q", value)
 		}
-		if safePURL("pkg:npm/"+value) != "" {
+		if SafePURL("pkg:npm/"+value) != "" {
 			t.Fatalf("unsafe purl accepted: %q", value)
 		}
 	}
 	for _, value := range []string{"pkg:npm/%40scope/name@1.2.3", "pkg:nuget/Example.Core@1.2.3", "pkg:maven/org.example/app@1.0.0"} {
-		if safePURL(value) != value {
+		if SafePURL(value) != value {
 			t.Fatalf("safe purl lost: %q", value)
 		}
 	}

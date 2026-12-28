@@ -213,7 +213,7 @@ func Validate(d Document) error {
 			return err
 		}
 	}
-	return nil
+	return validateDependencyReconciliation(d)
 }
 
 func validateCoverage(c Coverage) error {
