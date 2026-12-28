@@ -180,3 +180,84 @@ func TestContentProjectBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestArtifactCandidatePriorityAndGitParity(t *testing.T) {
+	root := t.TempDir()
+	write := func(name string, mode os.FileMode) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("text"), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"AUTHORS", "BUILD", "CHANGELOG", "CODEOWNERS", "CONTRIBUTING", "COPYING", "Containerfile", "Containerfile.dev", "x.containerfile", "Dockerfile", "Gemfile", "Jenkinsfile", "LICENSE", "Makefile", "NOTICE", "Procfile", "README", "WORKSPACE", "gradlew", "mvnw"} {
+		write(name, 0644)
+	}
+	for i := 0; i < 40; i++ {
+		write(fmt.Sprintf("ambiguous/%02d", i), 0644)
+		write(fmt.Sprintf("scripts/%02d.sh", i), 0755)
+	}
+	write("target/service.jar", 0644)
+	write("app/classes/Main.class", 0644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git: %s %v", b, err)
+		}
+	}
+	opts := ContentOptions{Source: "directory", Artifacts: true}
+	a, err := Content(t.Context(), root, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Source = "git"
+	b, err := Content(t.Context(), root, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Source, b.Tree = "directory", ""
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("directory and Git differ: %+v vs %+v", a, b)
+	}
+	if len(*a.Artifacts) != 32 || (*a.Artifacts)[0].Path != "target/service.jar" ||
+		(*a.Artifacts)[1].Path != "app/classes/Main.class" || (*a.Artifacts)[31].Path != "ambiguous/29" || a.Omissions["artifacts_selection_limit"] != 10 {
+		t.Fatalf("unexpected selection: %+v omissions %+v", *a.Artifacts, a.Omissions)
+	}
+	if a.Categories["infrastructure"].Files != 5 {
+		t.Fatalf("infrastructure: %+v", a.Categories)
+	}
+}
+
+func TestDominantExtensionOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		leader, other Population
+		want          string
+	}{
+		{"smaller", Population{1, 2000000}, Population{1, 4}, ".java"},
+		{"more bytes", Population{2, 4}, Population{1, 5}, "(unknown)"},
+		{"equal bytes fewer files", Population{2, 4}, Population{1, 4}, ".java"},
+		{"equal bytes more files", Population{1, 4}, Population{2, 4}, "(unknown)"},
+		{"tie", Population{1, 4}, Population{1, 4}, "(unknown)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			total := Population{tc.leader.Files + tc.other.Files, tc.leader.Bytes + tc.other.Bytes}
+			c := contentCollector{
+				opts: ContentOptions{Top: 1}, report: &ContentReport{}, prefixName: "heavy",
+				prefix: contentSummary{
+					Population: total,
+					categories: map[string]Population{"other": total},
+					extensions: map[string]Population{".java": tc.leader, "(other)": tc.other},
+				},
+			}
+			c.finishPrefix()
+			if got := c.report.Prefixes[0].Extension; got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

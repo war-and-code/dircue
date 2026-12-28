@@ -14,7 +14,7 @@ func newContentCommand(o *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "content [path]",
 		Short: "Stream regular-file populations and optional bounded content evidence",
-		Long:  "Count regular files and logical bytes by filename category and extension, even above --tree-size. The largest top-level directories are ranked by bytes. Optional readers inspect a bounded lexical prefix of the candidate list. Names can contain sensitive text. Use --json for all observations.",
+		Long:  "Count regular files and logical bytes by filename category and extension, even above --tree-size. The largest top-level directories are ranked by bytes. Optional readers each inspect up to 32 paths. Artifacts prioritize recognized binary and archive extensions. Ties and shape candidates use lexical path order. Names can contain sensitive text. Use --json for all observations.",
 		Args:  pathArgs,
 	}
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {

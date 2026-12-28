@@ -66,21 +66,33 @@ type ContentReport struct {
 const maxContentExtensions = 1024
 const maxContentCandidates = 32
 
+type contentCandidate struct {
+	job
+	priority int
+}
+
 type contentPool struct {
-	files      []job
+	files      []contentCandidate
 	candidates int64
 }
 
-func (p *contentPool) add(j job) {
+func (p *contentPool) add(j job, priority int) {
 	p.candidates++
 	if len(j.path) > 2048 || !utf8.ValidString(j.path) {
 		return
 	}
-	if len(p.files) == maxContentCandidates && j.path >= p.files[len(p.files)-1].path {
+	compare := func(a, b contentCandidate) int {
+		if a.priority != b.priority {
+			return cmp.Compare(a.priority, b.priority)
+		}
+		return strings.Compare(a.path, b.path)
+	}
+	candidate := contentCandidate{j, priority}
+	if len(p.files) == maxContentCandidates && compare(candidate, p.files[len(p.files)-1]) >= 0 {
 		return
 	}
-	i, _ := slices.BinarySearchFunc(p.files, j.path, func(a job, b string) int { return strings.Compare(a.path, b) })
-	p.files = slices.Insert(p.files, i, j)
+	i, _ := slices.BinarySearchFunc(p.files, candidate, compare)
+	p.files = slices.Insert(p.files, i, candidate)
 	if len(p.files) > maxContentCandidates {
 		p.files = p.files[:maxContentCandidates]
 	}
@@ -184,8 +196,12 @@ func (c *contentCollector) finishPrefix() {
 		return
 	}
 	p := HotPrefix{c.prefixName, c.prefix.Population, dominant(c.prefix.categories), dominant(c.prefix.extensions)}
-	if c.prefix.extensions["(other)"].Files > 0 {
-		p.Extension = "(unknown)"
+	if other := c.prefix.extensions["(other)"]; other.Files > 0 {
+		// The combined bucket bounds every individual omitted extension.
+		leader := c.prefix.extensions[p.Extension]
+		if other.Bytes > leader.Bytes || other.Bytes == leader.Bytes && other.Files >= leader.Files {
+			p.Extension = "(unknown)"
+		}
 	}
 	r := c.report
 	r.Prefixes = append(r.Prefixes, p)
@@ -220,11 +236,17 @@ func contentCategory(name, ext string, manifest, attached bool) string {
 		return "manifest_candidate"
 	}
 	base := strings.ToLower(path.Base(name))
-	if (strings.HasPrefix(name, ".github/workflows/") || strings.HasPrefix(name, ".circleci/")) && (ext == ".yml" || ext == ".yaml") || base == ".gitlab-ci.yml" || base == "jenkinsfile" || base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") || base == "compose.yaml" || base == "compose.yml" || base == "docker-compose.yml" || base == "docker-compose.yaml" || base == "chart.yaml" || base == "kustomization.yaml" {
+	switch base {
+	case ".gitlab-ci.yml", "jenkinsfile", "dockerfile", "containerfile", "compose.yaml", "compose.yml",
+		"docker-compose.yml", "docker-compose.yaml", "chart.yaml", "kustomization.yaml":
+		return "infrastructure"
+	}
+	if strings.HasPrefix(base, "dockerfile.") || strings.HasPrefix(base, "containerfile.") ||
+		(ext == ".yml" || ext == ".yaml") && (strings.HasPrefix(name, ".github/workflows/") || strings.HasPrefix(name, ".circleci/")) {
 		return "infrastructure"
 	}
 	switch ext {
-	case ".tf", ".tfvars", ".bicep", ".hcl", ".dockerfile":
+	case ".tf", ".tfvars", ".bicep", ".hcl", ".dockerfile", ".containerfile":
 		return "infrastructure"
 	case ".xml", ".json", ".jsonl", ".ndjson", ".json5", ".yml", ".yaml", ".csv", ".tsv", ".parquet", ".avro", ".sqlite", ".db":
 		return "structured_data"
@@ -252,6 +274,36 @@ func contentCategory(name, ext string, manifest, attached bool) string {
 	}
 	return "other"
 }
+
+// Prefer extensions handled by the readers, then other compiled forms,
+// executables and finally ambiguous extensionless names. Exclude known text
+// even when marked executable. No payload reads are needed for selection.
+func artifactPriority(name, ext, category string, executable bool) (int, bool) {
+	switch ext {
+	case ".jar", ".war", ".ear", ".zip", ".exe", ".dll", ".so", ".dylib", ".bin":
+		return 0, true
+	case ".sh", ".bash", ".zsh", ".py", ".rb", ".pl", ".js", ".ts", ".ps1", ".bat", ".cmd":
+		return 0, false
+	}
+	if category == "compiled" {
+		return 1, true
+	}
+	if ext == ".out" && executable {
+		return 2, true
+	}
+	if category != "other" || (!executable && ext != "(none)") {
+		return 0, false
+	}
+	switch strings.ToLower(path.Base(name)) {
+	case "authors", "build", "changelog", "codeowners", "contributing", "copying", "gemfile", "gradlew", "makefile", "mvnw", "notice", "procfile", "workspace":
+		return 0, false
+	}
+	if executable {
+		return 2, true
+	}
+	return 3, true
+}
+
 func (c *contentCollector) observe(j job, projectRole string, executable bool) error {
 	if j.size < 0 || c.all.Bytes > math.MaxInt64-j.size {
 		return errors.New("content byte total out of range")
@@ -291,10 +343,12 @@ func (c *contentCollector) observe(j job, projectRole string, executable bool) e
 		}
 	}
 	if c.opts.Shapes && (ext == ".xml" || ext == ".jsonl" || ext == ".ndjson") {
-		c.shapes.add(j)
+		c.shapes.add(j, 0)
 	}
-	if c.opts.Artifacts && (executable || category == "compiled" || ext == ".jar" || ext == ".war" || ext == ".ear" || ext == ".zip" || ext == "(none)") {
-		c.artifacts.add(j)
+	if c.opts.Artifacts {
+		if priority, ok := artifactPriority(j.path, ext, category, executable); ok {
+			c.artifacts.add(j, priority)
+		}
 	}
 	return nil
 }
