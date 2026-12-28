@@ -197,8 +197,8 @@ def load_release(directory):
     controls = provenance.get('controls', {})
     if (provenance.get('cgo_enabled') is not False or controls.get('CGO_ENABLED') != '0'
             or controls.get('GOAMD64') != 'v1' or controls.get('GOARM64') != 'v8.0'
-            or controls.get('selected_toolchain') != 'go1.26.6'
-            or not provenance.get('toolchain', '').startswith('go version go1.26.6 ')
+            or controls.get('selected_toolchain') != 'go1.26.12'
+            or not provenance.get('toolchain', '').startswith('go version go1.26.12 ')
             or provenance.get('clean_checkout') is not True
             or provenance.get('head_and_clean_state_verified_after_build') is not True):
         raise ValueError('release provenance does not identify the reviewed clean static Go build')
