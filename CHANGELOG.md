@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.11.0 (candidate)
+## 1.11.0 (2026-12-28)
 
 - Link Cargo workspace inputs, Gradle build logic, version catalogs and Visual Studio solution members to local resolution evidence.
 - Compare solution membership and manifest changes separately from per-project restore inputs.
