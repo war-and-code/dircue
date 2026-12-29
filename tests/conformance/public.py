@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 import run as synthetic
@@ -93,6 +95,29 @@ def read_git_blob(git_directory, revision, file_spec):
     ).stdout
 
 
+def download_blob(url, size):
+    """Retry short upstream throttles without relaxing the pinned byte or digest checks."""
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return response.read(size + 1)
+        except urllib.error.HTTPError as error:
+            if attempt == 2 or error.code not in (429, 500, 502, 503, 504):
+                raise
+            delay = error.headers.get("Retry-After")
+            if delay is None:
+                seconds = 5 * (attempt + 1)
+            elif delay.isdecimal() and len(delay) <= 2 and int(delay) <= 60:
+                seconds = int(delay)
+            else:
+                # A later or unparseable retry window is not permission to
+                # send another request immediately.
+                raise
+            error.close()
+            print(f"HTTP {error.code}, retrying fixture in {seconds}s", flush=True)
+            time.sleep(seconds)
+
+
 def materialize_blobs(spec, target, git_directory):
     if git_directory is not None:
         git_directory = git_directory.resolve()
@@ -109,8 +134,7 @@ def materialize_blobs(spec, target, git_directory):
         else:
             url = spec['raw_url_template'].format(revision=spec['revision'], path=file_spec['path'])
             print(f"Downloading {spec['id']}:{file_spec['path']}", flush=True)
-            with urllib.request.urlopen(url) as response:
-                data = response.read()
+            data = download_blob(url, file_spec['bytes'])
         write_verified(target / file_spec['path'], data, file_spec['sha256'], file_spec['bytes'])
 
     license_spec = spec['repository_license']

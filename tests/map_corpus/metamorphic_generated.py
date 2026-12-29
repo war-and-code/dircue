@@ -502,6 +502,11 @@ def run_git_storage_property(binary: Path, workspace: Path, seed: int, pair) -> 
     if repacked_map != loose_map:
         raise AssertionError(f"seed {seed}: map changed after aggressive delta repack (deltas={delta_count})")
 
+    unshared_map = invoke(binary, "map", "--source", "git", "--workers", "4",
+                          "--set", "git.shared_read_bytes=0", "--json", origin)
+    if map_facts(unshared_map) != map_facts(repacked_map):
+        raise AssertionError(f"seed {seed}: Git read sharing changed facts on packed objects")
+
     shallow = workspace / f"storage-shallow-{seed}"
     file_uri = origin.resolve().as_uri()
     git(shallow, "-c", "protocol.file.allow=always", "clone", "-q", "--depth=1", file_uri, str(shallow.parent / (shallow.name + "-clone")), cwd=workspace)

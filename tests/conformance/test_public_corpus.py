@@ -6,11 +6,37 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 import public
 
 
 class PublicCorpusTests(unittest.TestCase):
+    @patch("public.time.sleep")
+    @patch("public.urllib.request.urlopen")
+    def test_blob_retry_is_bounded_and_preserves_oversize_detection(self, fetch, sleep):
+        def throttle():
+            return HTTPError("test", 429, "busy", {"Retry-After": "2"}, None)
+
+        fetch.side_effect = [throttle(), BytesIO(b"abcde")]
+        self.assertEqual(public.download_blob("test", 3), b"abcd")
+        sleep.assert_called_once_with(2)
+        fetch.reset_mock()
+        fetch.side_effect = [throttle() for _ in range(3)]
+        with self.assertRaises(HTTPError):
+            public.download_blob("test", 3)
+        self.assertEqual(fetch.call_count, 3)
+
+    @patch("public.urllib.request.urlopen")
+    def test_blob_permanent_error_or_long_backoff_stops(self, fetch):
+        for code in (404, 429):
+            fetch.reset_mock()
+            fetch.side_effect = HTTPError("test", code, "stop", {"Retry-After": "120"}, None)
+            with self.assertRaises(HTTPError):
+                public.download_blob("test", 3)
+            fetch.assert_called_once()
+
     def make_archive(self, archive, prefix, members):
         with tarfile.open(archive, 'w:gz') as bundle:
             root = tarfile.TarInfo(prefix.rstrip('/'))
