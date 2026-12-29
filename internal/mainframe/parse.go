@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-var cobolToken = regexp.MustCompile(`'[^'\r\n]*'|"[^"\r\n]*"|[A-Za-z][A-Za-z0-9_-]*|[.]`)
+var cobolToken = regexp.MustCompile(`['"]|[A-Za-z][A-Za-z0-9_-]*|[.]`)
 var jclStatement = regexp.MustCompile(`(?i)^//([A-Za-z0-9@$#_-]+)\s+(JOB|EXEC|DD)\b(.*)$`)
 
 var literalName = regexp.MustCompile(`^[A-Za-z0-9@$#_-]{1,128}$`)
@@ -28,33 +28,28 @@ func parseCOBOL(name, src string, copybook bool) []declaration {
 		out = append(out, declaration{path: name, kind: "copybook", name: strings.TrimSuffix(path.Base(name), path.Ext(name)), line: 1})
 		cur = 0
 	}
+	var layout cobolLayout
 	observations := 0
-	for i, line := range strings.Split(src, "\n") {
+	lineNo := 0
+	for line := range strings.Lines(strings.TrimPrefix(src, "\uFEFF")) {
 		if observations >= maxFacts {
 			break
 		}
-		line = strings.TrimSuffix(line, "\r")
-		// Fixed-format sequence columns can contain change identifiers, not just digits.
-		if len(line) >= 7 && (line[6] == '*' || line[6] == '/') && sequenceColumns(line[:6]) {
+		lineNo++
+		line, continuation := layout.source(strings.TrimRight(line, "\r\n"))
+		if continuation {
+			if cur >= 0 {
+				refs := out[cur].refs
+				if len(refs) > 0 && refs[len(refs)-1].line == lineNo-1 && refs[len(refs)-1].kind == "copy" {
+					refs[len(refs)-1].dynamic = true
+				}
+				out[cur].refs = append(refs, reference{kind: "continuation", line: lineNo, dynamic: true})
+				observations++
+			}
 			continue
 		}
-		if len(line) >= 7 && fixedPrefix(line[:6]) && strings.ContainsRune(" Dd-", rune(line[6])) {
-			indicator := line[6]
-			if indicator == 'D' || indicator == 'd' {
-				continue
-			}
-			if indicator == '-' {
-				if cur >= 0 {
-					refs := out[cur].refs
-					if len(refs) > 0 && refs[len(refs)-1].line == i && refs[len(refs)-1].kind == "copy" {
-						out[cur].refs[len(refs)-1].dynamic = true
-					}
-					out[cur].refs = append(out[cur].refs, reference{kind: "continuation", line: i + 1, dynamic: true})
-				}
-				continue
-			}
-			end := min(len(line), 72)
-			line = line[7:end]
+		if line == "" {
+			continue
 		}
 		line = withoutCOBOLComment(line)
 		tokens := cobolTokens(line)
@@ -74,7 +69,7 @@ func parseCOBOL(name, src string, copybook bool) []declaration {
 				if k < len(tokens) {
 					n := unquote(tokens[k])
 					if literalName.MatchString(n) {
-						out = append(out, declaration{path: name, kind: "program", name: strings.ToUpper(n), line: i + 1})
+						out = append(out, declaration{path: name, kind: "program", name: strings.ToUpper(n), line: lineNo})
 						cur = len(out) - 1
 					}
 				}
@@ -84,7 +79,7 @@ func parseCOBOL(name, src string, copybook bool) []declaration {
 				continue
 			}
 			if j+1 >= len(tokens) {
-				out[cur].refs = append(out[cur].refs, reference{kind: strings.ToLower(keyword), line: i + 1, dynamic: true})
+				out[cur].refs = append(out[cur].refs, reference{kind: strings.ToLower(keyword), line: lineNo, dynamic: true})
 				continue
 			}
 			v := tokens[j+1]
@@ -96,7 +91,7 @@ func parseCOBOL(name, src string, copybook bool) []declaration {
 			if keyword == "COPY" && (j+2 >= len(tokens) || tokens[j+2] != ".") {
 				literal = false
 			}
-			out[cur].refs = append(out[cur].refs, reference{kind: strings.ToLower(keyword), name: strings.ToUpper(n), line: i + 1, dynamic: !literal})
+			out[cur].refs = append(out[cur].refs, reference{kind: strings.ToLower(keyword), name: strings.ToUpper(n), line: lineNo, dynamic: !literal})
 		}
 	}
 	if observations >= maxFacts {
@@ -111,9 +106,11 @@ func cobolTokens(s string) []string {
 	var tokens []string
 	for len(s) > 0 {
 		loc := cobolToken.FindStringIndex(s)
-		quote := strings.IndexAny(s, "\"'")
-		if quote >= 0 && (loc == nil || quote <= loc[0]) {
-			q := s[quote]
+		if loc == nil {
+			break
+		}
+		quote := loc[0]
+		if q := s[quote]; q == '\'' || q == '"' {
 			end := quote + 1
 			for end < len(s) {
 				if s[end] == q {
@@ -132,31 +129,77 @@ func cobolTokens(s string) []string {
 			s = s[end+1:]
 			continue
 		}
-		if loc == nil {
-			break
-		}
 		tokens = append(tokens, s[loc[0]:loc[1]])
 		s = s[loc[1]:]
 	}
 	return tokens
 }
 
+type cobolLayout uint8
+
+const (
+	layoutUnknown cobolLayout = iota
+	layoutFixed
+	layoutFree
+)
+
+var cobolHeader = regexp.MustCompile(`(?i)^(?:(?:IDENTIFICATION|ID)\s+DIVISION|PROGRAM-ID)\s*\.`)
+var sourceFormat = regexp.MustCompile(`(?i)^>>\s*SOURCE\s+(?:FORMAT\s+)?(?:IS\s+)?(FREE|FIXED)\.?\s*(?:\*>.*)?$`)
+
+// A directive applies to subsequent lines. Without one, infer the layout
+// from the first structural header, never from operators in a statement.
+func (layout *cobolLayout) source(line string) (code string, continuation bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if strings.HasPrefix(trimmed, "*>") || strings.HasPrefix(trimmed, "* ") {
+		return "", false
+	}
+	fixed := *layout != layoutFree && len(line) >= 7 && sequenceColumns(line[:6])
+	if *layout == layoutUnknown {
+		switch {
+		case fixed && line[6] == ' ' && cobolHeader.MatchString(strings.TrimLeft(line[7:], " \t")):
+			*layout = layoutFixed
+		case cobolHeader.MatchString(trimmed):
+			*layout = layoutFree
+			fixed = false
+		case fixed:
+			// Headerless copybooks may have a blank sequence field or
+			// compact change tags. A free expression can span those columns.
+			tag := strings.Trim(line[:6], " ")
+			fixed = tag == "" || (!strings.Contains(tag, " ") && strings.ContainsAny(tag, "0123456789"))
+		}
+	}
+	if fixed {
+		switch line[6] {
+		case '*', '/', 'D', 'd':
+			return "", false
+		case '-':
+			return "", true
+		case ' ':
+			line = line[7:min(len(line), 72)]
+			trimmed = strings.TrimLeft(line, " \t")
+		}
+	}
+	if strings.HasPrefix(trimmed, ">>") {
+		if m := sourceFormat.FindStringSubmatch(trimmed); m != nil {
+			*layout = layoutFixed
+			if strings.EqualFold(m[1], "FREE") {
+				*layout = layoutFree
+			}
+		}
+		return "", false
+	}
+	return line, false
+}
+
 func sequenceColumns(s string) bool {
-	for _, c := range s {
-		if c < ' ' || c > '~' {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > '~' {
 			return false
 		}
 	}
 	return true
 }
-func fixedPrefix(s string) bool {
-	for _, r := range s {
-		if r != ' ' && (r < '0' || r > '9') {
-			return false
-		}
-	}
-	return true
-}
+
 func withoutCOBOLComment(s string) string {
 	var quote rune
 	for i, r := range s {
@@ -272,6 +315,37 @@ func jclOperands(s string) map[string]string {
 	return out
 }
 
+// EXEC's first operand selects the target. Subsequent parameters and
+// trailing comments may themselves contain PGM= or PROC= text.
+func execTarget(tail string, line int) reference {
+	r := reference{kind: "proc", line: line, dynamic: true}
+	operand, _, _ := strings.Cut(strings.TrimSpace(tail), ",")
+	if i := strings.IndexAny(operand, "= \t"); i >= 0 {
+		key := operand[:i]
+		rest := strings.TrimLeft(operand[i:], " \t")
+		if value, assigned := strings.CutPrefix(rest, "="); assigned {
+			switch strings.ToUpper(key) {
+			case "PGM":
+				r.kind = "pgm"
+			case "PROC":
+			default:
+				return r
+			}
+			operand = strings.TrimLeft(value, " \t")
+			if end := strings.IndexAny(operand, " \t"); end >= 0 {
+				operand = operand[:end]
+			}
+		} else {
+			operand = key
+		}
+	}
+	if literalName.MatchString(operand) {
+		r.name = strings.ToUpper(operand)
+		r.dynamic = false
+	}
+	return r
+}
+
 func parseJCL(name, src string) []declaration {
 	var out []declaration
 	job, step := -1, -1
@@ -335,23 +409,7 @@ func parseJCL(name, src string) []declaration {
 			}
 			out = append(out, declaration{path: name, kind: "step", name: id, line: i + 1, refs: []reference{{kind: "job", name: out[job].name, line: i + 1}}})
 			step = len(out) - 1
-			ops := jclOperands(tail)
-			typ, value := "PGM", ops["PGM"]
-			if value == "" {
-				typ, value = "PROC", ops["PROC"]
-			}
-			if value == "" {
-				positional := strings.TrimSpace(strings.SplitN(tail, ",", 2)[0])
-				if literalName.MatchString(positional) {
-					typ, value = "PROC", positional
-				}
-			}
-			if value == "" {
-				out[step].refs = append(out[step].refs, reference{kind: "proc", line: i + 1, dynamic: true})
-				continue
-			}
-			value = strings.ToUpper(value)
-			out[step].refs = append(out[step].refs, reference{kind: strings.ToLower(typ), name: value, line: i + 1, dynamic: !literalName.MatchString(value)})
+			out[step].refs = append(out[step].refs, execTarget(tail, i+1))
 		case "DD":
 			first := strings.ToUpper(strings.TrimSpace(strings.SplitN(tail, ",", 2)[0]))
 			if first == "*" || first == "DATA" {

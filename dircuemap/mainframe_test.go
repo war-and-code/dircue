@@ -45,7 +45,12 @@ func TestMainframeMapFromSelectedDirectory(t *testing.T) {
 
 func TestMainframeGitDirectoryParity(t *testing.T) {
 	root := t.TempDir()
-	for p, s := range map[string]string{"A.cbl": "       PROGRAM-ID. A.\n       COPY BOOK.\n", "BOOK.cpy": "       01 NAME PIC X.\n", "RUN.jcl": "//JOB1 JOB (ACCT)\n//STEP1 EXEC PGM=A\n"} {
+	for p, s := range map[string]string{
+		"A.cbl":    "       PROGRAM-ID. A.\n       COPY BOOK.\nCHG002D    CALL 'FREEFMT'.\n",
+		"FREE.cbl": "IDENTIFICATION DIVISION.\nPROGRAM-ID. FREEFMT.\nIF A  / B CALL 'A'.\n",
+		"BOOK.cpy": "       01 NAME PIC X.\n",
+		"RUN.jcl":  "//JOB1 JOB (ACCT)\n//STEP1 EXEC PGM=A\n//STEP3 EXEC MYPROC2   INLINE JCL COMMENT PGM=A\n",
+	} {
 		if err := os.WriteFile(filepath.Join(root, p), []byte(s), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -67,15 +72,32 @@ func TestMainframeGitDirectoryParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		ids := []string{}
+		var namedProc, freeCall bool
 		for _, n := range d.Nodes {
+			if n.Name == "STEP3" {
+				for _, f := range n.Facts {
+					if f.Kind == "mainframe_proc" && f.Value == "MYPROC2" && f.State == "unresolved" {
+						namedProc = true
+					}
+				}
+			}
 			if strings.HasPrefix(n.Properties["role"], "mainframe_") {
 				ids = append(ids, n.ID)
 			}
 		}
 		for _, e := range d.Edges {
+			if e.Discriminator == "mainframe:call:FREE.cbl:3" && e.Type == mapdoc.EdgeDependsOnLocal {
+				freeCall = true
+			}
+			if e.Discriminator == "mainframe:call:A.cbl:3" || e.Discriminator == "mainframe:pgm:RUN.jcl:3" {
+				t.Fatalf("%s: spurious link from a debug line or comment: %+v", source, e)
+			}
 			if strings.HasPrefix(e.Discriminator, "mainframe:") {
 				ids = append(ids, e.ID)
 			}
+		}
+		if !namedProc || !freeCall {
+			t.Fatalf("%s: named procedure=%v free-format call=%v", source, namedProc, freeCall)
 		}
 		sort.Strings(ids)
 		all = append(all, ids)
