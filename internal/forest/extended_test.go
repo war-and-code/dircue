@@ -104,20 +104,11 @@ func TestDirtyIndexSummary(t *testing.T) {
 }
 
 func TestArchiveRejectsUnsafeDirectoryAndDrivePaths(t *testing.T) {
-	for _, name := range []string{"../escape/", "C:/escape.txt", "bad\nname.txt", "./"} {
-		var b bytes.Buffer
-		z := zip.NewWriter(&b)
-		_, err := z.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = z.Close(); err != nil {
-			t.Fatal(err)
-		}
-		a := Archive{Format: "zip", Members: []ArchiveMember{}}
-		inspectArchive(b.Bytes(), &a)
-		if a.Status == "complete" || a.Reason != "unsafe_member_path" {
-			t.Errorf("%q accepted: %+v", name, a)
+	for _, name := range []string{"../escape/", "C:/escape.txt", "bad\nname.txt", ".", "./.", "././", "./../"} {
+		a := Archive{Format: "zip"}
+		inspectArchive(zipContents(t, name, nil), &a)
+		if a.Status != "partial" || a.Reason != "unsafe_member_path" || len(a.Members) != 0 {
+			t.Errorf("unsafe name %q: %+v", name, a)
 		}
 	}
 }

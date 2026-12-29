@@ -4,7 +4,7 @@ Use `dircue map --forest --forest-details --json /drive` to inventory **nested**
 
 ## Archive members
 
-The optional `archives` array lists regular members separately from the on-disk file counts. The original archive file still belongs to its filesystem population. Supported filenames include ZIP, JAR, WAR, EAR, AAR, APK, wheel, NuGet package, tar, tar.gz and tar.bz2. ZIP and tar listings strip one leading `./` from member names. Interior `.` segments and repeated prefixes remain invalid. No member is extracted. Archive names with absolute paths, drive prefixes, traversal, control characters or backslashes stop the listing with partial coverage.
+The optional `archives` array lists regular members separately from the on-disk file counts. The original archive file still belongs to its filesystem population. Supported filenames include ZIP, JAR, WAR, EAR, AAR, APK, wheel, NuGet package, tar, tar.gz and tar.bz2. ZIP and tar listings skip root directory entries named `.` or `./` and strip one leading `./` from member names. Interior `.` segments and repeated prefixes remain invalid. No member is extracted. Archive names with absolute paths, drive prefixes, traversal, control characters or backslashes stop the listing with partial coverage.
 
 - `language` and `role` are filename hints from the bundled language catalog. Ambiguous language guesses are omitted. The archive reader does not inspect member content.
 - `layout_hint` identifies possible OCI images from `oci-layout` plus `index.json`, or Docker archives from `manifest.json` plus layer or blob names. It does not verify manifests, inspect nested layers or reconstruct a filesystem.

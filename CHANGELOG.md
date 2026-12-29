@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.12.0 (candidate)
+## 1.12.0 (2026-12-29)
 
 **Git selection change.** When scanning a linked worktree or submodule directly, `--source auto` now fails if Git metadata lives outside the scan root. For a trusted checkout use `dircue map --source git <path>` to retain the committed view. See [migration guidance](docs/GIT_SOURCE_LAYOUTS.md).
 

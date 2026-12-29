@@ -992,10 +992,11 @@ def case_extended_details(binary: str, drive: str, meta: dict) -> tuple:
         # Take the writer's index before close. Some readers also mistake
         # the signature inside a legal comment for the end of the directory.
         with zipfile.ZipFile(root / "compressible.jar", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("./", b"")
             z.writestr("./META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n")
             z.writestr("./openapi.json", b'{"description":"' + b"a" * 20480 + b'"}')
             z.comment = b"contains PK\x05\x06 marker inside comment"
-            expected["compressible.jar"] = [(m.filename[2:], m.file_size) for m in z.infolist()]
+            expected["compressible.jar"] = [(m.filename[2:], m.file_size) for m in z.infolist() if not m.is_dir()]
         for suffix, mode in (("tar", "w"), ("tar.gz", "w:gz"), ("tar.bz2", "w:bz2")):
             name = "archive." + suffix
             with tarfile.open(root / name, mode) as t:

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
+	"io/fs"
 	"strings"
 	"testing"
 )
@@ -154,6 +155,31 @@ func TestZipInvalidIndex(t *testing.T) {
 		inspectArchive(data, &a)
 		if a.Status != "partial" || a.Reason != tc.reason || len(a.Members) > 0 {
 			t.Errorf("%s: %+v", tc.name, a)
+		}
+	}
+}
+
+func TestZipRootDirectory(t *testing.T) {
+	for _, root := range []string{".", "./"} {
+		var buf bytes.Buffer
+		w := zip.NewWriter(&buf)
+		h := &zip.FileHeader{Name: root}
+		if root == "." {
+			h.SetMode(fs.ModeDir | 0755)
+		}
+		if _, err := w.CreateHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Create("./main.py"); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		a := Archive{Format: "zip"}
+		inspectArchive(buf.Bytes(), &a)
+		if a.Status != "complete" || a.Reason != "" || len(a.Members) != 1 || a.Members[0].Path != "main.py" || a.Members[0].Language != "Python" {
+			t.Errorf("root %q: %+v", root, a)
 		}
 	}
 }

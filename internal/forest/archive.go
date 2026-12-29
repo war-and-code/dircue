@@ -260,6 +260,9 @@ func (b *archiveBudget) inspect(data []byte, a *Archive) {
 		// archives while charging every declared size to both byte budgets.
 		limit = min(limit, max(zipRatioFloor, ratioLimit))
 		for _, f := range z.File {
+			if (f.Name == "." || f.Name == "./") && f.Mode().IsDir() {
+				continue
+			}
 			name := archiveMemberName(f.Name)
 			if !memberPath(name) {
 				a.Reason = "unsafe_member_path"
