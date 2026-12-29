@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	commitgraph "github.com/war-and-code/dircue/third_party/go-git/plumbing/format/commitgraph/v2"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	commitgraph "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/commitgraph/v2"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
 )
 
 // graphCommitNode is a reduced representation of Commit as presented in the commit

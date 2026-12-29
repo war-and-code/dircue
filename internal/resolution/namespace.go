@@ -5,9 +5,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 var namespaceID = regexp.MustCompile(`^[A-Za-z0-9]+(?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$`)

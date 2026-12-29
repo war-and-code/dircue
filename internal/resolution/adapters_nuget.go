@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 )
 
 func (a *adapterInventory) nugetPlans() []*adapterPlan {

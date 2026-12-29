@@ -6,9 +6,9 @@ import (
 	"io"
 	"sort"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/pktline"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/protocol/packp/capability"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/pktline"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/protocol/packp/capability"
 )
 
 // Encode writes the AdvRefs encoding to a writer.

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/discovery"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/discovery"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 func discoveryOptions() Options {

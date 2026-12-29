@@ -3,7 +3,7 @@ package v2
 import (
 	"math"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 // MemoryIndex provides a way to build the commit-graph in memory

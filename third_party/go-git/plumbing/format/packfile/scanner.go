@@ -10,11 +10,11 @@ import (
 	"hash/crc32"
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/hash"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/binary"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/sync"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/hash"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/binary"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/sync"
 )
 
 var (

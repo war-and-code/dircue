@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 func newContentCommand(o *options) *cobra.Command {

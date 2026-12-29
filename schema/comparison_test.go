@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/reportdiff"
-	profileschema "github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
+	profileschema "github.com/war-and-code/dircue/v2/schema"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )

@@ -11,12 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/cache"
-	formatcfg "github.com/war-and-code/dircue/third_party/go-git/plumbing/format/config"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
-	"github.com/war-and-code/dircue/third_party/go-git/storage/filesystem"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/cache"
+	formatcfg "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/config"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/storage/filesystem"
 )
 
 // LocalHistory exposes only the object and reference operations needed to

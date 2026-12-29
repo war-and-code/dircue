@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/internal/reportdiff"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/cli"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 func TestPartialFocusedMetricsRoundTripThroughSavedExplanation(t *testing.T) {

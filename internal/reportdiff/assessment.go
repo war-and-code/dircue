@@ -1,8 +1,8 @@
 package reportdiff
 
 import (
-	"github.com/war-and-code/dircue/internal/assessment"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/assessment"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 // Assessment compares aggregate measurements. Retained examples are metadata,

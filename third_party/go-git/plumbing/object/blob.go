@@ -3,9 +3,9 @@ package object
 import (
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
 )
 
 // Blob is used to store arbitrary data - it is generally a file.

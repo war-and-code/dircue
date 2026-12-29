@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
 )
 
 func TestLanguageFactCacheMatchesFreshAndInvalidates(t *testing.T) {

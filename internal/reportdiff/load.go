@@ -12,14 +12,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/assessment"
-	"github.com/war-and-code/dircue/internal/environments"
-	"github.com/war-and-code/dircue/internal/explain"
-	"github.com/war-and-code/dircue/internal/focus"
-	"github.com/war-and-code/dircue/internal/jsontext"
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/assessment"
+	"github.com/war-and-code/dircue/v2/internal/environments"
+	"github.com/war-and-code/dircue/v2/internal/explain"
+	"github.com/war-and-code/dircue/v2/internal/focus"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 // Numeric tokens remain exact json.Number values. These bounds prevent the

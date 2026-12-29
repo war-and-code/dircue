@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"io"
 
-	"github.com/war-and-code/dircue/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
 )
 
 func inspectJSONL(ctx context.Context, data []byte, eof bool, a *accumulator) {

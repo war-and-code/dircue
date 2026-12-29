@@ -9,7 +9,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/war-and-code/dircue/internal/jsonschema"
+	"github.com/war-and-code/dircue/v2/internal/jsonschema"
 )
 
 //go:embed profile.schema.json

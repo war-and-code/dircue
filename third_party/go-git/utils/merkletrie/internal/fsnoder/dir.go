@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie/noder"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie/noder"
 )
 
 // Dir values implement directory-like noders.

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-git/config"
-	cfgformat "github.com/war-and-code/dircue/third_party/go-git/plumbing/format/config"
-	"github.com/war-and-code/dircue/third_party/go-git/storage"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/config"
+	cfgformat "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/config"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/storage"
 )
 
 var (

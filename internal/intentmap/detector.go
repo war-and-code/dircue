@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 type Detector struct {

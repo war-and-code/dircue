@@ -10,7 +10,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const descriptor = `{"version":"1.0.0","descriptors":[{"id":"jvm","version":"1.2.3","tool":"analyzer","tool_version":"2.0.0","ecosystems":["maven"],"prerequisites":["local_inputs"],"expected_coverage":"runtime","output_kind":"example-json","argv":["analyzer","--input={unit_root}","{report}"]}]}`

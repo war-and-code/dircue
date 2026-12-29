@@ -3,7 +3,7 @@ package structure
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/war-and-code/dircue/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
 	"io"
 	"strings"
 	"unicode"

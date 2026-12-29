@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/war-and-code/dircue/internal/scanner"
-	enry "github.com/war-and-code/dircue/third_party/go-enry"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
 )
 
 // JSON keys retain the original evidence format across the project rename.

@@ -34,7 +34,7 @@ func TestMaintainedGoGitSourceMatchesProvenance(t *testing.T) {
 	if manifest.Module != "github.com/go-git/go-git/v5" || manifest.Version != "v5.19.2" || len(manifest.Files) == 0 || len(manifest.UpstreamFiles) == 0 {
 		t.Fatal("unexpected or empty go-git provenance")
 	}
-	if manifest.RuntimeModule != "github.com/war-and-code/dircue/third_party/go-git" {
+	if manifest.RuntimeModule != "github.com/war-and-code/dircue/v2/third_party/go-git" {
 		t.Fatalf("unexpected embedded go-git import path %q", manifest.RuntimeModule)
 	}
 	check := func(base, relative, expected string) {

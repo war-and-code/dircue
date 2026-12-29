@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/pktline"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/pktline"
 )
 
 // Decode reads the next upload-request form its input and

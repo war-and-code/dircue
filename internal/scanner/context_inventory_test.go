@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/environments"
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/environments"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 // Exhaust the selected-path budgets without creating hundreds of thousands

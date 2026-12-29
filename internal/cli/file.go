@@ -10,7 +10,7 @@ import (
 	"sync"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 //go:embed mimedata/ext_mime.db

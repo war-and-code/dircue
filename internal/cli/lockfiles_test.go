@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 const cliLockfileManifest = `{"name":"app","dependencies":{"left-pad":"1.0.0"}}`

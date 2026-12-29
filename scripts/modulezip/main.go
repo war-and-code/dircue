@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	modulePath = "github.com/war-and-code/dircue"
+	modulePath = "github.com/war-and-code/dircue/v2"
 	version    = "v1.0.0"
 )
 

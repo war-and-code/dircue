@@ -6,8 +6,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/pktline"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/pktline"
 )
 
 // Encode writes the UlReq encoding of u to the stream.

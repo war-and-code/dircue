@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/hash"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/hash"
 )
 
 // Hash SHA1 hashed content

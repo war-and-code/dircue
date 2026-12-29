@@ -33,7 +33,7 @@ func TestMaintainedEnrySourceMatchesProvenance(t *testing.T) {
 	if provenance.LinguistVersion != "9.7.0" || provenance.EnryVersion != "v2.9.6" || len(provenance.Files) == 0 || len(provenance.UpstreamFiles) == 0 {
 		t.Fatal("unexpected or empty source provenance")
 	}
-	if provenance.RuntimeModule != "github.com/war-and-code/dircue/third_party/go-enry" {
+	if provenance.RuntimeModule != "github.com/war-and-code/dircue/v2/third_party/go-enry" {
 		t.Fatalf("unexpected embedded Enry import path %q", provenance.RuntimeModule)
 	}
 	check := func(filename, expected string) {
@@ -96,7 +96,7 @@ func TestRootModuleSupportsVersionedInstallShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if !strings.Contains(text, "module github.com/war-and-code/dircue\n") {
+	if !strings.Contains(text, "module github.com/war-and-code/dircue/v2\n") {
 		t.Fatal("root module path does not match the published repository")
 	}
 	if strings.Contains(text, "replace ") {

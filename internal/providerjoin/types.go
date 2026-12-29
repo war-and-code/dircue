@@ -6,7 +6,7 @@ package providerjoin
 import (
 	"context"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const Version = "1.0.0"

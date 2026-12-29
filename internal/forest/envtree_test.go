@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/forest"
+	"github.com/war-and-code/dircue/v2/internal/forest"
 )
 
 // makeRoot creates a temp dir, populates it with the given tree, and returns

@@ -4,7 +4,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 // InspectSyntax reuses the bounded native npm/NuGet lock reader without running

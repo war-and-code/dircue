@@ -4,8 +4,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/deployables"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/deployables"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // addProcfileEdges links a process to the unique selected component that owns

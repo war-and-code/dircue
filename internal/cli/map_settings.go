@@ -10,12 +10,12 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/intentmap"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/internal/resolution"
-	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/intentmap"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 var mapPresetNames = []string{"balanced", "low-memory", "thorough"}

@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	assessmentpkg "github.com/war-and-code/dircue/internal/assessment"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/discovery"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/reportdiff"
-	"github.com/war-and-code/dircue/internal/scanner"
+	assessmentpkg "github.com/war-and-code/dircue/v2/internal/assessment"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/discovery"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 func assessmentProfile(t *testing.T, files map[string]string) profile.Report {

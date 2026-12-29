@@ -8,9 +8,9 @@ import (
 	"testing"
 	time "time"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
-	git "github.com/war-and-code/dircue/third_party/go-git"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
+	git "github.com/war-and-code/dircue/v2/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
 )
 
 func TestMapLaunchFacetsInGitAndDirectoryModesThroughAliases(t *testing.T) {

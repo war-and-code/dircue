@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 // CommitData is a reduced representation of Commit as presented in the commit graph

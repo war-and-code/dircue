@@ -5,7 +5,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/projects"
 )
 
 // WorkerReadAheadBytes bounds the optional full-file fan-out per active worker.

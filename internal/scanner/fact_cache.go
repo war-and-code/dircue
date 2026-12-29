@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/factcache"
-	"github.com/war-and-code/dircue/third_party/go-enry/regex"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
+	"github.com/war-and-code/dircue/v2/third_party/go-enry/regex"
 )
 
 const languageFactVersion = "dircue-enry-fact-v1:d7039aff279c14ed90ea04ce1cb5e8da575a56009dc823f3367b406f79479d4c"

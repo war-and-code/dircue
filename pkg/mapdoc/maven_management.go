@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 // MavenManagementObservation records literal, local evidence, never an effective model.

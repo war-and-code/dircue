@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 
-	mindex "github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie/index"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie/noder"
+	mindex "github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie/index"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie/noder"
 )
 
 // Status represents the current status of a Worktree.

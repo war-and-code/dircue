@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/gradlelexer"
+	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
 )
 
 const jvmMavenNamespace = "http://maven.apache.org/POM/4.0.0"

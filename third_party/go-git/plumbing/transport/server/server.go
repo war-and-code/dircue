@@ -8,14 +8,14 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/packfile"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/protocol/packp"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/protocol/packp/capability"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/revlist"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport"
-	"github.com/war-and-code/dircue/third_party/go-git/utils/ioutil"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/packfile"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/protocol/packp"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/protocol/packp/capability"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/revlist"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/ioutil"
 )
 
 var DefaultServer = NewServer(DefaultLoader)

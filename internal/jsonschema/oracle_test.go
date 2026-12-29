@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	upstream "github.com/santhosh-tekuri/jsonschema/v5"
-	private "github.com/war-and-code/dircue/internal/jsonschema"
+	private "github.com/war-and-code/dircue/v2/internal/jsonschema"
 )
 
 func TestUnmodifiedUpstreamParity(t *testing.T) {

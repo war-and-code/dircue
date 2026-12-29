@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport/internal/common"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport/internal/common"
 	"golang.org/x/sys/execabs"
 )
 

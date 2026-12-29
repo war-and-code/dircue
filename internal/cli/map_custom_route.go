@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/customroute"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/customroute"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func runCustomUnitRoutes(cmd *cobra.Command, reportPath, descriptorPath string, expectedSpecs []string, jsonOutput bool) error {

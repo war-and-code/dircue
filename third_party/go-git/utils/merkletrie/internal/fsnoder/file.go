@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 
-	"github.com/war-and-code/dircue/third_party/go-git/utils/merkletrie/noder"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/utils/merkletrie/noder"
 )
 
 // file values represent file-like noders in a merkle trie.

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/rules"
+	"github.com/war-and-code/dircue/v2/internal/rules"
 )
 
 func TestRulesFIFOIsNotOpened(t *testing.T) {

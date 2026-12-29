@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	format "github.com/war-and-code/dircue/third_party/go-git/plumbing/format/config"
+	format "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/config"
 )
 
 var (

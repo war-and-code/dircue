@@ -7,8 +7,8 @@ import (
 	"io"
 	"path"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
 	"gopkg.in/yaml.v3"
 )
 

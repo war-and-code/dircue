@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/codemetrics/internal/sccprocessor"
-	upstream "github.com/war-and-code/dircue/third_party/scc/processor"
+	"github.com/war-and-code/dircue/v2/internal/codemetrics/internal/sccprocessor"
+	upstream "github.com/war-and-code/dircue/v2/third_party/scc/processor"
 )
 
 func TestGrammars(t *testing.T) {

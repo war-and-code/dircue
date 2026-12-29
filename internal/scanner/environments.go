@@ -8,9 +8,9 @@ import (
 	"path"
 	"slices"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/environments"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/environments"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 // environmentAccumulator retains selected configuration readers, never paths

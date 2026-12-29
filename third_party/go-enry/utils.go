@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-enry/data"
-	"github.com/war-and-code/dircue/third_party/go-enry/regex"
+	"github.com/war-and-code/dircue/v2/third_party/go-enry/data"
+	"github.com/war-and-code/dircue/v2/third_party/go-enry/regex"
 )
 
 const binSniffLen = 8000

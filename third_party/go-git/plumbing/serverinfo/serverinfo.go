@@ -4,12 +4,12 @@ import (
 	"fmt"
 
 	"github.com/go-git/go-billy/v5"
-	"github.com/war-and-code/dircue/third_party/go-git"
-	"github.com/war-and-code/dircue/third_party/go-git/internal/reference"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/storer"
-	"github.com/war-and-code/dircue/third_party/go-git/storage"
+	"github.com/war-and-code/dircue/v2/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/internal/reference"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/storage"
 )
 
 // UpdateServerInfo updates the server info files in the repository.

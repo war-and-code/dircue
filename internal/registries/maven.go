@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 )
 
 const (

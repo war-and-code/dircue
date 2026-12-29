@@ -1,7 +1,7 @@
 package declarations
 
 import (
-	"github.com/war-and-code/dircue/pkg/buildsys"
+	"github.com/war-and-code/dircue/v2/pkg/buildsys"
 	"unicode/utf8"
 )
 

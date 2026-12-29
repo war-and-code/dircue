@@ -8,9 +8,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 const lockfilesNPMManifest = `{"name":"app","dependencies":{"left-pad":"1.0.0"}}`

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
 )
 
 func TestNuGetUpdateOnlyOwnershipAndLockfileEvidence(t *testing.T) {

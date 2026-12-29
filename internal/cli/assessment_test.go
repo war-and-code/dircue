@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/assessment"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/assessment"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 func executeAssessmentJSON(t *testing.T, args ...string) (*profile.Report, []byte) {

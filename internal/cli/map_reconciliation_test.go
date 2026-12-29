@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func TestMapUnitReconciliationAttachedReports(t *testing.T) {

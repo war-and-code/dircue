@@ -12,11 +12,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/coverageledger"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/providerjoin"
-	"github.com/war-and-code/dircue/internal/sariflocate"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/coverageledger"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/providerjoin"
+	"github.com/war-and-code/dircue/v2/internal/sariflocate"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func joinMapAttachments(cmd *cobra.Command, doc mapdoc.Document, attachments []providerjoin.Attachment, assertions map[string]providerjoin.PackageAssertion, callerAsserted bool, settings resolvedMapSettings) (mapdoc.Document, error) {

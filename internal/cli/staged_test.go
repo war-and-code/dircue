@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/projects"
 )
 
 func stagedFixture(t *testing.T, files map[string]string) string {

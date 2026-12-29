@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/mapdiff"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/mapdiff"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const maxMapComparisonBytes = 64 << 20

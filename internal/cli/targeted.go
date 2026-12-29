@@ -6,8 +6,8 @@ import (
 	"slices"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/availability"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/availability"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 func addFocusFlags(command *cobra.Command, opts *options) {

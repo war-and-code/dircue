@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/jsonschema"
+	"github.com/war-and-code/dircue/v2/internal/jsonschema"
 )
 
 func comparisonFixture() Document {

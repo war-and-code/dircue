@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
 	jsoniter "github.com/json-iterator/go"
 )
 

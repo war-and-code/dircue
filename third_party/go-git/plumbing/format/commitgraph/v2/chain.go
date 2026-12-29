@@ -6,7 +6,7 @@ import (
 	"path"
 
 	"github.com/go-git/go-billy/v5"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 // OpenChainFile reads a commit chain file and returns a slice of the hashes within it

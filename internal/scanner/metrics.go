@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/codemetrics"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/codemetrics"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 const DefaultMetricsMaxFileBytes int64 = 16 * 1024 * 1024

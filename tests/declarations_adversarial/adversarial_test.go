@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/scanner"
-	git "github.com/war-and-code/dircue/third_party/go-git"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	git "github.com/war-and-code/dircue/v2/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
 )
 
 func TestHostileManifestShapes(t *testing.T) {

@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 
 	"github.com/go-git/go-billy/v5"
-	"github.com/war-and-code/dircue/third_party/go-git/config"
-	"github.com/war-and-code/dircue/third_party/go-git/internal/pathutil"
-	giturl "github.com/war-and-code/dircue/third_party/go-git/internal/url"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/index"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/transport"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/config"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/internal/pathutil"
+	giturl "github.com/war-and-code/dircue/v2/third_party/go-git/internal/url"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/index"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/transport"
 )
 
 var (

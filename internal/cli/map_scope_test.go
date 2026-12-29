@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/v2/dircuemap"
 )
 
 func TestMapScopeSettingsAndValidation(t *testing.T) {

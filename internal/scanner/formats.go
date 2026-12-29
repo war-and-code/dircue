@@ -2,7 +2,7 @@ package scanner
 
 import (
 	"context"
-	"github.com/war-and-code/dircue/internal/formats"
+	"github.com/war-and-code/dircue/v2/internal/formats"
 	"os"
 )
 

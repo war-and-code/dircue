@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
 )
 
 func newCacheCommand(name string) *cobra.Command {

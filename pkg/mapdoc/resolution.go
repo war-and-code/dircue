@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 // ResolutionFingerprintRuleSet identifies the path and content hashing format used by ResolutionDigest.

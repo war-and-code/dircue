@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const SchemaVersion = "1.0.0"

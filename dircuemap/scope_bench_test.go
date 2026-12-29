@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/v2/dircuemap"
 )
 
 // BenchmarkScope compares the scoped inventory to the full map that formerly

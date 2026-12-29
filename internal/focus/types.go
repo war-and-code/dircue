@@ -3,7 +3,7 @@
 // build-tool configuration.
 package focus
 
-import "github.com/war-and-code/dircue/internal/declarations"
+import "github.com/war-and-code/dircue/v2/internal/declarations"
 
 const (
 	Provider        = "dircue"

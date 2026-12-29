@@ -8,9 +8,9 @@ import (
 	"os"
 	"path"
 
-	"github.com/war-and-code/dircue/internal/gitmeta"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/filemode"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/index"
+	"github.com/war-and-code/dircue/v2/internal/gitmeta"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/filemode"
+	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/index"
 )
 
 const (

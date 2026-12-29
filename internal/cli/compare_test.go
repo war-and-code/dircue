@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/reportdiff"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
 )
 
 func compareReports(t *testing.T) (string, string) {

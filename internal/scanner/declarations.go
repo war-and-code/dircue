@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 func declarationCandidate(root *os.Root, item job) *declarations.Candidate {

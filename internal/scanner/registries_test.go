@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/structure"
 )
 
 const registryNPM = "registry=https://registry.npmjs.org/\n"
