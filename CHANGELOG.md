@@ -8,6 +8,7 @@
 - Expose map settings provenance, optional language caching, bounded history and forest details.
 - Reuse eligible Git reads across observers and expose the memory budget as `git.shared_read_bytes`.
 - Support explicit Git subtrees, exact tree replay and bare repositories. Qualify subtree language coverage and warn when automatic selection scans a bare store as directory files.
+- Retain Git source warnings alongside `tree_size_limit`, including the fallback warning for a checkout with no commits.
 
 ## 1.11.0 (2026-12-28)
 
