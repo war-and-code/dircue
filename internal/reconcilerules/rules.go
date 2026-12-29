@@ -405,7 +405,7 @@ func finish(out []Direct, reasons []string) ([]Direct, []string) {
 		for j < len(out) && out[j].Member == out[i].Member && out[j].Ecosystem == out[i].Ecosystem && out[j].Key == out[i].Key && out[j].Scope == out[i].Scope {
 			j++
 		}
-		if j-i > 1 {
+		if out[i].Key != "" && j-i > 1 {
 			for k := i; k < j; k++ {
 				out[k].Reason = "duplicate_or_colliding_declarations"
 			}

@@ -14,7 +14,8 @@ var fields = map[string]map[string]string{
 	"component":      {"bom-ref": "string", "type": "string", "name": "string", "group": "string", "version": "string", "purl": "string", "components": "[]component", "evidence": "evidence", "hashes": "[]hash"},
 	"metadata":       {"component": "component", "tools": "tools"},
 	"tools":          {"components": "[]component", "services": "[]service"},
-	"tool":           {"name": "string", "version": "string", "vendor": "string"},
+	"tool":           {"group": "string", "name": "string", "version": "string", "vendor": "string"},
+	"service":        {"group": "string", "name": "string", "version": "string"},
 	"evidence":       {"occurrences": "[]occurrence"},
 	"occurrence":     {"location": "string"},
 	"dependency":     {"ref": "string", "dependsOn": "[]string", "provides": "[]string"},
@@ -101,6 +102,10 @@ func validateJSON(data []byte, kind string, budget *Budget) error {
 			switch shape {
 			case "component", "artifact":
 				if !seen["name"] || !seen["type"] || shape == "artifact" && !seen["id"] {
+					return ErrInvalid
+				}
+			case "service":
+				if !seen["name"] {
 					return ErrInvalid
 				}
 			case "dependency":

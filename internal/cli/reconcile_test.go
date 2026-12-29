@@ -223,3 +223,53 @@ func TestReconcileRejectsIgnoredFlagsAndCancelledContext(t *testing.T) {
 		t.Fatalf("cancelled reconcile: %v %q", err, out.String())
 	}
 }
+
+func TestReconcileValidatesInputsBeforeLiveScan(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "no-checkout")
+	bom := filepath.Join(dir, "bom.json")
+	if err := os.WriteFile(bom, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "invalid-bindings.json")
+	if err := os.WriteFile(bad, []byte(`[{"report_sha256":"SECRET_MARKER"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	large := filepath.Join(dir, "oversized.json")
+	if err := os.WriteFile(large, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(large, dircuemap.MaxAttachmentBytes+1); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, source := range []string{"directory", "git"} {
+		for _, tc := range []struct {
+			name string
+			args []string
+			want string
+		}{
+			{"negative rows", []string{"--max-rows=-1"}, "reconciliation rows"},
+			{"oversized edges", []string{"--max-edges=250001"}, "reconciliation edges"},
+			{"oversized visits", []string{"--max-visits=1000001"}, "reconciliation visits"},
+			{"oversized components", []string{"--max-components=100001"}, "reconciliation components"},
+			{"oversized output", []string{"--max-output-bytes=8388609"}, "reconciliation output bytes"},
+			{"empty binding path", []string{"--bindings", ""}, "--bindings requires a value"},
+			{"missing bindings", []string{"--bindings", missing}, "cannot open bindings"},
+			{"malformed binding JSON", []string{"--bindings", bad}, "report binding"},
+			{"wrong binding schema", []string{"--bindings", bom}, "report binding"},
+			{"oversized bindings", []string{"--bindings", large}, "bindings file exceeds byte limit"},
+			{"unreadable attachment", []string{"--attach", "syft-json=" + missing}, "cannot open attachment"},
+			{"oversized attachment", []string{"--attach", "cyclonedx-json=" + large}, "attachment exceeds byte limit"},
+			{"incompatible kinds", []string{"--attach", "syft-json=" + bom}, "conflicting attachment kinds"},
+		} {
+			t.Run(source+"/"+tc.name, func(t *testing.T) {
+				args := []string{"reconcile", "--source", source, missing, "--attach", "cyclonedx-json=" + bom, "--json"}
+				out, stderr, err := invoke(append(args, tc.args...)...)
+				if err == nil || out != "" || !strings.Contains(err.Error(), tc.want) || strings.Contains(stderr+err.Error(), "SECRET_MARKER") {
+					t.Errorf("expected %q before source access, got %v %q %q", tc.want, err, stderr, out)
+				}
+			})
+		}
+	}
+}

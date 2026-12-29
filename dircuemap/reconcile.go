@@ -3,6 +3,7 @@ package dircuemap
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -16,15 +17,26 @@ import (
 
 var errReconcileLimit = errors.New("reconciliation input or output exceeds limits")
 
+// Validate checks configured limits without changing zero-valued defaults.
+// Whether the output envelope fits also depends on the supplied evidence.
+func (l ReconcileLimits) Validate() error {
+	return l.defaults()
+}
+
 func (l *ReconcileLimits) defaults() error {
 	for _, v := range []struct {
+		name              string
 		value             *int
 		standard, maximum int
 	}{
-		{&l.Components, 25000, 100000}, {&l.Edges, 100000, 250000}, {&l.Visits, 250000, 1000000}, {&l.Rows, 8192, 65536}, {&l.OutputBytes, 8 << 20, 8 << 20},
+		{"components", &l.Components, 25000, 100000},
+		{"edges", &l.Edges, 100000, 250000},
+		{"visits", &l.Visits, 250000, 1000000},
+		{"rows", &l.Rows, 8192, 65536},
+		{"output bytes", &l.OutputBytes, 8 << 20, 8 << 20},
 	} {
 		if *v.value < 0 || *v.value > v.maximum {
-			return errReconcileLimit
+			return fmt.Errorf("reconciliation %s must be between 0 and %d", v.name, v.maximum)
 		}
 		if *v.value == 0 {
 			*v.value = v.standard
@@ -360,7 +372,7 @@ func (run *reconciliationRun) aggregate(a *analysis) {
 	f.OmittedEdges += r.OmittedEdges
 	f.OmittedTraversals += r.OmittedTraversals
 	for _, p := range r.UnattributedSample {
-		if len(f.UnattributedSample) < 8 && run.output.take(p, 1) {
+		if len(f.UnattributedSample) < 8 && !slices.Contains(f.UnattributedSample, p) && run.output.take(p, 1) {
 			f.UnattributedSample = append(f.UnattributedSample, p)
 		}
 	}

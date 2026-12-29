@@ -212,7 +212,7 @@ func (run *reconciliationRun) resolveRoots(a *analysis, refs map[string][]int, m
 					c.RootStatus = "ambiguous"
 					break
 				}
-				if o.Basis == "occurrence" && !compatible(o, c.subject) {
+				if o.Basis == "occurrence" && !c.acceptsOccurrence(o) {
 					c.RootStatus = "conflict"
 					l.ambiguous = true
 				}
@@ -246,7 +246,7 @@ func (run *reconciliationRun) resolveRoots(a *analysis, refs map[string][]int, m
 			}
 		}
 		if sole != nil && !b.HasGraph && !l.ambiguous && !l.root && (sole.RootStatus == "matched" || sole.RootStatus == "unspecified") &&
-			(len(c.Locations) == 0 || len(l.owners) == 1 && compatible(l.owners[0], sole.subject)) {
+			(len(c.Locations) == 0 || len(l.owners) == 1 && sole.acceptsOccurrence(l.owners[0])) {
 			a.link(i, sole.subject, "caller", sole.ID, nil, 0)
 		}
 	}

@@ -13,7 +13,13 @@ const nugetProps = `<Project><PropertyGroup><ManagePackageVersionsCentrally>true
 const nugetLock = `{"version":2,"dependencies":{"net8.0":{"example.core":{"type":"Direct","requested":"[1.0.0, )","resolved":"1.0.0"}},"net9.0":{"EXAMPLE.CORE":{"type":"Direct","requested":"[2.0.0, )","resolved":"2.1.0"}},"net10.0":{}}}`
 
 func TestNuGetLinksGroupsAndSharedProps(t *testing.T) {
-	files := map[string]string{"Directory.Packages.props": nugetProps, "a/A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core"/></ItemGroup></Project>`, "b/B.csproj": `<Project><ItemGroup><PackageReference Include="example.core"/></ItemGroup></Project>`, "a/packages.lock.json": nugetLock, "b/packages.lock.json": nugetLock}
+	files := map[string]string{
+		"Directory.Packages.props": nugetProps,
+		"a/A.csproj":               `<Project><ItemGroup><PackageReference Include="Example.Core"/></ItemGroup></Project>`,
+		"b/B.csproj":               `<Project><ItemGroup><PackageReference Include="example.core"/></ItemGroup></Project>`,
+		"a/packages.lock.json":     strings.Replace(nugetLock, `"version":2`, `"version":1`, 1),
+		"b/packages.lock.json":     nugetLock,
+	}
 	for _, p := range []string{"a/A.csproj", "b/B.csproj"} {
 		u := adapterUnit(t, files, "nuget:"+p)
 		if u.NuGetLinks == nil || len(u.NuGetLinks.Links) != 3 {
@@ -34,6 +40,7 @@ func TestNuGetLinksGroupsAndSharedProps(t *testing.T) {
 		}
 	}
 }
+
 func TestNuGetLinksUncertainAndNearest(t *testing.T) {
 	for _, tc := range []struct {
 		name, ref, props string

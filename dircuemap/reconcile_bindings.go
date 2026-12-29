@@ -48,8 +48,11 @@ func canonicalBindings(rows []ReportBinding) ([]ReportBinding, error) {
 	out := slices.Clone(rows)
 	seen := map[ReportBinding]bool{}
 	for _, b := range out {
+		if len(b.UnitID) > 4096 || len(b.MemberID) > 4096 || len(b.TargetID) > 2048 {
+			return nil, errBinding
+		}
 		for _, s := range []string{b.UnitID, b.MemberID, b.TargetID} {
-			if len(s) > 4096 || !utf8.ValidString(s) || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+			if !utf8.ValidString(s) || strings.IndexFunc(s, unicode.IsControl) >= 0 {
 				return nil, errBinding
 			}
 		}
@@ -192,6 +195,13 @@ func (x *subjectIndex) associated(s *savedSnapshot, t *Target, c subject) bool {
 type claim struct {
 	BindingEvidence
 	subject
+	manifestTarget bool
+}
+
+// A declared artifact can belong to a member without being the manifest
+// named by an occurrence. Only the manifest itself is interchangeable.
+func (c claim) acceptsOccurrence(o Attribution) bool {
+	return compatible(o, c.subject) && (c.target == "" || c.manifestTarget || c.target == o.TargetID)
 }
 
 func (x *subjectIndex) resolve(s *savedSnapshot, b ReportBinding) (claim, error) {
@@ -218,6 +228,7 @@ func (x *subjectIndex) resolve(s *savedSnapshot, b ReportBinding) (claim, error)
 		if c.unit != "" && !x.associated(s, t, c.subject) {
 			return claim{}, errBinding
 		}
+		c.manifestTarget = t.ParentArchive == "" && t.Path == c.member
 	}
 	if b.SourceTree != "" || b.SnapshotSHA256 != "" {
 		c.SourceStatus = "matched_assertion"

@@ -36,7 +36,7 @@ type cycloneDocument struct {
 	Components []nativeComponent `json:"components"`
 	Metadata   struct {
 		Component *nativeComponent `json:"component"`
-		Tools     json.RawMessage  `json:"tools"`
+		Tools     generatorSummary `json:"tools"`
 	} `json:"metadata"`
 	Dependencies []dependency `json:"dependencies"`
 }
@@ -94,7 +94,7 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 			r.graphIncomplete = true
 		}
 		r.SpecVersion = doc.Spec
-		r.Generator, r.GeneratorVersion = generator(doc.Metadata.Tools)
+		r.Generator, r.GeneratorVersion = doc.Metadata.Tools.name, doc.Metadata.Tools.version
 		var add func(nativeComponent, bool) error
 		add = func(c nativeComponent, root bool) error {
 			// The mandatory component fields cannot be missing or wrong-shaped.
@@ -274,32 +274,8 @@ func makeComponent(c nativeComponent, root bool) Component {
 			x.PURL, x.Ecosystem, x.Key, x.Version = "", "", "", ""
 			x.Conflict = true
 		}
-		name := key
-		if ecosystem == "maven" {
-			_, name, _ = strings.Cut(key, ":")
-		} else if i := strings.LastIndex(name, "/"); i >= 0 {
-			name = name[i+1:]
-		}
-		switch {
-		case ecosystem == "maven":
-			group, _, _ := strings.Cut(key, ":")
-			if c.Name != name || c.Group != "" && c.Group != group {
-				x.Conflict = true
-			}
-		case len(c.Name) > 4096:
+		if !matchesComponentName(ecosystem, key, c.Group, c.Name) {
 			x.Conflict = true
-		default:
-			nameParts := strings.Split(c.Name, "/")
-			for i := range nameParts {
-				nameParts[i] = encodePart(nameParts[i])
-			}
-			_, _, reported, _, nameOK := NormalizePURL("pkg:" + ecosystem + "/" + strings.Join(nameParts, "/"))
-			if !nameOK || reported != name && reported != key {
-				x.Conflict = true
-			}
-			if ecosystem == "npm" && c.Group != "" && key != c.Group+"/"+name {
-				x.Conflict = true
-			}
 		}
 	} else if c.PURL != "" {
 		x.Conflict = true
@@ -351,34 +327,35 @@ func digest(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-func generator(raw json.RawMessage) (string, string) {
-	if len(raw) == 0 {
-		return "", ""
-	}
-	var tools []struct{ Name, Version string }
-	if raw[0] == '[' {
-		_ = json.Unmarshal(raw, &tools)
-	} else {
-		var object struct {
-			Components []struct{ Name, Version string }
+// CycloneDX supports a legacy tools array and an object containing tools
+// described as components or services. Neither is part of the inventory.
+type generatorSummary struct{ name, version string }
+
+func (g *generatorSummary) UnmarshalJSON(raw []byte) error {
+	type tool struct{ Group, Name, Version string }
+	var tools struct{ Components, Services []tool }
+	if len(raw) > 0 && raw[0] == '[' {
+		if err := json.Unmarshal(raw, &tools.Components); err != nil {
+			return err
 		}
-		_ = json.Unmarshal(raw, &object)
-		tools = object.Components
+	} else if err := json.Unmarshal(raw, &tools); err != nil {
+		return err
 	}
-	// One deterministic summary; distinct producers are retained as a neutral
-	// marker rather than inventing an identity from their concatenated strings.
-	name, version := "", ""
-	for _, tool := range tools {
-		n, v := safeText(tool.Name), safeText(tool.Version)
-		if n == "" {
-			continue
+	for _, entries := range [][]tool{tools.Components, tools.Services} {
+		for _, entry := range entries {
+			name := safeGeneratorName(entry.Group, entry.Name)
+			if name == "" {
+				continue
+			}
+			version := safeText(entry.Version)
+			if g.name != "" && (g.name != name || g.version != version) {
+				g.name, g.version = "multiple", ""
+				return nil
+			}
+			g.name, g.version = name, version
 		}
-		if name != "" && (name != n || version != v) {
-			return "multiple", ""
-		}
-		name, version = n, v
 	}
-	return name, version
+	return nil
 }
 
 func validCycloneType(kind, spec string) bool {

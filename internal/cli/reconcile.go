@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,9 +36,6 @@ func newReconcileCommand(opts *options) *cobra.Command {
 			}
 			if !live {
 				for _, flag := range analysisFlagNames {
-					if flag == "source" || flag == "breakdown" || flag == "strategies" {
-						continue
-					}
 					if cmd.Flags().Changed(flag) {
 						return fmt.Errorf("--%s requires live reconciliation with --source directory or git", flag)
 					}
@@ -48,10 +46,13 @@ func newReconcileCommand(opts *options) *cobra.Command {
 					}
 				}
 			} else {
-				for _, flag := range []string{"rev", "tree", "on-error"} {
+				for _, flag := range []string{"rev", "tree", "on-error", "context-file", "selection-sha256"} {
 					if cmd.Flags().Changed(flag) && cmd.Flags().Lookup(flag).Value.String() == "" {
 						return fmt.Errorf("--%s requires a value", flag)
 					}
+				}
+				if sharedBytes < 0 {
+					return fmt.Errorf("--git-shared-read-bytes cannot be negative")
 				}
 				if cmd.Flags().Changed("tree-size") && opts.maxTreeSize < 1 {
 					return fmt.Errorf("--tree-size must be positive")
@@ -60,13 +61,15 @@ func newReconcileCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--rev and --tree require --source git")
 				}
 			}
+			if err := limits.Validate(); err != nil {
+				return err
+			}
 			if len(attachments) == 0 {
 				return fmt.Errorf("at least one --attach is required")
 			}
 			if len(attachments) > dircuemap.MaxReportAttachments {
 				return fmt.Errorf("attachments exceed report count limit")
 			}
-			type reportPath struct{ kind, path string }
 			paths := make([]reportPath, 0, len(attachments))
 			for _, value := range attachments {
 				kind, path, ok := strings.Cut(value, "=")
@@ -75,12 +78,30 @@ func newReconcileCommand(opts *options) *cobra.Command {
 				}
 				paths = append(paths, reportPath{kind, path})
 			}
+			var parsed []dircuemap.ReportBinding
+			if cmd.Flags().Changed("bindings") {
+				if bindings == "" {
+					return fmt.Errorf("--bindings requires a value")
+				}
+				data, err := readReconcileInput(bindings, "bindings file", dircuemap.MaxBindingsBytes)
+				if err != nil {
+					return err
+				}
+				parsed, err = dircuemap.ParseReportBindings(data)
+				if err != nil {
+					return err
+				}
+			}
+			reports, err := readReconcileAttachments(cmd.Context(), paths)
+			if err != nil {
+				return err
+			}
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
 			var snapshot []byte
 			if live {
 				q := dircuemap.SnapshotOptions{Targets: &targetLimits, ScopeSHA256: selection}
-				if sharedBytes < 0 {
-					return fmt.Errorf("--git-shared-read-bytes cannot be negative")
-				}
 				q.Map.GitSharedReadBytes = sharedBytes
 				if sharedBytes == 0 {
 					q.Map.GitSharedReadBytes = -1
@@ -90,17 +111,11 @@ func newReconcileCommand(opts *options) *cobra.Command {
 					q.Map.Revision = opts.revision
 				}
 				if cmd.Flags().Changed("context-file") {
-					if contextFile == "" {
-						return fmt.Errorf("--context-file requires a value")
-					}
 					contexts, err := readGenerationContexts(contextFile)
 					if err != nil {
 						return err
 					}
 					q.Contexts = contexts
-				}
-				if cmd.Flags().Changed("selection-sha256") && selection == "" {
-					return fmt.Errorf("--selection-sha256 requires a value")
 				}
 				r, err := dircuemap.Snapshot(cmd.Context(), args[0], q)
 				if err != nil {
@@ -112,52 +127,13 @@ func newReconcileCommand(opts *options) *cobra.Command {
 				}
 				snapshot = b.Bytes()
 			} else {
-				var err error
 				snapshot, err = readReconcileInput(args[0], "snapshot", reportdiff.MaxInputBytes)
 				if err != nil {
 					return err
 				}
 			}
-			reports := make([]dircuemap.ReportAttachment, 0, len(attachments))
-			total := 0
-			read := map[string][]byte{}
-			for _, a := range paths {
-				if err := cmd.Context().Err(); err != nil {
-					return err
-				}
-				remaining := dircuemap.MaxAttachmentsBytes - total
-				if remaining < 1 {
-					return fmt.Errorf("attachments exceed total byte limit")
-				}
-				limit := min(dircuemap.MaxAttachmentBytes, remaining)
-				data, present := read[a.path]
-				if !present {
-					var err error
-					data, err = readReconcileInput(a.path, "attachment", limit)
-					if err != nil {
-						return err
-					}
-					read[a.path] = data
-				}
-				total += len(data)
-				if total > dircuemap.MaxAttachmentsBytes {
-					return fmt.Errorf("attachments exceed total byte limit")
-				}
-				reports = append(reports, dircuemap.ReportAttachment{Kind: a.kind, Data: data})
-			}
-			var parsed []dircuemap.ReportBinding
-			if cmd.Flags().Changed("bindings") {
-				if bindings == "" {
-					return fmt.Errorf("--bindings requires a value")
-				}
-				data, err := readReconcileInput(bindings, "bindings", dircuemap.MaxBindingsBytes)
-				if err != nil {
-					return err
-				}
-				parsed, err = dircuemap.ParseReportBindings(data)
-				if err != nil {
-					return err
-				}
+			if err := cmd.Context().Err(); err != nil {
+				return err
 			}
 			result, err := dircuemap.Reconcile(snapshot, reports, dircuemap.ReconcileOptions{Bindings: parsed, Limits: limits})
 			if err != nil {
@@ -190,6 +166,39 @@ func newReconcileCommand(opts *options) *cobra.Command {
 	f.IntVar(&limits.OutputBytes, "max-output-bytes", 0, "Maximum encoded result bytes (0 selects default)")
 	c.SetUsageFunc(inventoryUsage)
 	return c
+}
+
+type reportPath struct{ kind, path string }
+
+func readReconcileAttachments(ctx context.Context, paths []reportPath) ([]dircuemap.ReportAttachment, error) {
+	reports := make([]dircuemap.ReportAttachment, 0, len(paths))
+	read := make(map[string]dircuemap.ReportAttachment, len(paths))
+	remaining := dircuemap.MaxAttachmentsBytes
+	for _, a := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if remaining == 0 {
+			return nil, fmt.Errorf("attachments exceed total byte limit")
+		}
+		report, present := read[a.path]
+		if !present {
+			data, err := readReconcileInput(a.path, "attachment", min(dircuemap.MaxAttachmentBytes, remaining))
+			if err != nil {
+				return nil, err
+			}
+			report = dircuemap.ReportAttachment{Kind: a.kind, Data: data}
+			read[a.path] = report
+		} else if report.Kind != a.kind {
+			return nil, fmt.Errorf("conflicting attachment kinds for the same file")
+		}
+		remaining -= len(report.Data)
+		if remaining < 0 {
+			return nil, fmt.Errorf("attachments exceed total byte limit")
+		}
+		reports = append(reports, report)
+	}
+	return reports, nil
 }
 
 func readReconcileInput(path, label string, limit int) ([]byte, error) {

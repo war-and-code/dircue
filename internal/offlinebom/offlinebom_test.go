@@ -317,7 +317,7 @@ func FuzzDecode(f *testing.F) {
 func TestCredentialMarkersAreWithheldAcrossSafeFields(t *testing.T) {
 	for _, secret := range []string{"ghp_exampletoken", "github_pat_exampletoken", "glpat-exampletoken", "xoxb-exampletoken", "npm_exampletoken", "sk-exampletoken"} {
 		t.Run(secret, func(t *testing.T) {
-			for _, purl := range []string{"pkg:npm/a@" + secret, "pkg:maven/" + secret + "/a@1", "pkg:maven/g/a@1?classifier=" + secret, "pkg:deb/debian/a@1?arch=" + secret} {
+			for _, purl := range []string{"pkg:npm/%40" + secret + "/a@1", "pkg:npm/a@" + secret, "pkg:maven/" + secret + "/a@1", "pkg:maven/g/a@1?classifier=" + secret, "pkg:deb/debian/a@1?arch=" + secret} {
 				if _, _, _, _, ok := NormalizePURL(purl); ok {
 					t.Fatalf("credential identity accepted: %s", purl)
 				}
@@ -426,6 +426,75 @@ func TestRejectMissingOccurrenceLocation(t *testing.T) {
 		body := cdx(`[{"name":"x","type":"library","evidence":{"occurrences":[`+occurrence+`]}}]`, "", "")
 		if _, err := Decode("cyclonedx-json", []byte(body), generous()); !errors.Is(err, ErrInvalid) {
 			t.Errorf("accepted invalid occurrence %s", occurrence)
+		}
+	}
+}
+
+func TestComponentIdentityUsesEcosystemGroupSemantics(t *testing.T) {
+	const module = "pkg:golang/example.org/lib/v2@v2.3.4"
+	for _, tc := range []struct {
+		purl, group, name string
+		conflict          bool
+	}{
+		{module, "example.org", "lib/v2", false},
+		{module, "example.org/lib", "v2", false},
+		{module, "", "example.org/lib/v2", false},
+		{module, "", "v2", false},
+		{module, "other.org", "v2", true},
+		{module, "other.org", "example.org/lib/v2", true},
+		{module, "example.org", "Lib/v2", true},
+		{"pkg:pypi/requests@2.31.0", "other", "requests", true},
+		{"pkg:nuget/Example.Core@1", "other", "example.core", true},
+		{"pkg:cargo/my-crate@1", "other", "my_crate", true},
+		{"pkg:pypi/some-pkg@1", "", "Some._Pkg", false},
+		{"pkg:nuget/Example.Core@1", "", "example.core", false},
+		{"pkg:cargo/my-crate@1", "", "my_crate", false},
+		{"pkg:npm/%40org/lib@1", "@org", "lib", false},
+		{"pkg:npm/%40org/lib@1", "@other", "lib", true},
+		{"pkg:maven/g/lib@1", "g", "lib", false},
+		{"pkg:maven/g/lib@1", "other", "lib", true},
+	} {
+		cs, _ := json.Marshal([]map[string]string{{"type": "library", "name": tc.name, "group": tc.group, "purl": tc.purl}})
+		r := decode(t, cdx(string(cs), "", ""))
+		if c := r.Components[0]; c.Conflict != tc.conflict || c.PURL == "" || c.Key == "" {
+			t.Errorf("identity %+v: %+v", tc, c)
+		}
+	}
+}
+
+func TestServiceAndScopedGenerators(t *testing.T) {
+	for _, tc := range []struct{ tools, name, version string }{
+		{`{"services":[{"name":"snyk-saas","version":"2026.1"}]}`, "snyk-saas", "2026.1"},
+		{`{"components":[{"type":"application","name":"@cyclonedx/cdxgen","version":"11.0.0"}]}`, "@cyclonedx/cdxgen", "11.0.0"},
+		{`{"components":[{"type":"application","group":"@cyclonedx","name":"cdxgen","version":"11.0.0"}]}`, "@cyclonedx/cdxgen", "11.0.0"},
+		{`[{"name":"@cyclonedx/cdxgen","version":"11.0.0"}]`, "@cyclonedx/cdxgen", "11.0.0"},
+		{`{"components":[{"type":"application","name":"tool"}],"services":[{"name":"tool"}]}`, "tool", ""},
+		{`{"components":[{"type":"application","name":"tool"}],"services":[{"name":"other"}]}`, "multiple", ""},
+		{`{"services":[{"name":"@org/tool","version":"ghp_exampletoken"}]}`, "@org/tool", ""},
+	} {
+		r := decode(t, cdx("[]", `{"tools":`+tc.tools+`}`, ""))
+		if r.Generator != tc.name || r.GeneratorVersion != tc.version || len(r.Components) != 0 {
+			t.Errorf("tools %s: %q %q, %d components", tc.tools, r.Generator, r.GeneratorVersion, len(r.Components))
+		}
+	}
+}
+
+func TestGeneratorInputBoundaries(t *testing.T) {
+	for _, fields := range []string{`"name":42`, `"Name":"spoof"`, `"name":"tool","version":null`, `"name":"tool","group":[]`, `"version":"1"`} {
+		doc := cdx("[]", `{"tools":{"services":[{`+fields+`}]}}`, "")
+		if _, err := Decode("cyclonedx-json", []byte(doc), generous()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("accepted malformed service: %s", fields)
+		}
+	}
+	for _, tc := range []struct{ group, name string }{
+		{"", "@org/../secret"}, {"", "@org/part..name"}, {"", "@org/user:pw@host"}, {"", "@org/foo%2fsecret"},
+		{"", "@org/ghp_exampletoken"}, {"", "@github_pat_exampletoken/tool"}, {"", "@org/unsafe\nname"}, {"", "@org/https://example.org/tool"},
+		{"", "@org/" + strings.Repeat("x", 252)}, {"@ghp_exampletoken", "tool"}, {"@org", "npm_exampletoken"}, {"@org", "@other/tool"},
+	} {
+		metadata, _ := json.Marshal(map[string]any{"tools": map[string]any{"components": []map[string]string{{"type": "application", "name": tc.name, "group": tc.group, "version": "1"}}}})
+		r := decode(t, cdx("[]", string(metadata), ""))
+		if r.Generator != "" || r.GeneratorVersion != "" {
+			t.Errorf("unsafe producer retained: %q %q", r.Generator, r.GeneratorVersion)
 		}
 	}
 }

@@ -112,7 +112,7 @@ func readNuGetLock(data []byte, reason string) *nugetLockObservation {
 			}
 		}
 	}
-	if _, err = d.Token(); err != nil || version != 2 || !dependencies {
+	if _, err = d.Token(); err != nil || version < 1 || version > 2 || !dependencies {
 		return &nugetLockObservation{}
 	}
 	sort.Strings(o.groups)

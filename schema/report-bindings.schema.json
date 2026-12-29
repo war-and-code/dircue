@@ -40,7 +40,7 @@
         "target_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 4096
+          "maxLength": 2048
         },
         "scope": {
           "type": "string",

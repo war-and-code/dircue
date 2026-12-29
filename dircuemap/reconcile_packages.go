@@ -102,12 +102,18 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	if c.RootStatus == "matched" {
 		binding = c.ID
 	}
-	root, rooted := a.rootStates[rootScope{requested, binding}]
+	b := c.Assertion
+	allowMember := (c.target == "" || c.manifestTarget) && a.memberClaims[d.Member] <= 1 && b.RootRefSHA256 == ""
+	scope := rootScope{requested, binding}
+	if binding == "" && allowMember {
+		// Inferred roots are indexed by observed member path, without a caller target ID.
+		scope.target = ""
+	}
+	root, rooted := a.rootStates[scope]
 	version := ""
 	uncertain := false
 	direct, transitive := false, false
 	attributed := false
-	b := c.Assertion
 	for _, i := range candidates {
 		if !run.step(r) {
 			return "join_work_limit"
@@ -133,7 +139,7 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 			if o.BindingID != "" && o.BindingID != c.ID {
 				continue
 			}
-			if o.BindingID == "" && (c.target != "" || a.memberClaims[d.Member] > 1 || b.RootRefSHA256 != "" || binding != "" && o.Basis == "graph") {
+			if o.BindingID == "" && (!allowMember || binding != "" && o.Basis == "graph") {
 				continue
 			}
 			if o.Basis == "graph" {
@@ -152,11 +158,8 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		if l.ambiguous || pkg.Conflict || pkg.Version == "" || version != "" && !d.SameObservedVersion(version, pkg.Version) {
 			uncertain = true
 		}
-		if _, q, ok := strings.Cut(pkg.PURL, "?"); ok {
-			typ, classifier, valid := packageevidence.MavenQualifiers(q)
-			if !valid || typ != "jar" || classifier != "" {
-				uncertain = true
-			}
+		if d.Ecosystem == "maven" && !defaultMavenArtifact(pkg.PURL) {
+			uncertain = true
 		}
 		version = pkg.Version
 	}
@@ -205,7 +208,7 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		row.Status = "missing_from_report"
 		return ""
 	}
-	if !attributed || r.HasDependenciesGraph && rooted && row.DirectEdge == "unknown" {
+	if !attributed || r.HasDependenciesGraph && row.DirectEdge == "unknown" {
 		return "package_attribution_or_identity_uncertain"
 	}
 	if row.DirectEdge == "transitive_only" || row.DirectEdge == "unreachable" {
@@ -221,4 +224,13 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	default:
 		return "version_comparison_unresolved"
 	}
+}
+
+func defaultMavenArtifact(purl string) bool {
+	_, q, qualified := strings.Cut(purl, "?")
+	if !qualified {
+		return true
+	}
+	typ, classifier, valid := packageevidence.MavenQualifiers(q)
+	return valid && typ == "jar" && classifier == ""
 }

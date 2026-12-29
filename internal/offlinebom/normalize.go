@@ -3,7 +3,6 @@ package offlinebom
 import (
 	"net/url"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -12,8 +11,6 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
 	"github.com/war-and-code/dircue/v2/internal/packageevidence"
 )
-
-var pythonSeparators = regexp.MustCompile(`[-_.]+`)
 
 // NormalizePURL supports identities used by the offline comparison adapters.
 // Unknown qualifiers are withheld rather than silently discarded: they can
@@ -63,7 +60,9 @@ func NormalizePURL(value string) (normalized, ecosystem, key, version string, ok
 		key = parts[0] + ":" + parts[1]
 	case "npm":
 		unscoped := len(parts) == 1 && simpleName(parts[0], "._-")
-		scoped := len(parts) == 2 && strings.HasPrefix(parts[0], "@") && simpleName(strings.TrimPrefix(parts[0], "@"), "._-") && simpleName(parts[1], "._-")
+		scope, hasScope := strings.CutPrefix(parts[0], "@")
+		scoped := len(parts) == 2 && hasScope && simpleName(scope, "._-") &&
+			!manifestfacts.WithholdVersion(scope) && simpleName(parts[1], "._-")
 		if !unscoped && !scoped {
 			return "", "", "", "", false
 		}
@@ -72,16 +71,8 @@ func NormalizePURL(value string) (normalized, ecosystem, key, version string, ok
 		if len(parts) != 1 || !simpleName(parts[0], "._-") {
 			return "", "", "", "", false
 		}
-		if typ == "nuget" || typ == "pypi" {
-			parts[0] = strings.ToLower(parts[0])
-		}
-		if typ == "pypi" {
-			parts[0] = pythonSeparators.ReplaceAllString(parts[0], "-")
-		}
-		if typ == "cargo" {
-			parts[0] = strings.ReplaceAll(strings.ToLower(parts[0]), "_", "-")
-		}
-		key = parts[0]
+		key = flatName(typ, parts[0])
+		parts[0] = key
 	default:
 		// Go module paths and other safe inventory types retain the full path.
 		if strings.Contains(strings.Join(parts, ""), "@") {
@@ -138,6 +129,41 @@ func NormalizePURL(value string) (normalized, ecosystem, key, version string, ok
 		return "", "", "", "", false
 	}
 	return normalized, typ, key, version, true
+}
+
+func flatName(ecosystem, name string) string {
+	switch ecosystem {
+	case "pypi":
+		return manifestfacts.PythonKey(name)
+	case "cargo":
+		return strings.ReplaceAll(strings.ToLower(name), "_", "-")
+	default: // NuGet
+		return strings.ToLower(name)
+	}
+}
+
+// Compare producer fields to the decoded key. A grouped Go module may
+// split its path at any slash, including before a multi-part name like lib/v2.
+func matchesComponentName(ecosystem, key, group, name string) bool {
+	switch ecosystem {
+	case "maven":
+		namespace, artifact, _ := strings.Cut(key, ":")
+		return name == artifact && (group == "" || group == namespace)
+	case "nuget", "pypi", "cargo":
+		return group == "" && safeAtom(name) && simpleName(name, "._-") && flatName(ecosystem, name) == key
+	case "golang":
+		if group != "" {
+			return len(group)+1+len(name) == len(key) && group+"/"+name == key
+		}
+	case "npm":
+		if group != "" {
+			scope, _, scoped := strings.Cut(key, "/")
+			if !scoped || group != scope {
+				return false
+			}
+		}
+	}
+	return name == key || name == path.Base(key)
 }
 
 func simpleName(s, punctuation string) bool {
@@ -205,6 +231,33 @@ func safeText(s string) string {
 		}
 	}
 	return s
+}
+
+// Only scoped tool identifiers may contain @ and /. Screen both segments
+// independently so neither delimiter can hide a credential prefix.
+func safeGeneratorName(group, name string) string {
+	if strings.HasPrefix(group, "@") && !strings.HasPrefix(name, "@") {
+		if len(group)+1+len(name) > 256 {
+			return ""
+		}
+		name = group + "/" + name
+	}
+	if !strings.HasPrefix(name, "@") {
+		return safeText(name)
+	}
+	if len(name) > 256 || strings.Contains(name, "..") {
+		return ""
+	}
+	scope, tool, ok := strings.Cut(name, "/")
+	if !ok || strings.HasPrefix(group, "@") && group != scope {
+		return ""
+	}
+	for _, part := range []string{scope[1:], tool} {
+		if !simpleName(part, "._-") || safeText(part) == "" {
+			return ""
+		}
+	}
+	return name
 }
 
 func validNestedLocation(nested, outer string) bool {

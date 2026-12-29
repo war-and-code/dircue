@@ -78,13 +78,10 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 		}
 	case "npm-dependency":
 		d.Ecosystem, d.Scope = "npm", r.Condition
-		at := strings.LastIndex(value, "@")
-		if at > 0 {
-			d.Coordinate, d.Version = value[:at], value[at+1:]
-		} else {
-			d.Coordinate = value
+		name := value
+		if at := strings.LastIndex(value, "@"); at > 0 {
+			name, d.Version = value[:at], value[at+1:]
 		}
-		name := d.Coordinate
 		if strings.HasPrefix(name, "@") {
 			scope, n, ok := strings.Cut(name[1:], "/")
 			if ok && atom(scope) && atom(n) {
@@ -93,6 +90,7 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 		} else if atom(name) {
 			d.Key = name
 		}
+		d.Coordinate = d.Key
 		if !pinned.MatchString(d.Version) || !semver.IsValid("v"+d.Version) {
 			d.Reason = "unresolved_declaration_version"
 		}
