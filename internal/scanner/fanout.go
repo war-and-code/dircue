@@ -1,10 +1,16 @@
 package scanner
 
-import "github.com/war-and-code/dircue/internal/projects"
+import (
+	"bytes"
+	"context"
+	"sync"
 
-// workerReadAheadBytes bounds the optional full-file fan-out per active worker.
+	"github.com/war-and-code/dircue/internal/projects"
+)
+
+// WorkerReadAheadBytes bounds the optional full-file fan-out per active worker.
 // Larger inputs retain the existing classify-then-read behavior.
-const workerReadAheadBytes int64 = 1 << 20
+const WorkerReadAheadBytes int64 = 1 << 20
 
 type byteNeed struct{ PrefixBytes, CompleteUpTo int64 }
 
@@ -17,7 +23,7 @@ func planWorkerRead(size, ceiling int64, needs ...byteNeed) int64 {
 		if n.PrefixBytes > maxPrefix {
 			maxPrefix = n.PrefixBytes
 		}
-		if size >= 0 && size <= n.CompleteUpTo && size <= workerReadAheadBytes && size > maxPrefix {
+		if size >= 0 && size <= n.CompleteUpTo && size <= WorkerReadAheadBytes && size > maxPrefix {
 			maxPrefix = size
 		}
 	}
@@ -34,15 +40,38 @@ func workerReadLimits(item job, opts Options) (visible, read int64) {
 	if opts.Projects && projects.IsManifest(item.path) {
 		visible = max(visible, projects.MaxManifestBytes)
 	}
-	needs := []byteNeed{{PrefixBytes: visible}}
+	var metrics, structure byteNeed
 	if opts.Metrics != nil {
-		needs = append(needs, byteNeed{CompleteUpTo: opts.Metrics.MaxFileBytes})
+		metrics.CompleteUpTo = opts.Metrics.MaxFileBytes
 	}
 	if opts.Structure != nil {
-		needs = append(needs, byteNeed{CompleteUpTo: opts.Structure.MaxFileBytes()})
+		structure.CompleteUpTo = opts.Structure.MaxFileBytes()
 	}
 	if opts.MaxFileBytes > 0 {
 		visible = min(visible, opts.MaxFileBytes)
 	}
-	return visible, planWorkerRead(item.size, opts.MaxFileBytes, needs...)
+	return visible, planWorkerRead(item.size, opts.MaxFileBytes, byteNeed{PrefixBytes: visible}, metrics, structure)
+}
+
+// shareGitRead never widens a request. Only a complete successful read
+// populates the slot. Each consumer owns its slice, including detectors that
+// might edit a buffer. The job and its deferred candidates share one slot.
+func shareGitRead(ctx context.Context, size int64, read func(int64) ([]byte, int64, error)) func(int64) ([]byte, int64, error) {
+	var mu sync.Mutex
+	var blob []byte
+	return func(limit int64) ([]byte, int64, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		if blob != nil {
+			return bytes.Clone(blob[:min(limit, size)]), size, nil
+		}
+		data, actual, err := read(limit)
+		if err == nil && actual == size && int64(len(data)) == size {
+			blob = bytes.Clone(data)
+		}
+		return data, actual, err
+	}
 }

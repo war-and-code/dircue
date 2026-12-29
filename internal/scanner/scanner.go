@@ -34,6 +34,7 @@ import (
 	"github.com/war-and-code/dircue/internal/rules"
 	"github.com/war-and-code/dircue/internal/structure"
 	enry "github.com/war-and-code/dircue/third_party/go-enry"
+	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
 )
 
 const DefaultMaxFileBytes int64 = 0
@@ -41,6 +42,9 @@ const DefaultMaxTreeSize = 100_000
 const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
+	// ResolutionOnly limits scoped input profiling to confined source metadata,
+	// declaration, registry and resolution observers.
+	ResolutionOnly                              bool
 	FactCache                                   *factcache.Store
 	LockfileLimits                              lockfiles.Limits
 	RegistryMaxConfigurations                   int
@@ -113,6 +117,8 @@ type Options struct {
 	// GitObjectCacheBytes bounds go-git's retained decoded-object cache. Zero
 	// uses go-git's default; this changes memory/speed, not selected content.
 	GitObjectCacheBytes int64
+	// GitSharedReadBytes bounds immutable file bytes reused by deferred observers.
+	GitSharedReadBytes int64
 	// SummarizeTrees, when true and the source is a directory, recognizes
 	// environment and build-output trees (node_modules, virtualenvs, Rust
 	// target/, .gradle, etc.) and summarizes them instead of walking them.
@@ -121,7 +127,11 @@ type Options struct {
 	// SummarizeTreeEntryCap bounds the entry count per summarized tree.
 	// Zero uses the package default (1,000,000).
 	SummarizeTreeEntryCap int64
-	// ExcludePaths is a set of root-relative directory paths to skip entirely
+	// GitBoundary confines discovered metadata and common storage to a forest root.
+	GitBoundary string
+	// GitEntry observes non-directory entries in stored tree order before worker dispatch.
+	GitEntry func(string, object.TreeEntry) error
+	// ExcludePaths is a set of root-relative file or directory paths to skip entirely
 	// during the directory walk. Used by forest mode to exclude nested roots
 	// from the residual scan.
 	ExcludePaths  map[string]bool
@@ -505,7 +515,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		defer wg.Done()
 		defer close(jobs)
 		if snapshot != nil {
-			if err := snapshot.walk(ctx, jobs, send); err != nil {
+			if err := snapshot.walk(ctx, jobs, send, opts); err != nil {
 				fail(err)
 			}
 			return
@@ -533,12 +543,14 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if entry.IsDir() {
-				if entry.Name() == ".git" {
+			if opts.ExcludePaths[filename] {
+				if entry.IsDir() {
 					return fs.SkipDir
 				}
-				// Skip explicitly excluded paths (used by forest residual scans).
-				if opts.ExcludePaths != nil && opts.ExcludePaths[filename] {
+				return nil
+			}
+			if entry.IsDir() {
+				if entry.Name() == ".git" {
 					return fs.SkipDir
 				}
 				// Recognize environment and build-output trees.
@@ -556,6 +568,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 						}
 						return fs.SkipDir
 					}
+				}
+				if opts.ResolutionOnly {
+					return nil
 				}
 				depth := 0
 				if filename != "." {
@@ -628,7 +643,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			var traceOverrides []explain.Override
 			if filename == opts.ExplainPath {
 				attrs, traceOverrides, err = resolveAttributeRuleSetsTraceContext(ctx, filename, stack[:depth+1])
-			} else {
+			} else if !opts.ResolutionOnly {
 				attrs, err = resolveAttributeRuleSetsContext(ctx, filename, stack[:depth+1])
 			}
 			if err != nil {
@@ -706,6 +721,12 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			source, tree = "git", snapshot.tree.Hash.String()
 		}
 		discoveryCollector = discovery.New(source, tree, opts.MaxTreeSize)
+		if opts.ResolutionOnly {
+			// Scope needs the selected source binding, but never emits the
+			// general inventory or the classification of each path.
+			report.Discovery = discoveryCollector.Skip("resolution_only")
+			discoveryCollector = nil
+		}
 	}
 	var metrics *metricsAccumulator
 	if opts.Metrics != nil && opts.Focus == nil {
@@ -953,9 +974,6 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	}
 	if discoveryCollector != nil {
 		report.Discovery = discoveryCollector.Finish()
-		if snapshot != nil && !snapshot.commit.IsZero() {
-			report.Discovery.Source.Commit = snapshot.commit.String()
-		}
 		for _, warning := range report.Warnings {
 			switch warning.Code {
 			case "tree_size_limit":
@@ -965,6 +983,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			}
 		}
 		report.SchemaVersion = profile.EnhancedSchemaVersion
+	}
+	if report.Discovery != nil && snapshot != nil && !snapshot.commit.IsZero() {
+		report.Discovery.Source.Commit = snapshot.commit.String()
 	}
 	if ruleCollector != nil {
 		report.SchemaVersion = profile.EnhancedSchemaVersion
@@ -1521,11 +1542,14 @@ func directoryTreeLimit(ctx context.Context, root *os.Root, opts Options) (bool,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			if entry.Name() == ".git" {
+		if opts.ExcludePaths[name] {
+			if entry.IsDir() {
 				return fs.SkipDir
 			}
-			if opts.ExcludePaths != nil && opts.ExcludePaths[name] {
+			return nil
+		}
+		if entry.IsDir() {
+			if entry.Name() == ".git" {
 				return fs.SkipDir
 			}
 			if opts.SummarizeTrees && name != "." && forest.CheckEnvTree(root, name) != nil {

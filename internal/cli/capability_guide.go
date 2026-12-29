@@ -39,35 +39,25 @@ func automationGuide(root *cobra.Command) cliGuide {
 		{"Profiler reference", "The following reference is taken from the installed command registrations. Every profiler supports --json; use its --help for exact options and defaults. Optional functionality stays explicit, and examples use placeholder paths. Component schemas such as formats describe fields inside the aggregate profile; use the profile schema for the whole analyzer response.", [][]string{{name, "analyze", "--help"}, {name, "capabilities", "--cli", "--json"}}},
 	}}
 	for _, group := range root.Commands() {
+		var commands []*cobra.Command
 		switch group.Name() {
-		case "analyze":
-			for _, command := range group.Commands() {
-				if command.Hidden {
-					continue
-				}
-				guidance := command.Long
-				if guidance == "" {
-					guidance = command.Short
-				}
-				if command.Example != "" {
-					guidance += "\nExamples:\n" + command.Example
-				}
-				guide.Sections = append(guide.Sections, guideSection{command.CommandPath(), guidance, [][]string{}})
+		case "map", "analyze", "cache":
+			commands = group.Commands()
+		case "history":
+			commands = []*cobra.Command{group}
+		}
+		for _, command := range commands {
+			if command.Hidden {
+				continue
 			}
-		case "map":
-			for _, command := range group.Commands() {
-				if command.Hidden {
-					continue
-				}
-				guidance := command.Long
-				if guidance == "" {
-					guidance = command.Short
-				}
-				if command.Example != "" {
-					guidance += "\nExamples:\n" + command.Example
-				}
-				guide.Sections = append(guide.Sections, guideSection{command.CommandPath(), guidance, [][]string{}})
+			guidance := command.Long
+			if guidance == "" {
+				guidance = command.Short
 			}
+			if command.Example != "" {
+				guidance += "\nExamples:\n" + command.Example
+			}
+			guide.Sections = append(guide.Sections, guideSection{command.CommandPath(), guidance, [][]string{}})
 		}
 	}
 	return guide

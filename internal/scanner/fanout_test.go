@@ -122,7 +122,7 @@ func FuzzPlanWorkerRead(f *testing.F) {
 		}
 		got := planWorkerRead(size, ceiling, byteNeed{PrefixBytes: prefix, CompleteUpTo: whole})
 		want := prefix
-		if size <= whole && size <= workerReadAheadBytes && size > want {
+		if size <= whole && size <= WorkerReadAheadBytes && size > want {
 			want = size
 		}
 		if ceiling > 0 && want > ceiling {
@@ -154,5 +154,63 @@ func TestFanoutGitDirectoryParity(t *testing.T) {
 			t.Fatalf("source modes differ in content evidence")
 		}
 		baseline = r
+	}
+}
+
+func TestGitSharingHonorsReadContracts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reads := 0
+	read := shareGitRead(ctx, 5, func(limit int64) ([]byte, int64, error) {
+		reads++
+		return []byte("abcde")[:min(5, limit)], 5, nil
+	})
+	for i, n := range []int64{2, 5, 4, 6, 0, 1} {
+		data, size, err := read(n)
+		if err != nil || size != 5 || string(data) != "abcde"[:min(5, n)] || reads != min(2, i+1) {
+			t.Fatalf("request %d: %q size %d, %d reads, %v", n, data, size, reads, err)
+		}
+		clear(data)
+	}
+	cancel()
+	if _, _, err := read(2); err != context.Canceled {
+		t.Fatalf("read after cancellation: %v", err)
+	}
+}
+
+func TestGitSharingPreservesDeferredEvidence(t *testing.T) {
+	root, _, _ := gitFixture(t, map[string]string{"package.json": `{"name":"fixture","version":"1.0.0"}`, "src/main.go": goSource, "z.ipynb": `{"nbformat":4,"cells":[]}`})
+	opts := Options{Source: "git", Formats: true, Declarations: true, Registries: true, Discovery: true, Workers: 1}
+	plain, err := Scan(t.Context(), root, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []int64{1, 64, 4 << 20} {
+		opts.GitSharedReadBytes = budget
+		opts.Workers = 4
+		shared, err := Scan(t.Context(), root, opts)
+		if err != nil || !reflect.DeepEqual(plain, shared) {
+			t.Fatalf("budget %d changed report: %v", budget, err)
+		}
+	}
+}
+
+func BenchmarkGitDeferredReads(b *testing.B) {
+	files := map[string]string{}
+	for i := range 256 {
+		files[fmt.Sprintf("src/f%03d.go", i)] = fmt.Sprintf("package app\nconst V%d = %d\n", i, i) + strings.Repeat("// fixture line\n", 128)
+	}
+	root, _, _ := gitFixture(b, files)
+	for _, budget := range []int64{0, 4 << 20} {
+		b.Run(fmt.Sprintf("%d_bytes", budget), func(b *testing.B) {
+			opts := Options{Source: "git", Formats: true, Workers: 4, GitSharedReadBytes: budget}
+			b.ReportAllocs()
+			for b.Loop() {
+				report, err := Scan(b.Context(), root, opts)
+				if err != nil || report.Formats.Coverage.InspectedFiles != int64(len(files)) {
+					b.Fatalf("incomplete fixture: %v", err)
+				}
+			}
+		})
 	}
 }

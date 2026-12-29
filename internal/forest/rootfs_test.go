@@ -43,7 +43,7 @@ func TestGitDirPointerRejectsFinalSymlink(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "repo", ".git"), []byte("gitdir: ../link\n"), 0600)
 	r, _ := os.OpenRoot(dir)
 	defer r.Close()
-	if _, ok := gitDirForDiscover(r, "repo"); ok {
+	if _, ok := metadata(r).GitDir("repo"); ok {
 		t.Fatal("accepted external symlink as gitdir")
 	}
 }

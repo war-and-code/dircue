@@ -193,8 +193,11 @@ dircue map settings --set workers=8 --set git.object_cache_bytes=128MiB --json
 dircue map settings --cpu-limit 2 --memory-limit 512MiB --json
 ```
 
-Use `dircue map settings --json` for the full list of `--set` keys. The [ecosystem budgets](ECOSYSTEM_BUDGETS.md) include `declarations.documents`, `declarations.input_bytes` and `registries.max_configurations`. A named flag such as `--workers`, `--budget-files`, `--tree-size`, or `--max-file-bytes` has the highest precedence, as do `--cpu-limit` and `--memory-limit`; `--set` follows, then the preset. Memory values accept bytes or `KiB`, `MiB`, and `GiB` suffixes; nonzero values must be at least 1 MiB. The settings report exposes the effective value, unit, origin, and applicable fixed range. It labels runtime controls and worker concurrency `performance-only`, and the inventory, content and ecosystem limits `coverage-affecting`. The report also lists the classifier's fixed `classification.prefix_bytes` window as `conformance-locked`; it cannot be overridden because changing it would invalidate the current Linguist parity claim. Effective settings are available from `map settings`; they are omitted from the map document so worker-only choices preserve JSON bytes.
+The [ecosystem budgets](ECOSYSTEM_BUDGETS.md) include `declarations.documents`, `declarations.input_bytes` and `registries.max_configurations`.
+
 Run `dircue map settings --json` for every supported key, unit, range and fixed bound. Named flags such as `--workers`, `--budget-files`, `--max-file-bytes`, `--cpu-limit` and `--memory-limit` take precedence over `--set`. Overrides in turn take precedence over the preset. Memory values accept bytes or `KiB`, `MiB` and `GiB` suffixes. Nonzero memory limits must be at least 1 MiB.
+
+For Git sources, `--set git.shared_read_bytes=4MiB` controls the [shared read budget](SHARED_READS.md) separately from decoded object storage. Use zero to disable reuse.
 
 Since 1.12, CLI map JSON includes `effective_settings`. Each entry carries its name, value, unit, origin and category. Worker and runtime preferences change this metadata. They preserve profiling facts. Coverage-affecting settings may change the evidence. Older documents and library calls without CLI provenance may omit this field. The fixed classifier window remains conformance-locked.
 

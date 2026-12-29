@@ -3,6 +3,7 @@ package forest
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"io/fs"
 	"os"
@@ -11,12 +12,11 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/war-and-code/dircue/internal/gitmeta"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
 	gogitcache "github.com/war-and-code/dircue/third_party/go-git/plumbing/cache"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
 	gogitfs "github.com/war-and-code/dircue/third_party/go-git/storage/filesystem"
-
-	"github.com/war-and-code/dircue/internal/treehash"
 )
 
 // RootKind describes the kind of a discovered root.
@@ -102,6 +102,7 @@ func ClassifyRemote(rem Remote, forestRootAbs, rootWorkdirAbs string) Remote {
 		rootPrefix += string(filepath.Separator)
 	}
 	rem.Kind = "local_path"
+	absPath = filepath.Clean(absPath)
 	if strings.HasPrefix(absPath, rootPrefix) || absPath == forestRootAbs {
 		rel, err := filepath.Rel(forestRootAbs, absPath)
 		if err == nil {
@@ -120,30 +121,34 @@ func ClassifyRemote(rem Remote, forestRootAbs, rootWorkdirAbs string) Remote {
 
 // WorkingTreeCounts holds per-root filesystem entry counts for a working tree.
 type WorkingTreeCounts struct {
-	Regular  int64 // regular files (excluding .git and env tree subtrees)
-	Symlinks int64 // symbolic links
-	Special  int64 // FIFOs, sockets, devices
+	Regular     int64 // on-disk regular files, including those in unresolved worktrees
+	WorkingOnly int64 // observed regular worktree paths absent from the committed tree
+	Partial     bool
+	Symlinks    int64 // symbolic links
+	Special     int64 // FIFOs, sockets, devices
 }
 
 // CountWorkingTreeFiles walks dirPath inside root and counts filesystem entries by type.
 // excludedForestPaths is a set of paths (relative to the forest root, using forward slashes)
 // that should be skipped entirely (e.g., env tree directories inside this root).
-func CountWorkingTreeFiles(root *os.Root, dirPath string, excludedForestPaths map[string]bool) WorkingTreeCounts {
+func CountWorkingTreeFiles(ctx context.Context, root *os.Root, dirPath string, excludedForestPaths map[string]bool, head *HeadEntries) WorkingTreeCounts {
 	var counts WorkingTreeCounts
-	dirFS := root.FS()
-	_ = fs.WalkDir(dirFS, dirPath, func(p string, d fs.DirEntry, err error) error {
+	counts.Partial = head == nil || head.incomplete
+	walkBounded(root, dirPath, discoveryEntryCap, func(p string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			counts.Partial = true
+			return fs.SkipAll
+		}
 		if err != nil {
+			counts.Partial = true
 			return nil
 		}
 		if p == dirPath {
 			return nil
 		}
 		name := path.Base(p)
-		if d.IsDir() {
-			if name == ".git" {
-				return fs.SkipDir
-			}
-			if excludedForestPaths[p] {
+		if excludedForestPaths[p] || name == ".git" || name == ".hg" || name == ".svn" {
+			if d.IsDir() {
 				return fs.SkipDir
 			}
 			return nil
@@ -156,6 +161,11 @@ func CountWorkingTreeFiles(root *os.Root, dirPath string, excludedForestPaths ma
 			counts.Special++
 		case typ.IsRegular():
 			counts.Regular++
+			if head != nil && !head.incomplete {
+				if _, found := head.files[strings.TrimPrefix(p, dirPath+"/")]; !found {
+					counts.WorkingOnly++
+				}
+			}
 		}
 		return nil
 	})
@@ -188,6 +198,7 @@ type RootIdentity struct {
 
 // DiscoverOptions controls root discovery.
 type DiscoverOptions struct {
+	Context  context.Context
 	Extended bool
 	// RootCap is the maximum number of roots to return. Default 1000.
 	RootCap int
@@ -202,7 +213,7 @@ type DiscoverOptions struct {
 // DiscoverResult holds the output of a forest discovery walk.
 type DiscoverResult struct {
 	Opaque []OpaqueBundle
-	// Roots are the discovered Git roots, sorted by path.
+	// Roots are the discovered repository roots, sorted by path.
 	Roots []RootIdentity
 	// EnvTrees are the summarized environment trees.
 	EnvTrees []EnvTreeSummary
@@ -216,38 +227,58 @@ const defaultRootCap = 1000
 const discoveryEntryCap = 1_000_000
 
 // DiscoverRoots walks the input directory (given by an *os.Root) and finds
-// all nested Git roots. It is metadata-only and never executes anything.
+// nested roots. Extended mode also checks bounded file signatures.
 func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 	if opts.RootCap <= 0 {
 		opts.RootCap = defaultRootCap
 	}
 
 	var result DiscoverResult
+	addOpaque := func(bundle OpaqueBundle, done error) error {
+		if len(result.Opaque) >= 4096 {
+			result.Partial = true
+			result.PartialReason = "opaque_bundle_limit"
+			return fs.SkipAll
+		}
+		result.Opaque = append(result.Opaque, bundle)
+		if bundle.Status != "complete" {
+			result.Partial = true
+			if result.PartialReason == "" {
+				result.PartialReason = "opaque_bundle_incomplete"
+			}
+		}
+		return done
+	}
 	rootSet := map[string]bool{}
 
 	// Read submodule declarations from the root's .gitmodules if present.
-	submodulePaths := readSubmodulePaths(root, ".")
+	submodulePaths := readSubmodulePaths(root)
 
 	// Perform a metadata-only walk.
-	dirFS := root.FS()
-	visited := 0
-	_ = fs.WalkDir(dirFS, ".", func(p string, d fs.DirEntry, err error) error {
-		visited++
-		if visited > discoveryEntryCap {
+	walkBounded(root, ".", discoveryEntryCap, func(p string, d fs.DirEntry, err error) error {
+		if opts.Context != nil && opts.Context.Err() != nil {
 			result.Partial = true
-			if result.PartialReason == "" {
-				result.PartialReason = "discovery_entry_limit"
-			}
+			result.PartialReason = "discovery_cancelled"
+			return fs.SkipAll
+		}
+		if err == errEntryLimit {
+			result.Partial = true
+			result.PartialReason = "discovery_entry_limit"
 			return fs.SkipAll
 		}
 		if err != nil {
 			result.Partial = true
-			if result.PartialReason == "" {
+			if result.PartialReason == "" || result.PartialReason == "opaque_bundle_incomplete" {
 				result.PartialReason = "discovery_read_error"
 			}
 			return nil
 		}
 		if !d.IsDir() {
+			if opts.Extended && d.Type().IsRegular() {
+				if o, ok := recognizeOpaqueFile(root, p); ok {
+					return addOpaque(o, nil)
+				}
+			}
 			return nil
 		}
 		if p == "." {
@@ -261,29 +292,16 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 			return fs.SkipDir
 		}
 
-		// Never descend into already-discovered root subtrees.
-		if rootSet[p] {
-			return fs.SkipDir
-		}
-
 		if opts.Extended {
 			if kind := opaqueKind(root, p); kind != "" {
 				cap := opts.EnvTreeCap
 				if cap <= 0 {
-					cap = 1000000
+					cap = defaultEnvTreeEntryCap
 				}
-				summary := summarizeOpaque(root, p, kind, cap)
-				result.Opaque = append(result.Opaque, summary)
-				if summary.Status != "complete" {
-					result.Partial = true
-					if result.PartialReason == "" {
-						result.PartialReason = "opaque_bundle_incomplete"
-					}
-				}
-				return fs.SkipDir
+				return addOpaque(summarizeOpaque(root, p, kind, cap), fs.SkipDir)
 			}
 			if kind := nonGitKind(root, p); kind != "" {
-				if _, isGit := gitDirForDiscover(root, p); isGit {
+				if _, isGit := metadata(root).GitDir(p); isGit {
 					kind = ""
 				}
 				if kind != "" {
@@ -292,7 +310,11 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 						result.PartialReason = "root_cap_reached"
 						return fs.SkipAll
 					}
-					result.Roots = append(result.Roots, RootIdentity{Path: p, Kind: kind, HEAD: "unknown", Remotes: []Remote{}, IdentityStatus: IdentityUnknown, IdentityReason: "vcs_not_git"})
+					identity := RootIdentity{Path: p, Kind: kind, HEAD: "unknown", Remotes: []Remote{}, IdentityStatus: IdentityUnknown, IdentityReason: "vcs_not_git"}
+					if kind == RootMercurial && opts.IncludeRemotes {
+						identity.Remotes = mercurialRemotes(root, p)
+					}
+					result.Roots = append(result.Roots, identity)
 					rootSet[p] = true
 					return nil
 				}
@@ -308,7 +330,7 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 		}
 
 		// Check for a Git working tree (.git directory or .git file).
-		if gitDir, ok := gitDirForDiscover(root, p); ok {
+		if gitDir, ok := metadata(root).GitDir(p); ok {
 			if len(result.Roots) >= opts.RootCap {
 				result.Partial = true
 				result.PartialReason = "root_cap_reached"
@@ -316,7 +338,7 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 			}
 			kind := RootGitWorktree
 			submoduleOf := ""
-			if _, isSubmodule := submodulePaths[p]; isSubmodule {
+			if submodulePaths[p] || strings.Contains("/"+gitDir, "/.git/modules/") {
 				kind = RootGitSubmodule
 				submoduleOf = parentRootPath(p, rootSet)
 			}
@@ -351,44 +373,8 @@ func DiscoverRoots(root *os.Root, opts DiscoverOptions) DiscoverResult {
 	return result
 }
 
-// gitDirForDiscover returns the root-relative git directory for a working
-// tree at dir, following a .git file pointer if needed. It only uses
-// metadata reads confined to root.
-func gitDirForDiscover(root *os.Root, dir string) (string, bool) {
-	dotgit := path.Join(dir, ".git")
-	info, err := root.Lstat(dotgit)
-	if err != nil {
-		return "", false
-	}
-	if info.IsDir() {
-		return dotgit, true
-	}
-	if !info.Mode().IsRegular() {
-		return "", false
-	}
-	// .git file: read the gitdir pointer.
-	data, err := readSmallFile(root, dotgit, 64<<10)
-	if err != nil {
-		return "", false
-	}
-	line := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
-	target, ok := strings.CutPrefix(line, "gitdir:")
-	if !ok {
-		return "", false
-	}
-	target = strings.TrimSpace(target)
-	if target == "" || path.IsAbs(target) || strings.Contains(target, "\\") {
-		return "", false
-	}
-	resolved := path.Clean(path.Join(dir, target))
-	if resolved == ".." || strings.HasPrefix(resolved, "../") {
-		return "", false
-	}
-	// Confirm the gitdir target exists inside root.
-	if info, err := root.Lstat(resolved); err != nil || !info.IsDir() {
-		return "", false
-	}
-	return resolved, true
+func metadata(root *os.Root) gitmeta.Reader {
+	return gitmeta.Reader{Root: root, Read: readSmallFile}
 }
 
 // isBareGitDir returns true when dir looks like a bare Git repository.
@@ -409,14 +395,21 @@ func isBareGitDir(root *os.Root, dir string) bool {
 func resolveRootIdentity(root *os.Root, dirPath, gitDir string, kind RootKind, submoduleOf string, opts DiscoverOptions) RootIdentity {
 	ident := RootIdentity{
 		Path:        dirPath,
+		HEAD:        "unknown",
 		Kind:        kind,
 		SubmoduleOf: submoduleOf,
 		Remotes:     []Remote{},
 	}
 
+	common, ok := metadata(root).CommonDir(gitDir, kind == RootGitBare)
+	if !ok {
+		ident.IdentityStatus = IdentityUnknown
+		ident.IdentityReason = "commondir_invalid"
+		return ident
+	}
 	// Always read remotes when requested, regardless of HEAD resolution.
 	if opts.IncludeRemotes {
-		ident.Remotes = readRemotes(root, gitDir)
+		ident.Remotes = readRemotes(root, common)
 	}
 
 	// Read HEAD to determine branch or detached state.
@@ -428,7 +421,9 @@ func resolveRootIdentity(root *os.Root, dirPath, gitDir string, kind RootKind, s
 	}
 	headStr := strings.TrimSpace(string(headData))
 	if ref, ok := strings.CutPrefix(headStr, "ref:"); ok {
-		ident.HEAD = strings.TrimSpace(ref)
+		if candidate := strings.TrimSpace(ref); strings.HasPrefix(candidate, "refs/") && plumbing.ReferenceName(candidate).Validate() == nil {
+			ident.HEAD = candidate
+		}
 	} else if headStr == "" {
 		ident.IdentityStatus = IdentityUnknown
 		ident.IdentityReason = "head_empty"
@@ -439,8 +434,7 @@ func resolveRootIdentity(root *os.Root, dirPath, gitDir string, kind RootKind, s
 	}
 
 	// Resolve the commit via metadata reads only (no git execution).
-	format := treehash.FormatSHA1
-	commitHash, err := resolveHeadFromGitDir(root, gitDir, format)
+	commitHash, err := metadata(root).ResolveHEAD(gitDir, common, headStr, 40, 8<<20)
 	if err != nil {
 		ident.IdentityStatus = IdentityUnknown
 		ident.IdentityReason = "head_unresolvable"
@@ -449,9 +443,7 @@ func resolveRootIdentity(root *os.Root, dirPath, gitDir string, kind RootKind, s
 	ident.Commit = commitHash
 
 	// Read the commit object to get tree hash and committer time.
-	// Use the common dir (follows worktree commondir pointer) as the storage root.
-	commonRelDir := commonDir(root, gitDir)
-	treeHash, committerTime, detailErr := readCommitDetails(root, commonRelDir, commitHash)
+	treeHash, committerTime, detailErr := readCommitDetails(root, common, commitHash)
 	if detailErr != nil {
 		ident.IdentityStatus = IdentityUnknown
 		ident.IdentityReason = "commit_object_uninspected"
@@ -467,6 +459,9 @@ func resolveRootIdentity(root *os.Root, dirPath, gitDir string, kind RootKind, s
 // commit object to extract the tree hash and committer Unix timestamp.
 // It never executes git and uses no network access.
 func readCommitDetails(root *os.Root, gitDir, commitHex string) (treeHex string, unixTime int64, err error) {
+	if _, err := root.Lstat(path.Join(gitDir, "objects/info/alternates")); !os.IsNotExist(err) {
+		return "", 0, fs.ErrInvalid
+	}
 	repoFS := &forestReadFS{root: root, base: gitDir}
 	storage := gogitfs.NewStorageWithOptions(repoFS, gogitcache.NewObjectLRUDefault(), gogitfs.Options{LargeObjectThreshold: 1})
 	defer storage.Close()
@@ -475,9 +470,26 @@ func readCommitDetails(root *os.Root, gitDir, commitHex string) (treeHex string,
 	if sizeErr != nil || size < 1 || size > 1<<20 {
 		return "", 0, fs.ErrInvalid
 	}
-	commit, err := object.GetCommit(storage, hash)
+	encoded, err := storage.EncodedObject(plumbing.CommitObject, hash)
 	if err != nil {
 		return "", 0, err
+	}
+	reader, err := encoded.Reader()
+	if err != nil {
+		return "", 0, err
+	}
+	defer reader.Close()
+	// Bound the decoded stream as well as the advertised size and reject
+	// content that does not match the selected object ID.
+	var content plumbing.MemoryObject
+	content.SetType(plumbing.CommitObject)
+	n, err := io.Copy(&content, io.LimitReader(reader, size+1))
+	if err != nil || n != size || content.Hash() != hash {
+		return "", 0, fs.ErrInvalid
+	}
+	commit, err := object.DecodeCommit(storage, &content)
+	if err != nil || commit.TreeHash.IsZero() {
+		return "", 0, fs.ErrInvalid
 	}
 	return commit.TreeHash.String(), commit.Committer.When.Unix(), nil
 }
@@ -503,10 +515,10 @@ func readSmallFile(root *os.Root, name string, maxBytes int64) ([]byte, error) {
 	if !info.Mode().IsRegular() || !os.SameFile(before, info) {
 		return nil, fs.ErrInvalid
 	}
-	if info.Size() > maxBytes {
+	if info.Size() < 0 || info.Size() > maxBytes {
 		return nil, fs.ErrInvalid
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
 	if err != nil {
 		return nil, err
 	}
@@ -516,94 +528,9 @@ func readSmallFile(root *os.Root, name string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-// resolveHeadFromGitDir resolves the HEAD commit hash from a gitDir.
-// It reads HEAD, loose refs, and packed-refs as data. Never runs git.
-func resolveHeadFromGitDir(root *os.Root, gitDir string, format treehash.Format) (string, error) {
-	headData, err := readSmallFile(root, path.Join(gitDir, "HEAD"), 64<<10)
-	if err != nil {
-		return "", err
-	}
-	head := strings.TrimSpace(string(headData))
-	common := commonDir(root, gitDir)
-
-	for depth := 0; depth < 8; depth++ {
-		ref, symbolic := strings.CutPrefix(head, "ref:")
-		if !symbolic {
-			if isHexHash(head, format) {
-				return strings.ToLower(head), nil
-			}
-			return "", fs.ErrInvalid
-		}
-		ref = strings.TrimSpace(ref)
-		if !strings.HasPrefix(ref, "refs/") || strings.Contains(ref, "..") {
-			return "", fs.ErrInvalid
-		}
-		next, found := "", false
-		for _, dir := range []string{gitDir, common} {
-			if loose, err := readSmallFile(root, path.Join(dir, ref), 64<<10); err == nil {
-				next, found = strings.TrimSpace(string(loose)), true
-				break
-			}
-		}
-		if !found {
-			packed, err := readSmallFile(root, path.Join(common, "packed-refs"), 256<<20)
-			if err != nil {
-				return "", fs.ErrInvalid
-			}
-			for _, line := range strings.Split(string(packed), "\n") {
-				id, name, ok := strings.Cut(strings.TrimSpace(line), " ")
-				if ok && name == ref {
-					next, found = id, true
-					break
-				}
-			}
-			if !found {
-				return "", fs.ErrInvalid
-			}
-		}
-		head = next
-	}
-	return "", fs.ErrInvalid
-}
-
-// commonDir returns the common directory for a gitDir (follows "commondir" file).
-func commonDir(root *os.Root, gitDir string) string {
-	data, err := readSmallFile(root, path.Join(gitDir, "commondir"), 64<<10)
-	if err != nil {
-		return gitDir
-	}
-	target := strings.TrimSpace(string(data))
-	if target == "" || path.IsAbs(target) {
-		return gitDir
-	}
-	resolved := path.Clean(path.Join(gitDir, target))
-	if resolved == ".." || strings.HasPrefix(resolved, "../") {
-		return gitDir
-	}
-	return resolved
-}
-
-// isHexHash returns true when v is a valid hex object ID for the given format.
-func isHexHash(v string, format treehash.Format) bool {
-	expectedLen := 40 // SHA-1
-	if format == treehash.FormatSHA256 {
-		expectedLen = 64
-	}
-	if len(v) != expectedLen {
-		return false
-	}
-	for _, c := range v {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
-}
-
 // readRemotes parses the [remote] sections from .git/config and returns
 // credential-stripped remote entries.
-func readRemotes(root *os.Root, gitDir string) []Remote {
-	common := commonDir(root, gitDir)
+func readRemotes(root *os.Root, common string) []Remote {
 	configData, err := readSmallFile(root, path.Join(common, "config"), 64<<10)
 	if err != nil {
 		return []Remote{}
@@ -649,44 +576,17 @@ func parseGitConfigRemotes(data []byte) []Remote {
 	return remotes
 }
 
-// readSubmodulePaths reads submodule paths from .gitmodules in the given
-// working tree directory (as a root-relative path). Returns a set of
-// root-relative paths.
-func readSubmodulePaths(root *os.Root, workDir string) map[string]bool {
-	gitmodulesPath := path.Join(workDir, ".gitmodules")
-	if workDir == "." {
-		gitmodulesPath = ".gitmodules"
-	}
-	info, err := root.Lstat(gitmodulesPath)
-	if err != nil {
-		return nil
-	}
-	if !info.Mode().IsRegular() {
-		return nil
-	}
-	data, err := readSmallFile(root, gitmodulesPath, 1<<20)
+// readSubmodulePaths records declarations on the input directory itself.
+func readSubmodulePaths(root *os.Root) map[string]bool {
+	data, err := readSmallFile(root, ".gitmodules", 1<<20)
 	if err != nil {
 		return nil
 	}
 	paths := map[string]bool{}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for line := range strings.SplitSeq(string(data), "\n") {
 		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(key) == "path" {
-			p := strings.TrimSpace(value)
-			if p != "" {
-				var full string
-				if workDir == "." || workDir == "" {
-					full = p
-				} else {
-					full = path.Join(workDir, p)
-				}
-				paths[full] = true
-			}
+		if p := strings.TrimSpace(value); ok && strings.TrimSpace(key) == "path" && memberPath(p) {
+			paths[p] = true
 		}
 	}
 	return paths

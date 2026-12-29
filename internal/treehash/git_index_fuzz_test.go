@@ -53,7 +53,7 @@ func FuzzGitIndexParsing(f *testing.F) {
 		// The function must not panic (it has a recover; the fuzz target
 		// verifies that the recover fires and returns a clean error, not that
 		// the function succeeds).
-		result, parseErr := readRepositoryIndex(root, ".git")
+		result, parseErr := readRepositoryIndex(root, ".git", ".git")
 
 		// An error is fine; a nil result with no error is also fine (empty
 		// index). What is not allowed: panic (caught by recover → error).

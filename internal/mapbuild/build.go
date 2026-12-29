@@ -24,8 +24,11 @@ import (
 const ruleVersion = "1.0.0"
 
 type Options struct {
-	Revision string
-	Commit   string
+	// ResolutionOnly validates the selected source and its dependency inventory
+	// without constructing the unrelated whole-map graph.
+	ResolutionOnly bool
+	Revision       string
+	Commit         string
 	// SourceDigest and SourceBinding describe a directory source's content
 	// identity. A nil SourceBinding keeps the unqualified default.
 	SourceDigest  *mapdoc.Digest
@@ -61,6 +64,10 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 		}
 	} else {
 		d.Coverage = append(d.Coverage, question("source_binding", mapdoc.CoverageComplete))
+	}
+
+	if opts.ResolutionOnly {
+		return mapdoc.Normalize(d)
 	}
 
 	contentStatus := status(r.Discovery.Status)

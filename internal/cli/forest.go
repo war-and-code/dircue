@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,9 +71,10 @@ type ForestRoot struct {
 	SubmoduleOf          string               `json:"submodule_of,omitempty"`
 	IdentityStatus       string               `json:"identity_status"`
 	IdentityReason       string               `json:"identity_reason,omitempty"`
-	MapStatus            string               `json:"map_status,omitempty"`              // "ok" or "failed"
-	MapReason            string               `json:"map_reason,omitempty"`              // stable reason when failed
-	WorkingTreeOnlyFiles int64                `json:"working_tree_only_files,omitempty"` // untracked regular files
+	MapStatus            string               `json:"map_status,omitempty"` // "ok" or "failed"
+	MapReason            string               `json:"map_reason,omitempty"` // stable reason when failed
+	WorkingTreeFiles     int64                `json:"working_tree_files,omitempty"`
+	WorkingTreeOnlyFiles *int64               `json:"working_tree_only_files,omitempty"` // regular files absent from the committed tree
 	SymlinkFiles         int64                `json:"symlink_files,omitempty"`
 	SpecialFiles         int64                `json:"special_files,omitempty"`
 	Map                  *mapdoc.Document     `json:"map,omitempty"`
@@ -108,16 +111,27 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 
 	// Phase 1: discover roots and env trees.
 	discoverOpts := forest.DiscoverOptions{
+		Context:        ctx,
 		RootCap:        1000,
 		Extended:       extended,
 		IncludeRemotes: true,
-		SummarizeTrees: true,
+		SummarizeTrees: settings.SummarizeTrees,
 		EnvTreeCap:     1_000_000,
 	}
 	discResult := forest.DiscoverRoots(root, discoverOpts)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// After an incomplete walk, undiscovered bundles and roots must not
+	// silently re-enter the residual population or optional content reads.
+	omitted := discResult.Partial && discResult.PartialReason != "opaque_bundle_incomplete"
 
 	// Build a set of excluded paths (roots and env tree roots) for residual scan.
 	excludedPaths := map[string]bool{}
+	if extended {
+		excludedPaths[".hg"] = true
+		excludedPaths[".svn"] = true
+	}
 	for _, r := range discResult.Roots {
 		excludedPaths[r.Path] = true
 	}
@@ -130,7 +144,11 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 
 	// Phase 2: build per-root maps.
 	forestRoots := make([]ForestRoot, 0, len(discResult.Roots))
+	worktreeCountsPartial := false
 	for _, r := range discResult.Roots {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// Classify remotes: convert local filesystem paths to root-relative or redact.
 		rootWorkdir := filepath.Join(abs, r.Path)
 		classifiedRemotes := make([]forest.Remote, len(r.Remotes))
@@ -152,8 +170,10 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 		}
 
 		// Build a Git-mode map for every resolved root, including bare repos.
+		var head *forest.HeadEntries
 		if r.IdentityStatus == forest.IdentityResolved {
-			res := buildRootMap(ctx, rootWorkdir, settings)
+			res := buildRootMap(ctx, abs, rootWorkdir, r.Tree, settings)
+			head = res.Head
 			if res.Status == "ok" {
 				fr.MapStatus = "ok"
 				fr.Map = res.Map
@@ -161,95 +181,42 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 				fr.MapStatus = "failed"
 				fr.MapReason = res.Reason
 			}
-
-			// For worktrees, count filesystem entries not in the committed tree.
-			if r.Kind != forest.RootGitBare {
-				wtCounts := forest.CountWorkingTreeFiles(root, r.Path, excludedPaths)
-				committed := res.CommittedFiles
-				wto := wtCounts.Regular - committed
-				if wto < 0 {
-					wto = 0
-				}
-				fr.WorkingTreeOnlyFiles = wto
-				fr.SymlinkFiles = wtCounts.Symlinks
-				fr.SpecialFiles = wtCounts.Special
-			}
 		}
-		if extended && (r.Kind == forest.RootGitWorktree || r.Kind == forest.RootGitSubmodule) {
-			dirty := forest.DirtyWorktree(root, r.Path)
-			fr.Dirty = &dirty
+
+		// Report regular files even when the committed tree is unavailable.
+		if !omitted && (r.Kind == forest.RootGitWorktree || r.Kind == forest.RootGitSubmodule) {
+			wtCounts := forest.CountWorkingTreeFiles(ctx, root, r.Path, excludedPaths, head)
+			worktreeCountsPartial = worktreeCountsPartial || wtCounts.Partial
+			fr.WorkingTreeFiles = wtCounts.Regular
+			if !wtCounts.Partial {
+				fr.WorkingTreeOnlyFiles = &wtCounts.WorkingOnly
+			}
+			fr.SymlinkFiles = wtCounts.Symlinks
+			fr.SpecialFiles = wtCounts.Special
+			if extended {
+				dirty := forest.DirtyWorktree(ctx, root, r.Path, forest.DirtyOptions{Head: head, Excluded: excludedPaths, MaxFiles: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes})
+				fr.Dirty = &dirty
+			}
 		}
 		forestRoots = append(forestRoots, fr)
 	}
 
 	// Phase 3: residual map (directory mode, excluding roots and env trees).
-	mf := mainframe.New()
-	deployObserver := deployables.NewCollector(deployables.Options{})
-	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
-	residualReport, err := scanner.Scan(ctx, abs, scanner.Options{
-		Source:                    "directory",
-		ErrorPolicy:               scanner.ErrorPolicy(opts.onError),
-		Workers:                   settings.Workers,
-		MaxTreeSize:               settings.MaxFiles,
-		MaxFileBytes:              settings.MaxFileBytes,
-		GitObjectCacheBytes:       settings.GitCacheBytes,
-		SummarizeTrees:            false, // env trees already discovered in phase 1
-		ExcludePaths:              excludedPaths,
-		Detectors:                 append(detectors.Default(), deployObserver, intentObserver, mf),
-		Discovery:                 true,
-		Declarations:              true,
-		Registries:                settings.RegistryLimitExplicit,
-		RegistryMaxConfigurations: settings.RegistryMaxConfigurations,
-		DeclarationMaxDocuments:   settings.DeclarationMaxDocuments,
-		DeclarationMaxInputBytes:  settings.DeclarationMaxInputBytes,
-		Formats:                   true,
-	})
-	if err != nil {
-		return fmt.Errorf("forest residual scan: %w", err)
-	}
-	// Add env tree summaries to residual report for coverage accounting.
-	for _, et := range discResult.EnvTrees {
-		residualReport.SummarizedTrees = append(residualReport.SummarizedTrees, profile.SummarizedTree{
-			Path: et.Path, Kind: string(et.Kind), Ecosystem: et.Ecosystem,
-			Marker: et.Marker, Basis: et.Basis,
-			Entries: et.Entries, Bytes: et.Bytes, Bounded: et.Bounded,
-			LowerBound: et.LowerBound, Reason: et.Reason,
-		})
-	}
-
-	// Compute residual totals from the scanner's inventory — each regular file
-	// is counted exactly once here, unlike the overlapping map node properties.
+	residualDoc := mapdoc.New()
 	var residualTotals *ResidualTotals
-	if residualReport.Discovery != nil {
-		inv := residualReport.Discovery.Inventory
-		residualTotals = &ResidualTotals{
-			Files: inv.Files,
-			Bytes: inv.Bytes,
+	if omitted {
+		for _, question := range []string{"components", "content", mapdoc.QuestionSourceBinding} {
+			residualDoc.Coverage = append(residualDoc.Coverage, mapdoc.QuestionCoverage{
+				Question: question, Scope: ".", Coverage: mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{"discovery_incomplete"}},
+			})
 		}
 	} else {
-		// Fallback: sum language bytes when discovery report is absent.
-		var totalFiles, totalBytes int64
-		for _, lang := range residualReport.Languages {
-			totalFiles += lang.FileCount
-			totalBytes += lang.Bytes
+		residualDoc, residualTotals, err = buildResidualMap(ctx, abs, excludedPaths, discResult.EnvTrees, scanner.ErrorPolicy(opts.onError), settings)
+		if err != nil {
+			return err
 		}
-		residualTotals = &ResidualTotals{Files: totalFiles, Bytes: totalBytes}
 	}
-
-	if residualReport.Declarations != nil {
-		intentObserver.AddDeclarations(residualReport.Declarations.Projects)
-	}
-	residualIntent, err := intentObserver.Finish(ctx)
-	if err != nil {
-		return err
-	}
-	residualDoc, err := mapbuild.Build(residualReport, mapbuild.Options{
-		Deployables: deployObserver.Finish(), Mainframe: mf,
-		Intent: residualIntent,
-	})
-	if err != nil {
-		return fmt.Errorf("forest residual map: %w", err)
-	}
+	applyMapSettings(&residualDoc, settings)
 
 	// Build env tree list for output and derive environment_trees coverage.
 	envTreesCovStatus := mapdoc.CoverageComplete
@@ -280,9 +247,14 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 	}
 
 	var archives []forest.Archive
-	archivesPartial := false
-	if extended {
+	archivesPartial := omitted
+	if extended && !omitted {
 		archiveExcluded := map[string]bool{}
+		for _, r := range discResult.Roots {
+			if r.Kind == forest.RootGitBare {
+				archiveExcluded[r.Path] = true
+			}
+		}
 		for _, et := range discResult.EnvTrees {
 			archiveExcluded[et.Path] = true
 		}
@@ -302,6 +274,14 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 	rootsStatus := mapdoc.CoverageComplete
 	rootsReasons := []string{}
 
+	if worktreeCountsPartial {
+		rootsStatus = mapdoc.CoveragePartial
+		rootsReasons = append(rootsReasons, "worktree_counts_incomplete")
+	}
+	if omitted {
+		envTreesCovStatus = mapdoc.CoveragePartial
+		envTreesCovReasons = append(envTreesCovReasons, "discovery_incomplete")
+	}
 	if discResult.Partial {
 		forestStatus = mapdoc.CoveragePartial
 		rootsStatus = mapdoc.CoveragePartial
@@ -322,7 +302,7 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 				rootsReasons = append(rootsReasons, "map_build_failed")
 			}
 		}
-		if r.WorkingTreeOnlyFiles > 0 {
+		if r.WorkingTreeOnlyFiles != nil && *r.WorkingTreeOnlyFiles > 0 {
 			rootsStatus = mapdoc.CoveragePartial
 			if !containsString(rootsReasons, "working_tree_only_files") {
 				rootsReasons = append(rootsReasons, "working_tree_only_files")
@@ -334,7 +314,9 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 	// nested repositories recorded as gitlinks at their checked-out commits.
 	var sourceDigest *mapdoc.Digest
 	var sourceBinding *mapdoc.Coverage
-	if extended && len(discResult.Opaque) > 0 {
+	if omitted {
+		sourceBinding = &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{"discovery_incomplete"}}
+	} else if extended && len(discResult.Opaque) > 0 && settings.DigestScope != "off" {
 		sourceBinding = &mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{"opaque_bundles_excluded_from_digest"}}
 	} else {
 		sourceDigest, sourceBinding, err = mapbuild.DirectoryDigest(ctx, abs, settings.DigestScope, treehash.Options{Format: treehash.Format(settings.DigestFormat), MaxEntries: settings.MaxFiles, MaxBytes: settings.DigestBytes, Workers: settings.Workers})
@@ -343,7 +325,9 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 		}
 	}
 	residualCoverage := mapdoc.Coverage{Status: residualDoc.Status, Reasons: []string{}}
-	if residualCoverage.Status != mapdoc.CoverageComplete {
+	if omitted {
+		residualCoverage = mapdoc.Coverage{Status: mapdoc.CoverageUnknown, Reasons: []string{"discovery_incomplete"}}
+	} else if residualCoverage.Status != mapdoc.CoverageComplete {
 		residualCoverage.Reasons = []string{"residual_map_not_complete_see_residual_coverage"}
 	}
 	doc := ForestDocument{
@@ -383,11 +367,13 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 			reasons = append(reasons, "archive_inspection_incomplete")
 		}
 		doc.Coverage = append(doc.Coverage, mapdoc.QuestionCoverage{Question: "archives", Scope: ".", Coverage: mapdoc.Coverage{Status: status, Reasons: reasons}})
-		for _, o := range discResult.Opaque {
-			if o.Status != "complete" {
-				doc.Status = mapdoc.CoveragePartial
-			}
+		status = mapdoc.CoverageComplete
+		reasons = []string{}
+		if omitted || discResult.PartialReason == "opaque_bundle_incomplete" {
+			status = mapdoc.CoveragePartial
+			reasons = append(reasons, discResult.PartialReason)
 		}
+		doc.Coverage = append(doc.Coverage, mapdoc.QuestionCoverage{Question: "opaque_bundles", Scope: ".", Coverage: mapdoc.Coverage{Status: status, Reasons: reasons}})
 	}
 	// As with a map document, the forest status is the weakest question
 	// status, so a complete forest never hides a partial answer.
@@ -399,7 +385,7 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 			doc.Status = mapdoc.CoveragePartial
 		}
 	}
-	if summary || !opts.json && isTerminalWriter(cmd.OutOrStdout()) {
+	if summary || !opts.json && terminalOutput(cmd.OutOrStdout()) {
 		return writeForestSummary(cmd.OutOrStdout(), doc)
 	}
 
@@ -408,33 +394,101 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 		return fmt.Errorf("marshal forest: %w", err)
 	}
 	data = append(data, '\n')
-	_, err = cmd.OutOrStdout().Write(data)
+	n, err := cmd.OutOrStdout().Write(data)
+	if err == nil && n != len(data) {
+		return io.ErrShortWrite
+	}
 	return err
+}
+
+func buildResidualMap(ctx context.Context, abs string, excludedPaths map[string]bool, trees []forest.EnvTreeSummary, policy scanner.ErrorPolicy, settings resolvedMapSettings) (mapdoc.Document, *ResidualTotals, error) {
+	mf := mainframe.New()
+	deployObserver := deployables.NewCollector(deployables.Options{})
+	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
+	residualReport, err := scanner.Scan(ctx, abs, scanner.Options{
+		Source:                    "directory",
+		ErrorPolicy:               policy,
+		Workers:                   settings.Workers,
+		MaxTreeSize:               settings.MaxFiles,
+		MaxFileBytes:              settings.MaxFileBytes,
+		GitObjectCacheBytes:       settings.GitCacheBytes,
+		GitSharedReadBytes:        settings.GitSharedReadBytes,
+		SummarizeTrees:            false, // env trees already discovered in phase 1
+		ExcludePaths:              excludedPaths,
+		Detectors:                 append(detectors.Default(), deployObserver, intentObserver, mf),
+		Discovery:                 true,
+		Declarations:              true,
+		Registries:                settings.RegistryLimitExplicit,
+		RegistryMaxConfigurations: settings.RegistryMaxConfigurations,
+		DeclarationMaxDocuments:   settings.DeclarationMaxDocuments,
+		DeclarationMaxInputBytes:  settings.DeclarationMaxInputBytes,
+		Formats:                   true,
+	})
+	if err != nil {
+		return mapdoc.Document{}, nil, fmt.Errorf("forest residual scan: %w", err)
+	}
+	// Add env tree summaries to residual report for coverage accounting.
+	for _, et := range trees {
+		residualReport.SummarizedTrees = append(residualReport.SummarizedTrees, profile.SummarizedTree{
+			Path: et.Path, Kind: string(et.Kind), Ecosystem: et.Ecosystem,
+			Marker: et.Marker, Basis: et.Basis,
+			Entries: et.Entries, Bytes: et.Bytes, Bounded: et.Bounded,
+			LowerBound: et.LowerBound, Reason: et.Reason,
+		})
+	}
+
+	if residualReport.Declarations != nil {
+		intentObserver.AddDeclarations(residualReport.Declarations.Projects)
+	}
+	residualIntent, err := intentObserver.Finish(ctx)
+	if err != nil {
+		return mapdoc.Document{}, nil, err
+	}
+	residualDoc, err := mapbuild.Build(residualReport, mapbuild.Options{
+		Deployables: deployObserver.Finish(), Mainframe: mf,
+		Intent: residualIntent,
+	})
+	if err != nil {
+		return mapdoc.Document{}, nil, fmt.Errorf("forest residual map: %w", err)
+	}
+
+	// The inventory counts each file once. A skipped scan has no totals,
+	// even though its zero-value inventory looks like an empty directory.
+	if residualReport.Discovery.Status == "skipped" {
+		return residualDoc, nil, nil
+	}
+	inv := residualReport.Discovery.Inventory
+	return residualDoc, &ResidualTotals{Files: inv.Files, Bytes: inv.Bytes}, nil
 }
 
 // rootMapResult holds the outcome of a single-root map build.
 type rootMapResult struct {
-	Map            *mapdoc.Document
-	Status         string // "ok" or "failed"
-	Reason         string // stable reason string when Status == "failed"
-	CommittedFiles int64  // from map's Discovery.Inventory when available
+	Map    *mapdoc.Document
+	Status string // "ok" or "failed"
+	Reason string // stable reason string when Status == "failed"
+	Head   *forest.HeadEntries
 }
 
 // buildRootMap runs a Git-mode map on a single discovered root.
 // It always uses Source: "git" to ensure committed-tree scanning regardless of
 // whether the root is a bare repo or a working tree.
-func buildRootMap(ctx context.Context, rootPath string, settings resolvedMapSettings) rootMapResult {
+func buildRootMap(ctx context.Context, boundary, rootPath, tree string, settings resolvedMapSettings) rootMapResult {
 	mf := mainframe.New()
 	deployObserver := deployables.NewCollector(deployables.Options{})
 	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
 	hooks := append(detectors.Default(), deployObserver, intentObserver, mf)
+	head := &forest.HeadEntries{}
 	report, err := scanner.Scan(ctx, rootPath, scanner.Options{
+		Tree:                      tree,
+		GitEntry:                  head.Add,
+		GitBoundary:               boundary,
 		Source:                    "git",
 		ErrorPolicy:               scanner.ErrorPolicyContinue,
 		Workers:                   settings.Workers,
 		MaxTreeSize:               settings.MaxFiles,
 		MaxFileBytes:              settings.MaxFileBytes,
 		GitObjectCacheBytes:       settings.GitCacheBytes,
+		GitSharedReadBytes:        settings.GitSharedReadBytes,
 		Detectors:                 hooks,
 		Discovery:                 true,
 		Declarations:              true,
@@ -463,11 +517,14 @@ func buildRootMap(ctx context.Context, rootPath string, settings resolvedMapSett
 	if err != nil {
 		return rootMapResult{Status: "failed", Reason: "mapbuild_error"}
 	}
-	committed := int64(0)
-	if report.Discovery != nil {
-		committed = report.Discovery.Inventory.Files
+	applyMapSettings(&doc, settings)
+	for _, warning := range report.Warnings {
+		if warning.Code == "tree_size_limit" {
+			head = nil
+			break
+		}
 	}
-	return rootMapResult{Map: &doc, Status: "ok", CommittedFiles: committed}
+	return rootMapResult{Map: &doc, Status: "ok", Head: head}
 }
 
 // classifyMapError returns a stable, path-free reason string for a map build error.
@@ -503,10 +560,7 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 		line("  %-30s %-14s %-9s %-9s %-12s %-5s %-5s %s",
 			"Path", "Kind", "Branch", "Commit", "Date", "Comp", "Lang", "Top languages / Remote host")
 		for _, r := range doc.Roots {
-			branch := strings.TrimPrefix(r.HEAD, "refs/heads/")
-			if len(branch) > 9 {
-				branch = branch[:8] + "…"
-			}
+			branch := truncate(strings.TrimPrefix(r.HEAD, "refs/heads/"), 9)
 			shortCommit := r.Commit
 			if len(shortCommit) > 8 {
 				shortCommit = shortCommit[:8]
@@ -518,12 +572,12 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 			remoteHost := ""
 			for _, rem := range r.Remotes {
 				if rem.Name == "origin" || remoteHost == "" {
-					remoteHost = extractRemoteLabel(rem)
+					remoteHost = diagnosticValue(extractRemoteLabel(rem))
 				}
 			}
 
 			// Extract top 3 languages and component count from the root map.
-			compCount := 0
+			compCount, langCount := 0, 0
 			var topLangs []string
 			if r.Map != nil {
 				type langEntry struct {
@@ -542,7 +596,8 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 						compCount++
 					}
 				}
-				sort.Slice(langs, func(i, j int) bool { return langs[i].bytes > langs[j].bytes })
+				langCount = len(langs)
+				sort.SliceStable(langs, func(i, j int) bool { return langs[i].bytes > langs[j].bytes })
 				for i, l := range langs {
 					if i >= 3 {
 						break
@@ -559,7 +614,42 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 
 			line("  %-30s %-14s %-9s %-9s %-12s %-5d %-5d %s",
 				truncate(r.Path, 30), r.Kind, branch, shortCommit, dateStr,
-				compCount, len(topLangs), langStr)
+				compCount, langCount, langStr)
+			if d := r.Dirty; d != nil {
+				if slices.Contains(d.Reasons, "commondir_invalid") || slices.Contains(d.Reasons, "index_parse_failed") || slices.Contains(d.Reasons, "index_unreadable_or_limit") || slices.Contains(d.Reasons, "worktree_unreadable") && d.Staged == nil {
+					line("    Working tree unknown (%s)", strings.Join(d.Reasons, ", "))
+				} else {
+					line("    Working tree (partial)  %d modified, %d deleted, %d untracked", d.Modified, d.Deleted, d.Untracked)
+					if stage := d.Staged; stage != nil {
+						line("    Staged  %d added, %d modified, %d deleted", stage.Added, stage.Modified, stage.Deleted)
+					} else {
+						line("    Staged changes unknown")
+					}
+				}
+			}
+		}
+		line("")
+	}
+
+	if len(doc.Archives) > 0 {
+		members, partial := 0, 0
+		var logical int64
+		for _, a := range doc.Archives {
+			members += len(a.Members)
+			if a.Status != "complete" {
+				partial++
+			}
+			for _, m := range a.Members {
+				logical += m.Size
+			}
+		}
+		line("Archives: %d observed, %d partial, %d members, %s logical member bytes", len(doc.Archives), partial, members, formatBytes(logical))
+		line("")
+	}
+	if len(doc.Opaque) > 0 {
+		line("Opaque bundles: %d observed", len(doc.Opaque))
+		for _, o := range doc.Opaque[:min(10, len(doc.Opaque))] {
+			line("  %-30s %-24s %s (%s)", truncate(o.Path, 30), o.Description, formatBytes(o.Bytes), o.Status)
 		}
 		line("")
 	}
@@ -571,6 +661,7 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 			count   int
 			entries int64
 			bytes   int64
+			partial bool
 		}
 		grouped := map[ecosystemKey]*ecosystemStats{}
 		var order []ecosystemKey
@@ -583,7 +674,12 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 			s := grouped[k]
 			s.count++
 			s.entries += et.Entries
-			s.bytes += et.Bytes
+			if et.Bytes > math.MaxInt64-s.bytes {
+				s.partial = true
+			} else {
+				s.bytes += et.Bytes
+			}
+			s.partial = s.partial || et.LowerBound
 		}
 		sort.Slice(order, func(i, j int) bool {
 			if order[i].kind != order[j].kind {
@@ -594,9 +690,13 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 		line("Environment trees:")
 		for _, k := range order {
 			s := grouped[k]
-			line("  %-20s %-20s  %d tree(s), %s entries, %s",
+			suffix := ""
+			if s.partial {
+				suffix = " (partial)"
+			}
+			line("  %-20s %-20s  %d tree(s), %s entries, %s%s",
 				k.kind, k.ecosystem, s.count,
-				formatCount(s.entries), formatBytes(s.bytes))
+				formatCount(s.entries), formatBytes(s.bytes), suffix)
 		}
 		line("")
 	}
@@ -606,20 +706,8 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 		line("Residual (unrooted): %s files, %s",
 			formatCount(doc.ResidualTotals.Files), formatBytes(doc.ResidualTotals.Bytes))
 		line("")
-	} else if doc.Residual != nil {
-		// Legacy fallback: first language_population node avoids double-counting.
-		var residualFiles, residualBytes int64
-		for _, n := range doc.Residual.Nodes {
-			if n.Kind == mapdoc.NodeContent && n.Properties["scope"] == "inventory_population" {
-				if f, err := strconv.ParseInt(n.Properties["files"], 10, 64); err == nil {
-					residualFiles += f
-				}
-				if bv, err := strconv.ParseInt(n.Properties["bytes"], 10, 64); err == nil {
-					residualBytes += bv
-				}
-			}
-		}
-		line("Residual (unrooted): %s files, %s", formatCount(residualFiles), formatBytes(residualBytes))
+	} else {
+		line("Residual (unrooted): unknown")
 		line("")
 	}
 
@@ -627,7 +715,7 @@ func writeForestSummary(out io.Writer, doc ForestDocument) error {
 	var unknowns []string
 	for _, r := range doc.Roots {
 		if r.IdentityStatus == string(forest.IdentityUnknown) {
-			unknowns = append(unknowns, r.Path+" ("+r.IdentityReason+")")
+			unknowns = append(unknowns, diagnosticValue(r.Path)+" ("+r.IdentityReason+")")
 		}
 	}
 	if len(unknowns) > 0 {
@@ -679,10 +767,12 @@ func containsString(slice []string, s string) bool {
 }
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
+	s = terminalValue(s)
+	runes := []rune(s)
+	if len(runes) <= n {
 		return s
 	}
-	return s[:n-1] + "…"
+	return string(runes[:n-1]) + "…"
 }
 
 func formatCount(n int64) string {
@@ -706,13 +796,4 @@ func formatBytes(b int64) string {
 	default:
 		return fmt.Sprintf("%.1f GiB", float64(b)/1024/1024/1024)
 	}
-}
-
-func isTerminalWriter(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }

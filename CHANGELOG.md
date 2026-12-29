@@ -4,7 +4,8 @@
 
 - Select ancestor-aware subtrees, solutions and changed Git resolution inputs.
 - Expose map settings provenance, optional language caching, bounded history and forest details.
-- Share eligible worker reads and define Git subtree and bare repository selection.
+- Reuse eligible Git reads across observers and expose the memory budget as `git.shared_read_bytes`.
+- Support explicit Git subtrees, exact tree replay and bare repositories.
 
 ## 1.11.0 (2026-12-28)
 

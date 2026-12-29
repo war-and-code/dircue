@@ -17,6 +17,8 @@ import (
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/war-and-code/dircue/internal/availability"
+	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/formats"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/cache"
@@ -39,6 +41,7 @@ type gitSnapshot struct {
 	commit       plumbing.Hash
 	maxTreeSize  int
 	errorPolicy  ErrorPolicy
+	subtree      string
 	infoRules    []attributeRule
 	infoWarnings []profile.Warning
 }
@@ -286,7 +289,7 @@ func (s *gitSnapshot) exceedsTreeLimit(ctx context.Context) (bool, error) {
 // directory mode because a .git directory was found but could not be used.
 // The warning message is safe for display (no absolute host paths).
 func openGitSnapshot(ctx context.Context, directory string, opts Options, discover bool, laneCount int) (snap *gitSnapshot, fallbackWarning *profile.Warning, err error) {
-	return openGitSnapshotWithAttributeRoot(ctx, directory, opts, discover, laneCount, attributeRoot)
+	return openGitSnapshotWithAttributeRoot(ctx, directory, opts, discover, laneCount, os.OpenRoot)
 }
 
 func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opts Options, discover bool, laneCount int, openAttributeRoot func(string) (*os.Root, error)) (snapshot *gitSnapshot, fallbackWarning *profile.Warning, err error) {
@@ -296,16 +299,21 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	// Bare stores and parent-repository discovery require an explicit Git source.
-	if opts.Source == "auto" && !discover && isBareGitDirectory(directory) {
-		if _, e := os.Lstat(filepath.Join(directory, ".git")); errors.Is(e, fs.ErrNotExist) {
-			return nil, nil, nil
-		}
+	boundary := opts.GitBoundary
+	if boundary == "" && (opts.ResolutionOnly || opts.Source == "auto" && !discover) {
+		boundary = directory
 	}
-	repositoryFS, root, metadataPath, err := openLocalGitFilesystem(directory, discover, opts.Source == "auto" && !discover)
+	repositoryFS, root, metadataPath, err := openLocalGitFilesystem(directory, discover, boundary)
+	if err == nil && opts.Source == "auto" && metadataPath == root && !discover {
+		// Bare stores have no .git marker. Never discard an explicit revision.
+		if opts.Revision != "" || opts.Tree != "" {
+			return nil, nil, errors.New("select a bare repository with --source git")
+		}
+		return nil, nil, nil
+	}
 	subtree := ""
-	if !discover && opts.Source == "git" && errors.Is(err, errGitRepositoryNotFound) {
-		repositoryFS, root, metadataPath, err = openLocalGitFilesystem(directory, true, false)
+	if !discover && boundary == "" && opts.Source == "git" && errors.Is(err, errGitRepositoryNotFound) {
+		repositoryFS, root, metadataPath, err = openLocalGitFilesystem(directory, true, "")
 		if err == nil {
 			subtree, err = filepath.Rel(root, directory)
 			if err == nil {
@@ -325,8 +333,34 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 	if err != nil {
 		return nil, nil, fmt.Errorf("open Git repository: %w", err)
 	}
+	if err := opts.FactCache.CheckSources(root, metadataPath, repositoryFS.Root()); err != nil {
+		return nil, nil, err
+	}
+	// A directory named .git alone is not a repository. Once storage is
+	// present, a missing HEAD is corruption and must not select live files.
+	objects, objectErr := repositoryFS.Lstat("objects")
+	if errors.Is(objectErr, fs.ErrNotExist) && opts.Source == "auto" && opts.Revision == "" && opts.Tree == "" {
+		if _, e := repositoryFS.Lstat("HEAD"); errors.Is(e, fs.ErrNotExist) && metadataPath == filepath.Join(root, ".git") {
+			return nil, &profile.Warning{Path: ".git/HEAD", Code: "git_head_not_found", Message: "no Git HEAD or object store, using directory scan"}, nil
+		}
+	}
+	if objectErr != nil || !objects.IsDir() {
+		return nil, nil, errors.New("Git object store missing or not a directory")
+	}
+	for _, marker := range []struct {
+		path string
+		max  int64
+	}{{"HEAD", 4096}, {"config", 1 << 20}} {
+		info, e := repositoryFS.Lstat(marker.path)
+		if marker.path == "config" && errors.Is(e, fs.ErrNotExist) {
+			continue
+		}
+		if e != nil || !info.Mode().IsRegular() || info.Size() > marker.max {
+			return nil, nil, fmt.Errorf("Git %s missing, unreadable, oversized or non-regular", marker.path)
+		}
+	}
 	// Never follow repository-configured alternate object stores implicitly.
-	if _, e := repositoryFS.Stat("objects/info/alternates"); e == nil {
+	if _, e := repositoryFS.Lstat("objects/info/alternates"); e == nil {
 		return nil, nil, errors.New("Git alternate object stores are unsupported; scan a self-contained repository or use --source directory")
 	} else if !errors.Is(e, fs.ErrNotExist) {
 		return nil, nil, fmt.Errorf("inspect Git alternate store marker: %w", e)
@@ -367,32 +401,28 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 	// Note: config.Config.Extensions.ObjectFormat is NOT populated by
 	// config.Unmarshal in the current go-git fork (unmarshalExtensions is
 	// absent).  We use the raw parsed section instead.
-	if cfg, cfgErr := storage.Config(); cfgErr == nil {
-		if cfg.Raw.Section("extensions").Options.Get("objectformat") == string(formatcfg.SHA256) {
-			if opts.Source == "auto" && opts.Revision == "" && opts.Tree == "" {
-				w := &profile.Warning{
-					Path:    ".git/config",
-					Code:    "git_object_format_unsupported",
-					Message: "repository uses sha256 object format; git mode not available, using directory scan",
-				}
-				return nil, w, nil
-			}
-			return nil, nil, errors.New("unsupported Git object format sha256: use --source directory")
-		}
+	cfg, err := storage.Config()
+	if err != nil {
+		return nil, nil, fmt.Errorf("read Git configuration: %w", err)
 	}
-
-	if _, err := storage.Reference(plumbing.HEAD); err != nil {
-		if errors.Is(err, plumbing.ErrReferenceNotFound) && opts.Source == "auto" && opts.Revision == "" && opts.Tree == "" {
+	switch format := strings.ToLower(cfg.Raw.Section("extensions").Options.Get("objectformat")); format {
+	case "", "sha1":
+	case string(formatcfg.SHA256):
+		if opts.Source == "auto" && opts.Revision == "" && opts.Tree == "" {
 			w := &profile.Warning{
-				Path:    ".git/HEAD",
-				Code:    "git_head_not_found",
-				Message: "HEAD reference not found; git mode not available, using directory scan",
+				Path:    ".git/config",
+				Code:    "git_object_format_unsupported",
+				Message: "repository uses sha256 object format; git mode not available, using directory scan",
 			}
 			return nil, w, nil
 		}
-		return nil, nil, fmt.Errorf("open Git repository: %w", err)
+		return nil, nil, errors.New("unsupported Git object format sha256: use --source directory")
+	default:
+		return nil, nil, errors.New("unsupported Git object format")
 	}
-
+	if _, err := storage.Reference(plumbing.HEAD); err != nil {
+		return nil, nil, fmt.Errorf("open Git repository HEAD: %w", err)
+	}
 	var tree *object.Tree
 	var selectedCommit plumbing.Hash
 	if opts.Tree != "" {
@@ -414,7 +444,7 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 		if revision == "" {
 			revision = "HEAD"
 		}
-		selectedCommit, err = resolveLocalRevision(storage, revision)
+		selectedCommit, err = resolveLocalRevision(storage, revision, nil)
 		if err != nil {
 			if opts.Source == "auto" && opts.Revision == "" && errors.Is(err, plumbing.ErrReferenceNotFound) && isUnbornRepository(storage) {
 				// An unborn repository (no commits yet) or a corrupt gitdir
@@ -442,9 +472,12 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 		}
 	}
 	if subtree != "" {
-		tree, err = tree.Tree(subtree)
-		if err != nil {
-			return nil, nil, fmt.Errorf("select Git subtree %q: %w", subtree, err)
+		// --tree is already the exact tree ID emitted for this inventory.
+		if opts.Tree == "" {
+			tree, err = tree.Tree(subtree)
+			if err != nil {
+				return nil, nil, fmt.Errorf("select Git subtree %q: %w", subtree, err)
+			}
 		}
 		root = directory
 	}
@@ -456,7 +489,10 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 	for i := range retainedStorages {
 		ownedStorages[i] = retainedStorages[i]
 	}
-	snapshot = &gitSnapshot{root: root, tree: tree, storage: storage, commit: selectedCommit, lanes: lanes, storages: ownedStorages, maxTreeSize: opts.MaxTreeSize, errorPolicy: opts.ErrorPolicy}
+	snapshot = &gitSnapshot{root: root, subtree: subtree, tree: tree, storage: storage, commit: selectedCommit, lanes: lanes, storages: ownedStorages, maxTreeSize: opts.MaxTreeSize, errorPolicy: opts.ErrorPolicy}
+	if opts.ResolutionOnly {
+		return snapshot, nil, nil
+	}
 	files, err := openAttributeRoot(metadataPath)
 	if err != nil {
 		return nil, nil, err
@@ -498,7 +534,7 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 
 var errGitRepositoryNotFound = errors.New("repository does not exist")
 
-func openLocalGitFilesystem(directory string, discover, confined bool) (billy.Filesystem, string, string, error) {
+func openLocalGitFilesystem(directory string, discover bool, boundary string) (billy.Filesystem, string, string, error) {
 	root, err := filepath.Abs(directory)
 	if err != nil {
 		return nil, "", "", err
@@ -540,8 +576,11 @@ func openLocalGitFilesystem(directory string, discover, confined bool) (billy.Fi
 				checkout.Close()
 				return nil, "", "", errors.New("Git metadata path is not a directory or regular file")
 			}
-			if confined {
-				if err := checkAutomaticGitBoundary(root, metadataPath); err != nil {
+			if metadataPath == root {
+				return nil, "", "", errors.New("Git metadata pointer refers to the worktree root")
+			}
+			if boundary != "" {
+				if err := checkGitBoundary(boundary, metadataPath); err != nil {
 					return nil, "", "", err
 				}
 			}
@@ -578,8 +617,14 @@ func openLocalGitFilesystem(directory string, discover, confined bool) (billy.Fi
 			if !filepath.IsAbs(common) {
 				common = filepath.Join(metadataPath, common)
 			}
-			commonFS := osfs.New(filepath.Clean(common))
-			return dotgit.NewRepositoryFilesystem(metadataFS, commonFS), root, metadataPath, nil
+			common = filepath.Clean(common)
+			if boundary != "" {
+				if err := checkGitBoundary(boundary, common); err != nil {
+					return nil, "", "", err
+				}
+			}
+			commonFS := osfs.New(common)
+			return dotgit.NewRepositoryFilesystem(metadataFS, commonFS), root, common, nil
 		}
 		checkout.Close()
 		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
@@ -587,6 +632,9 @@ func openLocalGitFilesystem(directory string, discover, confined bool) (billy.Fi
 		}
 		if !discover {
 			if isBareGitDirectory(root) {
+				if _, err := os.Lstat(filepath.Join(root, "commondir")); !errors.Is(err, fs.ErrNotExist) {
+					return nil, "", "", errors.New("bare Git stores with a commondir marker are unsupported")
+				}
 				return osfs.New(root), root, root, nil
 			}
 			return nil, "", "", errGitRepositoryNotFound
@@ -605,7 +653,7 @@ func isBareGitDirectory(directory string) bool {
 	return headErr == nil && head.Mode().IsRegular() && objectsErr == nil && objects.IsDir()
 }
 
-func resolveLocalRevision(storage *filesystem.Storage, value string) (plumbing.Hash, error) {
+func resolveLocalRevision(storage *filesystem.Storage, value string, shallow map[plumbing.Hash]bool) (plumbing.Hash, error) {
 	base, operations, err := parseRevisionOperations(value)
 	if err != nil {
 		return plumbing.ZeroHash, err
@@ -624,9 +672,15 @@ func resolveLocalRevision(storage *filesystem.Storage, value string) (plumbing.H
 			if operation.depth == 0 {
 				continue
 			}
+			if shallow[commit.Hash] {
+				return plumbing.ZeroHash, plumbing.ErrObjectNotFound
+			}
 			commit, err = commit.Parent(operation.depth - 1)
 		case '~':
 			for range operation.depth {
+				if shallow[commit.Hash] {
+					return plumbing.ZeroHash, plumbing.ErrObjectNotFound
+				}
 				commit, err = commit.Parent(0)
 				if err != nil {
 					break
@@ -657,6 +711,7 @@ func parseRevisionOperations(value string) (string, []revisionOperation, error) 
 	if base == "" {
 		return "", nil, fmt.Errorf("invalid Git revision %q", value)
 	}
+	remaining := 100_000
 	var operations []revisionOperation
 	for i := first; i < len(value); {
 		kind := value[i]
@@ -676,6 +731,16 @@ func parseRevisionOperations(value string) (string, []revisionOperation, error) 
 		if i < len(value) && value[i] != '^' && value[i] != '~' {
 			return "", nil, fmt.Errorf("invalid Git revision %q", value)
 		}
+		// ~N visits N ancestors. ^N selects one parent. Count even no-op
+		// suffixes to bound memory before resolving any object.
+		cost := 1
+		if kind == '~' {
+			cost = max(1, depth)
+		}
+		if cost > remaining {
+			return "", nil, errors.New("Git revision exceeds 100000 ancestry steps")
+		}
+		remaining -= cost
 		operations = append(operations, revisionOperation{kind: kind, depth: depth})
 	}
 	return base, operations, nil
@@ -712,7 +777,7 @@ func resolveRevisionBase(storage *filesystem.Storage, value string) (plumbing.Ha
 		}
 	}
 	var candidates []plumbing.ReferenceName
-	if strings.HasPrefix(value, "refs/") || value == "HEAD" || strings.HasPrefix(value, "MERGE_HEAD") {
+	if strings.HasPrefix(value, "refs/") || value == "HEAD" || value == "MERGE_HEAD" {
 		candidates = append(candidates, plumbing.ReferenceName(value))
 	}
 	if !strings.HasPrefix(value, "refs/") && value != "HEAD" {
@@ -723,6 +788,11 @@ func resolveRevisionBase(storage *filesystem.Storage, value string) (plumbing.Ha
 		)
 	}
 	for _, candidate := range candidates {
+		if candidate != "MERGE_HEAD" {
+			if err := candidate.Validate(); err != nil {
+				return plumbing.ZeroHash, err
+			}
+		}
 		ref, err := storer.ResolveReference(storage, candidate)
 		if err == nil {
 			return ref.Hash(), nil
@@ -775,7 +845,7 @@ func fullSHA1(value string) bool {
 
 func isUnbornRepository(storage *filesystem.Storage) bool {
 	head, err := storage.Reference(plumbing.HEAD)
-	if err != nil || head.Type() != plumbing.SymbolicReference || !head.Target().IsBranch() {
+	if err != nil || head.Type() != plumbing.SymbolicReference || !head.Target().IsBranch() || head.Target().Validate() != nil {
 		return false
 	}
 	refs, err := storage.IterReferences()
@@ -804,7 +874,7 @@ func blobRead(blob *object.Blob, filename string, limit int64) ([]byte, int64, e
 	return data, blob.Size, nil
 }
 
-func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(result) bool) error {
+func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(result) bool, opts Options) error {
 	exceeded, err := s.exceedsTreeLimit(ctx)
 	if err != nil {
 		return fmt.Errorf("walk Git tree: %w", err)
@@ -819,6 +889,8 @@ func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(resul
 	var rules []attributeRule
 	warnings := slices.Clone(s.infoWarnings)
 	walker := newGitTreeIterator(s.storage, s.tree)
+	sharedBytes := opts.GitSharedReadBytes
+	sharedFiles := formats.MaxFiles
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -832,6 +904,11 @@ func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(resul
 		}
 		if entry.Mode == filemode.Dir {
 			continue
+		}
+		if opts.GitEntry != nil {
+			if err := opts.GitEntry(filename, entry); err != nil {
+				return err
+			}
 		}
 		if entry.Mode != filemode.Regular && entry.Mode != filemode.Executable && entry.Mode != filemode.Deprecated {
 			item := job{path: filename, size: -1}
@@ -859,8 +936,17 @@ func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(resul
 		read := func(limit int64) ([]byte, int64, error) {
 			return s.lanes.read(ctx, entry.Hash, filename, limit)
 		}
+		// Admit in stored tree order so scheduling cannot change the budget.
+		// Never attach shared buffers to directory jobs, whose files can change.
+		if sharedFiles > 0 && size > 0 && size <= min(WorkerReadAheadBytes, sharedBytes) &&
+			(opts.MaxFileBytes == 0 || size <= opts.MaxFileBytes) &&
+			(opts.Formats && !opts.FormatsOnly || opts.ResolutionOnly && declarations.IsManifest(filename)) {
+			read = shareGitRead(ctx, size, read)
+			sharedBytes -= size
+			sharedFiles--
+		}
 		entries = append(entries, job{path: filename, size: size, read: read})
-		if path.Base(filename) == ".gitattributes" {
+		if !opts.ResolutionOnly && path.Base(filename) == ".gitattributes" {
 			if size > maxAttributesBytes {
 				warnings = append(warnings, profile.Warning{Path: filename, Code: "unsupported_gitattributes", Message: "attribute file exceeds 1 MiB; rules ignored"})
 				continue
@@ -883,6 +969,13 @@ func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(resul
 	slices.SortStableFunc(rules, func(a, b attributeRule) int {
 		return strings.Count(a.scope, "/") + boolInt(a.scope != "") - strings.Count(b.scope, "/") - boolInt(b.scope != "")
 	})
+	// .git/info/attributes patterns are relative to the checkout, whereas
+	// stored .gitattributes rules above were parsed in subtree coordinates.
+	if s.subtree != "" && len(s.infoRules) > 0 {
+		for i := range rules {
+			rules[i].scope = path.Join(s.subtree, rules[i].scope)
+		}
+	}
 	rules = append(rules, s.infoRules...)
 	if len(warnings) > 0 && !send(result{warnings: warnings}) {
 		return ctx.Err()
@@ -895,10 +988,14 @@ func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(resul
 			continue
 		}
 		var err error
+		candidate := entry.path
+		if s.subtree != "" && len(s.infoRules) > 0 {
+			candidate = s.subtree + "/" + entry.path
+		}
 		if entry.path == s.explainPath {
-			entry.attrs, entry.traceOverrides, err = resolveAttributesTraceContext(ctx, entry.path, rules)
+			entry.attrs, entry.traceOverrides, err = resolveAttributesTraceContext(ctx, candidate, rules)
 		} else {
-			entry.attrs, err = resolveAttributesContext(ctx, entry.path, rules)
+			entry.attrs, err = resolveAttributesContext(ctx, candidate, rules)
 		}
 		if err != nil {
 			return err
@@ -918,90 +1015,18 @@ func boolInt(v bool) int {
 	return 0
 }
 
-// Git's commondir deliberately permits a linked worktree to reference another
-// metadata directory. Resolve that boundary once, then confine attribute reads
-// within it; never use an ordinary blocking Open on repository-controlled paths.
-func attributeRoot(metadataPath string) (*os.Root, error) {
-	root, err := os.OpenRoot(metadataPath)
-	if err != nil {
-		return nil, err
-	}
-	info, err := root.Lstat("commondir")
-	if errors.Is(err, fs.ErrNotExist) {
-		return root, nil
-	}
-	if err != nil {
-		root.Close()
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		root.Close()
-		return nil, fmt.Errorf("Git commondir must be a regular file")
-	}
-	data, large, err := readBounded(root, "commondir", 4096)
-	root.Close()
-	if err != nil {
-		return nil, err
-	}
-	if large {
-		return nil, fmt.Errorf("Git commondir exceeds 4096 bytes")
-	}
-	common := strings.TrimSpace(string(data))
-	if common == "" {
-		return nil, fmt.Errorf("Git commondir is empty")
-	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(metadataPath, common)
-	}
-	return os.OpenRoot(common)
-}
-
-// Automatic selection is confined to the requested root, including linked
-// worktree common storage. Explicit Git selection opts into its gitdir.
-func checkAutomaticGitBoundary(directory, metadata string) error {
+// Automatic selection and scoped scans require both metadata roots to be
+// inside the selected directory. Resolve commondir only once, before use.
+func checkGitBoundary(directory, metadata string) error {
 	root, err := filepath.EvalSymlinks(directory)
 	if err != nil {
 		return err
 	}
-	inside := func(candidate string) bool {
-		resolved, err := filepath.EvalSymlinks(candidate)
-		if err != nil {
-			return false
+	resolved, err := filepath.EvalSymlinks(metadata)
+	if err == nil {
+		if rel, err := filepath.Rel(root, resolved); err == nil && filepath.IsLocal(rel) {
+			return nil
 		}
-		rel, err := filepath.Rel(root, resolved)
-		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 	}
-	if !inside(metadata) {
-		return errors.New("automatic Git selection cannot use metadata outside scan root; use --source git explicitly")
-	}
-	r, err := os.OpenRoot(metadata)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	info, err := r.Lstat("commondir")
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 4096 {
-		return errors.New("invalid Git common directory marker")
-	}
-	data, tooLarge, err := readBounded(r, "commondir", 4096)
-	if err != nil || tooLarge {
-		return errors.New("cannot read Git common directory marker")
-	}
-	common := strings.TrimSpace(string(data))
-	if common == "" {
-		return errors.New("empty Git common directory marker")
-	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(metadata, common)
-	}
-	if !inside(common) {
-		return errors.New("automatic Git selection cannot use common storage outside scan root; use --source git explicitly")
-	}
-	return nil
+	return errors.New("Git metadata missing or outside scan root")
 }

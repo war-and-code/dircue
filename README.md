@@ -22,6 +22,8 @@ The [design principles](docs/DESIGN_PRINCIPLES.md) explain the trade-offs behind
 
 Use [`dircue map --resolution-units --json`](docs/RESOLUTION.md) to see which projects share a manifest, lockfile or other dependency input. Compare two saved maps to find affected units. You can also [compare direct Maven declarations with package reports](docs/DEPENDENCY_RECONCILIATION.md) or [plan follow-up work](docs/MAP.md) with your own tool descriptors. The [Go API](docs/GO_API.md) builds maps in process.
 
+For large checkouts, run [`dircue map scope --base HEAD~1 --head HEAD`](docs/SCOPED_INPUTS.md) at the repository root to select units affected by changed inputs. Use [`dircue history --first-parent --composition`](docs/FACT_CACHE_HISTORY.md) for a local time series or [`dircue map --forest --forest-details`](docs/FOREST_DETAILS.md) to profile a directory of repositories.
+
 ## Quick example
 
 The summary for [GoogleCloudPlatform/microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo):
@@ -221,7 +223,7 @@ In the recorded 0.1 release candidate run (Linux arm64, Docker, 11 pinned public
 - `--source directory` inspects current files even when Git metadata exists.
 - `--source git` requires a Git repository and committed tree, and fails otherwise.
 
-In the default `auto` mode, a repository without commits, a bare repository, a subdirectory beneath a repository, or an unusable Git directory is analyzed as a plain directory. The legacy language JSON has no `source` field, so this fallback is silent there (see [known boundaries](docs/COMPATIBILITY.md#known-boundaries-at-10)); the `analyze all` report records it in `discovery.source`.
+For directory scans, `auto` looks for a checkout at the requested root. It treats a bare store or a subdirectory without its own `.git` as a directory. Use [`--source git`](docs/GIT_SOURCE_LAYOUTS.md) to select committed content in either layout. An unborn checkout falls back to live files. A missing HEAD in an existing object store is an error. For source attribution, inspect `analyze all` and its `discovery.source` field.
 
 ```sh
 dircue /checkout --json

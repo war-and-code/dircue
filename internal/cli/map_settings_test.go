@@ -77,6 +77,9 @@ func TestMapSettingsPresetValuesAndValidation(t *testing.T) {
 		for _, s := range report.Settings {
 			byName[s.Name] = s
 		}
+		if preset == "low-memory" && (byName["git.shared_read_bytes"].Value != "1048576" || byName["git.shared_read_bytes"].Origin != "preset:low-memory") {
+			t.Fatalf("unexpected low-memory shared read budget: %+v", byName["git.shared_read_bytes"])
+		}
 		if preset == "low-memory" {
 			if byName["content.file_bytes"].Value != "524288" || byName["content.file_bytes"].Origin != "preset:low-memory" {
 				t.Fatalf("low-memory file byte cap not set: %+v", byName["content.file_bytes"])
@@ -101,6 +104,7 @@ func TestMapSettingsPresetValuesAndValidation(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"map", "settings", "--preset", "turbo"},
+		{"map", "settings", "--set", "git.shared_read_bytes=65MiB"},
 		{"map", "settings", "--preset", "fast"},
 		{"map", "settings", "--set", "workers=-1"},
 		{"map", "settings", "--set", "invented=1"},

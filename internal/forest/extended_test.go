@@ -12,6 +12,11 @@ import (
 	"testing"
 )
 
+func inspectArchive(data []byte, a *Archive) {
+	b := newArchiveBudget()
+	b.inspect(data, a)
+}
+
 func TestExtendedRootsOpaqueAndArchives(t *testing.T) {
 	dir := t.TempDir()
 	for _, p := range []string{"project/.hg", "svn/.svn", "Thing.app/Contents"} {
@@ -89,7 +94,7 @@ func TestDirtyIndexSummary(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "new.go"), []byte("package new\n"), 0600)
 	r, _ := os.OpenRoot(dir)
 	defer r.Close()
-	s := DirtyWorktree(r, ".")
+	s := DirtyWorktree(context.Background(), r, ".", DirtyOptions{})
 	if s.Modified != 1 || s.Deleted != 1 || s.Untracked != 1 || s.Status != "partial" {
 		t.Fatalf("%+v", s)
 	}
@@ -155,12 +160,12 @@ func TestDirtySeparatesIndexFromWorkingTree(t *testing.T) {
 	run("add", "a.txt")
 	root, _ := os.OpenRoot(dir)
 	defer root.Close()
-	s := DirtyWorktree(root, ".")
+	s := DirtyWorktree(context.Background(), root, ".", DirtyOptions{})
 	if s.Modified != 0 || !strings.Contains(strings.Join(s.Reasons, ","), "staged_changes") {
 		t.Fatalf("staged change misclassified: %+v", s)
 	}
 	os.WriteFile(file, []byte("unstaged"), 0600)
-	s = DirtyWorktree(root, ".")
+	s = DirtyWorktree(context.Background(), root, ".", DirtyOptions{})
 	if s.Modified != 1 {
 		t.Fatalf("unstaged change missed: %+v", s)
 	}
@@ -207,7 +212,7 @@ func TestDirtyRejectsSymlinkEscapeFromWorktree(t *testing.T) {
 	}
 	root, _ := os.OpenRoot(outer)
 	defer root.Close()
-	s := DirtyWorktree(root, "repo")
+	s := DirtyWorktree(context.Background(), root, "repo", DirtyOptions{})
 	if s.Modified != 0 || !strings.Contains(strings.Join(s.Reasons, ","), "worktree_unreadable") {
 		t.Fatalf("escaped worktree or hid omission: %+v", s)
 	}

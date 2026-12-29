@@ -142,7 +142,7 @@ func TestExactEcosystemReadLimitPreservesResolution(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _, err := invoke(append(args, "--set", "declarations.input_bytes="+strconv.Itoa(len(data)))...)
-		if err != nil || got != before || strings.Contains(got, "input_oversize") {
+		if err != nil || !sameMapAnswer(t, got, before) || strings.Contains(got, "input_oversize") {
 			t.Fatalf("exact-size %s changed the map: %v", name, err)
 		}
 	}

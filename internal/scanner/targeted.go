@@ -11,6 +11,12 @@ import (
 )
 
 func validateTargetedOptions(opts Options) error {
+	if opts.ResolutionOnly && (!opts.ResolutionUnits || !opts.Discovery || !opts.Registries ||
+		opts.Focus != nil || opts.ExplainPath != "" || opts.Projects || opts.Availability || opts.Environments ||
+		opts.Formats || opts.Rules != nil || opts.Lockfiles || opts.Assessment || opts.NPMWorkspaceLocks ||
+		opts.Metrics != nil || opts.Structure != nil || len(opts.Detectors) != 0) {
+		return errors.New("resolution-only requires resolution units, discovery and registries without other profilers")
+	}
 	if (opts.Environments || opts.Lockfiles) && (opts.Focus != nil || opts.ExplainPath != "" || opts.AvailabilityOnly || opts.DiscoveryOnly || opts.FormatsOnly || opts.RegistriesOnly || opts.RulesOnly) {
 		return errors.New("environments and lockfiles cannot run in another targeted or module-only scan")
 	}

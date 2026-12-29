@@ -20,7 +20,7 @@ import (
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
 )
 
-func commitFixture(t *testing.T, root string, repo *git.Repository) plumbing.Hash {
+func commitFixture(t testing.TB, root string, repo *git.Repository) plumbing.Hash {
 	t.Helper()
 	wt, err := repo.Worktree()
 	if err != nil {
@@ -35,7 +35,7 @@ func commitFixture(t *testing.T, root string, repo *git.Repository) plumbing.Has
 	}
 	return hash
 }
-func gitFixture(t *testing.T, files map[string]string) (string, *git.Repository, plumbing.Hash) {
+func gitFixture(t testing.TB, files map[string]string) (string, *git.Repository, plumbing.Hash) {
 	t.Helper()
 	root := fixtures(t, files)
 	repo, err := git.PlainInit(root, false)

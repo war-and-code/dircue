@@ -42,6 +42,16 @@
           "minimum": 0,
           "description": "Logical bytes requested from the source for content-read files (uncompressed object size for Git, stat size for directories)."
         },
+        "worker_source_reads": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bounded source reads in workers, excluding deferred observers and object inflation."
+        },
+        "worker_source_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bytes returned by worker source reads, including directory lookahead."
+        },
         "limit_hits": {
           "type": "object",
           "additionalProperties": false,

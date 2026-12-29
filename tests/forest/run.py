@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import io
 import json
 import os
 import platform
@@ -18,8 +19,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -716,6 +719,8 @@ def _walk_regular_only(directory: str, exclude_dirs: set) -> int:
             if d in dirs:
                 dirs.remove(d)
         for fname in files:
+            if fname == ".git":  # Linked worktree and submodule control files are metadata.
+                continue
             fpath = os.path.join(root_dir, fname)
             try:
                 st = os.lstat(fpath)
@@ -731,7 +736,8 @@ def case_entry_accounting(binary: str, drive: str, meta: dict) -> tuple:
 
     Accounting identity:
       committed (git ls-tree -r HEAD per non-bare root)
-      + working_tree_only_files (untracked regular files, from forest doc)
+      + working_tree_only_files (regular paths absent from HEAD, from forest doc)
+      + working_tree_files from unresolved worktrees
       + env_entries (files in env trees, from forest doc)
       + residual_files (residual_totals.files, from forest doc)
       == walk_regular (lstat count of regular files, excluding .git and bare dirs)
@@ -755,17 +761,20 @@ def case_entry_accounting(binary: str, drive: str, meta: dict) -> tuple:
     # Bare repos are excluded from the walk on both sides of the identity.
     committed_total = 0
     wt_only_total = 0
+    unresolved_total = 0
     for root in roots:
         if root.get("identity_status") != "resolved":
+            unresolved_total += root.get("working_tree_files", 0)
             continue
         if root.get("kind") == "git_bare":
             continue
         rel_path = root.get("path", "")
         abs_path = os.path.join(drive, rel_path) if rel_path else drive
         try:
-            out = run_git(["ls-tree", "-r", "--name-only", "HEAD"],
+            out = run_git(["ls-tree", "-r", "-z", "HEAD"],
                           cwd=abs_path, env=git_env_local).stdout
-            committed = len([line for line in out.splitlines() if line.strip()])
+            # Gitlinks and symlinks do not contribute regular files.
+            committed = sum(entry.startswith("100") for entry in out.split("\0"))
             committed_total += committed
         except subprocess.CalledProcessError:
             pass  # unborn; skip
@@ -795,18 +804,19 @@ def case_entry_accounting(binary: str, drive: str, meta: dict) -> tuple:
     excluded = {root.get("path", "") for root in roots if root.get("kind") == "git_bare"}
     walk_regular = _walk_regular_only(drive, excluded)
 
-    total_dircue = committed_total + wt_only_total + env_regular + residual_files
+    c.check(unresolved_total == 1, f"expected unresolved README, got {unresolved_total} files")
+    total_dircue = committed_total + wt_only_total + unresolved_total + env_regular + residual_files
     diff = abs(total_dircue - walk_regular)
 
     c.check(diff == 0,
             f"exact accounting mismatch: dircue {total_dircue} "
             f"(committed={committed_total}, wt_only={wt_only_total}, "
-            f"env={env_regular}, residual={residual_files}) "
+            f"unresolved={unresolved_total}, env={env_regular}, residual={residual_files}) "
             f"vs walk_regular={walk_regular}")
 
     records = [{"case": c.name, **result, "passed": not c.failures,
                 "committed": committed_total, "wt_only": wt_only_total,
-                "env_regular": env_regular, "residual_files": residual_files,
+                "unresolved": unresolved_total, "env_regular": env_regular, "residual_files": residual_files,
                 "walk_regular": walk_regular, "diff": diff}]
     return c, records
 # ---------------------------------------------------------------------------
@@ -937,6 +947,84 @@ def case_complete_requires_all_maps(binary: str, drive: str, meta: dict) -> tupl
     return c, records
 
 
+def case_extended_details(binary: str, drive: str, meta: dict) -> tuple:
+    """Compare archive and worktree observations to independent local readers."""
+    c = Case("extended_details", is_quick=True)
+    with tempfile.TemporaryDirectory(dir=drive) as tmp:
+        root = Path(tmp)
+        repo = root / "project"
+        env = git_env(tmp)
+        make_committed_repo(str(repo), env, {
+            ".gitignore": "*.tmp\n",
+            "mod": "initial",
+            "gone": "initial",
+            "src/double": "initial",
+            "old": "initial",
+            "src/.gitignore": "!keep.tmp\n",
+        })
+        (repo / "old").unlink()
+        (repo / "added").write_text("added")
+        (repo / "src/double").write_text("staged")
+        run_git(["add", "-A"], cwd=str(repo), env=env)
+        (repo / "src/double").write_text("unstaged")
+        (repo / "mod").write_text("modified")
+        (repo / "gone").unlink()
+        (repo / "ignored.tmp").write_text("ignored")
+        (repo / "src/keep.tmp").write_text("untracked")
+        (repo / "new").write_text("untracked")
+        status = run_git(["status", "--porcelain=v1", "-z", "-uall", "--no-renames"],
+                         cwd=str(repo), env=env).stdout.split("\0")
+        (root / "hg/.hg").mkdir(parents=True)
+        (root / "svn/.svn").mkdir(parents=True)
+        (root / "svn/.svn/entries").write_text("12")
+        (root / "test.app").mkdir()
+        (root / "test.app/Info.plist").write_bytes(b"plist")
+        (root / "test.app/hidden.zip").write_bytes(b"hidden")
+        expected = {}
+        names = ["src/alpha.py", "docs/data.json"]
+        for suffix in ("zip", "jar", "war", "ear", "whl", "nupkg"):
+            name = "archive." + suffix
+            with zipfile.ZipFile(root / name, "w", zipfile.ZIP_DEFLATED) as z:
+                for member in names:
+                    z.writestr(member, b"sample")
+            with zipfile.ZipFile(root / name) as z:
+                expected[name] = [(m.filename, m.file_size) for m in z.infolist()]
+        for suffix, mode in (("tar", "w"), ("tar.gz", "w:gz"), ("tar.bz2", "w:bz2")):
+            name = "archive." + suffix
+            with tarfile.open(root / name, mode) as t:
+                for member in names:
+                    entry = tarfile.TarInfo(member)
+                    entry.size = 6
+                    t.addfile(entry, io.BytesIO(b"sample"))
+            with tarfile.open(root / name) as t:
+                expected[name] = [(m.name, m.size) for m in t.getmembers()]
+        result = run_dircue(binary, ["map", "--forest", "--forest-details", "--json", tmp])
+        c.check(result["exit_code"] == 0, f"detail scan failed: {result['stderr']}")
+        doc = parse_forest_json(result["stdout"]) or {}
+        archives = doc.get("archives", [])
+        actual = {a["path"]: [(m["path"], m["size"]) for m in a["members"]]
+                  for a in archives}
+        c.check(actual == expected, f"archive listings differ: {actual}")
+        c.check(all(a["status"] == "complete" for a in archives), "unexpected partial archive")
+        opaque = doc.get("opaque_bundles", [])
+        c.check(len(opaque) == 1 and opaque[0]["bytes"] == 11, f"opaque summaries: {opaque}")
+        roots = doc.get("roots", [])
+        non_git = [r["kind"] for r in roots if r["kind"] in ("mercurial", "svn")]
+        c.check(non_git == ["mercurial", "svn"], f"non-Git roots: {non_git}")
+        dirty = next((r["dirty"] for r in roots if r["path"] == "project"), {})
+        for col, changes, labels in ((0, dirty.get("staged", {}), {"A": "added", "M": "modified", "D": "deleted"}),
+                                     (1, dirty, {"?": "untracked", "M": "modified", "D": "deleted"})):
+            for code, key in labels.items():
+                paths = sorted(line[3:] for line in status if line and line[col] == code)
+                c.check(changes.get(key + "_paths") == paths and changes.get(key) == len(paths),
+                        f"status column {col} expected {key} {paths}, got {changes}")
+        c.check("hidden.zip" not in result["stdout"], "opaque content inspected")
+        return c, [{"case": c.name, "passed": not c.failures, "wall_ms": result["wall_ms"],
+                    "archive_members": sum(len(items) for items in actual.values()),
+                    "opaque_nodes": len(opaque), "vcs_roots_non_git": len(non_git),
+                    "dirty_files": sum(bool(line) for line in status)}]
+
+
 # ---------------------------------------------------------------------------
 # Test registry
 # ---------------------------------------------------------------------------
@@ -959,6 +1047,7 @@ ALL_CASES = [
     case_complete_requires_all_maps,
     case_deterministic,
     case_isolated_git,
+    case_extended_details,
 ]
 
 

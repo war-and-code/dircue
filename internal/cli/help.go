@@ -1,6 +1,11 @@
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
 
 // Saved-report commands inherit the legacy scan flags for compatible parsing,
 // but reject them explicitly. A local template avoids hiding shared pflag.Flag
@@ -8,7 +13,10 @@ import "github.com/spf13/cobra"
 func setSavedReportHelp(command *cobra.Command) {
 	command.SetUsageTemplate(`Usage:
   {{.UseLine}}
-{{if .HasExample}}
+{{if .HasAvailableSubCommands}}
+Available Commands:
+{{range .Commands}}{{if .IsAvailableCommand}}  {{.Name}}  {{.Short}}
+{{end}}{{end}}{{end}}{{if .HasExample}}
 Examples:
 {{.Example}}
 {{end}}
@@ -16,6 +24,21 @@ Flags:
 {{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}
 
 Global Flags:
-  -j, --json   Emit JSON
+{{with .InheritedFlags.Lookup "cache"}}      --cache string   {{.Usage}}
+{{end}}  -j, --json   Emit JSON
 `)
+}
+
+// Scope accepts inherited source and resource controls. Render the applicable
+// inherited flags separately without changing the root command's flag objects.
+func scopeUsage(cmd *cobra.Command) error {
+	global := pflag.NewFlagSet("scope", pflag.ContinueOnError)
+	cmd.InheritedFlags().VisitAll(func(flag *pflag.Flag) {
+		if !inheritedFlagRejected(cmd, flag.Name) {
+			global.AddFlag(flag)
+		}
+	})
+	_, err := fmt.Fprintf(cmd.OutOrStderr(), "Usage:\n  %s\n\nExamples:\n%s\n\nFlags:\n%s\nGlobal Flags:\n%s",
+		cmd.UseLine(), cmd.Example, cmd.LocalFlags().FlagUsages(), global.FlagUsages())
+	return err
 }

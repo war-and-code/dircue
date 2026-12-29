@@ -103,7 +103,7 @@ func describeCLI(root *cobra.Command) cliContract {
 				if flag.Hidden {
 					return
 				}
-				if savedReportFlagRejected(cmd, flag.Name) {
+				if inheritedFlagRejected(cmd, flag.Name) {
 					entry.RejectedFlags = append(entry.RejectedFlags, "--"+flag.Name)
 					return
 				}
@@ -205,11 +205,11 @@ func flagAllowedValues(cmd *cobra.Command, name string) []string {
 	if canonical == "dircue map compare" && name == "on-uncertain" {
 		return []string{"fail", "allow"}
 	}
-	if name == "preset" && (canonical == "dircue map" || canonical == "dircue map settings") {
+	if name == "preset" && (canonical == "dircue map" || canonical == "dircue map settings" || canonical == "dircue map scope" || canonical == "dircue history") {
 		return slices.Clone(mapPresetNames)
 	}
 	scanCommand := canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
-	if scanCommand || canonical == "dircue history" || canonical == "dircue cache" || strings.HasPrefix(canonical, "dircue cache ") {
+	if scanCommand {
 		switch name {
 		case "source":
 			return []string{"auto", "git", "directory"}
@@ -295,7 +295,7 @@ func commandRestrictions(cmd *cobra.Command) []string {
 		r = append(r, "At most one source path. --rev and --tree are mutually exclusive. --rev requires a Git source.")
 	}
 	if canonical == "dircue cache stats" || canonical == "dircue cache prune" {
-		return []string{"Requires an explicit cache directory; prune requires a nonnegative size target."}
+		return []string{"Set --cache or DIRCUE_CACHE_DIR. Prune requires a nonnegative --max-bytes target."}
 	}
 	if canonical == "dircue map compare" {
 		return append(r, "Exactly two saved map documents; inherited source scan flags are rejected. By default zero means comparison completed and handled errors exit 1. --exit-code selects outcome statuses: 0 unchanged, 1 changed, 2 uncertain, 3 handled errors. --on-uncertain requires --exit-code and can explicitly allow uncertainty; reports retain the original status and caveats.")
@@ -307,15 +307,15 @@ func commandRestrictions(cmd *cobra.Command) []string {
 	case "content":
 		r = append(r, "--tree-size marks overflow and counting continues. --top accepts 1 to 100. --suppress-names requires --shapes. --max-file-bytes applies only to optional reads.")
 	case "history":
-		r = append(r, "JSONL only; select local --tags or --first-parent, with optional A..B range and bounded revisions. Cache is optional and never changes observed map facts.")
+		r = append(r, "JSONL only; select local --tags or --first-parent, with optional A..B range and bounded revisions. Use --preset or --set for map budgets. Cache is optional. Inherited scan flags are rejected.")
 	case "cache":
 		r = append(r, "Use stats or prune; only recognized cache entry files are managed. --cache or DIRCUE_CACHE_DIR selects the directory.")
 	case "all":
 		r = append(r, "Optional modules require explicit flags; --environments and --lockfiles reuse declarations, --npm-workspace-locks implies --lockfiles, --assessment implies discovery, declarations, and lockfiles with npm workspace semantics, --graph includes projects. --files and metrics options require --metrics unless --files is used with --structure. Structural options require --structure.")
 	case "map":
-		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question.")
+		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Use --forest-details only with --forest. Cache, --stats-json, --memprofile, attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question.")
 	case "scope":
-		r = append(r, "Select one root-relative subtree, solution, or Git base/head pair. Output covers the selection only.")
+		r = append(r, "Select one root-relative subtree, solution, or Git base/head pair. Output covers the selection only. A range requires a self-contained Git store and fails at the inventory entry limit. Use either --budget-files or --tree-size. Directory digest, intent and attachment settings do not apply.")
 	case "route":
 		r = append(r, "Exactly one saved map document; inherited source scan flags are rejected. Output plans are inert templates with placeholders and require caller validation before execution.")
 	case "locate":

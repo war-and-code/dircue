@@ -510,3 +510,52 @@ func completeHere(r Result) bool {
 	}
 	return r.Status == StatusComplete
 }
+
+func TestInvalidCommonDirectoryCannotBindDigest(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	metadata := filepath.Join(repo, ".git")
+	if err := os.MkdirAll(metadata, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(metadata, "HEAD"), []byte(strings.Repeat("a", 40)+"\n"), 0600)
+	write(t, filepath.Join(metadata, "commondir"), []byte("../../../external\n"), 0600)
+	if got := computeDir(t, dir, Options{}); got.Status != StatusPartial || got.Gitlinks != 0 || !contains(got.Reasons, ReasonNestedUnresolved) {
+		t.Errorf("unverified gitlink: %+v", got)
+	}
+	if got := computeDir(t, repo, Options{}); got.Status != StatusUnavailable || got.TreeID != "" || !contains(got.Reasons, ReasonUnreadableEntry) {
+		t.Errorf("unverified Git metadata: %+v", got)
+	}
+	if got := computeDir(t, repo, Options{Scope: ScopeRaw}); got.Status != StatusComplete || got.TreeID != EmptyTreeSHA1 {
+		t.Errorf("raw directory identity unexpectedly read Git metadata: %+v", got)
+	}
+}
+
+func TestLinkedWorktreeRefResolution(t *testing.T) {
+	dir := t.TempDir()
+	worktree := filepath.Join(dir, "linked")
+	gitDir := filepath.Join(dir, ".git", "worktrees", "linked")
+	for _, p := range []string{worktree, gitDir, filepath.Join(dir, ".git", "refs", "heads")} {
+		if err := os.MkdirAll(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(worktree, ".git"), []byte("gitdir: ../.git/worktrees/linked\n"), 0600)
+	write(t, filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0600)
+	write(t, filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0600)
+	for _, format := range []Format{FormatSHA1, FormatSHA256} {
+		hash := strings.Repeat("a", format.hexLen())
+		write(t, filepath.Join(dir, ".git", "packed-refs"), []byte(hash+" refs/heads/main\n"), 0600)
+		if got := computeDir(t, dir, Options{Format: format}); !completeHere(got) || got.Gitlinks != 1 {
+			t.Errorf("shared packed reference: %+v", got)
+		}
+		loose := filepath.Join(dir, ".git", "refs", "heads", "main")
+		write(t, loose, make([]byte, maxMetadataBytes+1), 0600)
+		if got := computeDir(t, dir, Options{Format: format}); got.Gitlinks != 0 || !contains(got.Reasons, ReasonNestedUnresolved) {
+			t.Errorf("ignored unreadable loose reference: %+v", got)
+		}
+		if err := os.Remove(loose); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

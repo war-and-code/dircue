@@ -95,7 +95,7 @@ func TestProfileReadCache(t *testing.T) {
 	read := cachedFileReader(nil, job{path: "test", read: func(n int64) ([]byte, int64, error) {
 		calls++
 		return data[:min(int64(len(data)), n)], int64(len(data)), nil
-	}})
+	}}, nil)
 	for _, n := range []int64{4, 4, 11, 20, 3} {
 		if _, _, err := read(n); err != nil {
 			t.Fatal(err)

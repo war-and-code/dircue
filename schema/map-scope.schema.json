@@ -12,8 +12,8 @@
     "scope": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "subtree": {"type": "string", "minLength": 1},
-        "solution": {"type": "string", "minLength": 1},
+        "subtree": {"$ref": "map.schema.json#/$defs/relative_path"},
+        "solution": {"$ref": "map.schema.json#/$defs/relative_path"},
         "base": {"type": "string", "minLength": 1},
         "head": {"type": "string", "minLength": 1}
       },
@@ -24,20 +24,37 @@
     "before": {"$ref": "#/$defs/inventory"},
     "after": {"$ref": "#/$defs/inventory"}
   },
-  "if": {"properties": {"scope": {"required": ["base"]}}},
-  "then": {"required": ["before"]},
-  "else": {"not": {"required": ["before"]}, "properties": {"changed_paths": {"maxItems": 0}}},
+  "allOf": [
+    {
+      "if": {"properties": {"scope": {"required": ["base"]}}},
+      "then": {
+        "required": ["before"],
+        "properties": {"before": {"$ref": "#/$defs/committed"}, "after": {"$ref": "#/$defs/committed"}}
+      },
+      "else": {"not": {"required": ["before"]}, "properties": {"changed_paths": {"maxItems": 0}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "complete"}}},
+      "then": {"properties": {"before": {"$ref": "#/$defs/complete"}, "after": {"$ref": "#/$defs/complete"}}},
+      "else": {"not": {"properties": {"before": {"$ref": "#/$defs/complete"}, "after": {"$ref": "#/$defs/complete"}}}}
+    }
+  ],
   "$defs": {
+    "committed": {"properties": {"source": {"required": ["commit"], "properties": {"mode": {"const": "git"}}}}},
+    "complete": {"properties": {"reason_codes": {"maxItems": 0}}},
     "inventory": {
       "type": "object", "additionalProperties": false,
-      "required": ["source", "rule_set", "inventory_complete", "units"],
+      "required": ["source", "rule_set", "inventory_complete", "reason_codes", "units"],
       "properties": {
-        "source": {"$ref": "map.schema.json#/$defs/source"},
+        "source": {"$ref": "map.schema.json#/$defs/source", "not": {"required": ["digest"]}},
         "rule_set": {"type": "string", "minLength": 1},
         "inventory_complete": {"type": "boolean"},
+        "reason_codes": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "units": {"type": "array", "items": {"$ref": "map.schema.json#/$defs/resolution_unit"}},
         "solution_groups": {"type": "array", "items": {"$ref": "map.schema.json#/$defs/solution_group"}}
-      }
+      },
+      "if": {"properties": {"inventory_complete": {"const": false}}},
+      "then": {"properties": {"reason_codes": {"minItems": 1}}}
     }
   }
 }

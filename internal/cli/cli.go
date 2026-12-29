@@ -295,7 +295,10 @@ func newRootCommand(name string, out, errOut io.Writer) *cobra.Command {
 	}
 	analyze.AddCommand(newExplainCommand(opts), newContentCommand(opts))
 	root.AddCommand(analyze)
-	root.AddCommand(newHistoryCommand(opts), newCacheCommand())
+	history, cache := newHistoryCommand(name), newCacheCommand(name)
+	setSavedReportHelp(history)
+	setSavedReportHelp(cache)
+	root.AddCommand(history, cache)
 	root.AddCommand(newCompareCommand(opts))
 	root.AddCommand(newPlanCommand(opts))
 	root.AddCommand(newCapabilitiesCommand(opts))
@@ -373,6 +376,9 @@ func run(cmd *cobra.Command, args []string, opts *options, mode string) error {
 	if opts.source != "auto" && opts.source != "git" && opts.source != "directory" {
 		return enumValueError("--source", "auto, git, or directory", opts.source, []string{"auto", "git", "directory"})
 	}
+	if cmd.Flags().Changed("rev") && opts.revision == "" {
+		return fmt.Errorf("--rev requires a Git revision")
+	}
 	if cmd.Flags().Changed("tree") && opts.tree == "" {
 		return fmt.Errorf("--tree requires a full Git tree object ID")
 	}
@@ -398,7 +404,7 @@ func run(cmd *cobra.Command, args []string, opts *options, mode string) error {
 	if cmd.Flags().Changed("rev") && opts.source == "directory" {
 		return fmt.Errorf("--rev requires a Git content source")
 	}
-	if cmd.Flags().Changed("rev") && opts.source == "auto" {
+	if (cmd.Flags().Changed("rev") || cmd.Flags().Changed("tree")) && opts.source == "auto" {
 		opts.source = "git"
 	}
 	if !cmd.Flags().Changed("rev") || opts.source == "directory" {

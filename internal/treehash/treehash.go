@@ -228,8 +228,11 @@ func Compute(ctx context.Context, root *os.Root, opts Options) (Result, error) {
 	var ign ignoreStack
 	var infoAttrs *attrFile
 	if opts.Scope == ScopeGit {
-		if gitDir, ok := gitDirFor(root, "."); ok {
-			common := commonDirFor(root, gitDir)
+		if gitDir, ok := metadata(root).GitDir("."); ok {
+			common, ok := metadata(root).CommonDir(gitDir, false)
+			if !ok {
+				return w.finish(ctx, nil, stopError{ReasonUnreadableEntry})
+			}
 			if data, err := readSmall(root, path.Join(common, "info", "exclude"), maxIndexBytes); err == nil {
 				ign.patterns = parseIgnore(data, "")
 			}
@@ -237,7 +240,7 @@ func Compute(ctx context.Context, root *os.Root, opts Options) (Result, error) {
 				parsed := parseAttributes(data, "", true)
 				infoAttrs = &parsed
 			}
-			idx, err := readRepositoryIndex(root, gitDir)
+			idx, err := readRepositoryIndex(root, gitDir, common)
 			w.index, w.indexKnown = idx, err == nil
 		}
 	}
@@ -520,11 +523,20 @@ func (w *walker) readDirectory(dir string, git bool) (dirListing, error) {
 }
 
 func (w *walker) nestedCommit(dir string) (string, bool) {
-	gitDir, ok := gitDirFor(w.root, dir)
+	store := metadata(w.root)
+	gitDir, ok := store.GitDir(dir)
 	if !ok {
 		return "", false
 	}
-	commit, err := resolveHEAD(w.root, gitDir, w.opts.Format)
+	common, ok := store.CommonDir(gitDir, false)
+	if !ok {
+		return "", false
+	}
+	data, err := readSmall(w.root, path.Join(gitDir, "HEAD"), maxMetadataBytes)
+	if err != nil {
+		return "", false
+	}
+	commit, err := store.ResolveHEAD(gitDir, common, strings.TrimSpace(string(data)), w.opts.Format.hexLen(), maxIndexBytes)
 	return commit, err == nil
 }
 

@@ -14,13 +14,78 @@
     "roots": { "type": "array", "items": { "$ref": "#/$defs/root_entry" } },
     "environment_trees": { "type": "array", "items": { "$ref": "#/$defs/env_tree_summary" } },
     "archives": {"type":"array","maxItems":256,"items":{"$ref":"#/$defs/archive"}},
-    "opaque_bundles": {"type":"array","items":{"$ref":"#/$defs/opaque"}},
+    "opaque_bundles": {"type":"array","maxItems":4096,"items":{"$ref":"#/$defs/opaque"}},
     "residual": { "$ref": "#/$defs/residual_map" },
     "residual_totals": { "$ref": "#/$defs/residual_totals" }
   },
   "$defs": {
-    "archive": {"type":"object","additionalProperties":false,"required":["path","format","bytes","status","members"],"properties":{"path":{"$ref":"#/$defs/nonempty"},"format":{"type":"string"},"bytes":{"type":"integer","minimum":0},"status":{"enum":["complete","partial"]},"reason":{"type":"string"},"members":{"type":"array","maxItems":4096,"items":{"type":"object","additionalProperties":false,"required":["path","size"],"properties":{"path":{"type":"string"},"size":{"type":"integer","minimum":0},"language":{"type":"string"}}}}}},
-    "opaque": {"type":"object","additionalProperties":false,"required":["path","kind","bytes","entries","status"],"properties":{"path":{"$ref":"#/$defs/nonempty"},"kind":{"type":"string"},"bytes":{"type":"integer","minimum":0},"entries":{"type":"integer","minimum":0},"status":{"enum":["complete","partial"]},"reason":{"type":"string"}}},
+    "archive": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "format", "bytes", "status", "members"],
+      "properties": {
+        "path": { "$ref": "#/$defs/nonempty" },
+        "format": { "$ref": "#/$defs/nonempty" },
+        "layout_hint": { "enum": ["oci", "docker"] },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "status": { "enum": ["complete", "partial"] },
+        "reason": { "$ref": "#/$defs/nonempty" },
+        "members": {
+          "type": "array", "maxItems": 4096,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["path", "size"],
+            "properties": {
+              "path": { "$ref": "#/$defs/nonempty" },
+              "size": { "type": "integer", "minimum": 0 },
+              "role": { "enum": ["programming", "markup", "data", "prose", "archive"] },
+              "language": { "$ref": "#/$defs/nonempty" }
+            }
+          }
+        }
+      }
+    },
+    "opaque": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "kind", "description", "bytes", "entries", "status"],
+      "properties": {
+        "path": { "$ref": "#/$defs/nonempty" },
+        "kind": { "$ref": "#/$defs/nonempty" },
+        "description": { "$ref": "#/$defs/nonempty" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "entries": { "type": "integer", "minimum": 0 },
+        "status": { "enum": ["complete", "partial"] },
+        "reason": { "$ref": "#/$defs/nonempty" }
+      }
+    },
+    "sample_paths": {
+      "type": "array", "maxItems": 20,
+      "items": { "$ref": "#/$defs/nonempty" }
+    },
+    "dirty": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "reasons", "modified", "deleted", "untracked", "modified_paths", "deleted_paths", "untracked_paths"],
+      "properties": {
+        "status": { "const": "partial" },
+        "reasons": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/nonempty" } },
+        "modified": { "type": "integer", "minimum": 0 },
+        "deleted": { "type": "integer", "minimum": 0 },
+        "untracked": { "type": "integer", "minimum": 0 },
+        "modified_paths": { "$ref": "#/$defs/sample_paths" },
+        "deleted_paths": { "$ref": "#/$defs/sample_paths" },
+        "untracked_paths": { "$ref": "#/$defs/sample_paths" },
+        "staged": {
+          "type": "object", "additionalProperties": false,
+          "required": ["added", "modified", "deleted", "added_paths", "modified_paths", "deleted_paths"],
+          "properties": {
+            "added": { "type": "integer", "minimum": 0 },
+            "modified": { "type": "integer", "minimum": 0 },
+            "deleted": { "type": "integer", "minimum": 0 },
+            "added_paths": { "$ref": "#/$defs/sample_paths" },
+            "modified_paths": { "$ref": "#/$defs/sample_paths" },
+            "deleted_paths": { "$ref": "#/$defs/sample_paths" }
+          }
+        }
+      }
+    },
     "nonempty": { "type": "string", "minLength": 1 },
     "relative_path": { "type": "string", "minLength": 1, "pattern": "^[^/\\\\]" },
     "coverage_status": { "enum": ["complete", "partial", "unknown"] },
@@ -73,9 +138,10 @@
         "submodule_of": { "$ref": "#/$defs/nonempty" },
         "identity_status": { "enum": ["resolved", "unknown"] },
         "identity_reason": { "$ref": "#/$defs/nonempty" },
-        "dirty": {"type":"object","additionalProperties":false,"required":["status","reasons","modified","deleted","untracked","modified_paths","deleted_paths","untracked_paths"],"properties":{"status":{"const":"partial"},"reasons":{"type":"array","items":{"type":"string"}},"modified":{"type":"integer","minimum":0},"deleted":{"type":"integer","minimum":0},"untracked":{"type":"integer","minimum":0},"modified_paths":{"type":"array","maxItems":20,"items":{"type":"string"}},"deleted_paths":{"type":"array","maxItems":20,"items":{"type":"string"}},"untracked_paths":{"type":"array","maxItems":20,"items":{"type":"string"}}}},
+        "dirty": { "$ref": "#/$defs/dirty" },
         "map_status": { "type": "string", "enum": ["ok", "failed"] },
         "map_reason": { "type": "string" },
+        "working_tree_files": { "type": "integer", "minimum": 0 },
         "working_tree_only_files": { "type": "integer", "minimum": 0 },
         "symlink_files": { "type": "integer", "minimum": 0 },
         "special_files": { "type": "integer", "minimum": 0 },

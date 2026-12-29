@@ -25,6 +25,8 @@ func fixedMapSettings() []mapEffectiveSetting {
 	add("git.object_lanes", int64(lanes), "lanes", "Maximum concurrent Git object-storage lanes; fixed to bound aggregate reader overhead.")
 	add("git.retained_readers_single_lane", int64(single), "readers", "Retained pack readers with one storage lane; delta resolution may open additional transient readers.")
 	add("git.retained_readers_per_concurrent_lane", int64(concurrent), "readers", "Retained pack readers per lane when concurrent; excludes transient delta readers.")
+	add("worker.read_ahead_bytes", scanner.WorkerReadAheadBytes, "bytes", "Maximum size for an optional full read shared with metrics or structure per worker.")
+	add("formats.notebook_file_bytes", formats.MaxNotebookBytes, "bytes", "Maximum complete notebook input for the format observer.")
 	add("formats.files", formats.MaxFiles, "files", "Maximum retained format-inspection files; lexical admission and omissions are disclosed in format coverage.")
 	add("formats.file_bytes", formats.MaxFileBytes, "bytes", "Maximum inspected prefix per format candidate; formats do not expand archives or execute content.")
 	add("formats.input_bytes", formats.MaxInputBytes, "bytes", "Total format-inspection input bound; limits content work independently of the inventory size.")
