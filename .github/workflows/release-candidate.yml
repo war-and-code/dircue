@@ -207,9 +207,9 @@ jobs:
             binary=dircue
             if [ "$component" = worker ]; then binary=dircue-structural-worker; fi
             sha="$(sha256sum "$RUNNER_TEMP/release-sbom/$component/$binary" | cut -d' ' -f1)"
-            for format in spdx-json cyclonedx-json; do
+            for format in spdx-json@2.3 cyclonedx-json@1.7; do
               suffix=spdx
-              if [ "$format" = cyclonedx-json ]; then suffix=cdx; fi
+              if [ "${format%@*}" = cyclonedx-json ]; then suffix=cdx; fi
               docker run --rm --network none -v "$RUNNER_TEMP/release-sbom/$component:/src:ro" "$SYFT_IMAGE" scan dir:/src --source-name "dircue-$component-$sha" --source-version "$RELEASE_VERSION" -o "$format" -q > ".cache/draft-release/evidence/$component.$suffix.json"
             done
           done

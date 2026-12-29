@@ -120,7 +120,14 @@ class ReleaseEvidenceTests(unittest.TestCase):
                         "component": {"name": subject, "version": self.version}
                     },
                     "components": [
-                        {"name": "fixture", "type": "library", "bom-ref": "lib"}
+                        {
+                            "name": "fixture",
+                            "type": "library",
+                            "bom-ref": "lib",
+                            "purl": "pkg:golang/example.org/fixture@v1.0.0"
+                            if component == "core"
+                            else "pkg:cargo/fixture@1.0.0",
+                        }
                     ],
                 },
             )
@@ -197,6 +204,22 @@ class ReleaseEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence.finalize(self.assets, self.evidence, self.version, self.commit)
             path.write_bytes(original)
+
+    def test_core_requires_go_dependency_evidence(self):
+        doc = json.loads((self.evidence / "core.cdx.json").read_bytes())
+        sha = json.loads((self.evidence / "inputs.json").read_bytes())["core_sha256"]
+        for purl in (
+            None,
+            "pkg:golang/stdlib@1.26.12",
+            "pkg:cargo/fixture@1.0.0",
+            "pkg:golang/example.org/fixture",
+        ):
+            with self.subTest(purl=purl):
+                doc["components"][0]["purl"] = purl
+                with self.assertRaisesRegex(ValueError, "Go module dependency"):
+                    evidence.validate_sbom(
+                        "core.cdx.json", json.dumps(doc).encode(), self.version, sha
+                    )
 
     def test_ambiguous_evidence_fails_before_attachment(self):
         path = self.evidence / "core.cdx.json"

@@ -19,6 +19,8 @@ class ReleaseEvidencePolicyTests(unittest.TestCase):
             text,
         )
         self.assertIn("docker run --rm --network none", text)
+        self.assertIn("for format in spdx-json@2.3 cyclonedx-json@1.7", text)
+        self.assertIn('-o "$format"', text)
         self.assertIn("tests/bench/run.py", text)
         self.assertIn('--source-digest "$RELEASE_COMMIT"', text)
         order = [

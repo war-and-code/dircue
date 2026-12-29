@@ -179,6 +179,18 @@ def validate_sbom(name, data, version, binary_sha):
             and len({p["bom-ref"] for p in components}) == len(components),
             "invalid or empty CycloneDX document",
         )
+        if name == "core.cdx.json":
+            draft.checked(
+                any(
+                    p["type"] == "library"
+                    and isinstance(p.get("purl"), str)
+                    and re.fullmatch(
+                        r"pkg:golang/(?:[^/@\s]+/)+[^/@\s]+@[^@\s]+", p["purl"]
+                    )
+                    for p in components
+                ),
+                "core CycloneDX document lacks a versioned Go module dependency",
+            )
 
 
 def benchmark_harness():
