@@ -32,7 +32,7 @@ Build this checkout with `make build`, then run
 bin/dircue snapshot --source git --rev HEAD --resolution-units --lockfiles --content --json .
 ```
 
-The [snapshot guide](docs/SNAPSHOT.md) explains the nested map and profile, optional observers, reading limits and Go module migration. The existing language, map and analysis commands remain available.
+The [snapshot guide](docs/SNAPSHOT.md) explains the nested map and profile, optional observers, reading limits and Go module migration. Add `--targets` to inventory loose artifacts, archives and container definitions. [Compare two saved snapshots](docs/SNAPSHOT_COMPARE.md) offline with `dircue compare --json base.json head.json`. The existing language, map and analysis commands remain available.
 
 ## Quick example
 

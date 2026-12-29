@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
 	"github.com/war-and-code/dircue/v2/internal/profile"
 	"github.com/war-and-code/dircue/v2/internal/scanner"
 	"github.com/war-and-code/dircue/v2/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/targets"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
@@ -18,6 +20,11 @@ const SnapshotSchemaVersion = "2.0.0"
 // SnapshotOptions composes one selected inventory. Source and resolution
 // options live in Map. A zero digest scope skips the optional directory walk.
 type SnapshotOptions struct {
+	// Targets enables independent file identity and inspection budgets and implies resolution units.
+	Targets *TargetLimits
+	// ScopeSHA256 optionally identifies the caller's root selection, independently of source revision.
+	ScopeSHA256                               string
+	Contexts                                  []GenerationContext
 	MetricsScope                              string
 	MetricsMaxFileBytes                       int64
 	IncludeFiles, NPMWorkspaceLocks           bool
@@ -37,27 +44,64 @@ type StructuralOptions struct {
 	Timeout             time.Duration
 }
 
+type TargetLimits = targets.Limits
+type TargetInventory = targets.Report
+type Target = targets.Entry
+type TargetAssociation = targets.Association
+type TargetIdentity = targets.Identity
+type TargetInspection = targets.Inspection
+type TargetCoverage = targets.Coverage
+type ManifestFact = manifestfacts.File
+type CatalogEntry = manifestfacts.CatalogEntry
+type ManifestFacts = manifestfacts.Report
 type Profile = profile.Report
 type ContentReport = scanner.ContentReport
 
 // SnapshotReport carries compatible profile and graph sections produced by
 // the same scan. Each section retains its own coverage and omission evidence.
 type SnapshotReport struct {
-	SchemaVersion string          `json:"schema_version"`
-	Kind          string          `json:"kind"`
-	Map           mapdoc.Document `json:"map"`
-	Profile       *Profile        `json:"profile"`
-	Content       *ContentReport  `json:"content,omitempty"`
+	Selection     *SnapshotSelection  `json:"selection,omitempty"`
+	Contexts      []GenerationContext `json:"contexts,omitempty"`
+	Targets       *TargetInventory    `json:"targets,omitempty"`
+	ManifestFacts *ManifestFacts      `json:"manifest_facts,omitempty"`
+	SchemaVersion string              `json:"schema_version"`
+	Kind          string              `json:"kind"`
+	Map           mapdoc.Document     `json:"map"`
+	Profile       *Profile            `json:"profile"`
+	Content       *ContentReport      `json:"content,omitempty"`
 }
 
 type snapshotRequest struct {
 	options SnapshotOptions
 	report  SnapshotReport
 	content *scanner.SnapshotContent
+	targets *scanner.SnapshotTargets
+	facts   *manifestfacts.Collector
 }
 
 func (r *snapshotRequest) configure(o *scanner.Options) error {
 	q := r.options
+	if q.ScopeSHA256 != "" && !hexDigest.MatchString(q.ScopeSHA256) {
+		return errors.New("selection digest must be lowercase SHA-256")
+	}
+	contexts, err := canonicalContexts(q.Contexts)
+	if err != nil {
+		return err
+	}
+	r.report.Contexts = contexts
+	r.report.Selection = selection(o, q.ScopeSHA256)
+	if q.Targets != nil {
+		limits, err := targets.NormalizeLimits(*q.Targets)
+		if err != nil {
+			return err
+		}
+		r.targets = &scanner.SnapshotTargets{Limits: limits}
+		o.Targets = r.targets
+	}
+	if o.ResolutionUnits {
+		r.facts = manifestfacts.New()
+		o.ManifestFacts = r.facts
+	}
 	o.SharedReads = true
 	o.Projects = q.Projects
 	o.Lockfiles = q.Lockfiles
@@ -105,6 +149,9 @@ func (r *snapshotRequest) configure(o *scanner.Options) error {
 // Snapshot produces one envelope without rerunning source selection between
 // sections. No structural worker is invoked unless explicitly selected.
 func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotReport, error) {
+	if opts.Targets != nil {
+		opts.Map.ResolutionUnits = true
+	}
 	if opts.Map.DigestScope == "" {
 		opts.Map.DigestScope = "off"
 	}
@@ -119,6 +166,14 @@ func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotR
 	r.report.Profile.Root = "."
 	if r.content != nil {
 		r.report.Content = r.content.Report
+	}
+	if r.targets != nil {
+		r.report.Targets = r.targets.Report
+		r.report.Targets.Associate(&d)
+	}
+	r.report.ManifestFacts = r.facts.Result()
+	if err := r.report.validateContextIDs(); err != nil {
+		return SnapshotReport{}, err
 	}
 	return r.report, nil
 }

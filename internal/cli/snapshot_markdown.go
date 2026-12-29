@@ -1,0 +1,117 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"unicode"
+
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/dependencydelta"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
+)
+
+// Keep untrusted paths and values inside a single inline code span.
+func evidenceLabel(s string) string {
+	return "`" + strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		if r == '`' {
+			return '‵'
+		}
+		return r
+	}, s) + "`"
+}
+func declarationLabel(d dependencydelta.Declaration) string {
+	fields := []string{d.Key}
+	for _, pair := range [][2]string{{"version", d.Version}, {"scope", d.Scope}, {"optional", d.Optional}, {"type", d.Type}, {"classifier", d.Classifier}} {
+		if pair[1] != "" {
+			fields = append(fields, pair[0]+"="+pair[1])
+		}
+	}
+	return evidenceLabel(d.Manifest) + " " + evidenceLabel(strings.Join(fields, " "))
+}
+func writeSnapshotMarkdown(w io.Writer, r *dircuemap.SnapshotComparison) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Snapshot comparison\n\nBase %s  \nHead %s\n\nLocal observations do not establish transitive equivalence. Context digests are caller assertions.\n", evidenceLabel(r.Base.SHA256), evidenceLabel(r.Head.SHA256))
+	section := func(title string, c dircuemap.ComparisonCoverage) {
+		fmt.Fprintf(&b, "\n### %s\n\n%s · %s", title, c.Coverage, c.Compatibility)
+		if len(c.Reasons) > 0 {
+			fmt.Fprintf(&b, " · %s", evidenceLabel(strings.Join(c.Reasons, ", ")))
+		}
+		if c.Omitted > 0 {
+			fmt.Fprintf(&b, " · %d omitted", c.Omitted)
+		}
+		b.WriteString("\n\n")
+	}
+	section("Resolution units", r.ResolutionUnits.ComparisonCoverage)
+	for _, u := range r.ResolutionUnits.Units {
+		d := u.DependencyDelta
+		fmt.Fprintf(&b, "- %s %s · declarations %s", u.Status, evidenceLabel(u.ID), d.Coverage)
+		if u.Reason != "" {
+			fmt.Fprintf(&b, " · %s", evidenceLabel(u.Reason))
+		}
+		if len(d.Reasons) > 0 {
+			fmt.Fprintf(&b, " · %s", evidenceLabel(strings.Join(d.Reasons, ", ")))
+		}
+		b.WriteByte('\n')
+		if u.OmittedInputs != 0 {
+			fmt.Fprintf(&b, "  - %d input changes omitted\n", u.OmittedInputs)
+		}
+		for _, v := range u.Inputs {
+			fmt.Fprintf(&b, "  - Input %s %s%s\n", v.Status, evidenceLabel(v.Path), v.ByteLabel())
+		}
+		for _, v := range d.Added {
+			fmt.Fprintf(&b, "  - Added %s\n", declarationLabel(v))
+		}
+		for _, v := range d.Removed {
+			fmt.Fprintf(&b, "  - Removed %s\n", declarationLabel(v))
+		}
+		for _, v := range d.Changed {
+			fmt.Fprintf(&b, "  - Changed %s → %s\n", declarationLabel(v.BaseValue), declarationLabel(v.HeadValue))
+		}
+		for _, v := range d.StructuralChanges {
+			fmt.Fprintf(&b, "  - Structural %s", evidenceLabel(v.Code))
+			if v.Path != "" {
+				fmt.Fprintf(&b, " %s", evidenceLabel(v.Path))
+			}
+			b.WriteByte('\n')
+		}
+	}
+	section("Targets", r.Targets.ComparisonCoverage)
+	for _, v := range r.Targets.Entries {
+		e := v.Head
+		if e == nil {
+			e = v.Base
+		}
+		fmt.Fprintf(&b, "- %s %s %s · metadata %s", v.Status, e.Kind, evidenceLabel(v.Path), v.MetadataStatus)
+		if v.ParentArchive != "" {
+			fmt.Fprintf(&b, " · parent %s", evidenceLabel(v.ParentArchive))
+		}
+		if v.ContextCoverage != "" {
+			fmt.Fprintf(&b, " · build context %s", v.ContextCoverage)
+		}
+		if v.Reason != "" {
+			fmt.Fprintf(&b, " · %s", evidenceLabel(v.Reason))
+		}
+		b.WriteByte('\n')
+	}
+	section("Unassigned manifests", r.Unassigned.ComparisonCoverage)
+	for _, v := range r.Unassigned.Entries {
+		fmt.Fprintf(&b, "- %s %s · bytes %s", v.Status, evidenceLabel(v.Path), v.ObservedBytes)
+		if v.Reason != "" {
+			fmt.Fprintf(&b, " · %s", evidenceLabel(v.Reason))
+		}
+		b.WriteByte('\n')
+	}
+	section("Generation contexts", r.Contexts.ComparisonCoverage)
+	for _, v := range r.Contexts.Entries {
+		fmt.Fprintf(&b, "- %s %s %s %s\n", v.Status, v.Kind, evidenceLabel(v.ID), evidenceLabel(v.Scope))
+	}
+	if b.Len() > reportdiff.MaxOutputBytes {
+		return reportdiff.ErrLimit
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}

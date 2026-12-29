@@ -1,0 +1,500 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dircue.invalid/schema/targets.schema.json",
+  "$ref": "#/$defs/report",
+  "$defs": {
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "hash_bytes",
+        "inspection_bytes",
+        "inspection_files",
+        "file_bytes",
+        "output_bytes"
+      ],
+      "properties": {
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "hash_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1073741824
+        },
+        "inspection_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 268435456
+        },
+        "inspection_files": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "file_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "output_bytes": {
+          "type": "integer",
+          "minimum": 4096,
+          "maximum": 67108864
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enumeration",
+        "identity",
+        "inspection",
+        "observed",
+        "retained",
+        "omitted",
+        "hash_bytes",
+        "inspection_bytes"
+      ],
+      "properties": {
+        "enumeration": {
+          "enum": [
+            "complete",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "identity": {
+          "enum": [
+            "complete",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "inspection": {
+          "enum": [
+            "complete",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "observed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retained": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hash_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "inspection_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "bytes"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "complete",
+            "prefix",
+            "uninspected",
+            "unreadable"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "prefix_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "sha256"
+            ],
+            "not": {
+              "required": [
+                "prefix_sha256"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "prefix"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "prefix_sha256"
+            ],
+            "not": {
+              "required": [
+                "sha256"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "unreadable",
+                  "uninspected"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "sha256"
+                  ]
+                },
+                {
+                  "required": [
+                    "prefix_sha256"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "association": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relation",
+        "evidence"
+      ],
+      "properties": {
+        "unit_id": {
+          "type": "string",
+          "maxLength": 2048,
+          "minLength": 1
+        },
+        "member_id": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "relation": {
+          "enum": [
+            "local_input",
+            "declared_local_reference",
+            "scope_hint"
+          ]
+        },
+        "evidence": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "component_id": {
+          "type": "string",
+          "maxLength": 2048,
+          "minLength": 1
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "unit_id"
+          ]
+        },
+        {
+          "required": [
+            "component_id"
+          ]
+        }
+      ]
+    },
+    "fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "size",
+        "bytes_read",
+        "read_scope",
+        "status",
+        "facts",
+        "withheld_fields",
+        "diagnostics"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_read": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777216
+        },
+        "read_scope": {
+          "enum": [
+            "prefix",
+            "complete"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "uninspected",
+            "unsupported"
+          ]
+        },
+        "format": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "facts": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        },
+        "withheld_fields": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "inspection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "uninspected",
+            "unsupported",
+            "unreadable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "kind",
+        "size",
+        "roles",
+        "associations",
+        "identity",
+        "inspection"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^target:[a-f0-9]{64}$"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "kind": {
+          "enum": [
+            "archive",
+            "compiled_artifact",
+            "manifest",
+            "executable",
+            "container_definition",
+            "oci_layout",
+            "oci_component"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent_archive": {
+          "type": "string",
+          "pattern": "^target:[a-f0-9]{64}$"
+        },
+        "roles": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "associations": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/association"
+          }
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "inspection": {
+          "$ref": "#/$defs/inspection"
+        },
+        "membership": {
+          "enum": [
+            "unknown",
+            "complete",
+            "partial"
+          ]
+        },
+        "context_coverage": {
+          "enum": [
+            "unknown"
+          ]
+        }
+      }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "version",
+        "status",
+        "limits",
+        "coverage",
+        "entries",
+        "omissions"
+      ],
+      "properties": {
+        "provider": {
+          "const": "dircue-targets"
+        },
+        "version": {
+          "const": "1.0.0"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        },
+        "limits": {
+          "$ref": "#/$defs/limits"
+        },
+        "coverage": {
+          "$ref": "#/$defs/coverage"
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 65536,
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        },
+        "omissions": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "propertyNames": {
+            "pattern": "^[a-z0-9_-]{1,128}$"
+          }
+        }
+      }
+    }
+  }
+}

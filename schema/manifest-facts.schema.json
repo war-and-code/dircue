@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dircue.invalid/schema/manifest-facts.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "files"],
+  "properties": {
+    "version": {"const": "1"},
+    "truncated": {"type": "boolean"},
+    "files": {
+      "type": "array", "maxItems": 16384,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["path", "status"],
+        "if": {"properties": {"status": {"const": "complete"}}},
+        "then": {"required": ["sha256"]},
+        "else": {"maxProperties": 2},
+        "dependentRequired": {"order": ["order_sha256"], "catalog_entries": ["catalog_status"]},
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+          "status": {"enum": ["complete", "unreadable", "changed", "oversize", "adapter_limit", "uninspected", "nonregular", "directory", "missing"]},
+          "sha256": {"$ref": "#/$defs/digest"},
+          "remainder_sha256": {"$ref": "#/$defs/digest"},
+          "order_sha256": {"$ref": "#/$defs/digest"},
+          "exclusions_sha256": {"$ref": "#/$defs/digest"},
+          "indirection_sha256": {"$ref": "#/$defs/digest"},
+          "profiles_sha256": {"$ref": "#/$defs/digest"},
+          "imports_sha256": {"$ref": "#/$defs/digest"},
+          "order": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/digest"}},
+          "unmodeled": {"type": "boolean"},
+          "catalog_status": {"enum": ["complete", "partial"]},
+          "catalog_entries": {
+            "type": "array", "maxItems": 128,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["alias", "module"],
+              "properties": {
+                "alias": {"type": "string", "maxLength": 256, "pattern": "^[A-Za-z][A-Za-z0-9.]*$"},
+                "module": {"type": "string", "maxLength": 511, "pattern": "^[A-Za-z0-9_.-]{1,255}:[A-Za-z0-9_.-]{1,255}$"},
+                "version": {"type": "string", "maxLength": 256}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {"digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+}

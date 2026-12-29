@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dircue.invalid/schema/snapshot-compare.schema.json",
+  "title": "dircue saved snapshot comparison",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "base", "head", "resolution_units", "targets", "unassigned", "contexts"],
+  "properties": {
+    "schema_version": {"const": "2.0.0"},
+    "kind": {"const": "snapshot-comparison"},
+    "base": {"$ref": "#/$defs/identity"},
+    "head": {"$ref": "#/$defs/identity"},
+    "resolution_units": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compatibility", "coverage", "reasons", "omitted", "units"],
+      "properties": {
+        "compatibility": {"enum": ["comparable", "incompatible", "unavailable"]},
+        "coverage": {"enum": ["complete", "partial", "unavailable"]},
+        "reasons": {"type": "array", "maxItems": 256, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "omitted": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "units": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/unit"}}
+      }
+    },
+    "targets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compatibility", "coverage", "reasons", "omitted", "entries"],
+      "properties": {
+        "compatibility": {"enum": ["comparable", "incompatible", "unavailable"]},
+        "coverage": {"enum": ["complete", "partial", "unavailable"]},
+        "reasons": {"type": "array", "maxItems": 256, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "omitted": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "entries": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/target"}}
+      }
+    },
+    "unassigned": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compatibility", "coverage", "reasons", "omitted", "entries"],
+      "properties": {
+        "compatibility": {"enum": ["comparable", "incompatible", "unavailable"]},
+        "coverage": {"enum": ["complete", "partial", "unavailable"]},
+        "reasons": {"type": "array", "maxItems": 256, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "omitted": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "entries": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/unassigned"}}
+      }
+    },
+    "contexts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compatibility", "coverage", "reasons", "omitted", "entries"],
+      "properties": {
+        "compatibility": {"enum": ["comparable", "incompatible", "unavailable"]},
+        "coverage": {"enum": ["complete", "partial", "unavailable"]},
+        "reasons": {"type": "array", "maxItems": 256, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "omitted": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "entries": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/context"}}
+      }
+    }
+  },
+  "$defs": {
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshot_sha256", "mode", "declarations_version", "declaration_documents", "declaration_bytes", "registry_version", "registry_configurations"],
+      "properties": {
+        "snapshot_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "mode": {"enum": ["git", "directory"]},
+        "tree": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+        "digest": {"$ref": "map.schema.json#/$defs/digest"},
+        "selection": {"$ref": "snapshot.schema.json#/$defs/selection"},
+        "resolution_version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "resolution_rules": {"type": "string", "minLength": 1, "maxLength": 128},
+        "declaration_documents": {"type": "integer", "minimum": 1},
+        "declaration_bytes": {"type": "integer", "minimum": 1},
+        "registry_version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "registry_configurations": {"type": "integer", "minimum": 1},
+        "declarations_version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "manifest_facts_version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "target_version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "target_limits": {"$ref": "targets.schema.json#/$defs/limits"}
+      }
+    },
+    "unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "ecosystem", "status", "inputs", "dependency_delta"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "ecosystem": {"type": "string", "minLength": 1, "maxLength": 128},
+        "status": {"enum": ["added", "removed", "changed", "unchanged", "unmappable"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 128},
+        "base_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "head_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "omitted_inputs": {"type": "integer", "minimum": 1},
+        "inputs": {"type": "array", "maxItems": 4096, "items": {"$ref": "map-compare.schema.json#/$defs/input_change"}},
+        "dependency_delta": {"$ref": "dependency-delta.schema.json"}
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "status", "metadata_status"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "path": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "parent_archive": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "status": {"enum": ["added", "removed", "changed", "unchanged", "unverified"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 128},
+        "metadata_status": {"enum": ["changed", "unchanged", "unverified"]},
+        "context_coverage": {"const": "unknown"},
+        "base": {"$ref": "targets.schema.json#/$defs/entry"},
+        "head": {"$ref": "targets.schema.json#/$defs/entry"}
+      },
+      "anyOf": [{"required": ["base"]}, {"required": ["head"]}]
+    },
+    "unassigned": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "status", "observed_bytes"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "status": {"enum": ["added", "removed", "changed", "unchanged", "unverified"]},
+        "base_reason": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "head_reason": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 128},
+        "observed_bytes": {"enum": ["different", "equal", "unavailable"]}
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "scope", "status"],
+      "properties": {
+        "kind": {"enum": ["unit", "member", "target"]},
+        "id": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "scope": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"},
+        "status": {"enum": ["equal", "different", "unavailable", "incompatible"]},
+        "base_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "head_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    }
+  }
+}

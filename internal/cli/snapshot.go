@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/v2/dircuemap"
@@ -10,6 +11,9 @@ import (
 
 func newSnapshotCommand(opts *options) *cobra.Command {
 	var q dircuemap.SnapshotOptions
+	var inventory bool
+	var limits dircuemap.TargetLimits
+	var contextFile string
 	var structural dircuemap.StructuralOptions
 	var summarize bool
 	var sharedBytes int64
@@ -29,7 +33,7 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--%s does not apply to snapshot", name)
 				}
 			}
-			for _, name := range []string{"tree", "rev", "source", "on-error", "structural-worker", "digest", "metrics-scope"} {
+			for _, name := range []string{"tree", "rev", "source", "on-error", "structural-worker", "digest", "metrics-scope", "context-file", "selection-sha256"} {
 				if cmd.Flags().Changed(name) && cmd.Flags().Lookup(name).Value.String() == "" {
 					return fmt.Errorf("--%s requires a value", name)
 				}
@@ -68,6 +72,22 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 			if cmd.Flags().Changed("structural-timeout") && structural.Timeout <= 0 {
 				return fmt.Errorf("--structural-timeout must be positive")
 			}
+			if inventory {
+				q.Targets = &limits
+			} else {
+				for _, name := range []string{"target-rows", "target-hash-bytes", "target-inspection-bytes", "target-inspection-files", "target-file-bytes", "target-output-bytes"} {
+					if cmd.Flags().Changed(name) {
+						return fmt.Errorf("--%s requires --targets", name)
+					}
+				}
+			}
+			if contextFile != "" {
+				contexts, err := readGenerationContexts(contextFile)
+				if err != nil {
+					return err
+				}
+				q.Contexts = contexts
+			}
 			r, err := dircuemap.Snapshot(cmd.Context(), root, q)
 			if err != nil {
 				return err
@@ -76,6 +96,15 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 		}}
 	c.SetUsageFunc(inventoryUsage)
 	f := c.Flags()
+	f.BoolVar(&inventory, "targets", false, "Inventory compiled files, archives, container inputs and manifests. Enables resolution units")
+	f.IntVar(&limits.Rows, "target-rows", 0, "Maximum inventory entries (0 selects the default)")
+	f.Int64Var(&limits.HashBytes, "target-hash-bytes", 0, "Total bytes for target digests (0 selects the default)")
+	f.Int64Var(&limits.InspectionBytes, "target-inspection-bytes", 0, "Total bytes for target metadata inspection (0 selects the default)")
+	f.IntVar(&limits.InspectionFiles, "target-inspection-files", 0, "Maximum targets inspected for metadata (0 selects the default)")
+	f.Int64Var(&limits.FileBytes, "target-file-bytes", 0, "Maximum bytes read per target (0 selects the default)")
+	f.IntVar(&limits.OutputBytes, "target-output-bytes", 0, "Maximum encoded inventory bytes (0 selects the default)")
+	f.StringVar(&q.ScopeSHA256, "selection-sha256", "", "Optional caller SHA-256 of selection scope, independent of source revision")
+	f.StringVar(&contextFile, "context-file", "", "Read an explicit JSON array of scoped unit, member or target context digests")
 	f.BoolVar(&summarize, "summarize-trees", true, "Summarize recognized environment and build-output directories (use --summarize-trees=false for individual files)")
 	f.Int64Var(&sharedBytes, "git-shared-read-bytes", dircuemap.DefaultOptions().GitSharedReadBytes, "Maximum Git bytes shared with deferred observers (0 disables sharing)")
 	f.BoolVar(&q.Projects, "projects", false, "Include project declarations and relationships")
@@ -105,4 +134,21 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 	f.DurationVar(&structural.Timeout, "structural-timeout", 0, "Timeout per structural worker request")
 	f.StringVar(&structural.Worker, "structural-worker", "", "Run a trusted local structural worker selected explicitly by path")
 	return c
+}
+
+func readGenerationContexts(name string) ([]dircuemap.GenerationContext, error) {
+	f, err := openInputFile(name, "snapshot contexts")
+	if err != nil {
+		return nil, fmt.Errorf("cannot open snapshot context file")
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > dircuemap.MaxContextBytes {
+		return nil, fmt.Errorf("snapshot contexts require a regular file up to 1 MiB")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, dircuemap.MaxContextBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("cannot read snapshot contexts")
+	}
+	return dircuemap.ParseGenerationContexts(data)
 }

@@ -1,0 +1,264 @@
+package dircuemap
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/war-and-code/dircue/v2/internal/artifacts"
+	"github.com/war-and-code/dircue/v2/internal/targets"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
+)
+
+type TargetChanges struct {
+	ComparisonCoverage
+	Entries []TargetChange `json:"entries"`
+}
+type TargetChange struct {
+	ID              string  `json:"id"`
+	Path            string  `json:"path"`
+	ParentArchive   string  `json:"parent_archive,omitempty"`
+	Status          string  `json:"status"`
+	Reason          string  `json:"reason,omitempty"`
+	MetadataStatus  string  `json:"metadata_status"`
+	ContextCoverage string  `json:"context_coverage,omitempty"`
+	Base            *Target `json:"base,omitempty"`
+	Head            *Target `json:"head,omitempty"`
+}
+type UnassignedChanges struct {
+	ComparisonCoverage
+	Entries []UnassignedChange `json:"entries"`
+}
+type UnassignedChange struct {
+	Path          string `json:"path"`
+	BaseReason    string `json:"base_reason,omitempty"`
+	HeadReason    string `json:"head_reason,omitempty"`
+	Status        string `json:"status"`
+	ObservedBytes string `json:"observed_bytes"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+func targetCount(s *savedSnapshot) int {
+	if s.Targets == nil {
+		return 0
+	}
+	return len(s.Targets.Entries)
+}
+func indexTargets(s *savedSnapshot) map[string]*Target {
+	result := make(map[string]*Target, targetCount(s))
+	if s.Targets == nil {
+		return result
+	}
+	for i := range s.Targets.Entries {
+		e := &s.Targets.Entries[i]
+		slices.Sort(e.Roles)
+		slices.SortFunc(e.Associations, targets.CompareAssociation)
+		if m := e.Inspection.Metadata; m != nil {
+			slices.Sort(m.Diagnostics)
+			slices.SortFunc(m.Facts, func(a, b artifacts.Fact) int {
+				return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.Name, b.Name), strings.Compare(a.Version, b.Version), strings.Compare(a.Source, b.Source))
+			})
+		}
+		result[e.ID] = e
+	}
+	return result
+}
+
+// An opaque parent can establish its own byte identity but cannot prove a
+// member absent. A missing top-level parent needs a complete enumeration.
+func provesAbsence(e *Target, other *TargetInventory, index map[string]*Target) bool {
+	if other == nil || other.Coverage.Enumeration != "complete" {
+		return false
+	}
+	if e.ParentArchive == "" {
+		return true
+	}
+	parent := index[e.ParentArchive]
+	return parent == nil || parent.Membership == "complete"
+}
+func targetCoverage(a, b *savedSnapshot) ComparisonCoverage {
+	c := selectionCoverage(a, b)
+	if a.Targets == nil || b.Targets == nil {
+		c.unavailable("missing_target_inventory")
+		return c
+	}
+	if a.Targets.Version != b.Targets.Version || a.Targets.Provider != b.Targets.Provider {
+		c.incompatible("incompatible_target_rules")
+		return c
+	}
+	if a.Targets.Limits != b.Targets.Limits {
+		c.limit("target_limits_changed")
+	}
+	for _, t := range []*TargetInventory{a.Targets, b.Targets} {
+		if t.Coverage.Enumeration != "complete" {
+			c.limit("incomplete_enumeration")
+		}
+		if t.Coverage.Identity != "complete" {
+			c.limit("incomplete_identity")
+		}
+		if t.Coverage.Inspection != "complete" {
+			c.limit("incomplete_inspection")
+		}
+		for _, k := range slices.Sorted(maps.Keys(t.Omissions)) {
+			c.limit(k)
+		}
+	}
+	return c
+}
+func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
+	out := TargetChanges{ComparisonCoverage: targetCoverage(a, b), Entries: []TargetChange{}}
+	x, y := indexTargets(a), indexTargets(b)
+	for _, id := range unionIDs(x, y) {
+		l, r := x[id], y[id]
+		e := l
+		if e == nil {
+			e = r
+		}
+		row := TargetChange{ID: id, Path: e.Path, ParentArchive: e.ParentArchive, Base: l, Head: r, Status: "unverified", MetadataStatus: "unverified"}
+		for _, side := range []*Target{l, r} {
+			if side == nil {
+				continue
+			}
+			if side.Kind == "container_definition" {
+				row.ContextCoverage = "unknown"
+				out.limit("container_context_unknown")
+			}
+			if (side.Kind == "archive" || side.Kind == "oci_layout") && side.Membership != "complete" {
+				out.limit("membership_unknown")
+			}
+		}
+		switch {
+		case out.Compatibility != "comparable":
+			row.Reason = out.Reasons[0]
+		case l == nil:
+			if provesAbsence(r, a.Targets, x) {
+				row.Status = "added"
+			} else {
+				row.Reason = "base_absence_unverified"
+			}
+		case r == nil:
+			if provesAbsence(l, b.Targets, y) {
+				row.Status = "removed"
+			} else {
+				row.Reason = "head_absence_unverified"
+			}
+		default:
+			if l.Inspection.Status == "complete" && r.Inspection.Status == "complete" && l.Inspection.Metadata != nil && r.Inspection.Metadata != nil {
+				row.MetadataStatus = "unchanged"
+				lm, rm := l.Inspection.Metadata, r.Inspection.Metadata
+				if lm.Format != rm.Format || !slices.Equal(lm.Facts, rm.Facts) {
+					row.MetadataStatus = "changed"
+				}
+			}
+			switch {
+			case l.Identity.Status != "complete" || r.Identity.Status != "complete":
+				row.Reason = "whole_file_digest_unavailable"
+			case l.Identity.SHA256 != r.Identity.SHA256 || l.Kind != r.Kind:
+				row.Status = "changed"
+			default:
+				row.Status = "unchanged"
+			}
+		}
+		if row.Status == "unverified" {
+			out.limit("unverified_targets")
+		}
+		out.Entries = append(out.Entries, row)
+	}
+	slices.SortFunc(out.Entries, func(x, y TargetChange) int {
+		return cmp.Or(cmp.Compare(priority(x.Status), priority(y.Status)), strings.Compare(x.Path, y.Path), strings.Compare(x.ParentArchive, y.ParentArchive))
+	})
+	out.Entries = slices.DeleteFunc(out.Entries, func(v TargetChange) bool {
+		if budget.take(v, 1) {
+			return false
+		}
+		out.Omitted++
+		out.limit("target_delta_limit_reached")
+		return true
+	})
+	return out
+}
+
+func unassignedIndex(r *mapdoc.ResolutionReport) map[string]string {
+	m := map[string]string{}
+	if r != nil {
+		for _, u := range r.Unassigned {
+			m[u.Path] = u.Reason
+		}
+	}
+	return m
+}
+
+func manifestDigests(s *savedSnapshot) map[string]string {
+	hashes := map[string]string{}
+	if s.ManifestFacts != nil {
+		for _, f := range s.ManifestFacts.Files {
+			if f.Status == "complete" {
+				hashes[f.Path] = f.SHA256
+			}
+		}
+	}
+	if s.Targets != nil {
+		for _, e := range s.Targets.Entries {
+			if e.ParentArchive != "" || e.Identity.Status != "complete" {
+				continue
+			}
+			if prev, ok := hashes[e.Path]; ok && prev != e.Identity.SHA256 {
+				delete(hashes, e.Path)
+				continue
+			}
+			hashes[e.Path] = e.Identity.SHA256
+		}
+	}
+	return hashes
+}
+
+func compareUnassigned(a, b *savedSnapshot, budget diffBudget) UnassignedChanges {
+	out := UnassignedChanges{ComparisonCoverage: unitCoverage(a, b), Entries: []UnassignedChange{}}
+	x, y := unassignedIndex(a.Map.ResolutionUnits), unassignedIndex(b.Map.ResolutionUnits)
+	left, right := manifestDigests(a), manifestDigests(b)
+	for _, p := range unionIDs(x, y) {
+		row := UnassignedChange{Path: p, BaseReason: x[p], HeadReason: y[p], ObservedBytes: "unavailable", Status: "unverified"}
+		switch {
+		case out.Compatibility != "comparable":
+			row.Reason = out.Reasons[0]
+		case x[p] == "":
+			if a.Map.ResolutionUnits.InventoryComplete {
+				row.Status = "added"
+			} else {
+				row.Reason = "base_absence_unverified"
+			}
+		case y[p] == "":
+			if b.Map.ResolutionUnits.InventoryComplete {
+				row.Status = "removed"
+			} else {
+				row.Reason = "head_absence_unverified"
+			}
+		default:
+			if left[p] != "" && right[p] != "" {
+				row.ObservedBytes = "equal"
+				if left[p] != right[p] {
+					row.ObservedBytes = "different"
+				}
+			}
+			switch {
+			case row.ObservedBytes == "different" || x[p] != y[p]:
+				row.Status = "changed"
+			case row.ObservedBytes == "equal":
+				row.Status = "unchanged"
+			default:
+				row.Reason = "whole_file_digest_unavailable"
+			}
+		}
+		if row.Status == "unverified" {
+			out.limit("unverified_manifest")
+		}
+		if len(p) > 2048 || !budget.take(row, 1) {
+			out.Omitted++
+			out.limit("unassigned_limit_reached")
+			continue
+		}
+		out.Entries = append(out.Entries, row)
+	}
+	return out
+}

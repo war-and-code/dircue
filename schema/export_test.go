@@ -28,7 +28,7 @@ import (
 const exportResourceBase = "https://dircue.invalid/schema/"
 
 func TestSchemaExportNamesAndIsolation(t *testing.T) {
-	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "map", "map-compare", "map-scope", "planning", "profile", "snapshot", "stats"}
+	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "dependency-delta", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "manifest-facts", "map", "map-compare", "map-scope", "planning", "profile", "snapshot", "snapshot-compare", "stats", "targets"}
 	if got := schema.Names(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("schema export allowlist: got %v, want %v", got, want)
 	}
@@ -253,6 +253,24 @@ func TestExportedSchemasMatchOriginalResourcesOffline(t *testing.T) {
 			},
 		},
 	}
+	saved := exportCLIValue(t, "snapshot", "--source", "directory", "--targets", root).(map[string]any)
+	values["targets"] = saved["targets"]
+	values["manifest-facts"] = saved["manifest_facts"]
+	pair := filepath.Join(t.TempDir(), "pair.json")
+	encoded, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pair, encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	delta := exportCLIValue(t, "compare", "--json", pair, pair).(map[string]any)
+	values["snapshot-compare"] = delta
+	units := delta["resolution_units"].(map[string]any)["units"].([]any)
+	if len(units) == 0 {
+		t.Fatal("fixture has no resolution units")
+	}
+	values["dependency-delta"] = units[0].(map[string]any)["dependency_delta"]
 	for _, name := range schema.Names() {
 		t.Run(name, func(t *testing.T) {
 			before, after := compileExportPair(t, name)

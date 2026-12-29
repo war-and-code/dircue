@@ -52,21 +52,9 @@ func load(reader io.Reader, targeted bool) (*Snapshot, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	if len(data) > MaxInputBytes {
-		return nil, ErrLimit
-	}
-	if !utf8.Valid(data) || !jsontext.ValidUnicode(data) {
-		return nil, ErrInvalid
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	nodes := 0
-	value, err := readValue(d, 0, &nodes)
+	value, err := DecodeJSON(data)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil, ErrInvalid
 	}
 	object, ok := value.(map[string]any)
 	if !ok {
@@ -105,6 +93,28 @@ func load(reader io.Reader, targeted bool) (*Snapshot, error) {
 	}
 	digest := sha256.Sum256(data)
 	return &Snapshot{profile: result, sha256: hex.EncodeToString(digest[:]), bytes: int64(len(data)), validated: true}, nil
+}
+
+// DecodeJSON applies the saved-report byte, Unicode, number, nesting, node
+// and duplicate-key limits before callers validate their own document schema.
+func DecodeJSON(data []byte) (any, error) {
+	if len(data) > MaxInputBytes {
+		return nil, ErrLimit
+	}
+	if !utf8.Valid(data) || !jsontext.ValidUnicode(data) {
+		return nil, ErrInvalid
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	nodes := 0
+	value, err := readValue(d, 0, &nodes)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, ErrInvalid
+	}
+	return value, nil
 }
 
 func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {

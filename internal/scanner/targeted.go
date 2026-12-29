@@ -11,6 +11,9 @@ import (
 )
 
 func validateTargetedOptions(opts Options) error {
+	if opts.Targets != nil && (opts.Focus != nil || opts.ExplainPath != "" || opts.AvailabilityOnly || opts.DiscoveryOnly || opts.FormatsOnly || opts.DeclarationsOnly || opts.RegistriesOnly || opts.RulesOnly || opts.ResolutionOnly) {
+		return errors.New("snapshot targets require a full inventory")
+	}
 	if opts.Content != nil {
 		if opts.Focus != nil || opts.ExplainPath != "" || opts.AvailabilityOnly || opts.DiscoveryOnly || opts.FormatsOnly || opts.DeclarationsOnly || opts.RegistriesOnly || opts.RulesOnly || opts.ResolutionOnly {
 			return errors.New("snapshot content requires a full inventory")
@@ -83,7 +86,7 @@ func analyzeSelectedFile(ctx context.Context, root *os.Root, item job, opts Opti
 		return result{path: item.path, skipped: true, selectedJob: &item}, nil
 	}
 	value, err := analyzeFile(ctx, root, item, opts)
-	if opts.Content != nil || opts.Availability || opts.Environments || opts.Lockfiles || opts.ResolutionUnits {
+	if opts.Targets != nil || opts.Content != nil || opts.Availability || opts.Environments || opts.Lockfiles || opts.ResolutionUnits {
 		value.selectedJob = &item
 	}
 	return value, err

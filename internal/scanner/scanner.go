@@ -28,12 +28,14 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/forest"
 	"github.com/war-and-code/dircue/v2/internal/formats"
 	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
 	"github.com/war-and-code/dircue/v2/internal/profile"
 	"github.com/war-and-code/dircue/v2/internal/projects"
 	"github.com/war-and-code/dircue/v2/internal/registries"
 	"github.com/war-and-code/dircue/v2/internal/resolution"
 	"github.com/war-and-code/dircue/v2/internal/rules"
 	"github.com/war-and-code/dircue/v2/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/targets"
 	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
 	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
 )
@@ -43,6 +45,7 @@ const DefaultMaxTreeSize = 100_000
 const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
+	ManifestFacts *manifestfacts.Collector
 	// ResolutionOnly limits scoped input profiling to confined source metadata,
 	// declaration, registry and resolution observers.
 	ResolutionOnly bool
@@ -50,6 +53,7 @@ type Options struct {
 	SharedReads                                 bool
 	FactCache                                   *factcache.Store
 	Content                                     *SnapshotContent
+	Targets                                     *SnapshotTargets
 	LockfileLimits                              lockfiles.Limits
 	RegistryMaxConfigurations                   int
 	DeclarationMaxDocuments                     int
@@ -180,6 +184,7 @@ type job struct {
 	vendorPath *bool
 }
 type result struct {
+	targetKind          string
 	languageTrace       *explain.LanguageTrace
 	gitlink             *availability.Gitlink
 	selectedJob         *job
@@ -224,6 +229,12 @@ type result struct {
 func Scan(ctx context.Context, directory string, opts Options) (out *profile.Report, returnErr error) {
 	if err := validateTargetedOptions(opts); err != nil {
 		return nil, err
+	}
+	if t := opts.Targets; t != nil {
+		if _, err := targets.NormalizeLimits(t.Limits); err != nil {
+			return nil, err
+		}
+		*t = SnapshotTargets{Limits: t.Limits}
 	}
 	if c := opts.Content; c != nil {
 		*c = SnapshotContent{Shapes: c.Shapes, Artifacts: c.Artifacts, SuppressNames: c.SuppressNames}
@@ -497,6 +508,11 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			if opts.ResolutionUnits {
 				unitFiles.incomplete = true
 				report.ResolutionUnits = unitFiles.finish(nil)
+			}
+			if opts.Targets != nil {
+				if err := opts.Targets.finish(ctx, root, opts, report, gitFallbackWarning); err != nil {
+					return nil, err
+				}
 			}
 			if opts.Content != nil {
 				if err := opts.Content.finish(ctx, root, snapshot, opts, report, gitFallbackWarning); err != nil {
@@ -796,6 +812,11 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	var targetTrace *explain.LanguageTrace
 	targetNonRegular := false
 	for value := range results {
+		if opts.Targets != nil && value.selectedJob != nil && value.selectedJob.size >= 0 {
+			opts.Targets.add(value.selectedJob, value.targetKind)
+		} else if opts.Targets != nil && value.path != "" && value.envTree == nil && !value.unreadableTree {
+			opts.Targets.excluded++
+		}
 		if opts.Content != nil && value.selectedJob != nil && value.selectedJob.size >= 0 {
 			opts.Content.add(value.selectedJob)
 		}
@@ -850,7 +871,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		}
 		if declarationCollector != nil {
 			if value.declarationSelected {
-				declarationCollector.Add(value.path, value.declarationFile)
+				declarationCollector.Add(value.path, captureManifestCandidate(value.declarationFile, opts.ManifestFacts))
 				declarationCollector.RecordSelectedFileSize(value.path, value.inventorySize)
 			} else if value.unreadableTree {
 				declarationCollector.OmitTree(value.path)
@@ -1188,6 +1209,11 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	if opts.ResolutionUnits {
 		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
 	}
+	if opts.Targets != nil {
+		if err := opts.Targets.finish(ctx, root, opts, report, gitFallbackWarning); err != nil {
+			return nil, err
+		}
+	}
 	if opts.Content != nil {
 		if err := opts.Content.finish(ctx, root, snapshot, opts, report, gitFallbackWarning); err != nil {
 			return nil, err
@@ -1341,6 +1367,9 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 		return result{}, err
 	}
 	classContent := content[:min(int64(len(content)), ClassificationBytes)]
+	if opts.Targets != nil {
+		value.targetKind = targets.Signature(classContent)
+	}
 	if trace != nil {
 		trace.Extent.ClassifiedBytes = int64(len(classContent))
 	}

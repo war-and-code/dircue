@@ -29,6 +29,7 @@ func projectFixture(t *testing.T) string {
 		"app/App.cs":            "class App { static void Main() {} }\n",
 		"java/pom.xml":          `<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>app</artifactId><version>1</version><modules><module>lib</module></modules><properties><maven.compiler.release>21</maven.compiler.release></properties></project>`,
 		"java/lib/pom.xml":      `<project><parent><groupId>example</groupId><artifactId>app</artifactId><version>1</version></parent><artifactId>lib</artifactId></project>`,
+		"g/settings.gradle":     `rootProject.name = "example"`,
 		"broken/Bad.csproj":     `<Project>`,
 		"events.xml":            "<events/>\n",
 		"README.md":             "Example project inventory.\n",

@@ -172,13 +172,14 @@ func describeCLI(root *cobra.Command) cliContract {
 		{"profile", "versioned aggregate profile", "profile", "whole output", "Version depends on selected modules. Module schemas below describe components, not the full standalone analyzer envelope."},
 		{"map", "portable node and edge map", "map", "whole output", "Question coverage distinguishes unknown and partial evidence; --summary selects a separate compact text view."},
 		{"map-summary", "compact text map", "", "unavailable", "Human summary omits detailed facts and evidence; use --json for the full map."},
-		{"snapshot", "v2 shared-source snapshot", "snapshot", "whole output", "Profile, map and optional content carry independent coverage."},
+		{"snapshot", "v2 shared-source snapshot", "snapshot", "whole output", "Profile, map, target inventory and content carry independent coverage."},
 		{"map-scope", "scoped resolution inputs", "map-scope", "whole output", "Only the selected input associations are covered."},
 		{"map-routing", "inert analyzer plan array", "", "self-described", "Plans contain placeholders and prerequisites; no plan is executed and host tool availability is not checked."},
 		{"map-comparison", "saved map comparison", "", "self-described", "Stable IDs distinguish material, evidence, coverage, and indeterminate changes without opening either source."},
 		{"map-settings", "effective map settings", "", "self-described", "Typed execution and coverage controls with resolved values, categories, origins, and honest resource-limit qualifications."},
 		{"sarif-located", "SARIF 2.1.0 log with dircue.map location properties", "", "self-described", "Upstream SARIF with a dircue.map property extension. Unknown SARIF fields are retained; source binding and URI resolution determine annotation resolution."},
 		{"sarif-location-summary", "resolution and per-node count object", "", "self-described", "Selected by --summary; emits counts instead of the annotated SARIF log."},
+		{"snapshot-comparison", "saved snapshot changes", "snapshot-compare", "whole output", "Local input, declaration, target and context comparisons. Markdown by default, JSON with --json."},
 		{"comparison", "saved-report comparison", "comparison", "whole output", "Successful comparisons can contain differences; inspect coverage and module compatibility."},
 		{"planner-capabilities", "planner module registry", "capabilities", "whole output", "Default capabilities output retains its independent versioned contract."},
 		{"plan", "inert follow-up plan", "planning", "whole output", "argv placeholders and executable:false require caller revalidation; reported cost is evidence, not a timing prediction."},
@@ -193,6 +194,12 @@ func describeCLI(root *cobra.Command) cliContract {
 		switch name {
 		case "assessment", "availability", "declarations", "environments", "explanation", "focus", "formats", "lockfiles":
 			scope, pointer = "profile component", "/"+name
+		case "targets":
+			scope, pointer = "snapshot component", "/targets"
+		case "manifest-facts":
+			scope, pointer = "snapshot component", "/manifest_facts"
+		case "dependency-delta":
+			scope, pointer = "comparison component", "/resolution_units/units/0/dependency_delta"
 		case "hotspots":
 			scope, pointer = "profile component", "/structure/hotspots"
 		}
@@ -270,7 +277,7 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 	case "dircue plan":
 		return []string{"plan"}
 	case "dircue compare":
-		return []string{"comparison"}
+		return []string{"comparison", "snapshot-comparison"}
 	case "dircue map":
 		return []string{"map", "map-summary"}
 	case "dircue snapshot":
@@ -324,7 +331,7 @@ func commandRestrictions(cmd *cobra.Command) []string {
 	case "map":
 		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Use --forest-details only with --forest. Cache, diagnostics, OS enforcement, attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question. --stats and --progress write to stderr. --stats-json, --cpuprofile, --memprofile, --blockprofile, --mutexprofile and --trace write separate diagnostic files. --enforce-limits opts into a delegated cgroup, and --strict-limits rejects fallback.")
 	case "snapshot":
-		r = append(r, "One selected root. JSON output only. --namespace enables resolution units. --shapes and --artifacts enable content. Name suppression requires shapes. Per-file output requires metrics or a structural worker. Structure requires an explicit trusted worker.")
+		r = append(r, "One selected root. JSON output only. --targets enables resolution units and accepts independent --target-* limits. --context-file supplies per-scope digests for observed IDs. --namespace enables resolution units. --shapes and --artifacts enable content. Name suppression requires shapes. Per-file output requires metrics or a structural worker. Structure requires an explicit trusted worker.")
 	case "scope":
 		r = append(r, "Select one root-relative subtree, solution, or Git base/head pair. Output covers the selection only. A range requires a self-contained Git store and fails at the inventory entry limit. Use either --budget-files or --tree-size. Directory digest, intent and attachment settings do not apply.")
 	case "route":
@@ -334,7 +341,7 @@ func commandRestrictions(cmd *cobra.Command) []string {
 	case "plan":
 		r = append(r, "Exactly one saved aggregate report and at least one --module or --question. Module/question vocabulary and prerequisites come from default capabilities. One --project, only for focus. Cataloged --input values are the union of caller-supplied prerequisites; each is accepted only when required by a selected module.")
 	case "compare":
-		r = append(r, "Exactly two saved aggregate reports; no source scan options.")
+		r = append(r, "Two snapshots or two aggregate profiles. Source scan options are rejected. --markdown requires snapshots and cannot be combined with --json.")
 	case "capabilities":
 		r = append(r, "No positional arguments. --cli, --guide, --accuracy, and --schema are mutually exclusive by flag presence. Schema output is JSON whether or not --json is supplied. --accuracy reads the embedded binary data; it never accesses the network or scans anything.")
 	case "help":

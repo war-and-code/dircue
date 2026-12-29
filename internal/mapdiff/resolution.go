@@ -129,7 +129,9 @@ func overlapsUnassigned(u mapdoc.ResolutionUnit, paths map[string]bool) bool {
 	return false
 }
 
-func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
+// CompareUnits compares canonical resolution inventories in normalized maps.
+// Either inventory may be absent. No source paths are opened.
+func CompareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	if a == nil && b == nil {
 		return nil
 	}
@@ -277,7 +279,7 @@ func compareSolutions(a, b *mapdoc.ResolutionReport, reason string) []SolutionCh
 }
 
 func (r *Report) compareResolution(base, head mapdoc.Document) {
-	r.ResolutionUnits = compareUnits(base.ResolutionUnits, head.ResolutionUnits)
+	r.ResolutionUnits = CompareUnits(base.ResolutionUnits, head.ResolutionUnits)
 	if r.ResolutionUnits == nil {
 		return
 	}

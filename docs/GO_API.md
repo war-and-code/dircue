@@ -1,6 +1,6 @@
 # Go map API
 
-See the [v2 snapshot guide](SNAPSHOT.md) to request a graph and profile together. To build just the map, call `Build` directly.
+See the [v2 snapshot guide](SNAPSHOT.md) to request a graph and profile together. For saved JSON, use [ReadSnapshot and CompareSnapshots](SNAPSHOT_COMPARE.md#go-and-limits). To build just the map, call `Build` directly.
 
 ```go
 options := dircuemap.DefaultOptions()

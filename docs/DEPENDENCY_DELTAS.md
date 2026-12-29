@@ -1,0 +1,101 @@
+# Saved direct-declaration deltas
+
+Unified comparison attaches a `dependency_delta` to changed or unmappable
+resolution units. Comparison uses the two saved snapshots only. It never reopens
+the checkout, executes build tools, evaluates scripts, or fetches dependencies.
+
+`added` and `removed` contain manifest-attributed direct declarations. `changed`
+contains `base_value` and `head_value` records. Records retain a normalized
+identity `key`, the observed `coordinate`, declared version/specification and
+available scope, optionality, type and classifier. An omitted version means no
+version was retained on that direct declaration; it does not mean any resolved
+version is absent. Central package management records and Maven managed
+dependencies are structural evidence rather than direct dependencies. Go
+requirements marked `indirect` are excluded from the direct population.
+
+Identities follow case-sensitive Maven group/artifact plus type/classifier,
+case-insensitive NuGet IDs, PEP 503 Python names, Cargo underscore/dash
+equivalence, exact npm and Go names, and literal Gradle group/artifact names.
+The four npm dependency sections retain their section as scope, including in
+pnpm and Yarn units. Gradle declarations use the saved resolution adapter's
+literal observations, including supported default catalog entries. No custom
+catalog or script evaluation is performed.
+
+Default Gradle catalogs retain bounded safe `catalog_entries` in manifest
+facts. These entries support literal `group:artifact:version` strings,
+`module` or `group`/`name` forms, and `version.ref` pointing to a literal
+`[versions]` value. Accessor aliases normalize dash/underscore to dots. The
+comparator binds the catalog to a complete unit input digest before resolving
+`libs` accessors; a changed catalog therefore preserves a direct version delta
+even when the build script is byte-identical. Missing, ambiguous, unsafe,
+rich-version, or capped catalog evidence stays partial. Capture retains at
+most 128 entries per file and one MiB across all catalog records, with
+deterministic omission when the aggregate bound is exceeded.
+
+Matching first cancels identical records. A remaining old/new pair for one
+manifest and normalized package identity becomes a change only when the match
+is unambiguous. Maven type/classifier changes can pair through their common
+group/artifact when exactly one old and new record remain. Ambiguous variants
+retain separate removals and additions and the `ambiguous_declaration_match`
+qualification. Variant identity changes also require complete declaration and
+bound structural evidence; limited coverage retains removals and additions.
+Input serialization order and worker scheduling do not choose
+the match.
+
+`structural_changes` is a list of factual codes and optional input paths:
+
+- `parent_or_bom_changed`, `central_management_changed`,
+  `build_or_toolchain_config_changed`, `lockfile_changed`, and
+  `workspace_membership_changed` identify changed resolution-sensitive inputs.
+- `unexplained_input_change` retains changes in the independently captured
+  manifest remainder, including properties and other configuration. A literal
+  dependency bump does not suppress this evidence.
+- `exclusions_changed`, `property_or_version_indirection_changed`,
+  `profiles_changed`, and `conditional_imports_changed` retain independent
+  category evidence. Maven BOM imports use `parent_or_bom_changed`.
+- `declaration_order_changed` identifies changed source order where the saved
+  evidence retains that order. Hashed identity tokens compare relative order
+  among common declarations even when others are added or removed. Missing or
+  ambiguous occurrence evidence receives an explicit qualification.
+  Maven ordering can alter equal-depth transitive mediation. This observation
+  does not describe the mediated version. A removal reports the removed direct
+  declaration without predicting which transitive dependency wins afterward.
+- `unmodeled_or_conditional_declaration`, `missing_or_truncated_input`, and
+  `declaration_order_unknown` describe unavailable or incomplete static evidence.
+- `delta_limit_reached` means observations were omitted to respect bounds.
+- `conflicting_declaration_evidence` qualifies different saved direct
+  declarations when every supporting unit input has identical complete bytes.
+  Changed supporting inputs, such as a Gradle catalog, do not establish this
+  contradiction. Ambiguous duplicate order tokens qualify order as unknown
+  without asserting that a source reorder occurred.
+
+The snapshot's manifest facts retain whole-input hashes and, for supported
+static forms, independent remainder and order hashes. These hashes contain no
+source text. A fact is usable only when its whole-input digest matches the
+corresponding complete resolution input. A member manifest with missing,
+conflicting or unseparated facts keeps coverage partial even when its direct
+declarations are unchanged. Unsupported syntax, expressions, conditional imports,
+missing facts, and older snapshots receive explicit qualifications. The
+observer never assumes that a matching direct dependency set explains every
+changed byte.
+
+`coverage` is `complete`, `partial`, or `unavailable`. Complete concerns the
+retained static direct declarations and structural evidence for this unit;
+it does not establish effective, resolved or transitive graph coverage. A
+conditional observation or omitted declaration makes coverage partial.
+Missing declaration observations or incompatible comparison scope make it
+unavailable. Missing observations never establish an empty dependency set.
+Even a complete delta without structural changes cannot establish transitive
+equivalence, authenticate a report producer, or authorize reuse of a baseline
+SBOM. Those decisions require independent head evidence and caller policy.
+
+The reusable internal API is `NewIndex(declarations, manifestFacts)` followed
+by `Compare(baseUnit, headUnit, baseIndex, headIndex, limits)`. Indexing happens
+once per saved snapshot. A nil unit is accepted only after the caller proves
+absence in a compatible complete inventory. The caller handles incompatible
+scope with `Unavailable(reason)`. `Limits` defaults to 2048 combined rows,
+4096 bytes per retained string and one MiB per unit; envelope comparison applies
+its own aggregate bounds. Oversized values omit entire observations rather
+than producing truncated identities. Raw URLs, expressions and credentials
+are withheld; structural output contains fixed codes, relative paths and
+non-reversible digests.

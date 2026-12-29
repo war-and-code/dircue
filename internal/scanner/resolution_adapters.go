@@ -436,6 +436,9 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 					a.codes[f.Path] = []string{"gradle_wrapper_properties"}
 				}
 			}
+			if opts.ManifestFacts != nil && !resolution.IsAdapterLock(f.Path) {
+				opts.ManifestFacts.Observe(f.Path, f.Status, f.Data)
+			}
 			files = append(files, *f)
 		}
 	}

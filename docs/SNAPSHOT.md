@@ -18,6 +18,10 @@ Check for `kind: "snapshot"` and `schema_version: "2.0.0"`. Each nested document
 | --- | --- | --- |
 | `map` | Source, entities, relationships, deployables, interfaces and capabilities | `--resolution-units`, repeatable `--namespace`, directory `--digest git` or `--digest raw` |
 | `profile` | Languages, discovery, declarations, formats, availability, registries and environments | `--projects`, `--metrics`, `--lockfiles`, `--npm-workspace-locks`, `--assessment`, `--structural-worker PATH` |
+| `selection` | Effective source limits and selection version | `--selection-sha256` for caller-defined source scope |
+| `manifest_facts` | Off | `--resolution-units` captures structural hashes and bounded order evidence alongside unit fingerprints |
+| `targets` | Off | `--targets` enables the [target inventory](TARGETS.md) and resolution units |
+| `contexts` | Off | `--context-file` binds scoped caller digests to observed IDs |
 | `content` | Off | `--content`, `--shapes` for XML and JSON Lines, `--artifacts` for selected binary and archive metadata |
 
 Use `--shapes --suppress-names` to omit shape field names. Other sections still include paths and declared identifiers. Choose `--metrics --metrics-scope text --files` for per-file text metrics. Functions and hotspots require an explicitly selected trusted local worker. The built-in profilers run offline and do not execute inspected content. See `snapshot --help` for per-observer limits.
@@ -44,6 +48,8 @@ The zero snapshot options select automatic source detection and skip the optiona
 The language-only CLI, `analyze`, `map`, the Go `Build` API and their individual JSON formats remain available. Use `map` for provider attachments, forest mode, invocation settings, CLI run statistics and OS resource controls. Give saved-map readers the nested map and profile readers the nested profile when the selected modules are supported. Passing the whole snapshot to a 1.x reader is unsupported. Older strict schemas may reject newly added fields, so export schemas from the producing executable.
 
 ## Working with a saved snapshot
+
+See [Compare two saved snapshots](SNAPSHOT_COMPARE.md) for the offline CLI, Go API, context format and limits.
 
 The graph, profile and optional content are separate fields of `dircuemap.SnapshotReport`. A saved snapshot keeps the original declarations and their coverage alongside graph identities and artifact observations. Retain these sections together. A map projection alone loses profile and content evidence. The existing `map compare` accepts saved maps only.
 

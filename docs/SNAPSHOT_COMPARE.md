@@ -1,0 +1,113 @@
+# Compare two saved snapshots
+
+Save a [snapshot](SNAPSHOT.md) for each revision. Keep these files outside the scanned root.
+A first scan can use its [target inventory](TARGETS.md) immediately, even without a baseline or build manifest.
+
+```sh
+dircue snapshot --source git --rev HEAD~1 --targets . > ../base.json
+dircue snapshot --source git --rev HEAD --targets . > ../head.json
+dircue compare ../base.json ../head.json
+dircue compare --json ../base.json ../head.json > ../changes.json
+dircue capabilities --schema snapshot-compare
+```
+
+For snapshots the default output is Markdown. Use `--markdown` to request it explicitly.
+A successful comparison returns zero even if there are changes or gaps.
+Comparison opens only the supplied reports. It works after the checkout has been discarded.
+It never follows evidence paths, evaluates a build, performs a restore or fetches dependencies.
+Two aggregate [profiles](COMPARISON.md) still use the profile comparator.
+Use `map compare` for standalone maps. Mixed document families fail.
+
+## Read the evidence separately
+
+The JSON result has kind `snapshot-comparison`. The `base` and `head` objects identify the exact
+input bytes by SHA-256 and carry source mode, available Git IDs or directory digest,
+selection settings, observer versions and target limits. Reformatting an input changes its
+document digest. Local input fingerprints answer a separate question.
+
+| Section | What to check |
+| --- | --- |
+| `resolution_units.units` | Unit fingerprint status, changed input paths, roles and observed bytes. An unmappable unit can retain a verified byte difference. Check each [direct-declaration delta](DEPENDENCY_DELTAS.md) and its structural signals even when a literal version bump is visible. |
+| `targets.entries` | Path and enclosing archive identity, both retained entries, whole-file status and independent metadata status. Association and role changes remain visible on the two sides. |
+| `unassigned.entries` | Paths entering or leaving the unassigned set, assignment reasons and available byte differences. Leaving this set may mean a manifest gained an owner. |
+| `contexts.entries` | Caller assertions matched by kind, ID and scope. An omitted assertion gives no evidence about that context. |
+
+For example, if A is the retained baseline, B changes a dependency and C changes only documentation,
+compare A with C to see the dependency change. Comparing B with C can show unchanged local inputs
+alongside different source trees. Keep A's original binding intact. A complete direct delta says
+nothing about resolved transitive versions or the freshness of external inputs.
+
+Each section reports `compatibility`, `coverage`, `reasons` and a count of omitted result rows.
+Different source modes or selection digests make scopes incompatible. A missing observer or older
+snapshot without selection evidence makes the relevant comparison unavailable. Different bounds
+can limit coverage while leaving individual observations comparable. Worker count and read sharing
+do not define scope. Inspect both saved inventories for their original omissions, counts and limits.
+A partial population can still contain verified differences. A missing row alone cannot prove absence.
+
+Target additions and removals require complete opposite enumeration. For members of an existing
+archive, the opposite archive must also establish membership. Matching prefixes, names, sizes and
+embedded metadata cannot prove byte equality. An opaque archive can have unchanged bytes and unknown
+membership. Even an unchanged Dockerfile has unknown build context, including directory copies, ignore
+rules and externally supplied paths. No comparison result authorizes reuse or skipping work.
+
+## Supply external context
+
+Use `--selection-sha256` for an optional caller-defined population digest stable across revisions.
+Include the repository and selected subtree or selection policy in its derivation. Without a digest,
+the caller must ensure that the two selected roots correspond. Directory observations are non-atomic.
+
+Use `--context-file ../contexts.json` on each snapshot to record optional external conditions such as
+a Maven profile, target framework, runtime, generator configuration or runner image.
+For a root Maven unit a file could contain the following assertion with an illustrative digest.
+
+```json
+[
+  {
+    "kind": "unit",
+    "id": "maven:pom.xml",
+    "scope": "runtime",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+]
+```
+
+Use a retained unit ID, a member manifest path (`kind: "member"`) or a target ID (`kind: "target"`).
+Use `--resolution-units` for unit and member IDs. `--targets` enables those observations too.
+Each triple must be unique and must refer to an observed ID. Scope labels match
+`[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`. Digests are 64 lowercase hexadecimal digits.
+The JSON array can contain up to 4,096 assertions and must fit 1 MiB before and after encoding.
+Use opaque digests and non-sensitive labels. Keep raw environment values, host paths and credentials
+out of this file. The caller owns digest derivation, authentication, freshness and cache policy.
+
+Equal digests indicate agreement only for those supplied assertions. Coverage counts the union
+of supplied keys. A scope present on one side only is unavailable. Subjects with no assertions
+on either side have no equality evidence.
+
+## Go and limits
+
+```go
+options := dircuemap.SnapshotOptions{
+    Map: dircuemap.Options{Source: "git", Revision: commit},
+    Targets: &dircuemap.TargetLimits{Rows: 8192},
+    Contexts: contexts,
+    ScopeSHA256: selectionDigest,
+}
+snapshot, err := dircuemap.Snapshot(ctx, root, options)
+```
+
+Use `dircuemap.ParseGenerationContexts(data)` to parse the optional array.
+Pass the original JSON byte slices to `dircuemap.CompareSnapshots(base, head)`.
+Use `dircuemap.ReadSnapshot(data)` to validate and decode one document.
+These APIs validate the bundled schemas and source consistency. They cannot authenticate the producer.
+
+Each input is limited to 32 MiB, one million JSON values, 64 nesting levels, 64 KiB strings
+and 128-byte numeric tokens. Duplicate keys and invalid Unicode fail. Large snapshots can exceed
+the comparison input limits. Select a narrower scope or omit unrelated observers on both sides.
+Comparison retains at most 4,096 rows across sections, counting unit, input, declaration and
+structural rows individually. Contexts and unassigned manifests each get up to 512 rows and
+512 KiB. Units get up to 3 MiB, targets just under 4 MiB. Each delta is capped at 2,048 rows
+and 1 MiB. Declaration values are limited to 2,048 bytes. Inspect `omitted_inputs` on units,
+`delta_limit_reached` and the section reasons when limits bind. The output ceiling is 8 MiB.
+
+Export the `snapshot`, `snapshot-compare`, `targets`, `manifest-facts` and `dependency-delta`
+schemas with `dircue capabilities --schema NAME`. Use the producing executable's schema set.

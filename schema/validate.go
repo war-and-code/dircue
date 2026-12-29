@@ -98,8 +98,34 @@ func ValidateSnapshot(value any) error {
 	if graph["mode"] != source["mode"] || graph["tree"] != source["tree"] || graph["commit"] != source["commit"] {
 		return fmt.Errorf("snapshot map and profile sources disagree")
 	}
+	for _, name := range []string{"formats", "availability", "registries"} {
+		module := profile[name].(map[string]any)
+		src, ok := module["source"].(map[string]any)
+		if !ok || src["mode"] != graph["mode"] || src["tree"] != graph["tree"] {
+			return fmt.Errorf("snapshot %s source disagrees with map", name)
+		}
+	}
+	for _, name := range []string{"declarations", "projects", "metrics", "lockfiles", "environments"} {
+		module, ok := profile[name].(map[string]any)
+		if ok && (module["source"] != graph["mode"] || module["tree"] != graph["tree"]) {
+			return fmt.Errorf("snapshot %s source disagrees with map", name)
+		}
+	}
 	if c, ok := envelope["content"].(map[string]any); ok && (c["source"] != graph["mode"] || c["tree"] != graph["tree"]) {
 		return fmt.Errorf("snapshot content source disagrees with map")
 	}
 	return nil
+}
+
+var compileSnapshotComparison = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	return compileBundled("snapshot-compare")
+})
+
+// ValidateSnapshotComparison checks a decoded comparison using only bundled schemas.
+func ValidateSnapshotComparison(value any) error {
+	compiled, err := compileSnapshotComparison()
+	if err != nil {
+		return err
+	}
+	return compiled.Validate(value)
 }

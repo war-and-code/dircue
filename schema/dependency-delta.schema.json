@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dircue.invalid/schema/dependency-delta.schema.json",
+  "title": "Saved per-unit static direct-declaration delta",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["coverage", "added", "removed", "changed", "structural_changes", "reasons"],
+  "properties": {
+    "coverage": {"enum": ["complete", "partial", "unavailable"]},
+    "added": {"type": "array", "maxItems": 2048, "items": {"$ref": "#/$defs/declaration"}},
+    "removed": {"type": "array", "maxItems": 2048, "items": {"$ref": "#/$defs/declaration"}},
+    "changed": {
+      "type": "array", "maxItems": 2048,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["base_value", "head_value"],
+        "properties": {
+          "base_value": {"$ref": "#/$defs/declaration"},
+          "head_value": {"$ref": "#/$defs/declaration"}
+        }
+      }
+    },
+    "structural_changes": {
+      "type": "array", "maxItems": 2048,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["code"],
+        "properties": {
+          "code": {"enum": ["parent_or_bom_changed", "central_management_changed", "build_or_toolchain_config_changed", "lockfile_changed", "workspace_membership_changed", "unmodeled_or_conditional_declaration", "missing_or_truncated_input", "delta_limit_reached", "unexplained_input_change", "declaration_order_changed", "declaration_order_unknown", "ambiguous_declaration_match", "exclusions_changed", "property_or_version_indirection_changed", "profiles_changed", "conditional_imports_changed", "conflicting_declaration_evidence"]},
+          "path": {"type": "string", "minLength": 1, "maxLength": 4096}
+        }
+      }
+    },
+    "reasons": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 128}}
+  },
+  "$defs": {
+    "declaration": {
+      "type": "object", "additionalProperties": false,
+      "required": ["manifest", "ecosystem", "key", "coordinate"],
+      "properties": {
+        "manifest": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "ecosystem": {"enum": ["maven", "nuget", "npm", "go", "python", "cargo", "gradle"]},
+        "key": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "coordinate": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "version": {"type": "string", "maxLength": 4096},
+        "scope": {"type": "string", "maxLength": 4096},
+        "optional": {"type": "string", "maxLength": 4096},
+        "type": {"type": "string", "maxLength": 4096},
+        "classifier": {"type": "string", "maxLength": 4096}
+      }
+    }
+  }
+}
