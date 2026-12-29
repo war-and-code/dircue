@@ -295,6 +295,9 @@ func TestMapResolutionLimitsSettings(t *testing.T) {
 		for _, setting := range report.Settings {
 			if want, ok := tc.want[setting.Name]; ok {
 				found[setting.Name] = true
+				if setting.Name != "resolution.lockfile_bytes" && !strings.Contains(setting.Description, "Bun") {
+					t.Errorf("missing shared Bun limit: %+v", setting)
+				}
 				if setting.Value != want || setting.Origin != tc.origin || setting.Category != "coverage-affecting" || setting.Minimum != "1" {
 					t.Errorf("unexpected setting: %+v", setting)
 				}
@@ -302,6 +305,18 @@ func TestMapResolutionLimitsSettings(t *testing.T) {
 		}
 		if len(found) != len(tc.want) {
 			t.Fatalf("missing settings: %+v", found)
+		}
+	}
+}
+
+func TestMapHelpNamesResolutionFamilies(t *testing.T) {
+	help, _, err := invoke("map", "--help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"Cargo", "Composer", "Bun", "Swift", "Mix", "sbt", "Terraform", "Helm", "dbt", "Flyway", "Liquibase", "cargo:acme-*", "cargo:acme.*"} {
+		if !strings.Contains(help, word) {
+			t.Errorf("map help missing %s", word)
 		}
 	}
 }

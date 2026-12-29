@@ -91,6 +91,7 @@ type ResolutionUnassigned struct {
 // OmittedManifests counts known manifest paths that could not be retained. It
 // excludes retained but unassigned paths and cannot count unseen subtrees.
 type ResolutionReport struct {
+	SolutionGroups    []SolutionGroup        `json:"solution_groups,omitempty"`
 	OmittedManifests  int                    `json:"omitted_manifests,omitempty"`
 	InventoryComplete bool                   `json:"inventory_complete"`
 	Version           string                 `json:"version"`
@@ -136,6 +137,7 @@ func compareInputPath(a, b ResolutionInput) int { return strings.Compare(a.Path,
 // normalizeResolution treats unordered evidence collections as sets while
 // leaving duplicate keyed records for validation to reject.
 func normalizeResolution(r *ResolutionReport) {
+	normalizeSolutionGroups(r.SolutionGroups)
 	for i := range r.Units {
 		u := &r.Units[i]
 		normalizeMavenManagement(u.MavenManagement)
@@ -197,6 +199,9 @@ func decodeResolutionHex(s string, dst *[sha256.Size]byte) bool {
 }
 
 func validateResolution(r *ResolutionReport) error {
+	if err := validateSolutionGroups(r.SolutionGroups, r.Units); err != nil {
+		return err
+	}
 	if r.OmittedManifests < 0 || r.OmittedManifests > 0 && r.InventoryComplete {
 		return fmt.Errorf("inconsistent omitted manifest count")
 	}
@@ -319,7 +324,7 @@ func validateResolution(r *ResolutionReport) error {
 			if !decodeResolutionHex(ns.RulesSHA256, &digest) || ns.Matches == nil || len(ns.Matches) > 1024 || !slices.Contains([]string{"complete", "partial", "unsupported"}, ns.Status) {
 				return fmt.Errorf("invalid namespace evidence")
 			}
-			if ns.Status != "unsupported" && !slices.Contains([]string{"maven", "nuget", "gradle", "npm", "pnpm", "yarn", "python", "go", "cargo"}, u.Ecosystem) || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && !localComplete {
+			if ns.Status != "unsupported" && !slices.Contains([]string{"maven", "nuget", "gradle", "npm", "pnpm", "yarn", "bun", "python", "go", "cargo"}, u.Ecosystem) || ns.Status == "unsupported" && len(ns.Matches) != 0 || ns.Status == "complete" && !localComplete {
 				return fmt.Errorf("inconsistent namespace coverage")
 			}
 			for _, m := range ns.Matches {
@@ -334,7 +339,10 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		switch fp.Status {
 		case "complete":
-			if known && u.Ecosystem == "cargo" || !localComplete || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
+			if u.Ecosystem == "cargo" && u.AdapterVersion == "cargo-local-inputs-v1" {
+				return fmt.Errorf("legacy Cargo observations cannot establish a complete fingerprint")
+			}
+			if !localComplete || len(u.Members) == 0 || len(rolesByPath) == 0 || !decodeResolutionHex(fp.Digest, &digest) {
 				return fmt.Errorf("unqualified fingerprint")
 			}
 			for _, member := range u.Members {
@@ -488,7 +496,7 @@ func namespaceKind(ecosystem, kind string) bool {
 		return kind == "gradle-catalog-library" || kind == "gradle-dependency" || kind == "gradle-platform" || kind == "gradle-constraint" || kind == "gradle-constraint_platform"
 	case "nuget":
 		return kind == "package-reference" || kind == "package-version" || kind == "global-package-reference" || kind == "package-download"
-	case "npm", "pnpm", "yarn":
+	case "npm", "pnpm", "yarn", "bun":
 		return kind == "npm-dependency" || kind == "npm-local-dependency" || kind == "npm-workspace-dependency"
 	case "python":
 		return kind == "python-dependency" || kind == "python-build-requirement"

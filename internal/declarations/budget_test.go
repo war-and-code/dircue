@@ -84,3 +84,11 @@ func TestManifestFamilyRespectsFileKind(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeFilenameBudgetAndSelectionAgree(t *testing.T) {
+	for name, family := range map[string]string{"Makefile": "make", "GNUmakefile": "make", "makefile": "make", "BUCK.v2": "bazel"} {
+		if !IsManifest(name) || manifestFamily(name) != family {
+			t.Errorf("%s: selected=%v family=%q", name, IsManifest(name), manifestFamily(name))
+		}
+	}
+}

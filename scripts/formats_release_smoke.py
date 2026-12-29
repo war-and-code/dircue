@@ -22,6 +22,9 @@ CHECKS = {'core_version', 'default_omission', 'default_repeat_exact', 'one_eight
 # Deliberately invalid containers exercise recognition without decompression.
 FIXTURES = {
     'empty': b'',
+    'plot.ipynb': json.dumps({'nbformat': 4, 'cells': [
+        {'cell_type': 'code', 'source': ['DIRCUE_FORMAT_PRIVATE_PAYLOAD'], 'outputs': [
+            {'output_type': 'display_data', 'data': {'image/png': 'A' * (70 << 10)}}]}]}).encode(),
     'plain.txt': b'ordinary UTF-8 text\n',
     'misleading.xml': b'{"items":[1,true,null]}\n',
     'valid.xml': b'<root><item>DIRCUE_FORMAT_PRIVATE_PAYLOAD</item></root>\n',
@@ -109,15 +112,20 @@ def evidence(row, format_name, basis):
 
 
 def check_report(report):
-    require(report['provider'] == 'dircue-formats' and report['provider_version'] == '1.1.0' and
+    require(report['provider'] == 'dircue-formats' and report['provider_version'] == '1.2.0' and
             report['status'] == 'complete', 'format report provider/status differs')
     require(report['scope']['archive_expansion'] is False, 'format scan expanded an archive')
     observations = report['observations']
     require([row['path'] for row in observations] == sorted(FIXTURES), 'format fixture selection differs')
     rows = {row['path']: row for row in observations}
     for name, row in rows.items():
-        require(row['bytes'] == len(FIXTURES[name]) and row['bytes_read'] <= (64 << 10) + 1,
+        limit = 1 << 20 if name.endswith('.ipynb') else 64 << 10
+        require(row['bytes'] == len(FIXTURES[name]) and row['bytes_read'] <= limit + 1,
                 'format byte bound differs')
+    require(report['limits']['notebook_file_bytes'] == 1 << 20 and
+            rows['plot.ipynb']['notebook'] == {'status': 'complete', 'code_cells': 1,
+                'markdown_cells': 0, 'other_cells': 0, 'output_items': 1, 'embedded_data_items': 1},
+            'large notebook counts or budget differ')
     coverage = report['coverage']
     require(coverage['selected_files'] == coverage['inspected_files'] == coverage['retained_observations'] == len(FIXTURES) and
             coverage['omitted_files'] == 0 and coverage['selected_bytes'] == sum(map(len, FIXTURES.values())) and

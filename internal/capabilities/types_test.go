@@ -4,7 +4,16 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/war-and-code/dircue/internal/assessment"
+	"github.com/war-and-code/dircue/internal/availability"
 	"github.com/war-and-code/dircue/internal/capabilities"
+	"github.com/war-and-code/dircue/internal/codemetrics"
+	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/internal/discovery"
+	"github.com/war-and-code/dircue/internal/environments"
+	"github.com/war-and-code/dircue/internal/focus"
+	"github.com/war-and-code/dircue/internal/formats"
+	"github.com/war-and-code/dircue/internal/lockfiles"
 )
 
 func TestDircueDescriptorIsSmallDeterministicRegistry(t *testing.T) {
@@ -43,5 +52,30 @@ func TestDescriptorRejectsQuestionCollisionAndUnsafeArgv(t *testing.T) {
 	d.Modules[0].Command.ArgvPrefix = []string{"dircue", "analyze", "metrics", "--json", "{source}"}
 	if d.Validate() == nil {
 		t.Fatal("accepted noncanonical argv")
+	}
+}
+
+func TestProviderVersionsMatchObservers(t *testing.T) {
+	want := map[string]string{
+		"assessment":   assessment.Version,
+		"availability": availability.ProviderVersion,
+		"environments": environments.ProviderVersion,
+		"focus":        focus.ProviderVersion,
+		"formats":      formats.ProviderVersion,
+		"lockfiles":    lockfiles.ProviderVersion,
+		"metrics":      codemetrics.EngineVersion,
+		"declarations": declarations.ProviderVersion,
+		"discovery":    discovery.RuleVersion,
+	}
+	for _, module := range capabilities.Dircue("test").Modules {
+		if version, ok := want[module.ID]; ok {
+			if module.ProviderVersion != version {
+				t.Errorf("%s advertises %q; observer is %q", module.ID, module.ProviderVersion, version)
+			}
+			delete(want, module.ID)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing capabilities: %v", want)
 	}
 }

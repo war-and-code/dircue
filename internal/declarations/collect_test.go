@@ -222,11 +222,11 @@ func TestKbuildProjectRequiresBothSelectedRootMarkers(t *testing.T) {
 		}
 		return r
 	}
-	if r := make(false); len(r.Projects) != 0 {
-		t.Fatalf("single marker overclaimed project: %+v", r.Projects)
+	if r := make(false); len(r.Projects) != 1 || r.Projects[0].Kind != "native-build" {
+		t.Fatalf("single marker did not retain only static facts: %+v", r.Projects)
 	}
 	r := make(true)
-	if len(r.Projects) != 1 || r.Projects[0].Kind != "kbuild-kconfig" || len(r.Projects[0].Requirements) != 2 {
+	if len(r.Projects) != 1 || r.Projects[0].Kind != "kbuild-kconfig" || len(r.Projects[0].Requirements) != 3 {
 		t.Fatalf("root marker project missing or overclaimed: %+v", r.Projects)
 	}
 }

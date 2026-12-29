@@ -36,7 +36,7 @@ func TestNamespaceSourcesSurviveStrictRoundTrip(t *testing.T) {
 		{"npm URL and workspace", "npm:package.json", "npm:@corp/*", map[string]string{
 			"package.json": `{"name":"app","dependencies":{"@corp/url":"https://user:secret@example.invalid/private.tgz","@corp/local":"workspace:*","@corp/alias":"npm:other@1"}}`,
 		}, map[string]string{"@corp/url": "package.json npm-dependency", "@corp/local": "package.json npm-workspace-dependency"}, true},
-		{"Cargo separators", "cargo:Cargo.toml", "cargo:corp-core", map[string]string{"Cargo.toml": "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\ncorp_core='1'\n"}, map[string]string{"corp_core 1": "Cargo.toml cargo-dependency"}, true},
+		{"Cargo separators", "cargo:Cargo.toml", "cargo:corp-core", map[string]string{"Cargo.toml": "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\ncorp_core='1'\n"}, map[string]string{"corp_core 1": "Cargo.toml cargo-dependency"}, false},
 		{"Nested requirements", "python:requirements.txt", "pypi:corp.*", map[string]string{
 			"requirements.txt": "--constraint=limits.txt\n--requirement=base.txt\n", "limits.txt": "-r pins.in\n-r common.in\n", "pins.in": "corp-pin==1\n", "base.txt": "-r common.in\n", "common.in": "Corp_Sdk==1.2.3\n",
 		}, map[string]string{"Corp_Sdk==1.2.3": "common.in python-dependency"}, false},

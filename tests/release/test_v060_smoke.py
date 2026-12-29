@@ -87,7 +87,9 @@ class CapabilityProofContracts(unittest.TestCase):
                 hotspots.validate_receipt(value, '0.6.0', 'a' * 64, 'b' * 64)
 
     def test_fixture_inventory_is_authored_and_source_bound(self):
-        self.assertEqual(23, len(formats.FIXTURES))
+        self.assertEqual(24, len(formats.FIXTURES))
+        self.assertGreater(len(formats.FIXTURES['plot.ipynb']), 64 << 10)
+        self.assertLessEqual(len(formats.FIXTURES['plot.ipynb']), 1 << 20)
         self.assertEqual(14, len(hotspots.fixture_inputs()))
         self.assertEqual(140, hotspots.FIXTURES['zz_late.py'].count(b'def ordinary_'))
         self.assertGreater(sum(data.count(b'def ') for data in hotspots.FIXTURES.values()), 1024)

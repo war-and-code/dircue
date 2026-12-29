@@ -32,6 +32,7 @@ type AdapterLimits struct {
 	MaxBytes, LockfileBytes        int64
 	SourceIncomplete               bool
 	Omitted                        map[string]string
+	MigrationOmitted               map[string]map[string]bool
 	FirstOmitted, FirstOmittedText string
 }
 

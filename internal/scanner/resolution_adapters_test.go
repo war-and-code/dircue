@@ -13,6 +13,7 @@ import (
 
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/internal/resolution"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -298,5 +299,74 @@ func TestPythonTextPrefixAfterManifestSelection(t *testing.T) {
 			}
 			first = got
 		}
+	}
+}
+
+func TestMigrationDeferredSelectionAndScopedLimits(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		for _, anchor := range []string{"", "app/flyway.conf"} {
+			inv := resolutionInventory{adapterLimits: resolution.AdapterLimits{MaxFiles: 2}}
+			names := []string{"app/db/migration/V1.sql", "app/db/migration/V2.sql", "unrelated/migrations/a.sql"}
+			if anchor != "" {
+				names = append(names, anchor)
+			}
+			if reverse {
+				slices.Reverse(names)
+			}
+			var reads []string
+			for _, name := range names {
+				inv.observe(result{path: name, selectedJob: &job{path: name, size: 0, read: func(int64) ([]byte, int64, error) { reads = append(reads, name); return nil, 0, nil }}}, 0)
+			}
+			r := &profile.Report{ResolutionUnits: inv.finish(&declarations.Report{Status: "complete"})}
+			if err := inv.extend(t.Context(), nil, Options{}, r); err != nil {
+				t.Fatal(err)
+			}
+			if anchor == "" {
+				if len(reads) != 0 || !r.ResolutionUnits.InventoryComplete {
+					t.Fatalf("no anchor reverse=%v reads=%v report=%+v", reverse, reads, r.ResolutionUnits)
+				}
+			} else {
+				if !r.ResolutionUnits.InventoryComplete || len(r.ResolutionUnits.Units) != 1 || !slices.Contains(r.ResolutionUnits.Units[0].ReasonCodes, "migration_input_limit") {
+					t.Fatalf("anchor reverse=%v reads=%v report=%+v", reverse, reads, r.ResolutionUnits)
+				}
+				for _, name := range reads {
+					if strings.HasPrefix(name, "unrelated/") {
+						t.Fatalf("unrelated input read: %v", reads)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestMigrationGitDirectoryParityAndUnrelatedOverflow(t *testing.T) {
+	files := map[string]string{"app/flyway.conf": "", "app/db/migration/V1.sql": "select 1;", "app/liquibase.properties": "", "app/db.changelog-master.xml": "<x/>"}
+	for i := 0; i < 15; i++ {
+		files[fmt.Sprintf("other/migrations/%02d.sql", i)] = "select 1;"
+	}
+	dir, _, commit := gitFixture(t, files)
+	var first *mapdoc.ResolutionReport
+	for _, source := range []string{"directory", "git"} {
+		opts := Options{Source: source, ResolutionUnits: true, ResolutionMaxFiles: 4}
+		if source == "git" {
+			opts.Revision = commit.String()
+		}
+		report, err := Scan(t.Context(), dir, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := report.ResolutionUnits
+		if !r.InventoryComplete || len(r.Units) != 2 {
+			t.Fatalf("%s: %+v", source, r)
+		}
+		for _, u := range r.Units {
+			if slices.Contains(u.ReasonCodes, "migration_input_limit") {
+				t.Fatalf("unrelated overflow qualified %s: %+v", source, u)
+			}
+		}
+		if first != nil && !reflect.DeepEqual(first, r) {
+			t.Fatalf("directory and Git differ: %+v %+v", first, r)
+		}
+		first = r
 	}
 }

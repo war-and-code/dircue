@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/dircuemap"
+	"github.com/war-and-code/dircue/internal/mapdiff"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
@@ -266,5 +267,93 @@ func TestNuGetNamespacePreservesItemRoleAndSource(t *testing.T) {
 	want := map[string]string{"Example.Real": "App.csproj package-reference", "Example.Managed": "App.csproj package-version", "Example.Legacy": "packages.App.config package-reference"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestBunPackageNamespaceAndCargoFingerprintVersions(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"package.json": `{"packageManager":"bun@1.2.0","dependencies":{"@example/core":"1"}}`,
+		"bun.lock":     "{}",
+		"Cargo.toml":   "[package]\nname='app'\nversion='1.0.0'\n",
+	})
+	d := buildInventory(t, root, dircuemap.Options{Source: "directory", NamespacePatterns: []string{"npm:@example/*"}})
+	bun := inventoryUnit(t, d, "bun:package.json")
+	if ns := bun.NamespaceEvidence; ns == nil || len(ns.Matches) != 1 || ns.Matches[0].Manifest != "package.json" {
+		t.Fatalf("Bun namespace evidence: %+v", ns)
+	}
+	cargo := inventoryUnit(t, d, "cargo:Cargo.toml")
+	if cargo.Fingerprint.Status != "complete" {
+		t.Fatalf("Cargo v2 fingerprint: %+v", cargo)
+	}
+	cargo.AdapterVersion = "cargo-local-inputs-v1"
+	d.ResolutionUnits.Units = []mapdoc.ResolutionUnit{cargo}
+	for _, rules := range []string{"multi-ecosystem-local-inputs-v1", "multi-ecosystem-local-inputs-v2"} {
+		d.ResolutionUnits.RuleSet = rules
+		if err := mapdoc.Validate(d); err == nil || !strings.Contains(err.Error(), "legacy Cargo") {
+			t.Fatalf("%s: expected rejection of legacy Cargo fingerprint, got %v", rules, err)
+		}
+	}
+}
+
+func TestCargoConfigAndNamespaceRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"rust/Cargo.toml":         "[workspace]\nmembers=['app']\n",
+		"rust/app/Cargo.toml":     "[package]\nname='app'\nversion='1.0.0'\nbuild='build.rs'\n[dependencies]\nacme_core='1'\n",
+		"rust/app/build.rs":       "fn main() {}",
+		"rust/.cargo/config.toml": "[source.crates-io]\nreplace-with='private-replacement'\n",
+		"rust/app/.cargo/config":  "[net]\noffline=true\n",
+		"other/Cargo.toml":        "[package]\nname='other'\nversion='1.0.0'\n",
+	})
+	opts := dircuemap.Options{Source: "directory", NamespacePatterns: []string{"cargo:acme-*"}}
+	doc := buildInventory(t, root, opts)
+	u := inventoryUnit(t, doc, "cargo:rust/Cargo.toml")
+	if u.Fingerprint.Status != "partial" || u.Fingerprint.Digest != "" || !slices.Contains(u.ReasonCodes, "cargo_configuration_unevaluated") || len(u.NamespaceEvidence.Matches) != 1 {
+		t.Fatalf("%+v", u)
+	}
+	for _, file := range []string{"rust/.cargo/config.toml", "rust/app/.cargo/config"} {
+		if !slices.ContainsFunc(u.Inputs, func(i mapdoc.ResolutionInput) bool {
+			return i.Path == file && i.SHA256 != "" && slices.Contains(i.Roles, "cargo-config")
+		}) {
+			t.Fatalf("missing %s in %+v", file, u.Inputs)
+		}
+	}
+	if other := inventoryUnit(t, doc, "cargo:other/Cargo.toml"); other.Fingerprint.Status != "complete" {
+		t.Fatalf("unrelated configuration leaked: %+v", other)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.email=test@example.invalid", "-c", "user.name=Tester", "commit", "-qm", "fixture"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	opts.Source = "git"
+	opts.Workers = 1
+	if gitDoc := buildInventory(t, root, opts); !reflect.DeepEqual(gitDoc.ResolutionUnits, doc.ResolutionUnits) {
+		t.Fatalf("directory and Git inventories differ: %+v / %+v", doc.ResolutionUnits, gitDoc.ResolutionUnits)
+	}
+}
+
+func TestUnanchoredMigrationOverflowPreservesMavenComparison(t *testing.T) {
+	root := t.TempDir()
+	opts := dircuemap.Options{Source: "directory", ResolutionMaxFiles: 10}
+	writeInventoryFiles(t, root, map[string]string{"pom.xml": `<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>app</artifactId><version>1</version></project>`})
+	base := buildInventory(t, root, opts)
+	files := map[string]string{}
+	for i := range 15 {
+		files[fmt.Sprintf("db/migration/V%d__change.sql", i)] = "select 1;"
+		files[fmt.Sprintf("unrelated/db.changelog-%d.xml", i)] = "<x/>"
+	}
+	writeInventoryFiles(t, root, files)
+	head := buildInventory(t, root, opts)
+	comparison, err := mapdiff.Compare(base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := comparison.ResolutionUnits
+	if !head.ResolutionUnits.InventoryComplete || r == nil || r.Uncertain || len(r.Units) != 1 || r.Units[0].Status != "unchanged" {
+		t.Fatalf("unanchored inputs affected Maven: %+v", r)
 	}
 }

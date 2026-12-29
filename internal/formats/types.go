@@ -3,9 +3,10 @@ package formats
 
 import "context"
 
-const ProviderVersion = "1.1.0"
+const ProviderVersion = "1.2.0"
 const MaxFiles = 4096
 const MaxFileBytes int64 = 64 << 10
+const MaxNotebookBytes int64 = 1 << 20
 const MaxInputBytes int64 = 32 << 20
 const MaxPathBytes = 2048
 const MaxOutputBytes = 16 << 20
@@ -24,6 +25,7 @@ type Scope struct {
 }
 type Limits struct {
 	FileBytes          int64 `json:"file_bytes"`
+	NotebookFileBytes  int64 `json:"notebook_file_bytes,omitempty"`
 	MaxSourceFileBytes int64 `json:"max_source_file_bytes"`
 	InputBytes         int64 `json:"input_bytes"`
 	Files              int   `json:"files"`
@@ -49,13 +51,24 @@ type Evidence struct {
 	Basis      string `json:"basis"`
 	Validation string `json:"validation,omitempty"`
 }
+
+// NotebookSignals count notebook structure without retaining source or outputs.
+type NotebookSignals struct {
+	Status            string `json:"status"`
+	CodeCells         int    `json:"code_cells"`
+	MarkdownCells     int    `json:"markdown_cells"`
+	OtherCells        int    `json:"other_cells"`
+	OutputItems       int    `json:"output_items"`
+	EmbeddedDataItems int    `json:"embedded_data_items"`
+}
 type Observation struct {
-	Path        string     `json:"path"`
-	Bytes       int64      `json:"bytes"`
-	BytesRead   int64      `json:"bytes_read"`
-	ReadScope   string     `json:"read_scope"`
-	Evidence    []Evidence `json:"evidence"`
-	Diagnostics []string   `json:"diagnostics"`
+	Notebook    *NotebookSignals `json:"notebook,omitempty"`
+	Path        string           `json:"path"`
+	Bytes       int64            `json:"bytes"`
+	BytesRead   int64            `json:"bytes_read"`
+	ReadScope   string           `json:"read_scope"`
+	Evidence    []Evidence       `json:"evidence"`
+	Diagnostics []string         `json:"diagnostics"`
 }
 type Report struct {
 	Provider        string           `json:"provider"`

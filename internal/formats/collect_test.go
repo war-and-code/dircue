@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -190,5 +191,57 @@ func TestCollectorOutputBudget(t *testing.T) {
 	}
 	if r.Omissions["output_byte_limit"] == 0 || r.Coverage.RetainedObservations >= r.Coverage.InspectedFiles {
 		t.Fatalf("output cap not used: %+v", r.Coverage)
+	}
+}
+
+func TestChangedNotebookClearsCounts(t *testing.T) {
+	c := New("directory", "", 0)
+	v := candidate("a.ipynb", []byte(`{"nbformat":4,"cells":[{"cell_type":"markdown"}]}`))
+	v.Size++
+	c.Add(v)
+	r, err := c.Finish(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Observations[0]
+	if got.Notebook == nil || *got.Notebook != (NotebookSignals{Status: "partial"}) || got.ReadScope != "prefix" || !hasDiagnostic(got, "source_changed_or_incomplete_read") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestNotebookLargerReadLimitAndBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		size     int
+		complete bool
+	}{
+		{"large.ipynb", 70 << 10, true}, {"exact.IPYNB", int(MaxNotebookBytes), true}, {"over.ipynb", int(MaxNotebookBytes) + 1, false}, {"ordinary.json", 70 << 10, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := `{"nbformat":4,"cells":[{"cell_type":"code","outputs":[{"output_type":"display_data","data":{"image/png":"`
+			suffix := `"}}]}]}`
+			data := []byte(prefix + strings.Repeat("a", tc.size-len(prefix)-len(suffix)) + suffix)
+			c := New("directory", "", 0)
+			c.Add(candidate(tc.name, data))
+			r, err := c.Finish(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := r.Observations[0]
+			if (o.ReadScope == "complete") != tc.complete {
+				t.Fatalf("%+v", o)
+			}
+			if strings.HasSuffix(strings.ToLower(tc.name), ".ipynb") {
+				if o.Notebook == nil || (o.Notebook.Status == "complete") != tc.complete {
+					t.Fatalf("%+v", o.Notebook)
+				}
+				if tc.complete && o.Notebook.EmbeddedDataItems != 1 {
+					t.Fatalf("%+v", o.Notebook)
+				}
+			}
+			if r.Limits.NotebookFileBytes != MaxNotebookBytes {
+				t.Fatalf("%+v", r.Limits)
+			}
+		})
 	}
 }

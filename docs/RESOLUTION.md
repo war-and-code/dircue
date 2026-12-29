@@ -12,7 +12,9 @@ The Go equivalent sets `ResolutionUnits` on [the map options](GO_API.md). The de
 
 ## Reading the inventory
 
-Inventory completeness and comparison results cover only the supported adapter rules for Maven, Gradle, npm, pnpm, Yarn, NuGet, Go, Python, Ruby and Pub. Without a Cargo namespace rule, a Cargo-only repository can have `inventory_complete: true` with no units. A Cargo rule adds partial standalone manifest observations. Neither mode compares `Cargo.lock` in this version. Check that the expected projects appear as members before relying on a comparison.
+The `multi-ecosystem-local-inputs-v2` rule set supports Maven, Gradle, npm, pnpm, Yarn, Bun, NuGet, Go, Python, Ruby, Pub, Cargo, Composer, Swift, Mix, sbt, Terraform/OpenTofu, Helm, dbt, Flyway and Liquibase. Check the rule set and `inventory_complete` before interpreting an empty inventory. For example, v2 enumerates [Cargo workspaces and lockfiles](CARGO_RESOLUTION.md) with or without a namespace rule. Earlier inventories cannot establish Cargo absence.
+
+See [Gradle inputs and solution groups](GRADLE_SOLUTION_INVENTORY.md), [Composer](COMPOSER_RESOLUTION.md) and [additional inputs](ADDITIONAL_RESOLUTION_INPUTS.md) for the supported forms. Some adapters always report partial coverage because evaluating build logic would require running inspected code.
 
 For Maven, the inventory uses the following ownership rules. Each root has an ID derived from its manifest path. A reactor owns unconditional module members. A local parent or matching BOM may contribute to several units without merging those roots. A local coordinate match describes a candidate in the selected inventory. It cannot establish which bytes a build would load from a registry. The module list, dependency management and dependency declarations describe different relationships.
 
@@ -32,7 +34,7 @@ Read `inventory_complete`, `unassigned`, unit coverage and reason codes before u
 
 The declaration reader accepts up to 1 MiB per manifest, 64 MiB in total and 4,096 manifests in path order. Resolution tracks up to 4,096 Maven candidates separately. The other adapters reuse declaration reads. When the declaration reader skips a candidate entirely, the adapter can still read its original selected source. A failed or changed read is never retried.
 
-Gradle, Node, NuGet, Go, Python, Ruby and Pub each have an independent allowance. npm, pnpm and Yarn share the Node allowance because they can claim the same packages. The following settings apply only when the inventory is enabled.
+Each adapter family has its own allowance. npm, pnpm, Yarn and Bun share the Node allowance because they can claim the same packages. Flyway and Liquibase share the migration allowance. The following settings apply only when the inventory is enabled.
 
 | CLI setting | Go option | Default | Maximum | Applies to |
 | --- | --- | ---: | ---: | --- |
@@ -67,7 +69,9 @@ Since 1.9, each reported input can also carry `observed_bytes`. A pair of comple
 
 Optional [Maven management candidates](MAVEN_MANAGEMENT.md) and [NuGet direct links](NUGET_LINKS.md) retain local provenance in saved maps. Neither changes fingerprint semantics or identity-only package comparisons.
 
-Version 1.8 uses `multi-ecosystem-local-inputs-v1` and records an `adapter_version` on each unit. Earlier Maven-only maps remain readable. Comparing one with a new inventory yields `incompatible_rules` even for unchanged POMs. To compare two revisions, generate both maps with the same rules. See [compatibility](COMPATIBILITY.md#18-dependency-adapters-and-routing).
+[Solution groups](GRADLE_SOLUTION_INVENTORY.md) compare separately under `resolution_units.solution_groups`. A change to solution bytes appears as `solution_manifest`. Changes to declared associations or filter base appear as `solution_membership`. A partial group preserves any comparable file digest observation and makes the comparison uncertain.
+
+Version 1.11 uses `multi-ecosystem-local-inputs-v2` and records an `adapter_version` on each unit. Earlier Maven-only and `multi-ecosystem-local-inputs-v1` maps remain readable. Comparing one with a new inventory yields `incompatible_rules` even for unchanged POMs. To compare two revisions, generate both maps with the same rules. See [compatibility](COMPATIBILITY.md#18-dependency-adapters-and-routing).
 
 Conditions are observations. A nonempty string under an npm install or prepare lifecycle key yields `npm_lifecycle_script`, and a selected `setup.py` yields `python_setup_script`. Neither establishes that a build uses the script. Uninterpreted Gradle logic is attributed to its script, and selected wrapper properties record presence alone. Script text and wrapper URLs are omitted.
 

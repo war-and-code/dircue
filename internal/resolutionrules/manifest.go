@@ -5,6 +5,9 @@ import (
 	"strings"
 )
 
+// MaxSolutionMembers bounds both generated and saved solution groups.
+const MaxSolutionMembers = 4096
+
 // MemberRole is the input role a complete v1 unit must supply for a member.
 // A lockfile or a manifest from another ecosystem cannot identify a unit.
 func MemberRole(ecosystem, file string) string {
@@ -21,7 +24,7 @@ func MemberRole(ecosystem, file string) string {
 		case "build.gradle", "build.gradle.kts":
 			return "build-script"
 		}
-	case "npm", "pnpm", "yarn":
+	case "npm", "pnpm", "yarn", "bun":
 		if b == "package.json" {
 			return "manifest"
 		}
@@ -32,6 +35,42 @@ func MemberRole(ecosystem, file string) string {
 		switch strings.ToLower(path.Ext(b)) {
 		case ".csproj", ".fsproj", ".vbproj":
 			return "manifest-or-import"
+		}
+	case "flyway":
+		if strings.EqualFold(b, "flyway.conf") {
+			return "manifest"
+		}
+	case "liquibase":
+		if strings.EqualFold(b, "liquibase.properties") {
+			return "manifest"
+		}
+	case "terraform":
+		if strings.HasSuffix(b, ".tf") || strings.HasSuffix(b, ".tf.json") {
+			return "manifest"
+		}
+	case "helm":
+		if b == "Chart.yaml" {
+			return "manifest"
+		}
+	case "dbt":
+		if b == "dbt_project.yml" {
+			return "manifest"
+		}
+	case "swift":
+		if b == "Package.swift" {
+			return "manifest"
+		}
+	case "mix":
+		if b == "mix.exs" {
+			return "manifest"
+		}
+	case "sbt":
+		if b == "build.sbt" {
+			return "manifest"
+		}
+	case "composer":
+		if b == "composer.json" {
+			return "manifest"
 		}
 	case "cargo":
 		if b == "Cargo.toml" {

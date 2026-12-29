@@ -17,6 +17,7 @@ import (
 	"github.com/war-and-code/dircue/internal/detectors"
 	"github.com/war-and-code/dircue/internal/forest"
 	"github.com/war-and-code/dircue/internal/intentmap"
+	"github.com/war-and-code/dircue/internal/mainframe"
 	"github.com/war-and-code/dircue/internal/mapbuild"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/scanner"
@@ -171,6 +172,7 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 	}
 
 	// Phase 3: residual map (directory mode, excluding roots and env trees).
+	mf := mainframe.New()
 	deployObserver := deployables.NewCollector(deployables.Options{})
 	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
 	residualReport, err := scanner.Scan(ctx, abs, scanner.Options{
@@ -182,7 +184,7 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 		GitObjectCacheBytes:       settings.GitCacheBytes,
 		SummarizeTrees:            false, // env trees already discovered in phase 1
 		ExcludePaths:              excludedPaths,
-		Detectors:                 append(detectors.Default(), deployObserver, intentObserver),
+		Detectors:                 append(detectors.Default(), deployObserver, intentObserver, mf),
 		Discovery:                 true,
 		Declarations:              true,
 		Registries:                settings.RegistryLimitExplicit,
@@ -231,8 +233,8 @@ func runForest(ctx context.Context, cmd *cobra.Command, inputPath string, summar
 		return err
 	}
 	residualDoc, err := mapbuild.Build(residualReport, mapbuild.Options{
-		Deployables: deployObserver.Finish(),
-		Intent:      residualIntent,
+		Deployables: deployObserver.Finish(), Mainframe: mf,
+		Intent: residualIntent,
 	})
 	if err != nil {
 		return fmt.Errorf("forest residual map: %w", err)
@@ -365,9 +367,10 @@ type rootMapResult struct {
 // It always uses Source: "git" to ensure committed-tree scanning regardless of
 // whether the root is a bare repo or a working tree.
 func buildRootMap(ctx context.Context, rootPath string, settings resolvedMapSettings) rootMapResult {
+	mf := mainframe.New()
 	deployObserver := deployables.NewCollector(deployables.Options{})
 	intentObserver := intentmap.New(intentmap.Options{MaxObservations: settings.IntentObservations})
-	hooks := append(detectors.Default(), deployObserver, intentObserver)
+	hooks := append(detectors.Default(), deployObserver, intentObserver, mf)
 	report, err := scanner.Scan(ctx, rootPath, scanner.Options{
 		Source:                    "git",
 		ErrorPolicy:               scanner.ErrorPolicyContinue,
@@ -397,8 +400,8 @@ func buildRootMap(ctx context.Context, rootPath string, settings resolvedMapSett
 		return rootMapResult{Status: "failed", Reason: "intent_finish_error"}
 	}
 	doc, err := mapbuild.Build(report, mapbuild.Options{
-		Deployables: deployObserver.Finish(),
-		Intent:      intentReport,
+		Deployables: deployObserver.Finish(), Mainframe: mf,
+		Intent: intentReport,
 	})
 	if err != nil {
 		return rootMapResult{Status: "failed", Reason: "mapbuild_error"}

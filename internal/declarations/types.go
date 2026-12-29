@@ -4,6 +4,7 @@ package declarations
 import "github.com/war-and-code/dircue/internal/projects"
 
 const (
+	ProviderVersion            = "1.0.0"
 	MaxManifestBytes           = projects.MaxManifestBytes
 	MaxObservationsPerManifest = 2048
 	MaxStringBytes             = 8192

@@ -51,6 +51,8 @@ func ParseNamespaces(values []string) (NamespaceRules, error) {
 		suffix := ".*"
 		if eco == "npm" || eco == "go" {
 			suffix = "/*"
+		} else if eco == "cargo" && strings.HasSuffix(p, "-*") {
+			suffix = "-*"
 		}
 		name, wild := strings.CutSuffix(p, suffix)
 		valid := false
