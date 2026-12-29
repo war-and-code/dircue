@@ -18,6 +18,7 @@ type cgOps interface {
 	ReadFile(string) ([]byte, error)
 	Remove(string) error
 	PID() int
+	PageSize() int
 }
 type session struct {
 	ops           cgOps
@@ -32,7 +33,7 @@ func (*session) Backend() string { return "cgroup_v2" }
 // controllers or alters parent limits; it creates one child and moves this
 // process only after all requested controller writes have succeeded.
 func setup(ops cgOps, l Limits) (Session, error) {
-	if l.Parent == "" || l.MemoryBytes < 0 || l.CPUs < 0 || math.IsNaN(l.CPUs) || math.IsInf(l.CPUs, 0) || l.CPUs > 1024 || l.MemoryBytes == 0 && l.CPUs == 0 {
+	if l.Parent == "" || l.MemoryBytes < 0 || math.Signbit(l.CPUs) || math.IsNaN(l.CPUs) || l.CPUs > 1024 || l.MemoryBytes == 0 && l.CPUs == 0 {
 		return nil, fmt.Errorf("%w: invalid or empty limits", ErrUnavailable)
 	}
 	// Restore to the exact original cgroup; an explicitly delegated ancestor
@@ -81,7 +82,11 @@ func setup(ops cgOps, l Limits) (Session, error) {
 		return nil, fmt.Errorf("%w: %s", ErrUnavailable, reason)
 	}
 	if l.MemoryBytes > 0 {
-		value := strconv.FormatInt(l.MemoryBytes, 10)
+		pageSize := int64(ops.PageSize())
+		if pageSize <= 0 || l.MemoryBytes < pageSize {
+			return cleanup("memory limit below page size or page size unavailable")
+		}
+		value := strconv.FormatInt(l.MemoryBytes-l.MemoryBytes%pageSize, 10)
 		if err := ops.WriteFile(path.Join(child, "memory.max"), []byte(value), 0644); err != nil {
 			return cleanup("memory controller unavailable")
 		}

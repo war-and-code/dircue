@@ -9,10 +9,12 @@ import (
 )
 
 type fakeOps struct {
-	files  map[string][]byte
-	dir    string
-	fail   string
-	writes []string
+	files      map[string][]byte
+	dir        string
+	fail       string
+	writes     []string
+	pageSize   int
+	memoryRead *string
 }
 
 func (f *fakeOps) Mkdir(p string, _ os.FileMode) error { f.dir = p; return nil }
@@ -25,6 +27,9 @@ func (f *fakeOps) WriteFile(p string, b []byte, _ os.FileMode) error {
 	return nil
 }
 func (f *fakeOps) ReadFile(p string) ([]byte, error) {
+	if f.memoryRead != nil && strings.HasSuffix(p, "memory.max") {
+		return []byte(*f.memoryRead), nil
+	}
 	if p == "/proc/self/cgroup" {
 		return []byte("0::/user.slice/test\n"), nil
 	}
@@ -41,9 +46,12 @@ func (f *fakeOps) Remove(p string) error {
 	return nil
 }
 func (*fakeOps) PID() int { return 42 }
+func (f *fakeOps) PageSize() int {
+	return f.pageSize
+}
 func TestBoundedCgroupTransaction(t *testing.T) {
 	parent := "/sys/fs/cgroup/user.slice/test"
-	fake := &fakeOps{files: map[string][]byte{}}
+	fake := &fakeOps{files: map[string][]byte{}, pageSize: 4096}
 	s, e := setup(fake, Limits{Parent: parent, MemoryBytes: 512 << 20, CPUs: .5})
 	if e != nil {
 		t.Fatal(e)
@@ -92,6 +100,61 @@ func TestCPUQuotaRoundsUpWithoutDecimalDrift(t *testing.T) {
 		}
 		if got := string(f.files[f.dir+"/cpu.max"]); got != tc.want {
 			t.Fatalf("cpu.max for %g: got %q, want %q", tc.cpus, got, tc.want)
+		}
+	}
+}
+
+func TestMemoryLimitPageAlignment(t *testing.T) {
+	for _, tc := range []struct {
+		page    int
+		request int64
+		want    string
+	}{
+		{4096, 500000000, "499998720"}, {65536, 500000000, "499974144"}, {4096, 1025 << 10, "1048576"}, {4096, 1048576, "1048576"},
+	} {
+		f := newScripted()
+		f.pageSize = tc.page
+		s, err := setup(f, Limits{Parent: testParent, MemoryBytes: tc.request})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(f.files[path.Join(f.dir, "memory.max")]); got != tc.want {
+			t.Fatalf("page %d: got %q want %q", tc.page, got, tc.want)
+		}
+		if _, err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		page    int
+		request int64
+	}{{-1, 1048576}, {0, 1048576}, {4096, 4095}} {
+		f := newScripted()
+		f.pageSize = tc.page
+		if _, err := setup(f, Limits{Parent: testParent, MemoryBytes: tc.request}); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		if f.removed != 1 || len(f.writes) != 0 {
+			t.Fatalf("failed to clean up: %+v", f)
+		}
+	}
+}
+
+func TestMemoryLimitRejectsInvalidReadback(t *testing.T) {
+	for _, value := range []string{"max", "0", "500000000", "499994624", "499998720x", ""} {
+		f := newScripted()
+		f.pageSize = 4096
+		f.memoryRead = &value
+		if _, err := setup(f, Limits{Parent: testParent, MemoryBytes: 500000000}); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("readback %q: %v", value, err)
+		}
+		if f.removed != 1 {
+			t.Fatalf("readback %q: child not removed", value)
+		}
+		for _, p := range f.writes {
+			if strings.HasSuffix(p, "cgroup.procs") {
+				t.Fatalf("readback %q: joined", value)
+			}
 		}
 	}
 }

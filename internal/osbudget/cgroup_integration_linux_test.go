@@ -16,7 +16,7 @@ func TestDelegatedCgroup(t *testing.T) {
 	if parent == "" {
 		t.Skip("set DIRCUE_CGROUP_TEST_PARENT to a delegated current cgroup")
 	}
-	s, err := Setup(Limits{Parent: parent, MemoryBytes: 512 << 20, CPUs: .5})
+	s, err := Setup(Limits{Parent: parent, MemoryBytes: 500000000, CPUs: .5})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,7 +46,7 @@ def run_probe(command, timeout):
             except (ValueError, UnicodeError):
                 pass
     after = {name: read_cgroup(name) for name in ('memory.max', 'memory.peak', 'memory.events', 'cpu.max')}
-    return {'exit_code': status, 'timed_out': timed_out, 'valid_map': valid,
+    return {'page_size_bytes': os.sysconf('SC_PAGE_SIZE'), 'exit_code': status, 'timed_out': timed_out, 'valid_map': valid,
             'source_tree': tree, 'map_status': coverage, 'map_sha256': digest,
             'stdout_bytes': out_size, 'stderr_bytes': err_size,
             'wall_seconds': time.monotonic() - start,

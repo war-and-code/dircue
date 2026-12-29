@@ -60,7 +60,11 @@ def accepted_probe(probe, tree, memory):
         return False
     before, after = probe.get('cgroup_before', {}), probe.get('cgroup_after', {})
     try:
-        if int(before['memory.max']) != memory or int(after['memory.max']) != memory:
+        page_size = probe['page_size_bytes']
+        if type(page_size) is not int or page_size <= 0 or type(memory) is not int or memory < page_size:
+            return False
+        effective = str(memory - memory % page_size)
+        if before['memory.max'] != effective or after['memory.max'] != effective:
             return False
         def events(text):
             result = {}

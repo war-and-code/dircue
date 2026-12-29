@@ -53,12 +53,23 @@ func (s *scriptedOps) Remove(p string) error {
 	}
 	return s.fakeOps.Remove(p)
 }
-func newScripted() *scriptedOps { return &scriptedOps{fakeOps: fakeOps{files: map[string][]byte{}}} }
+func newScripted() *scriptedOps {
+	return &scriptedOps{fakeOps: fakeOps{files: map[string][]byte{}, pageSize: 4096}}
+}
 
 const testParent = "/sys/fs/cgroup/user.slice/test"
 
 func TestSetupRejectsInvalidLimitsAndMembership(t *testing.T) {
-	for _, limits := range []Limits{{}, {Parent: testParent, MemoryBytes: -1}, {Parent: testParent, CPUs: -1}, {Parent: testParent, CPUs: math.NaN()}, {Parent: testParent, CPUs: math.Inf(1)}, {Parent: testParent, CPUs: 1025}, {Parent: "/elsewhere", CPUs: 1}} {
+	for _, limits := range []Limits{
+		{},
+		{Parent: testParent, MemoryBytes: -1},
+		{Parent: testParent, CPUs: -1},
+		{Parent: testParent, CPUs: math.Copysign(0, -1), MemoryBytes: 1 << 20},
+		{Parent: testParent, CPUs: math.NaN()},
+		{Parent: testParent, CPUs: math.Inf(1)},
+		{Parent: testParent, CPUs: 1025},
+		{Parent: "/elsewhere", CPUs: 1},
+	} {
 		s, e := setup(newScripted(), limits)
 		if s != nil || !errors.Is(e, ErrUnavailable) {
 			t.Fatalf("%+v: %v %v", limits, s, e)
@@ -82,7 +93,15 @@ func TestSetupFailsClosedBeforeJoin(t *testing.T) {
 		name, read, write, wrong string
 		mkdir                    bool
 		limits                   Limits
-	}{{"mkdir", "", "", "", true, Limits{Parent: testParent, CPUs: 1}}, {"memory-write", "", "memory.max", "", false, Limits{Parent: testParent, MemoryBytes: 1024}}, {"memory-read", "memory.max", "", "", false, Limits{Parent: testParent, MemoryBytes: 1024}}, {"memory-mismatch", "", "", "memory.max", false, Limits{Parent: testParent, MemoryBytes: 1024}}, {"cpu-read", "cpu.max", "", "", false, Limits{Parent: testParent, CPUs: 1}}, {"cpu-mismatch", "", "", "cpu.max", false, Limits{Parent: testParent, CPUs: 1}}, {"quota-too-small", "", "", "", false, Limits{Parent: testParent, CPUs: .001}}} {
+	}{
+		{"mkdir", "", "", "", true, Limits{Parent: testParent, CPUs: 1}},
+		{"memory-write", "", "memory.max", "", false, Limits{Parent: testParent, MemoryBytes: 1 << 20}},
+		{"memory-read", "memory.max", "", "", false, Limits{Parent: testParent, MemoryBytes: 1 << 20}},
+		{"memory-mismatch", "", "", "memory.max", false, Limits{Parent: testParent, MemoryBytes: 1 << 20}},
+		{"cpu-read", "cpu.max", "", "", false, Limits{Parent: testParent, CPUs: 1}},
+		{"cpu-mismatch", "", "", "cpu.max", false, Limits{Parent: testParent, CPUs: 1}},
+		{"quota-too-small", "", "", "", false, Limits{Parent: testParent, CPUs: .001}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newScripted()
 			f.readFail, f.writeFail, f.wrongRead, f.mkdirFail = tc.read, tc.write, tc.wrong, tc.mkdir
@@ -122,7 +141,7 @@ func TestSessionPartialMeasurementsAndCleanup(t *testing.T) {
 	}{{"missing", "", "", true}, {"bad peak", "x", "oom 0\noom_kill 0\n", true}, {"bad event", "9", "oom x\n", true}, {"valid", "123", "oom 1\noom_kill 2\n", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newScripted()
-			s, e := setup(f, Limits{Parent: testParent, MemoryBytes: 1024})
+			s, e := setup(f, Limits{Parent: testParent, MemoryBytes: 1 << 20})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -162,7 +181,7 @@ func TestMemoryEventsRequireBothValidOOMCounters(t *testing.T) {
 	for _, events := range []string{"", "oom 0\noom_kill 0\noom_kill\n", "oom 2\noom 3\noom_kill 0\n", "low 2\n", "oom 1\n", "oom_kill 1\n", "oom not-a-number\noom_kill 0\n", "oom 0\noom_kill not-a-number\n", "oom 0\noom_kill\n"} {
 		t.Run(strings.ReplaceAll(events, "\n", "_"), func(t *testing.T) {
 			f := newScripted()
-			s, e := setup(f, Limits{Parent: testParent, MemoryBytes: 1024})
+			s, e := setup(f, Limits{Parent: testParent, MemoryBytes: 1 << 20})
 			if e != nil {
 				t.Fatal(e)
 			}

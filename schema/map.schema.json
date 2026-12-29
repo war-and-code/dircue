@@ -14,7 +14,7 @@
       "anyOf": [{"required": ["memory_bytes"]}, {"required": ["cpus"]}],
       "properties": {
         "enforcement_backend": {"enum": ["cgroup_v2", "gomemlimit", "gomaxprocs"]},
-        "memory_bytes": {"type": "integer", "minimum": 1},
+        "memory_bytes": {"description": "Requested bytes. The cgroup v2 backend rounds down to whole kernel pages.", "type": "integer", "minimum": 1},
         "cpus": {"type": "number", "exclusiveMinimum": 0, "maximum": 1024},
         "memory_peak_bytes": {"type": "integer", "minimum": 0},
         "oom_events": {"type": "integer", "minimum": 0},
