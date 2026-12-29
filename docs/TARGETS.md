@@ -5,8 +5,8 @@ resolution-unit proposals. A repository containing only loose JAR files needs no
 synthetic project. Enable `--targets` on snapshot profiling; the Go snapshot API
 accepts target limits. The resulting `targets` observation is validated against
 [`targets.schema.json`](../schema/targets.schema.json).
-The expanded candidate rules emit target inventory version `1.2.0`.
-Saved `1.0.0` and `1.1.0` inventories remain readable with their original rules.
+The target inventory version is `1.3.0`. Saved `1.0.0`, `1.1.0` and
+`1.2.0` inventories remain readable with their original rules.
 
 Each retained physical path has one stable `target:` identity derived from its
 root-relative path. Its kind, selected size, role evidence and unit associations
@@ -19,7 +19,9 @@ including Makefile, Pipfile and pubspec.yaml. Container filename candidates
 include Dockerfile/Containerfile prefix and suffix forms, such as .Dockerfile,
 app.Containerfile and Dockerfile.debug. Extensionless ZIP/7z and fat Mach-O
 signature candidates remain independently addressable.
-OCI index and blob path candidates are filename evidence; these observations do
+OCI index and SHA-256 blob paths are candidates only when the corresponding
+layout root contains an `oci-layout` marker in the selected inventory. This also
+applies to paths listed in a ZIP directory. These observations do
 not authenticate an OCI graph or imply that all image blobs were observed.
 
 Unit associations distinguish a declared local relationship, a local unit input,
@@ -35,8 +37,13 @@ A complete SHA-256 appears only in `identity.sha256` with `status: complete` and
 extent equal to the selected file size. A prefix digest appears in
 `identity.prefix_sha256`; matching prefixes never establish whole-file equality.
 The metadata observation also identifies its exact complete or prefix extent.
-Unsupported metadata and uninspected files remain retained and independently
-hashable. Read failures retain unreadable rows. The omitted target count includes
+Only archives, compiled artifacts and executables use metadata inspection slots
+and bytes. Other kinds record `unsupported` / `not_artifact_format` and remain
+independently hashable. Complete inspection coverage means all eligible artifact
+inspections completed; unsupported artifact formats and uninspected artifact
+members still make coverage partial. Exhausting inspection bytes leaves unused
+slots available for empty artifacts. An admitted read that fails consumes its
+attempt and records the failure. The omitted target count includes
 candidate members already observed when an entire parent row exceeds the output
 budget. Skipped subtrees have separate omission reasons because their candidate
 counts are unknown.

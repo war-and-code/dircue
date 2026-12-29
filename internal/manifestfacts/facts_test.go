@@ -84,6 +84,13 @@ func TestNPMSeparation(t *testing.T) {
 	}
 }
 
+func hashes(parse func([]byte) (string, string, []string)) func([]byte) (string, string) {
+	return func(data []byte) (string, string) {
+		remainder, order, _ := parse(data)
+		return remainder, order
+	}
+}
+
 func TestLiteralSeparations(t *testing.T) {
 	tests := []struct {
 		name                                  string
@@ -93,8 +100,8 @@ func TestLiteralSeparations(t *testing.T) {
 		{"nuget", nuget, `<Project><ItemGroup><PackageReference Include="A" Version="1" /></ItemGroup><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`, `<Project><ItemGroup><PackageReference Include="B" Version="2" /></ItemGroup><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`, `<Project><ItemGroup><PackageReference Include="A" Version="2" /></ItemGroup><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>`, `<Project><ItemGroup Condition="x"><PackageReference Include="A" Version="1" /></ItemGroup></Project>`},
 		{"go", gomod, "module example.com/app\n\ngo 1.22\n\nrequire example.com/a v1.0.0\n", "module example.com/app\n\ngo 1.22\n\nrequire example.com/b v1.0.0\n", "module example.com/app\n\ngo 1.23\n\nrequire example.com/a v1.0.0\n", "module example.com/app\nrequire (\n"},
 		{"cargo", cargo, "[package]\nname='app'\nversion='1'\n[dependencies]\na='1'\n", "[package]\nname='app'\nversion='1'\n[dependencies]\nb='2'\n", "[package]\nname='app'\nversion='2'\n[dependencies]\na='1'\n", "[dependencies]\na={version='1',features=['x']}\n"},
-		{"requirements", requirements, "# stable\na==1\n", "# stable\nb==2\n", "# changed\na==1\n", "-r other.txt\n"},
-		{"gradle", gradle, "plugins { id('x') }\ndependencies {\n implementation('g:a:1')\n}\n", "plugins { id('x') }\ndependencies {\n implementation('g:b:2')\n}\n", "plugins { id('y') }\ndependencies {\n implementation('g:a:1')\n}\n", "dependencies {\n implementation(libs.foo)\n}\n"},
+		{"requirements", hashes(requirements), "# stable\na==1\n", "# stable\nb==2\n", "# changed\na==1\n", "-r other.txt\n"},
+		{"gradle", hashes(gradle), "plugins { id('x') }\ndependencies {\n implementation('g:a:1')\n}\n", "plugins { id('x') }\ndependencies {\n implementation('g:b:2')\n}\n", "plugins { id('y') }\ndependencies {\n implementation('g:a:1')\n}\n", "dependencies {\n implementation(libs.foo)\n}\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,8 +155,8 @@ func TestLiteralOrderIsIndependentOfVersions(t *testing.T) {
 		parse                func([]byte) (string, string)
 		first, bump, reorder string
 	}{
-		{"requirements", requirements, "a==1\nb==1\n", "a==2\nb==1\n", "b==1\na==1\n"},
-		{"gradle", gradle, "dependencies {\n implementation('g:a:1')\n implementation('g:b:1')\n}\n", "dependencies {\n implementation('g:a:2')\n implementation('g:b:1')\n}\n", "dependencies {\n implementation('g:b:1')\n implementation('g:a:1')\n}\n"},
+		{"requirements", hashes(requirements), "a==1\nb==1\n", "a==2\nb==1\n", "b==1\na==1\n"},
+		{"gradle", hashes(gradle), "dependencies {\n implementation('g:a:1')\n implementation('g:b:1')\n}\n", "dependencies {\n implementation('g:a:2')\n implementation('g:b:1')\n}\n", "dependencies {\n implementation('g:b:1')\n implementation('g:a:1')\n}\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

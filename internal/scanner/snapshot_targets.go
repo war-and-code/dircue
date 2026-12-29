@@ -67,6 +67,12 @@ func (s *SnapshotTargets) finish(ctx context.Context, root *os.Root, opts Option
 		}
 	}
 	slices.SortFunc(s.files, func(a, b *job) int { return strings.Compare(a.path, b.path) })
+	layouts := map[string]bool{}
+	for _, j := range s.files {
+		if path.Base(j.path) == "oci-layout" {
+			layouts[j.path] = true
+		}
+	}
 	unassigned := map[string]bool{}
 	if p.ResolutionUnits != nil {
 		for _, u := range p.ResolutionUnits.Unassigned {
@@ -78,6 +84,9 @@ func (s *SnapshotTargets) finish(ctx context.Context, root *os.Root, opts Option
 			s.Report.Omit("file_too_large", 1)
 		}
 		kind := targets.Kind(j.path, j.executable)
+		if marker, ok := targets.OCIMarker(j.path); ok && layouts[marker] {
+			kind = "oci_component"
+		}
 		if signature := s.kinds[j.path]; kind == "" || kind == "executable" && signature == "archive" {
 			kind = signature
 		}

@@ -17,6 +17,9 @@ func (r *Report) Consistent() bool {
 			return false
 		}
 		seen[f.Path] = true
+		if r.Version == Version && len(f.Order) > 0 && f.OrderSHA256 != orderDigest(f.Order) {
+			return false
+		}
 		if f.CatalogStatus != "" && path.Base(f.Path) != "libs.versions.toml" {
 			return false
 		}

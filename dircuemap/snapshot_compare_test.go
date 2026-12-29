@@ -404,6 +404,13 @@ func TestSavedCatalogScopeAndConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !slices.ContainsFunc(d.StructuralChanges, func(s dircuemap.StructuralChange) bool {
+		return s.Code == "central_management_changed" && s.Path == "gradle/libs.versions.toml"
+	}) || slices.ContainsFunc(d.StructuralChanges, func(s dircuemap.StructuralChange) bool {
+		return s.Code != "central_management_changed" && s.Path == "gradle/libs.versions.toml"
+	}) {
+		t.Fatalf("catalog failed to isolate the referenced version change: %+v", d)
+	}
 	for i := range report.ManifestFacts.Files {
 		f := &report.ManifestFacts.Files[i]
 		if len(f.CatalogEntries) > 0 {
@@ -462,5 +469,74 @@ func TestJarMetadataChangesDespiteWithheldFields(t *testing.T) {
 	}
 	if compareSaved(t, a, save("2\nversion=3")).Targets.Entries[0].MetadataStatus != "unverified" {
 		t.Fatal("ambiguous metadata pair")
+	}
+}
+
+func TestEmbeddedMemberIdentityFollowsCompleteArchiveBytes(t *testing.T) {
+	const member = "BOOT-INF/lib/inner.jar"
+	archive := zipFixture(t, member)
+	save := func(data, doc string, hashLimit int64) []byte {
+		opts := snapshotOptions()
+		opts.Targets.HashBytes = hashLimit
+		return saveFixture(t, map[string]string{"app.jar": data, "README.md": doc}, opts)
+	}
+	base := save(archive, "before", 0)
+	check := func(before, after []byte, want, reason string) {
+		t.Helper()
+		c := compareSaved(t, before, after).Targets
+		for _, row := range c.Entries {
+			if row.Path != member {
+				continue
+			}
+			if row.Status != want || row.Reason != reason || row.MetadataStatus != "unverified" || row.Base.Identity.SHA256 != "" || row.Head.Identity.SHA256 != "" {
+				t.Fatalf("member: %+v", row)
+			}
+			if slices.Contains(c.Reasons, "unverified_targets") != (want == "unverified") {
+				t.Fatal(c.Reasons)
+			}
+			return
+		}
+		t.Fatal("missing embedded member")
+	}
+	check(base, save(archive, "after", 0), "unchanged", "enclosing_archive_unchanged")
+	// Alter the ZIP comment without changing its member listing.
+	changed := archive[:len(archive)-2] + "\x01\x00x"
+	check(base, save(changed, "after", 0), "unverified", "enclosing_archive_changed")
+	limited := save(archive, "after", 4)
+	check(base, limited, "unverified", "enclosing_archive_digest_unavailable")
+	check(limited, limited, "unverified", "enclosing_archive_digest_unavailable")
+	for _, mutate := range []func(*dircuemap.Target){
+		func(e *dircuemap.Target) { e.Size++ },
+		func(e *dircuemap.Target) { e.Kind = "compiled_artifact"; e.Membership = "" },
+	} {
+		s, err := dircuemap.ReadSnapshot(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range s.Targets.Entries {
+			if s.Targets.Entries[i].Path == member {
+				mutate(&s.Targets.Entries[i])
+			}
+		}
+		check(base, snapshotBytes(t, s), "unverified", "inconsistent_archive_member")
+	}
+}
+
+func TestNonArtifactTargetsRetainByteIdentityWithoutInspection(t *testing.T) {
+	files := map[string]string{"Dockerfile": "FROM scratch", "pom.xml": fixturePOM, "oci-layout": "{}", "index.json": "{}", "blobs/sha256/1234": "blob", "docs/index.json": "{}"}
+	base := saveFixture(t, files, snapshotOptions())
+	files["index.json"] = "{\"manifests\":[]}"
+	c := compareSaved(t, base, saveFixture(t, files, snapshotOptions()))
+	if len(c.Targets.Entries) != 5 || c.Base.TargetCoverage.Inspection != "complete" || c.Base.TargetCoverage.InspectionBytes != 0 || !slices.Contains(c.Targets.Reasons, "container_context_unknown") || !slices.Contains(c.Targets.Reasons, "membership_unknown") {
+		t.Fatal(c.Targets, c.Base.TargetCoverage)
+	}
+	for _, e := range c.Targets.Entries {
+		want := "unchanged"
+		if e.Path == "index.json" {
+			want = "changed"
+		}
+		if e.Status != want || e.MetadataStatus != "not_applicable" || e.Head.Inspection.Metadata != nil || e.Head.Identity.Status != "complete" {
+			t.Fatal(e)
+		}
 	}
 }

@@ -116,7 +116,7 @@
         "parent_archive": {"type": "string", "minLength": 1, "maxLength": 2048},
         "status": {"enum": ["added", "removed", "changed", "unchanged", "unverified"]},
         "reason": {"type": "string", "minLength": 1, "maxLength": 128},
-        "metadata_status": {"enum": ["changed", "unchanged", "unverified"]},
+        "metadata_status": {"enum": ["changed", "unchanged", "unverified", "not_applicable"]},
         "context_coverage": {"const": "unknown"},
         "base": {"$ref": "targets.schema.json#/$defs/entry"},
         "head": {"$ref": "targets.schema.json#/$defs/entry"}

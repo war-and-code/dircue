@@ -3,6 +3,7 @@ package dependencydelta
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -475,6 +476,9 @@ func structure(a, b *mapdoc.ResolutionUnit, left, right *Index, d *Delta) {
 		}
 		if xok && yok {
 			compareDetails(xf, yf, p, d)
+			if xf.CatalogStatus == "complete" && yf.CatalogStatus == "complete" && !maps.Equal(left.catalogs[p], right.catalogs[p]) {
+				d.StructuralChanges = append(d.StructuralChanges, Signal{Code: "central_management_changed", Path: p})
+			}
 		}
 		if left != nil && right != nil {
 			lp, rp := left.projects[p], right.projects[p]
@@ -491,12 +495,8 @@ func structure(a, b *mapdoc.ResolutionUnit, left, right *Index, d *Delta) {
 				}
 			}
 		}
-		if xok && yok && path.Base(p) == "pom.xml" {
-			orderAvailable := func(f manifestfacts.File, index *Index) bool {
-				q, ok := index.projects[p]
-				return len(f.Order) > 0 || ok && !q.partial && len(q.records) == 0
-			}
-			if orderAvailable(xf, left) && orderAvailable(yf, right) {
+		if xok && yok {
+			if xf.HasOrder() && yf.HasOrder() {
 				changed, ambiguous := commonOrderChanged(xf.Order, yf.Order)
 				if changed && !ambiguous {
 					d.StructuralChanges = append(d.StructuralChanges, Signal{Code: "declaration_order_changed", Path: p})
@@ -504,7 +504,7 @@ func structure(a, b *mapdoc.ResolutionUnit, left, right *Index, d *Delta) {
 				if ambiguous {
 					d.qualify("declaration_order_unknown", p, "ambiguous_declaration_order")
 				}
-			} else if identityChanged[p] || xf.OrderSHA256 != yf.OrderSHA256 {
+			} else if xf.OrderSHA256 != yf.OrderSHA256 || xf.OrderSHA256 == "" && identityChanged[p] {
 				// Whole-order digests cannot distinguish reordering from a
 				// changed occurrence count when common tokens were capped.
 				d.qualify("declaration_order_unknown", p, "missing_declaration_order_evidence")
@@ -519,8 +519,6 @@ func structure(a, b *mapdoc.ResolutionUnit, left, right *Index, d *Delta) {
 		}
 		if xf.OrderSHA256 == "" || yf.OrderSHA256 == "" {
 			d.qualify("declaration_order_unknown", p, "missing_declaration_order_evidence")
-		} else if path.Base(p) != "pom.xml" && xf.OrderSHA256 != yf.OrderSHA256 && !identityChanged[p] {
-			d.StructuralChanges = append(d.StructuralChanges, Signal{Code: "declaration_order_changed", Path: p})
 		}
 		if len(d.StructuralChanges) == before && !identityChanged[p] && !directEdits[p] {
 			// A semantic normalizer can erase comments, layout or equivalent

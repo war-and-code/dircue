@@ -26,11 +26,11 @@ func TestSnapshotCrossSectionConsistency(t *testing.T) {
 			d.Coverage.RetainedObservations *= 2
 		},
 		"oversized rules": func(s *dircuemap.SnapshotReport) { s.Map.ResolutionUnits.RuleSet = strings.Repeat("x", 129) },
+		"order digest":    func(s *dircuemap.SnapshotReport) { s.ManifestFacts.Files[0].Order[0] = strings.Repeat("a", 64) },
 		"manifest digest": func(s *dircuemap.SnapshotReport) { s.ManifestFacts.Files[0].SHA256 = strings.Repeat("c", 64) },
 		"inventory digest": func(s *dircuemap.SnapshotReport) {
 			e := &s.Targets.Entries[0]
 			e.Identity.SHA256 = strings.Repeat("b", 64)
-			e.Inspection.Metadata.SHA256 = e.Identity.SHA256
 		},
 		"missing known target": func(s *dircuemap.SnapshotReport) {
 			r := s.Targets
@@ -73,12 +73,15 @@ func TestContextObserverCompatibility(t *testing.T) {
 		t.Fatal(c.Contexts)
 	}
 	u.AdapterVersion = adapter
-	s.Targets.Version = "1.0.0"
-	s.ManifestFacts.Version = "1"
-	c = compareSaved(t, base, snapshotBytes(t, s))
-	d := c.ResolutionUnits.Units[0].DependencyDelta
-	if c.Targets.Compatibility != "incompatible" || c.Contexts.Entries[1].Reason != "incompatible_target_rules" || c.Contexts.Entries[2].Status != "equal" || d.Coverage != "unavailable" || !slices.Contains(d.Reasons, "incompatible_manifest_facts") {
-		t.Fatal(c.Contexts, d)
+	// Earlier observers counted unsupported manifest inspections as partial.
+	s.Targets.Status, s.Targets.Coverage.Inspection = "partial", "partial"
+	for _, previous := range []struct{ targets, facts string }{{"1.0.0", "1"}, {"1.1.0", "2"}, {"1.2.0", "2"}} {
+		s.Targets.Version, s.ManifestFacts.Version = previous.targets, previous.facts
+		c = compareSaved(t, base, snapshotBytes(t, s))
+		d := c.ResolutionUnits.Units[0].DependencyDelta
+		if c.Targets.Compatibility != "incompatible" || c.Contexts.Entries[1].Reason != "incompatible_target_rules" || c.Contexts.Entries[2].Status != "equal" || d.Coverage != "unavailable" || !slices.Contains(d.Reasons, "incompatible_manifest_facts") {
+			t.Fatal(c.Contexts, d)
+		}
 	}
 	for i := range s.Contexts {
 		s.Contexts[i].Scope = "test"

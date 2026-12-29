@@ -1,6 +1,7 @@
 package manifestfacts
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,8 +51,66 @@ func (f *File) observeCatalog(data []byte) {
 		return
 	}
 	f.CatalogEntries, f.CatalogStatus = catalogLiterals(obj)
-	// Mask versions only after selecting the retained literal coordinates.
-	f.RemainderSHA256, f.OrderSHA256 = catalogRemainder(obj)
+	if f.CatalogStatus == "complete" {
+		f.RemainderSHA256, f.OrderSHA256 = catalogRemainder(obj)
+	}
+}
+
+// catalogRemainder runs only after every library passed catalogLiteral.
+// Preserve coordinates and reference names. A version shared with a plugin
+// also affects the build and must remain in the structural digest.
+func catalogRemainder(obj map[string]any) (string, string) {
+	for k := range obj {
+		switch k {
+		case "libraries", "versions", "plugins", "bundles":
+		default:
+			return "", ""
+		}
+	}
+	libs, _ := obj["libraries"].(map[string]any)
+	mask := make(map[string]bool)
+	for alias, value := range libs {
+		switch entry := value.(type) {
+		case string:
+			group, rest, _ := strings.Cut(entry, ":")
+			name, _, _ := strings.Cut(rest, ":")
+			libs[alias] = group + ":" + name
+		case map[string]any:
+			switch version := entry["version"].(type) {
+			case string:
+				entry["version"] = ""
+			case map[string]any:
+				ref, ok := version["ref"].(string)
+				if !ok {
+					return "", ""
+				}
+				mask[ref] = true
+			}
+		}
+	}
+	if raw, ok := obj["plugins"]; ok {
+		plugins, ok := raw.(map[string]any)
+		if !ok {
+			return "", ""
+		}
+		for _, value := range plugins {
+			if entry, ok := value.(map[string]any); ok {
+				version, _ := entry["version"].(map[string]any)
+				if ref, ok := version["ref"].(string); ok {
+					delete(mask, ref)
+				}
+			}
+		}
+	}
+	versions, _ := obj["versions"].(map[string]any)
+	for ref := range mask {
+		versions[ref] = ""
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return "", ""
+	}
+	return digest(b), digest([]byte("catalog-unordered"))
 }
 
 func catalogLiterals(obj map[string]any) ([]CatalogEntry, string) {

@@ -400,3 +400,143 @@ func TestAssociationOmissionForOversizedReference(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInspectionBudgetExcludesNonArtifactsAndEmptyAfterExhaustion(t *testing.T) {
+	r := New(Limits{InspectionFiles: 3, InspectionBytes: 4})
+	for i := 0; i < 35; i++ {
+		if err := r.Observe(t.Context(), *candidate(fmt.Sprintf("apps/%02d/package.json", i), []byte("manifest")), "manifest"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct{ name, data string }{{"01.jar", "ab"}, {"02.jar", "cd"}, {"03.jar", "ef"}, {"04.jar", ""}} {
+		if err := r.Observe(t.Context(), *candidate(item.name, []byte(item.data)), "archive"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Finish()
+	for _, e := range r.Entries[:35] {
+		if e.Inspection.Status != "unsupported" || e.Inspection.Reason != "not_artifact_format" || e.Inspection.Metadata != nil || e.Identity.Status != "complete" {
+			t.Fatal(e)
+		}
+	}
+	if r.Entries[37].Inspection.Reason != "inspection_limit" || r.Entries[38].Inspection.Metadata == nil || r.Coverage.InspectionBytes != 4 {
+		t.Fatal(r.Entries[35:], r.Coverage)
+	}
+	if err := Validate(r, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNonArtifactCompleteCoverageAndSkipped(t *testing.T) {
+	r := New(Limits{})
+	if err := r.Observe(t.Context(), *candidate("package.json", []byte("{}")), "manifest"); err != nil {
+		t.Fatal(err)
+	}
+	r.Finish()
+	if r.Coverage.Inspection != "complete" || r.Status != "complete" {
+		t.Fatal(r.Coverage)
+	}
+	if err := Validate(r, nil); err != nil {
+		t.Fatal(err)
+	}
+	r = New(Limits{})
+	if err := r.ObserveSkipped(t.Context(), *candidate("package.json", []byte("{}")), "manifest", "file_too_large"); err != nil {
+		t.Fatal(err)
+	}
+	r.Finish()
+	if r.Entries[0].Inspection.Reason != "not_artifact_format" || r.Coverage.Inspection != "complete" || r.Coverage.Identity != "partial" {
+		t.Fatal(r.Entries[0], r.Coverage)
+	}
+	if err := Validate(r, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchiveOCIRequiresLayout(t *testing.T) {
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for _, name := range []string{"index.json", "images/oci-layout", "images/index.json", "images/blobs/sha256/hash", "images/sub/index.json", "blobs/sha256/orphan"} {
+		w, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := New(Limits{})
+	if err := r.Observe(t.Context(), *candidate("outer.zip", b.Bytes()), "archive"); err != nil {
+		t.Fatal(err)
+	}
+	r.Finish()
+	got := map[string]string{}
+	for _, e := range r.Entries {
+		got[e.Path] = e.Kind
+	}
+	for _, p := range []string{"images/index.json", "images/blobs/sha256/hash"} {
+		if got[p] != "oci_component" {
+			t.Fatal(got)
+		}
+	}
+	for _, p := range []string{"index.json", "images/sub/index.json", "blobs/sha256/orphan"} {
+		if got[p] != "" {
+			t.Fatal(got)
+		}
+	}
+	if err := Validate(r, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOCIValidationAndLegacyCoverage(t *testing.T) {
+	r := New(Limits{})
+	if err := r.Observe(t.Context(), *candidate("index.json", []byte("{}")), "oci_component"); err != nil {
+		t.Fatal(err)
+	}
+	r.Finish()
+	if Validate(r, nil) == nil {
+		t.Fatal("accepted component without marker")
+	}
+	r.Coverage.Enumeration = "partial"
+	r.Finish()
+	if err := Validate(r, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"1.0.0", "1.1.0", "1.2.0"} {
+		legacy := New(Limits{})
+		legacy.Version = version
+		if err := legacy.Observe(t.Context(), *candidate("package.json", []byte("{}")), "manifest"); err != nil {
+			t.Fatal(err)
+		}
+		legacy.Finish()
+		if Validate(legacy, nil) == nil {
+			t.Fatal("legacy complete inspection accepted", version)
+		}
+		legacy.Coverage.Inspection = "partial"
+		legacy.Status = "partial"
+		if err := Validate(legacy, nil); err != nil {
+			t.Fatal(version, err)
+		}
+	}
+}
+
+func TestUnreadableArtifactConsumesInspectionAttempt(t *testing.T) {
+	r := New(Limits{InspectionFiles: 1})
+	c := formats.Candidate{Path: "a.jar", Size: 1, Read: func(context.Context, int64) ([]byte, int64, error) { return nil, 0, fmt.Errorf("read failed") }}
+	if err := r.Observe(t.Context(), c, "archive"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Observe(t.Context(), *candidate("b.jar", []byte("x")), "archive"); err != nil {
+		t.Fatal(err)
+	}
+	r.Finish()
+	if r.Entries[0].Inspection.Status != "unreadable" || r.Entries[1].Inspection.Reason != "inspection_limit" || r.Coverage.InspectionBytes != 1 {
+		t.Fatal(r.Entries, r.Coverage)
+	}
+	if err := Validate(r, nil); err != nil {
+		t.Fatal(err)
+	}
+}

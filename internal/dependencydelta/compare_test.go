@@ -400,3 +400,36 @@ func TestUnrelatedAmbiguityDoesNotChangeVariantPairing(t *testing.T) {
 		}
 	}
 }
+
+func TestCargoASCIIIdentity(t *testing.T) {
+	cargo := func(name, version string) string {
+		return "[package]\nname='app'\nversion='1'\n[dependencies]\n" + name + "='" + version + "'\n"
+	}
+	a, x := saved(t, "cargo", "Cargo.toml", cargo("My_Crate", "1"))
+	b, y := saved(t, "cargo", "Cargo.toml", cargo("my-crate", "2"))
+	d := Compare(a, b, x, y, Limits{})
+	if len(d.Changed) != 1 || d.Changed[0].HeadValue.Key != "my-crate" || len(d.Added) != 0 || len(d.Removed) != 0 {
+		t.Fatalf("cargo: %+v", d)
+	}
+	dcl, _, ok := parse("Cargo.toml", declarations.Requirement{Kind: "cargo-dependency", Value: "Ä_Crate 1"})
+	if !ok || dcl.Key != "Ä-crate" {
+		t.Fatalf("non-ASCII folding: %+v %v", dcl, ok)
+	}
+}
+
+func TestPythonExtrasAreNotVersions(t *testing.T) {
+	for _, pair := range [][2]string{{"requests[security]==1\n", "requests[security]==2\n"}, {"requests==1\n", "requests[security]==2\n"}, {"requests[security]==1\n", "requests==2\n"}} {
+		a, x := saved(t, "python", "requirements.txt", pair[0])
+		b, y := saved(t, "python", "requirements.txt", pair[1])
+		d := Compare(a, b, x, y, Limits{})
+		if len(d.Added) != 0 || len(d.Removed) != 0 || len(d.Changed) != 0 || d.Coverage != "partial" {
+			t.Fatalf("extras: %+v", d)
+		}
+	}
+	a, x := saved(t, "python", "requirements.txt", "requests==1\n")
+	b, y := saved(t, "python", "requirements.txt", "requests==2\n")
+	d := Compare(a, b, x, y, Limits{})
+	if len(d.Changed) != 1 || d.Changed[0].HeadValue.Version != "==2" {
+		t.Fatalf("plain requirement: %+v", d)
+	}
+}

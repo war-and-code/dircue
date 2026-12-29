@@ -116,6 +116,9 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 			e = r
 		}
 		row := TargetChange{ID: id, Path: e.Path, ParentArchive: e.ParentArchive, Base: l, Head: r, Status: "unverified", MetadataStatus: "unverified"}
+		if (l == nil || l.Inspection.Reason == "not_artifact_format") && (r == nil || r.Inspection.Reason == "not_artifact_format") {
+			row.MetadataStatus = "not_applicable"
+		}
 		for _, side := range []*Target{l, r} {
 			if side == nil {
 				continue
@@ -144,12 +147,18 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 				row.Reason = "head_absence_unverified"
 			}
 		default:
-			row.MetadataStatus = compareTargetMetadata(l.Inspection.Metadata, r.Inspection.Metadata)
+			if row.MetadataStatus != "not_applicable" {
+				row.MetadataStatus = compareTargetMetadata(l.Inspection.Metadata, r.Inspection.Metadata)
+			}
 			switch {
+			case e.ParentArchive != "":
+				row.Status, row.Reason = compareMember(l, r, x[l.ParentArchive], y[r.ParentArchive])
 			case l.Identity.Status != "complete" || r.Identity.Status != "complete":
 				row.Reason = "whole_file_digest_unavailable"
 			case l.Identity.SHA256 != r.Identity.SHA256 || l.Kind != r.Kind:
 				row.Status = "changed"
+			case l.Size != r.Size:
+				row.Reason = "inconsistent_target_size"
 			default:
 				row.Status = "unchanged"
 			}
@@ -177,6 +186,21 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 		return true
 	})
 	return out
+}
+
+// Matching member IDs bind the same path inside the same enclosing target.
+// The ZIP index alone cannot prove equality when the enclosing bytes differ.
+func compareMember(l, r, baseArchive, headArchive *Target) (string, string) {
+	switch {
+	case baseArchive == nil || headArchive == nil || baseArchive.Identity.Status != "complete" || headArchive.Identity.Status != "complete":
+		return "unverified", "enclosing_archive_digest_unavailable"
+	case baseArchive.Identity.SHA256 != headArchive.Identity.SHA256:
+		return "unverified", "enclosing_archive_changed"
+	case baseArchive.Size != headArchive.Size || l.Kind != r.Kind || l.Size != r.Size:
+		return "unverified", "inconsistent_archive_member"
+	default:
+		return "unchanged", "enclosing_archive_unchanged"
+	}
 }
 
 // Withheld fields cannot establish metadata parity. They do not erase a

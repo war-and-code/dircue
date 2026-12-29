@@ -87,3 +87,37 @@ func TestCatalogNamedVersionRetained(t *testing.T) {
 		t.Fatal("valid named version rejected", status, entries)
 	}
 }
+
+func TestCatalogTableRemainder(t *testing.T) {
+	cases := []struct {
+		name, base, head string
+		equal, valid     bool
+	}{
+		{"inline", "[libraries]\na={module='g:a',version='1'}\n", "[libraries]\na={module='g:a',version='2'}\n", true, true},
+		{"group", "[libraries]\na={group='g',name='a',version='1'}\n", "[libraries]\na={group='g',name='a',version='2'}\n", true, true},
+		{"reference", "[versions]\nv='1'\n[libraries]\na={module='g:a',version.ref='v'}\n", "[versions]\nv='2'\n[libraries]\na={module='g:a',version.ref='v'}\n", true, true},
+		{"name matches reference", "[versions]\nv='1'\n[libraries]\na={group='g',name='v',version.ref='v'}\n[bundles]\nb=['a']\n", "[versions]\nv='2'\n[libraries]\na={group='g',name='v',version.ref='v'}\n[bundles]\nb=['a']\n", true, true},
+		{"shared plugin", "[versions]\nv='1'\n[libraries]\na={module='g:a',version.ref='v'}\n[plugins]\np={id='p',version.ref='v'}\n", "[versions]\nv='2'\n[libraries]\na={module='g:a',version.ref='v'}\n[plugins]\np={id='p',version.ref='v'}\n", false, true},
+		{"unreferenced", "[versions]\nv='1'\n[libraries]\na='g:a:1'\n", "[versions]\nv='2'\n[libraries]\na='g:a:1'\n", false, true},
+		{"coordinate", "[libraries]\na={module='g:a',version='1'}\n", "[libraries]\na={module='g:b',version='2'}\n", false, true},
+		{"rich", "[libraries]\na={module='g:a',version={strictly='1'}}\n", "[libraries]\na={module='g:a',version={strictly='2'}}\n", false, false},
+		{"unknown", "[libraries]\na={module='g:a',version='1',extra='x'}\n", "[libraries]\na={module='g:a',version='2',extra='x'}\n", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := catalog([]byte(tc.base))
+			b, _ := catalog([]byte(tc.head))
+			if (a != "" && b != "") != tc.valid || (a == b) != tc.equal && tc.valid {
+				t.Fatalf("remainder: %q %q", a, b)
+			}
+		})
+	}
+	var s strings.Builder
+	s.WriteString("[libraries]\n")
+	for i := 0; i <= MaxCatalogEntries; i++ {
+		fmt.Fprintf(&s, "a%d='g:a:1'\n", i)
+	}
+	if a, _ := catalog([]byte(s.String())); a != "" {
+		t.Fatal("over-cap catalog produced structural evidence")
+	}
+}

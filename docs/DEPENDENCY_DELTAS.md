@@ -14,8 +14,11 @@ dependencies are structural evidence rather than direct dependencies. Go
 requirements marked `indirect` are excluded from the direct population.
 
 Identities follow case-sensitive Maven group/artifact plus type/classifier,
-case-insensitive NuGet IDs, PEP 503 Python names, Cargo underscore/dash
-equivalence, exact npm and Go names, and literal Gradle group/artifact names.
+case-insensitive NuGet IDs, PEP 503 Python names, Cargo ASCII case folding and
+underscore/dash equivalence, exact npm and Go names, and literal Gradle group/artifact names.
+Python extras such as `requests[security]` remain in the saved declarations.
+The direct delta omits these unsupported combinations and reports partial coverage.
+An extras edit alone cannot establish that the package was added or removed.
 The four npm dependency sections retain their section as scope, including in
 pnpm and Yarn units. Gradle declarations use the saved resolution adapter's
 literal observations, including supported default catalog entries. No custom
@@ -27,7 +30,10 @@ facts. These entries support literal `group:artifact:version` strings,
 `[versions]` value. Accessor aliases normalize dash/underscore to dots. The
 comparator binds the catalog to a complete unit input digest before resolving
 `libs` accessors; a changed catalog therefore preserves a direct version delta
-even when the build script is byte-identical. Missing, ambiguous, unsafe,
+even when the build script is byte-identical. Changed catalog entries also produce
+`central_management_changed`. The structural digest retains alias and coordinate
+changes, unreferenced versions and versions shared with plugins.
+Missing, ambiguous, unsafe,
 rich-version, or capped catalog evidence stays partial. Capture retains at
 most 128 entries per file and one MiB across all catalog records, with
 deterministic omission when the aggregate bound is exceeded. Version strings
@@ -58,8 +64,11 @@ the match.
   category evidence. Maven BOM imports use `parent_or_bom_changed`.
 - `declaration_order_changed` identifies changed source order where the saved
   evidence retains that order. Hashed identity tokens compare relative order
-  among common declarations even when others are added or removed. Missing or
-  ambiguous occurrence evidence receives an explicit qualification.
+  among common declarations even when others are added or removed. This includes
+  Maven direct dependencies, plain Python requirements and Gradle literal
+  dependencies in supported blocks. Retention is bounded at 128 tokens per file
+  and 65,536 per snapshot. Ambiguous duplicates or changed sequences without
+  sufficient tokens produce `declaration_order_unknown`.
   Maven ordering can alter equal-depth transitive mediation. This observation
   does not describe the mediated version. A removal reports the removed direct
   declaration without predicting which transitive dependency wins afterward.
@@ -74,7 +83,10 @@ the match.
 
 The snapshot's manifest facts retain whole-input hashes and, for supported
 static forms, independent remainder and order hashes. These hashes contain no
-source text. A fact is usable only when its whole-input digest matches the
+source text. Maven and MSBuild structural readers decode the same supported XML
+encodings as the declaration readers, including ISO-8859-1 and BOM-marked
+UTF-16. The whole-input digest always covers the original bytes.
+A fact is usable only when its whole-input digest matches the
 corresponding complete resolution input. A member manifest with missing,
 conflicting or unseparated facts keeps coverage partial even when its direct
 declarations are unchanged. Unsupported syntax, expressions, conditional imports,

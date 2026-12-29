@@ -145,7 +145,6 @@ func conditional(r declarations.Requirement) bool {
 }
 
 var pythonName = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)(.*)$`)
-var separators = regexp.MustCompile(`[-_.]+`)
 var sensitiveAssignment = regexp.MustCompile(`(?i)(?:token|password|passwd|secret|credential|api[_-]?key|authorization)\s*[:=]`)
 var textAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
 var versionText = regexp.MustCompile(`^[A-Za-z0-9*\[\](][A-Za-z0-9._+*\[\](),<>!~^| =-]*$`)
@@ -265,8 +264,11 @@ func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool
 			return d, true, false
 		}
 		d.Coordinate = m[1]
-		d.Key = separators.ReplaceAllString(strings.ToLower(m[1]), "-")
+		d.Key = manifestfacts.PythonKey(m[1])
 		d.Version = strings.TrimSpace(m[2])
+		if strings.HasPrefix(d.Version, "[") {
+			return d, true, false
+		}
 	case "cargo-dependency":
 		d.Ecosystem = "cargo"
 		parts := strings.Fields(v)
@@ -286,7 +288,15 @@ func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool
 		if !atom(d.Coordinate) {
 			return d, true, false
 		}
-		d.Key = strings.ReplaceAll(d.Coordinate, "_", "-")
+		d.Key = strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + ('a' - 'A')
+			}
+			if r == '_' {
+				return '-'
+			}
+			return r
+		}, d.Coordinate)
 		d.Version = rest
 		d.Scope, _, _ = strings.Cut(r.Condition, ";")
 		if strings.Contains(r.Condition, "optional=true") {

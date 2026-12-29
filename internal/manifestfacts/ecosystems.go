@@ -12,12 +12,17 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 	"golang.org/x/mod/modfile"
 )
 
 // parseXML bounds both the tree size and recursion before decoding.
 func parseXML(data []byte, rootName string) (element, string, bool, bool) {
-	pre := xml.NewDecoder(bytes.NewReader(data))
+	decoded, err := xmlencoding.Decode(data)
+	if err != nil {
+		return element{}, "", false, false
+	}
+	pre := xml.NewDecoder(bytes.NewReader(decoded))
 	depth, count := 0, 0
 	trivia := sha256.New()
 	hasDirective := false
@@ -53,7 +58,7 @@ func parseXML(data []byte, rootName string) (element, string, bool, bool) {
 			depth--
 		}
 	}
-	d := xml.NewDecoder(bytes.NewReader(data))
+	d := xml.NewDecoder(bytes.NewReader(decoded))
 	var root element
 	if d.Decode(&root) != nil || root.XMLName.Local != rootName {
 		return element{}, "", false, false
@@ -260,9 +265,16 @@ func cargo(data []byte) (string, string) {
 
 var requirementName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*`)
 
+var requirementSeparator = regexp.MustCompile(`[-_.]+`)
+
+// PythonKey uses the same PEP 503 identity for direct deltas and order tokens.
+func PythonKey(name string) string {
+	return requirementSeparator.ReplaceAllString(strings.ToLower(name), "-")
+}
+
 var plainRequirement = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(?:\s*(?:===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9][A-Za-z0-9.*+_-]*)?(?:\s*,\s*(?:===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9][A-Za-z0-9.*+_-]*)*$`)
 
-func requirements(data []byte) (string, string) {
+func requirements(data []byte) (string, string, []string) {
 	var remainder, order []string
 	for _, line := range strings.Split(string(data), "\n") {
 		s := strings.TrimSpace(line)
@@ -274,18 +286,17 @@ func requirements(data []byte) (string, string) {
 			continue
 		}
 		if !plainRequirement.MatchString(s) {
-			return "", ""
+			return "", "", nil
 		}
-		order = append(order, strings.ToLower(requirementName.FindString(s)))
+		order = append(order, PythonKey(requirementName.FindString(s)))
 	}
 	b, _ := json.Marshal(remainder)
-	o, _ := json.Marshal(order)
-	return digest(b), digest(o)
+	return orderedFacts(b, order)
 }
 
 var gradleLiteral = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_]*)\s*\(?\s*["']([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+):[A-Za-z0-9_.+\[\](),-]+["']\s*\)?\s*$`)
 
-func gradle(data []byte) (string, string) {
+func gradle(data []byte) (string, string, []string) {
 	var remainder, order []string
 	in := false
 	for _, line := range strings.Split(string(data), "\n") {
@@ -302,7 +313,7 @@ func gradle(data []byte) (string, string) {
 			}
 			matches := gradleLiteral.FindStringSubmatch(s)
 			if matches == nil {
-				return "", ""
+				return "", "", nil
 			}
 			order = append(order, matches[1]+":"+matches[2])
 			continue
@@ -313,40 +324,13 @@ func gradle(data []byte) (string, string) {
 			continue
 		}
 		if strings.Contains(s, "dependencies") {
-			return "", ""
+			return "", "", nil
 		}
 		remainder = append(remainder, s)
 	}
 	if in {
-		return "", ""
+		return "", "", nil
 	}
 	b, _ := json.Marshal(remainder)
-	o, _ := json.Marshal(order)
-	return digest(b), digest(o)
-}
-
-var catalogCoordinate = regexp.MustCompile(`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[A-Za-z0-9_.+\[\](),-]+$`)
-
-func catalogRemainder(obj map[string]any) (string, string) {
-	if raw, ok := obj["libraries"]; ok {
-		deps, ok := raw.(map[string]any)
-		if !ok {
-			return "", ""
-		}
-		// Catalog aliases are referenced by build scripts: preserve their names
-		// and coordinates, masking only literal versions.
-		for key, v := range deps {
-			s, ok := v.(string)
-			if !ok || !catalogCoordinate.MatchString(s) {
-				return "", ""
-			}
-			i := strings.LastIndexByte(s, ':')
-			deps[key] = s[:i]
-		}
-	}
-	b, err := json.Marshal(obj)
-	if err != nil {
-		return "", ""
-	}
-	return digest(b), digest([]byte("catalog-unordered"))
+	return orderedFacts(b, order)
 }

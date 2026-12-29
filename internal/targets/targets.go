@@ -18,7 +18,7 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/projects"
 )
 
-const Version = "1.2.0"
+const Version = "1.3.0"
 const outputReserve = 1536
 
 type Limits struct {
@@ -110,12 +110,6 @@ func Kind(p string, executable bool) string {
 	if b == "dockerfile" || b == "containerfile" || strings.HasPrefix(b, "dockerfile.") || strings.HasPrefix(b, "containerfile.") || strings.HasSuffix(b, ".dockerfile") || strings.HasSuffix(b, ".containerfile") {
 		return "container_definition"
 	}
-	if strings.Contains(p, "/blobs/sha256/") || strings.HasPrefix(p, "blobs/sha256/") {
-		return "oci_component"
-	}
-	if b == "index.json" {
-		return "oci_component"
-	}
 	if b == "oci-layout" {
 		return "oci_layout"
 	}
@@ -133,6 +127,24 @@ func Kind(p string, executable bool) string {
 	}
 	return ""
 }
+
+// ArtifactInspectable reports whether a kind has artifact metadata to inspect.
+func ArtifactInspectable(kind string) bool {
+	return kind == "archive" || kind == "compiled_artifact" || kind == "executable"
+}
+
+// OCIMarker returns the marker path for a layout index or SHA-256 blob path.
+func OCIMarker(p string) (string, bool) {
+	dir, base := path.Split(p)
+	if base == "index.json" {
+		return dir + "oci-layout", true
+	}
+	if root, ok := strings.CutSuffix(dir, "blobs/sha256/"); ok && (root == "" || strings.HasSuffix(root, "/")) && base != "" {
+		return root + "oci-layout", true
+	}
+	return "", false
+}
+
 func ID(p, parent string) string {
 	s := sha256.Sum256([]byte("dircue-target-v1\x00" + parent + "\x00" + p))
 	return "target:" + hex.EncodeToString(s[:])
@@ -201,15 +213,19 @@ func (r *Report) observe(ctx context.Context, c formats.Candidate, kind, skipRea
 	e.Roles = slices.Compact(e.Roles)
 	e.ContextCoverage = contextCoverage(kind)
 	e.Membership = membership(kind)
-	if skipReason != "" {
+	eligible := ArtifactInspectable(kind)
+	if !eligible {
+		e.Inspection = Inspection{Status: "unsupported", Reason: "not_artifact_format"}
+	} else if skipReason != "" {
 		e.Inspection.Reason = skipReason
 	}
 	var embedded []Entry
 	hashN := min(c.Size, r.Limits.FileBytes, r.Limits.HashBytes-r.Coverage.HashBytes)
-	inspect := r.inspectedFiles < r.Limits.InspectionFiles
+	inspect := eligible && r.inspectedFiles < r.Limits.InspectionFiles
 	inspectN := int64(0)
 	if inspect {
 		inspectN = min(c.Size, int64(artifacts.MaxInputBytes), r.Limits.FileBytes, r.Limits.InspectionBytes-r.Coverage.InspectionBytes)
+		inspect = inspectN > 0 || c.Size == 0
 	}
 	n := max(hashN, inspectN)
 	if skipReason == "" && c.Read != nil && n >= 0 && (n > 0 || c.Size == 0) {
@@ -221,7 +237,9 @@ func (r *Report) observe(ctx context.Context, c formats.Candidate, kind, skipRea
 		b, size, err := c.Read(ctx, n)
 		if err != nil || size != c.Size || int64(len(b)) != n {
 			e.Identity.Status = "unreadable"
-			e.Inspection = Inspection{Status: "unreadable", Reason: "read_failed"}
+			if inspect {
+				e.Inspection = Inspection{Status: "unreadable", Reason: "read_failed"}
+			}
 		} else {
 			if hashN > 0 || c.Size == 0 {
 				h := digest(b[:hashN])
@@ -234,15 +252,24 @@ func (r *Report) observe(ctx context.Context, c formats.Candidate, kind, skipRea
 					e.Identity.PrefixSHA256 = h
 				}
 			}
-			if inspect && (inspectN > 0 || c.Size == 0) {
+			if inspect {
 				o := artifacts.Inspect(ctx, c.Path, c.Size, b[:inspectN])
 				e.Inspection = Inspection{Status: o.Status, Metadata: &o}
 				if kind == "archive" && inspectN == c.Size {
 					if members, ok := artifacts.ArchiveMembers(b[:inspectN]); ok {
 						e.Membership = "complete"
 						seen := map[string]bool{}
+						layouts := map[string]bool{}
+						for _, m := range members {
+							if path.Base(m.Path) == "oci-layout" && safePath(m.Path) {
+								layouts[m.Path] = true
+							}
+						}
 						for _, m := range members {
 							k := Kind(m.Path, false)
+							if marker, ok := OCIMarker(m.Path); ok && layouts[marker] {
+								k = "oci_component"
+							}
 							if k == "" {
 								continue
 							}
@@ -253,7 +280,11 @@ func (r *Report) observe(ctx context.Context, c formats.Candidate, kind, skipRea
 								continue
 							}
 							seen[m.Path] = true
-							embedded = append(embedded, Entry{ID: ID(m.Path, e.ID), Path: m.Path, ParentArchive: e.ID, Kind: k, Size: int64(m.Size), Roles: []string{"embedded_member"}, Associations: []Association{}, Identity: Identity{Status: "uninspected"}, Inspection: Inspection{Status: "uninspected", Reason: "archive_payload_not_read"}, Membership: membership(k), ContextCoverage: contextCoverage(k)})
+							inspection := Inspection{Status: "uninspected", Reason: "archive_payload_not_read"}
+							if !ArtifactInspectable(k) {
+								inspection = Inspection{Status: "unsupported", Reason: "not_artifact_format"}
+							}
+							embedded = append(embedded, Entry{ID: ID(m.Path, e.ID), Path: m.Path, ParentArchive: e.ID, Kind: k, Size: int64(m.Size), Roles: []string{"embedded_member"}, Associations: []Association{}, Identity: Identity{Status: "uninspected"}, Inspection: inspection, Membership: membership(k), ContextCoverage: contextCoverage(k)})
 						}
 					}
 				}
@@ -350,7 +381,7 @@ func (r *Report) Finish() {
 		if e.Identity.Status != "complete" {
 			r.Coverage.Identity = "partial"
 		}
-		if e.Inspection.Status != "complete" {
+		if ArtifactInspectable(e.Kind) && e.Inspection.Status != "complete" {
 			r.Coverage.Inspection = "partial"
 		}
 	}

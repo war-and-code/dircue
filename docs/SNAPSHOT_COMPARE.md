@@ -50,7 +50,15 @@ A partial population can still contain verified differences. A missing row alone
 
 Target additions and removals require complete opposite enumeration. For members of an existing
 archive, the opposite archive must also establish membership. Matching prefixes, names, sizes and
-embedded metadata cannot prove byte equality. Withheld fields keep inspection partial. A changed
+embedded metadata cannot prove byte equality. When the enclosing archives have matching
+complete digests and sizes, a member with the same path, kind and size is `unchanged`
+with reason `enclosing_archive_unchanged`. This proves equality without reading the member
+payload. A changed archive or missing whole-archive digest leaves that member `unverified`.
+The original snapshot still records which member digests, metadata and nested listings
+were unavailable. Those independent gaps can keep aggregate coverage partial.
+
+`metadata_status` is `not_applicable` for manifests, container definitions and OCI paths
+outside artifact inspection. Withheld artifact fields keep inspection partial. A changed
 value for a uniquely paired metadata field can still be reported, but equal retained fields
 cannot establish equality of partial observations. An opaque archive can have unchanged bytes and unknown
 membership. Even an unchanged Dockerfile has unknown build context, including directory copies, ignore
@@ -94,10 +102,12 @@ incompatible. A target rule change affects target assertions independently. Insp
 
 ## Compare earlier snapshots
 
-Earlier inventories (`1.0.0` and `1.1.0`) use different target rules.
-Comparing those against `1.2.0` yields `incompatible_target_rules`. Manifest facts
-version `2` records additional XML structure and normalizes Maven's default type.
-A version `1` observation makes direct deltas unavailable with `incompatible_manifest_facts`.
+Target inventory `1.3.0` reserves inspection budgets for artifacts and recognizes OCI
+components within observed layouts. Comparisons with earlier target rules yield
+`incompatible_target_rules`. Manifest facts version `3` adds ordered requirements and
+Gradle declarations, decoded XML evidence and Gradle catalog table support.
+Versions `1` and `2` remain readable, but direct deltas are unavailable for these
+older facts with reason `incompatible_manifest_facts`.
 The reader can still compare independent observations. To compare the affected sections,
 capture both revisions with the same current observer.
 

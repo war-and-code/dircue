@@ -202,3 +202,35 @@ func TestVendoredExecutableArchive(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestSnapshotTargetsOCIRequiresLayout(t *testing.T) {
+	root := fixtures(t, map[string]string{
+		"docs/index.json": "{}", "index.json": "{}", "oci-layout": "{}", "blobs/sha256/a": "x",
+		"nested/oci-layout": "{}", "nested/index.json": "{}", "nested/blobs/sha256/b": "x",
+		"nested/sub/index.json": "{}", "orphan/blobs/sha256/c": "x", "orphan/index.json": "PK\x03\x04",
+	})
+	observer := &SnapshotTargets{}
+	if _, err := Scan(t.Context(), root, Options{Source: "directory", Targets: observer}); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, e := range observer.Report.Entries {
+		got[e.Path] = e.Kind
+	}
+	for _, p := range []string{"index.json", "blobs/sha256/a", "nested/index.json", "nested/blobs/sha256/b"} {
+		if got[p] != "oci_component" {
+			t.Fatal(got)
+		}
+	}
+	for _, p := range []string{"docs/index.json", "nested/sub/index.json", "orphan/blobs/sha256/c"} {
+		if got[p] != "" {
+			t.Fatal(got)
+		}
+	}
+	if got["orphan/index.json"] != "archive" {
+		t.Fatal("archive signature lost", got)
+	}
+	if err := targets.Validate(observer.Report, nil); err != nil {
+		t.Fatal(err)
+	}
+}

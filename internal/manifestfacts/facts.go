@@ -15,7 +15,7 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
-const Version = "2"
+const Version = "3"
 const MaxFiles = 16384
 const MaxOrderTokens = 65536
 
@@ -78,13 +78,14 @@ func (c *Collector) Observe(name, status string, data []byte) {
 			f.RemainderSHA256, f.OrderSHA256 = cargo(data)
 		default:
 			lower := strings.ToLower(path.Base(name))
+			_, requirementsRoot := resolutionrules.RequirementsPath(name)
 			switch {
 			case resolutionrules.NuGetXMLInput(name):
 				f.observeNuGet(data)
-			case lower == "requirements.txt" || strings.HasPrefix(lower, "requirements-") && strings.HasSuffix(lower, ".txt"):
-				f.RemainderSHA256, f.OrderSHA256 = requirements(data)
+			case requirementsRoot:
+				f.RemainderSHA256, f.OrderSHA256, f.Order = requirements(data)
 			case lower == "build.gradle" || lower == "build.gradle.kts":
-				f.RemainderSHA256, f.OrderSHA256 = gradle(data)
+				f.RemainderSHA256, f.OrderSHA256, f.Order = gradle(data)
 			}
 
 		}
@@ -103,7 +104,7 @@ func (c *Collector) Observe(name, status string, data []byte) {
 			// The first observation's resource cost depends on read order.
 			// Discard the affected aggregate evidence on conflict so later
 			// budget decisions cannot depend on which bytes arrived first.
-			if path.Base(name) == "pom.xml" {
+			if len(old.Order) > 0 || len(f.Order) > 0 {
 				c.discardOrder()
 			}
 			if path.Base(name) == "libs.versions.toml" {
@@ -191,11 +192,34 @@ type element struct {
 	Children []element  `xml:",any"`
 }
 
+func orderDigest(order []string) string {
+	b, _ := json.Marshal(order)
+	return digest(b)
+}
+
+var emptyOrderDigest = orderDigest(nil)
+
+// HasOrder distinguishes an empty declaration list from a capped list whose
+// whole-order digest survived but whose per-declaration tokens did not.
+func (f File) HasOrder() bool {
+	return len(f.Order) > 0 || f.OrderSHA256 == emptyOrderDigest
+}
+
+func orderedFacts(remainder []byte, order []string) (string, string, []string) {
+	if len(order) > 128 {
+		// A capped sequence can still establish that the overall order differs.
+		return digest(remainder), orderDigest(order), nil
+	}
+	for i, identity := range order {
+		order[i] = digest([]byte(identity))
+	}
+	return digest(remainder), orderDigest(order), order
+}
+
 // mavenTree separates ordinary direct declarations from the remaining
 // project model. Exclusions and indirection have independent hashes.
 func mavenTree(root element) (string, string, []string) {
-	var order, tokens []string
-	orderOK := true
+	var order []string
 	var walk func(*element, int, string) bool
 	walk = func(e *element, depth int, parent string) bool {
 		if depth == 2 && parent == "dependencies" && e.XMLName.Local == "dependency" {
@@ -225,14 +249,7 @@ func mavenTree(root element) (string, string, []string) {
 			if typ == "" {
 				typ = "jar"
 			}
-			identity := g + ":" + a + ":" + typ + ":" + vals["classifier"]
-			order = append(order, identity)
-			if len(tokens) < 128 && orderOK {
-				tokens = append(tokens, digest([]byte(identity)))
-			} else {
-				tokens = nil
-				orderOK = false
-			}
+			order = append(order, g+":"+a+":"+typ+":"+vals["classifier"])
 			return true
 		}
 		if strings.TrimSpace(string(e.Content)) == "" {
@@ -259,8 +276,7 @@ func mavenTree(root element) (string, string, []string) {
 	if err != nil {
 		return "", "", nil
 	}
-	o, _ := json.Marshal(order)
-	return digest(b), digest(o), tokens
+	return orderedFacts(b, order)
 }
 
 // npm separates the four standard literal dependency maps from all other

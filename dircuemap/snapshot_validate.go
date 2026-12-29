@@ -72,8 +72,8 @@ func (s *SnapshotReport) consistentEvidence() bool {
 		}
 	}
 	if t := s.Targets; t != nil {
-		// Versions 1.1 and 1.2 share named candidates but differ in signature detection.
-		requireTargets := (t.Version == targets.Version || t.Version == "1.1.0") && t.Coverage.Enumeration == "complete"
+		// The original inventory did not include every manifest.
+		requireTargets := t.Version != "1.0.0" && t.Coverage.Enumeration == "complete"
 		// Every declaration project and unassigned manifest came from a
 		// selected path, even when its digest could not be retained.
 		if requireTargets && s.Map.ResolutionUnits != nil {

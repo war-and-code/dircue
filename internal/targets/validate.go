@@ -26,7 +26,7 @@ func Validate(r *Report, d *mapdoc.Document) error {
 	if r == nil {
 		return fmt.Errorf("missing targets")
 	}
-	if r.Provider != "dircue-targets" || r.Version != Version && r.Version != "1.1.0" && r.Version != "1.0.0" {
+	if r.Provider != "dircue-targets" || r.Version != Version && r.Version != "1.2.0" && r.Version != "1.1.0" && r.Version != "1.0.0" {
 		return fmt.Errorf("unsupported target provider/version")
 	}
 	if normalized, err := NormalizeLimits(r.Limits); err != nil {
@@ -105,7 +105,7 @@ func Validate(r *Report, d *mapdoc.Document) error {
 		if e.Identity.Status != "complete" && r.Coverage.Identity == "complete" {
 			return fmt.Errorf("complete identity coverage has unobserved entries")
 		}
-		if e.Inspection.Status != "complete" && r.Coverage.Inspection == "complete" {
+		if e.Inspection.Status != "complete" && r.Coverage.Inspection == "complete" && (r.Version != Version || ArtifactInspectable(e.Kind)) {
 			return fmt.Errorf("complete inspection coverage has uninspected entries")
 		}
 		if !safeCode(e.Inspection.Reason) || len(e.Roles) > 32 || len(e.Associations) > maxAssociations {
@@ -121,6 +121,15 @@ func Validate(r *Report, d *mapdoc.Document) error {
 		default:
 			return fmt.Errorf("unsupported target kind")
 		}
+		if r.Version == Version {
+			if !ArtifactInspectable(e.Kind) {
+				if e.Inspection.Status != "unsupported" || e.Inspection.Reason != "not_artifact_format" || e.Inspection.Metadata != nil {
+					return fmt.Errorf("invalid non-artifact inspection")
+				}
+			} else if e.Inspection.Reason == "not_artifact_format" {
+				return fmt.Errorf("artifact inspection cannot be marked inapplicable")
+			}
+		}
 		switch e.Inspection.Status {
 		case "complete", "partial", "uninspected", "unsupported", "unreadable":
 		default:
@@ -131,6 +140,13 @@ func Validate(r *Report, d *mapdoc.Document) error {
 		}
 		if e.Kind != "container_definition" && e.ContextCoverage != "" {
 			return fmt.Errorf("context coverage on non-container")
+		}
+		if r.Version == Version && r.Coverage.Enumeration == "complete" && e.Kind == "oci_component" {
+			marker, ok := OCIMarker(e.Path)
+			layout, found := parents[ID(marker, e.ParentArchive)]
+			if !ok || !found || layout.Kind != "oci_layout" {
+				return fmt.Errorf("OCI component lacks layout marker")
+			}
 		}
 		if !safePath(e.Path) {
 			return fmt.Errorf("invalid target path")
