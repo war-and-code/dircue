@@ -18,8 +18,7 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/projects"
 )
 
-const Version = "1.1.0"
-const PreviousVersion = "1.0.0"
+const Version = "1.2.0"
 const outputReserve = 1536
 
 type Limits struct {

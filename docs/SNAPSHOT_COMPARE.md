@@ -94,8 +94,8 @@ incompatible. A target rule change affects target assertions independently. Insp
 
 ## Compare earlier snapshots
 
-Target inventories from the earlier draft (`1.0.0`) use narrower candidate rules.
-Comparing those against `1.1.0` yields `incompatible_target_rules`. Manifest facts
+Earlier inventories (`1.0.0` and `1.1.0`) use different target rules.
+Comparing those against `1.2.0` yields `incompatible_target_rules`. Manifest facts
 version `2` records additional XML structure and normalizes Maven's default type.
 A version `1` observation makes direct deltas unavailable with `incompatible_manifest_facts`.
 The reader can still compare independent observations. To compare the affected sections,

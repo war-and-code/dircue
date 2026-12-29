@@ -72,10 +72,20 @@ func (s *SnapshotReport) consistentEvidence() bool {
 		}
 	}
 	if t := s.Targets; t != nil {
+		// Versions 1.1 and 1.2 share named candidates but differ in signature detection.
+		requireTargets := (t.Version == targets.Version || t.Version == "1.1.0") && t.Coverage.Enumeration == "complete"
+		// Every declaration project and unassigned manifest came from a
+		// selected path, even when its digest could not be retained.
+		if requireTargets && s.Map.ResolutionUnits != nil {
+			for _, m := range s.Map.ResolutionUnits.Unassigned {
+				seen[m.Path] = true
+			}
+		}
 		for _, e := range t.Entries {
 			if e.ParentArchive != "" {
 				continue
 			}
+			delete(seen, e.Path)
 			if h := digests[e.Path]; h != "" {
 				m := e.Inspection.Metadata
 				if e.Identity.Status == "complete" && e.Identity.SHA256 != h || m != nil && m.ReadScope == "complete" && m.SHA256 != h {
@@ -84,8 +94,10 @@ func (s *SnapshotReport) consistentEvidence() bool {
 				delete(digests, e.Path)
 			}
 		}
-		// Only apply the current candidate rules to their own inventory.
-		if t.Version == targets.Version && t.Coverage.Enumeration == "complete" {
+		if requireTargets {
+			if len(seen) > 0 {
+				return false
+			}
 			for p := range digests {
 				if targets.Kind(p, false) != "" {
 					return false

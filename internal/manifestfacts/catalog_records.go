@@ -74,6 +74,10 @@ func catalogLiterals(obj map[string]any) ([]CatalogEntry, string) {
 	status := "complete"
 	out := make([]CatalogEntry, 0, min(len(keys), MaxCatalogEntries))
 	for _, key := range keys {
+		if len(out) == MaxCatalogEntries {
+			status = "partial"
+			break
+		}
 		alias := normalize(key)
 		if !catalogAlias.MatchString(key) || aliases[alias] != 1 {
 			status = "partial"
@@ -81,10 +85,6 @@ func catalogLiterals(obj map[string]any) ([]CatalogEntry, string) {
 		}
 		module, version, valid := catalogLiteral(libs[key], versions)
 		if !valid {
-			status = "partial"
-			continue
-		}
-		if len(out) == MaxCatalogEntries {
 			status = "partial"
 			continue
 		}
@@ -97,7 +97,7 @@ func catalogLiteral(value any, versions map[string]any) (string, string, bool) {
 	module, version := "", ""
 	if s, ok := value.(string); ok {
 		parts := strings.Split(s, ":")
-		if len(parts) != 3 {
+		if len(parts) != 3 || parts[2] == "" {
 			return "", "", false
 		}
 		module = parts[0] + ":" + parts[1]
@@ -140,6 +140,9 @@ func catalogLiteral(value any, versions map[string]any) (string, string, bool) {
 					return "", "", false
 				}
 			default:
+				return "", "", false
+			}
+			if version == "" {
 				return "", "", false
 			}
 		}

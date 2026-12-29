@@ -174,6 +174,13 @@ func TestGradleLiteralAndAmbiguity(t *testing.T) {
 	if len(d.Changed) != 1 || d.Coverage != "partial" {
 		t.Fatalf("gradle: %+v", d)
 	}
+	for _, spec := range []string{"[1,2)", "]1,2[", "1.+"} {
+		b.GradleDependencies[0].Value = "g:a:" + spec
+		d := Compare(a, b, x, y, Limits{})
+		if len(d.Changed) != 1 || d.Changed[0].HeadValue.Version != spec {
+			t.Fatalf("gradle version %q: %+v", spec, d)
+		}
+	}
 	q := x.projects["build.gradle"]
 	q.records = []Declaration{{Manifest: "build.gradle", Ecosystem: "maven", Key: "g:a:jar", Coordinate: "g:a", Version: "1"}, {Manifest: "build.gradle", Ecosystem: "maven", Key: "g:a:zip", Coordinate: "g:a", Version: "2"}}
 	x.projects["build.gradle"] = q
@@ -332,5 +339,64 @@ func TestMissingOrPartialDeclarationsCannotProveRemoval(t *testing.T) {
 				t.Fatalf("reverse false addition: %+v", reverse)
 			}
 		})
+	}
+}
+
+func TestStructuralRolesAndManifestPaths(t *testing.T) {
+	for _, name := range []string{"Clock.csproj", "Toolchain.csproj", "My#Lib/Project.csproj"} {
+		project := "<Project><ItemGroup><PackageReference Include=\"Example\" Version=\"1\"/></ItemGroup></Project>"
+		a, x := saved(t, "nuget", name, project)
+		b, y := saved(t, "nuget", name, strings.Replace(project, "1", "2", 1))
+		d := Compare(a, b, x, y, Limits{})
+		if len(d.Changed) != 1 || d.Changed[0].BaseValue.Manifest != name || len(d.StructuralChanges) != 0 {
+			t.Fatalf("%s: %+v", name, d)
+		}
+	}
+	for _, p := range []string{"packages.App.lock.json", "Package.resolved", "go.work.sum", "pnpm-lock.yaml"} {
+		if structuralRole(p, nil) != "lockfile_changed" {
+			t.Fatal(p)
+		}
+	}
+	if structuralRole("gradle/wrapper/gradle-wrapper.properties", []string{"wrapper-properties"}) != "build_or_toolchain_config_changed" {
+		t.Fatal("wrapper")
+	}
+}
+
+func TestDeltaExactByteBoundary(t *testing.T) {
+	b, y := saved(t, "npm", "package.json", "{\"name\":\"app\",\"dependencies\":{\"a\":\"1\",\"b\":\"2\",\"c\":\"3\",\"d\":\"4\",\"e\":\"5\"}}")
+	want := Compare(nil, b, nil, y, Limits{}, "selection_limits_changed")
+	want.limit(want.rows() - 1)
+	data, _ := json.Marshal(want)
+	got := Compare(nil, b, nil, y, Limits{OutputBytes: len(data)}, "selection_limits_changed")
+	encoded, _ := json.Marshal(got)
+	if string(encoded) != string(data) || len(got.Added) == 0 {
+		t.Fatalf("wanted %s, got %s", data, encoded)
+	}
+}
+
+func TestMavenVersionUncertainty(t *testing.T) {
+	for _, version := range []string{"<version/>", "<version>LATEST</version>", "<version>RELEASE</version>"} {
+		a, x := saved(t, "maven", "pom.xml", "<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId>"+version+"</dependency></dependencies></project>")
+		d := Compare(a, a, x, x, Limits{})
+		if d.Coverage != "partial" || !signal(d, "unmodeled_or_conditional_declaration") {
+			t.Fatalf("%s: %+v", version, d)
+		}
+	}
+}
+
+func TestUnrelatedAmbiguityDoesNotChangeVariantPairing(t *testing.T) {
+	for _, other := range []string{"a", "z"} {
+		makePOM := func(variant, version string) string {
+			dep := func(name, typ string) string {
+				return "<dependency><groupId>g</groupId><artifactId>" + name + "</artifactId><type>" + typ + "</type><version>" + version + "</version></dependency>"
+			}
+			return "<project><dependencies>" + dep("m", variant) + dep(other, "jar") + dep(other, "zip") + "</dependencies></project>"
+		}
+		a, x := saved(t, "maven", "pom.xml", makePOM("jar", "1"))
+		b, y := saved(t, "maven", "pom.xml", makePOM("war", "2"))
+		d := Compare(a, b, x, y, Limits{})
+		if len(d.Changed) != 1 || d.Changed[0].BaseValue.Coordinate != "g:m" || !signal(d, "ambiguous_declaration_match") {
+			t.Fatalf("%s: %+v", other, d)
+		}
 	}
 }

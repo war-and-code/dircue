@@ -358,16 +358,11 @@ func compareResolution(a, b *savedSnapshot, budget diffBudget) UnitChanges {
 		case row.Reason == "incompatible_rules" || row.Reason == "incompatible_fingerprints" || row.Status == "unmappable" && (old == nil || next == nil):
 			row.DependencyDelta = dependencydelta.Unavailable(row.Reason)
 		default:
-			row.DependencyDelta = dependencydelta.Compare(old, next, left, right, dependencydelta.Limits{Rows: max(1, min(2048, budget.rows-1)), OutputBytes: max(256, min(1<<20, budget.bytes-512)), ValueBytes: reportdiff.MaxFieldValueBytes})
-			if dscope.Coverage != "complete" {
-				d := &row.DependencyDelta
-				if d.Coverage == "complete" {
-					d.Coverage = "partial"
-				}
-				d.Reasons = append(d.Reasons, dscope.Reasons...)
-				slices.Sort(d.Reasons)
-				d.Reasons = slices.Compact(d.Reasons)
-			}
+			row.DependencyDelta = dependencydelta.Compare(old, next, left, right, dependencydelta.Limits{
+				Rows:        max(1, budget.rows-1),
+				OutputBytes: max(256, budget.bytes-512),
+				ValueBytes:  reportdiff.MaxFieldValueBytes,
+			}, dscope.Reasons...)
 		}
 		d := &row.DependencyDelta
 		if d.Coverage != "complete" {

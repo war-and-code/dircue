@@ -13,6 +13,11 @@ import (
 const maxAssociations = 256
 const associationWorkLimit = 1 << 20
 
+func (a Association) validReferences() bool {
+	return (a.UnitID != "" || a.ComponentID != "") && len(a.UnitID) <= 2048 && len(a.ComponentID) <= 2048 &&
+		(a.MemberID == "" || safePath(a.MemberID)) && (a.Evidence == "." || safePath(a.Evidence))
+}
+
 func CompareAssociation(a, b Association) int {
 	if n := strings.Compare(a.UnitID, b.UnitID); n != 0 {
 		return n
@@ -194,6 +199,10 @@ func (r *Report) Associate(d *mapdoc.Document) {
 				if work > associationWorkLimit {
 					limited = true
 					return
+				}
+				if !a.validReferences() {
+					limited = true
+					continue
 				}
 				if seen[a] {
 					continue

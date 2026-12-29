@@ -296,6 +296,10 @@ func TestEmbeddedContainerContextAndTrimmedMembership(t *testing.T) {
 func TestRejectInconsistentExtentAndAccounting(t *testing.T) {
 	for _, mutate := range []func(*Report){
 		func(r *Report) { r.Coverage.HashBytes-- },
+		func(r *Report) {
+			e := &r.Entries[0].Inspection
+			e.Status, e.Metadata.Status, e.Metadata.WithheldFields = "complete", "complete", 1
+		},
 		func(r *Report) { r.Coverage.InspectionBytes-- },
 		func(r *Report) { r.Entries[0].Inspection.Metadata.SHA256 = digest([]byte("other")) },
 		func(r *Report) { r.Entries[0].Inspection.Metadata = nil; r.Entries[0].Inspection.Status = "complete" },
@@ -379,5 +383,20 @@ func TestRejectDriveArchivePathsAndContradictoryReadScopes(t *testing.T) {
 		if Validate(r, nil) == nil {
 			t.Fatal("contradictory extent admitted")
 		}
+	}
+}
+
+func TestAssociationOmissionForOversizedReference(t *testing.T) {
+	r := New(Limits{})
+	if err := r.Observe(t.Context(), *candidate("a.jar", []byte("input")), "archive"); err != nil {
+		t.Fatal(err)
+	}
+	d := &mapdoc.Document{ResolutionUnits: &mapdoc.ResolutionReport{Units: []mapdoc.ResolutionUnit{{ID: strings.Repeat("u", 2049), Root: "."}}}}
+	r.Associate(d)
+	if len(r.Entries[0].Associations) != 0 || r.Omissions["association_limit"] != 1 || r.Status != "partial" {
+		t.Fatal(r)
+	}
+	if err := Validate(r, d); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -78,8 +78,8 @@ func (s *SnapshotTargets) finish(ctx context.Context, root *os.Root, opts Option
 			s.Report.Omit("file_too_large", 1)
 		}
 		kind := targets.Kind(j.path, j.executable)
-		if kind == "" {
-			kind = s.kinds[j.path]
+		if signature := s.kinds[j.path]; kind == "" || kind == "executable" && signature == "archive" {
+			kind = signature
 		}
 		if unassigned[j.path] {
 			kind = "manifest"

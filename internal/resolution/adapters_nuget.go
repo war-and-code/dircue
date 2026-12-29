@@ -45,7 +45,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	// Explicit literal lock paths may claim another project's lock. A value
 	// in a shared import can be relative to any consuming project.
 	for _, name := range a.paths {
-		if !nugetXMLInput(name) {
+		if !resolutionrules.NuGetXMLInput(name) {
 			continue
 		}
 		if a.files[name].Status != "complete" {
@@ -503,15 +503,6 @@ func readMSBuild(input []byte, remaining int) (file msbuildFile) {
 		record("reason", "unsupported_msbuild_xml")
 	}
 	return
-}
-
-// nugetXMLInput selects MSBuild sources already retained by the NuGet adapter.
-func nugetXMLInput(name string) bool {
-	switch strings.ToLower(path.Ext(name)) {
-	case ".props", ".targets", ".user":
-		return true
-	}
-	return nugetProject(name)
 }
 
 func nugetProject(name string) bool {

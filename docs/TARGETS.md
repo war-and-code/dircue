@@ -5,9 +5,8 @@ resolution-unit proposals. A repository containing only loose JAR files needs no
 synthetic project. Enable `--targets` on snapshot profiling; the Go snapshot API
 accepts target limits. The resulting `targets` observation is validated against
 [`targets.schema.json`](../schema/targets.schema.json).
-The expanded candidate rules emit target inventory version `1.1.0`.
-Saved version `1.0.0` inventories remain readable but cover the older candidate
-population.
+The expanded candidate rules emit target inventory version `1.2.0`.
+Saved `1.0.0` and `1.1.0` inventories remain readable with their original rules.
 
 Each retained physical path has one stable `target:` identity derived from its
 root-relative path. Its kind, selected size, role evidence and unit associations
@@ -71,8 +70,11 @@ artifact inspector. An explicit scanner max-file-bytes ceiling also skips target
 files while retaining their paths, and marks candidate enumeration partial
 because hidden signatures may be unobserved. Symlinks and special files are
 never followed; their skipped scopes remain explicit. Candidate detection uses
-named formats, executable bits and signatures from already observed scanner
-prefixes, rather than claiming to classify every possible binary encoding.
+named formats, executable bits and signatures from scanner prefixes. When
+language detection skips a vendored file with no recognized target name, the
+scanner checks up to 262 bytes for signatures independently of text metrics.
+An archive signature takes precedence over an executable bit. Other binary
+encodings may go undetected.
 The selected path accumulator additionally caps at 100,000
 files and 32 MiB of path text; overflow discards that accumulator deterministically.
 At most 256 associations are retained per target. Association indexes admit at

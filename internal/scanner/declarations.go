@@ -28,7 +28,7 @@ func declarationCandidate(root *os.Root, item job) *declarations.Candidate {
 // captureManifestCandidate observes exactly the bytes the declaration reader
 // selected; it does not open or select additional source files.
 func captureManifestCandidate(c *declarations.Candidate, facts *manifestfacts.Collector) *declarations.Candidate {
-	if c == nil || facts == nil {
+	if c == nil || facts == nil || c.Legacy != nil {
 		return c
 	}
 	copy := *c
@@ -40,8 +40,6 @@ func captureManifestCandidate(c *declarations.Candidate, facts *manifestfacts.Co
 			status = "unreadable"
 		} else if size != c.Size || size != int64(len(data)) {
 			status = "changed"
-		} else if size >= maximum {
-			status = "oversize"
 		}
 		facts.Observe(c.Path, status, data)
 		return data, size, err

@@ -8,12 +8,14 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // Compare compares paired units. A nil unit is permitted only when its absence
 // has independently been established in a compatible, complete saved scope.
-func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limits) Delta {
+func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limits, scopeReasons ...string) Delta {
 	if base == nil && head == nil {
 		return Unavailable("missing_unit_observation")
 	}
@@ -24,6 +26,7 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 	if limits.OutputBytes <= 0 {
 		limits.OutputBytes = 1 << 20
 	}
+	limits.OutputBytes = min(limits.OutputBytes, 1<<20)
 	if limits.ValueBytes <= 0 {
 		limits.ValueBytes = 4096
 	}
@@ -42,10 +45,12 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 	// old and one new declaration remain for the same manifest and coordinate.
 	old, newer := map[string][]Declaration{}, map[string][]Declaration{}
 	for _, v := range a {
-		old[group(v)] = append(old[group(v)], v)
+		k := group(v)
+		old[k] = append(old[k], v)
 	}
 	for _, v := range b {
-		newer[group(v)] = append(newer[group(v)], v)
+		k := group(v)
+		newer[k] = append(newer[k], v)
 	}
 	keys := map[string]bool{}
 	for k := range old {
@@ -59,10 +64,9 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 		ordered = append(ordered, k)
 	}
 	slices.Sort(ordered)
+	canPairVariants := d.Coverage == "complete"
 	for _, k := range ordered {
 		x, y := old[k], newer[k]
-		slices.SortFunc(x, recordCompare)
-		slices.SortFunc(y, recordCompare)
 		var missing, added []Declaration
 		i, j := 0, 0
 		for i < len(x) || j < len(y) {
@@ -79,7 +83,7 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 			}
 		}
 		pair := len(missing) == 1 && len(added) == 1
-		if pair && missing[0].Key != added[0].Key && (d.Coverage != "complete" || len(x) != 1 || len(y) != 1 || !variantCoverage[missing[0].Manifest]) {
+		if pair && missing[0].Key != added[0].Key && (!canPairVariants || len(x) != 1 || len(y) != 1 || !variantCoverage[missing[0].Manifest]) {
 			pair = false
 		}
 		if pair {
@@ -105,9 +109,13 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 		}
 	}
 	structure(base, head, left, right, &d)
+	// Charge scope qualifications to the same byte budget as unit evidence.
+	for _, reason := range scopeReasons {
+		d.qualify("", "", reason)
+	}
 	slices.SortFunc(d.Added, recordCompare)
 	slices.SortFunc(d.Removed, recordCompare)
-	slices.SortFunc(d.StructuralChanges, func(a, b Signal) int { return strings.Compare(a.Path+"\x00"+a.Code, b.Path+"\x00"+b.Code) })
+	slices.SortFunc(d.StructuralChanges, func(a, b Signal) int { return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code)) })
 	d.StructuralChanges = slices.Compact(d.StructuralChanges)
 	slices.Sort(d.Reasons)
 	d.Reasons = slices.Compact(d.Reasons)
@@ -120,58 +128,33 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 		}
 		return true
 	}
-	omitted := false
-	d.Added = slices.DeleteFunc(d.Added, func(v Declaration) bool {
-		if !valid(v) {
-			omitted = true
-			return true
-		}
-		return false
-	})
-	d.Removed = slices.DeleteFunc(d.Removed, func(v Declaration) bool {
-		if !valid(v) {
-			omitted = true
-			return true
-		}
-		return false
-	})
-	d.Changed = slices.DeleteFunc(d.Changed, func(v Change) bool {
-		if !valid(v.BaseValue) || !valid(v.HeadValue) {
-			omitted = true
-			return true
-		}
-		return false
-	})
+	original := d.rows()
+	d.Added = slices.DeleteFunc(d.Added, func(v Declaration) bool { return !valid(v) })
+	d.Removed = slices.DeleteFunc(d.Removed, func(v Declaration) bool { return !valid(v) })
+	d.Changed = slices.DeleteFunc(d.Changed, func(v Change) bool { return !valid(v.BaseValue) || !valid(v.HeadValue) })
+	omitted := d.rows() != original
 	for i := range d.StructuralChanges {
 		if len(d.StructuralChanges[i].Path) > limits.ValueBytes {
 			d.StructuralChanges[i].Path = ""
 			omitted = true
 		}
 	}
-	for len(d.Added)+len(d.Removed)+len(d.Changed)+len(d.StructuralChanges) > limits.Rows {
-		drop(&d)
-		omitted = true
-	}
-	if omitted {
-		d.limit()
-		for len(d.Added)+len(d.Removed)+len(d.Changed)+len(d.StructuralChanges) > limits.Rows {
-			if !drop(&d) {
-				break
-			}
-		}
+	limited := omitted || original > limits.Rows
+	if limited {
+		d.limit(limits.Rows)
 	}
 	data, _ := json.Marshal(d)
 	if len(data) > limits.OutputBytes {
-		d.limit()
-		data, _ = json.Marshal(d)
-		size := len(data)
-		for size > limits.OutputBytes {
-			removed, ok := dropSized(&d)
-			if !ok {
-				break
-			}
-			size -= removed
+		if !limited {
+			d.limit(limits.Rows)
+			data, _ = json.Marshal(d)
 		}
+		excess := len(data) - limits.OutputBytes
+		trimBytes(&d.Changed, &excess, -1)
+		trimBytes(&d.Removed, &excess, -1)
+		trimBytes(&d.Added, &excess, -1)
+		trimBytes(&d.StructuralChanges, &excess, len(d.StructuralChanges)-1)
+		trimBytes(&d.Reasons, &excess, slices.Index(d.Reasons, "delta_limit_reached"))
 	}
 	return d
 }
@@ -243,53 +226,39 @@ func (d *Delta) qualify(code, p, reason string) {
 		d.Reasons = append(d.Reasons, reason)
 	}
 }
-func (d *Delta) limit() {
-	d.Coverage = "partial"
-	s := Signal{Code: "delta_limit_reached"}
-	if !slices.Contains(d.StructuralChanges, s) {
-		d.StructuralChanges = append(d.StructuralChanges, s)
-	}
-	if !slices.Contains(d.Reasons, "delta_limit_reached") {
-		d.Reasons = append(d.Reasons, "delta_limit_reached")
-		slices.Sort(d.Reasons)
-	}
+func (d *Delta) rows() int {
+	return len(d.Added) + len(d.Removed) + len(d.Changed) + len(d.StructuralChanges)
 }
-func drop(d *Delta) bool {
-	_, ok := dropSized(d)
-	return ok
-}
-func dropSized(d *Delta) (int, bool) {
-	var value any
-	if len(d.Changed) > 0 {
-		value = d.Changed[len(d.Changed)-1]
-		d.Changed = d.Changed[:len(d.Changed)-1]
-	} else if len(d.Removed) > 0 {
-		value = d.Removed[len(d.Removed)-1]
-		d.Removed = d.Removed[:len(d.Removed)-1]
-	} else if len(d.Added) > 0 {
-		value = d.Added[len(d.Added)-1]
-		d.Added = d.Added[:len(d.Added)-1]
-	} else {
-		for i := len(d.StructuralChanges) - 1; i >= 0; i-- {
-			if d.StructuralChanges[i].Code != "delta_limit_reached" {
-				value = d.StructuralChanges[i]
-				d.StructuralChanges = append(d.StructuralChanges[:i], d.StructuralChanges[i+1:]...)
-				b, _ := json.Marshal(value)
-				return len(b), true
-			}
-		}
-		for i := len(d.Reasons) - 1; i >= 0; i-- {
-			if d.Reasons[i] != "delta_limit_reached" {
-				value = d.Reasons[i]
-				d.Reasons = append(d.Reasons[:i], d.Reasons[i+1:]...)
-				b, _ := json.Marshal(value)
-				return len(b), true
-			}
-		}
-		return 0, false
+
+// Reserve one row for the omission signal before admitting whole records.
+func (d *Delta) limit(rows int) {
+	remaining := rows - 1
+	keep := func(n int) int {
+		n = min(n, remaining)
+		remaining -= n
+		return n
 	}
-	b, _ := json.Marshal(value)
-	return len(b), true
+	d.StructuralChanges = d.StructuralChanges[:keep(len(d.StructuralChanges))]
+	d.Added = d.Added[:keep(len(d.Added))]
+	d.Removed = d.Removed[:keep(len(d.Removed))]
+	d.Changed = d.Changed[:keep(len(d.Changed))]
+	d.qualify("delta_limit_reached", "", "delta_limit_reached")
+	slices.Sort(d.Reasons)
+}
+
+// Account for the JSON separator too. The omission signal and reason survive.
+func trimBytes[T any](rows *[]T, excess *int, protected int) {
+	for i := len(*rows) - 1; i >= 0 && *excess > 0; i-- {
+		if i == protected {
+			continue
+		}
+		b, _ := json.Marshal((*rows)[i])
+		*excess -= len(b)
+		if len(*rows) > 1 {
+			*excess--
+		}
+		*rows = slices.Delete(*rows, i, i+1)
+	}
 }
 
 // A declaration proves its own presence. Absence requires complete direct
@@ -566,7 +535,7 @@ func compareDetails(a, b manifestfacts.File, p string, d *Delta) {
 	base := strings.ToLower(path.Base(p))
 	if base == "pom.xml" {
 		fields = []detail{{a.ExclusionsSHA256, b.ExclusionsSHA256, "exclusions_changed"}, {a.IndirectionSHA256, b.IndirectionSHA256, "property_or_version_indirection_changed"}, {a.ProfilesSHA256, b.ProfilesSHA256, "profiles_changed"}, {a.ImportsSHA256, b.ImportsSHA256, "parent_or_bom_changed"}}
-	} else if strings.HasSuffix(base, "proj") || strings.HasSuffix(base, ".props") || strings.HasSuffix(base, ".targets") {
+	} else if resolutionrules.NuGetXMLInput(p) {
 		fields = []detail{{a.ImportsSHA256, b.ImportsSHA256, "conditional_imports_changed"}}
 	}
 	for _, f := range fields {
@@ -655,26 +624,24 @@ func unexplainedReferences(u *mapdoc.ResolutionUnit) []mapdoc.ResolutionExternal
 }
 func structuralRole(p string, roles []string) string {
 	base := strings.ToLower(path.Base(p))
-	for _, r := range roles {
-		if r == "parent" || r == "bom-import" {
-			return "parent_or_bom_changed"
-		}
-	}
-	for _, r := range roles {
-		if strings.Contains(r, "lock") {
-			return "lockfile_changed"
-		}
+	if slices.Contains(roles, "parent") || slices.Contains(roles, "bom-import") {
+		return "parent_or_bom_changed"
 	}
 	if base == "directory.packages.props" {
 		return "central_management_changed"
 	}
-	if strings.Contains(base, "lock") || base == "go.sum" {
+	if resolution.IsAdapterLock(p) || slices.Contains(roles, "lockfile") || slices.Contains(roles, "dependency-lock") || slices.Contains(roles, "checksum") {
 		return "lockfile_changed"
 	}
-	if base == "go.work" || base == "pnpm-workspace.yaml" || strings.HasPrefix(base, "settings.gradle") {
+	switch base {
+	case "go.work", "pnpm-workspace.yaml", "settings.gradle", "settings.gradle.kts":
 		return "workspace_membership_changed"
+	case "directory.build.props", "directory.build.targets", "global.json", "gradle.properties",
+		"rust-toolchain", "rust-toolchain.toml", ".npmrc", "nuget.config":
+		return "build_or_toolchain_config_changed"
 	}
-	if base == "directory.build.props" || base == "directory.build.targets" || base == "global.json" || base == "gradle.properties" || strings.HasSuffix(base, ".gradle") || strings.HasSuffix(base, ".gradle.kts") || strings.Contains(base, "toolchain") || strings.HasPrefix(base, "rust-toolchain") || base == ".npmrc" || base == "nuget.config" {
+	if strings.HasSuffix(base, ".gradle") || strings.HasSuffix(base, ".gradle.kts") ||
+		slices.Contains(roles, "wrapper-properties") || slices.Contains(roles, "toolchain-config") {
 		return "build_or_toolchain_config_changed"
 	}
 	return ""

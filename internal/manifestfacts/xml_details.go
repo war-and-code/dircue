@@ -3,10 +3,12 @@ package manifestfacts
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 // xmlSignals hashes selected subtrees with a shared work budget. No source
-// strings are retained. Nil output means the independent evidence was limited.
+// strings are retained. An empty digest means the independent evidence was limited.
 func xmlSignals(root element, nuget bool) (exclusions, indirection, profiles, imports string, unmodeled bool) {
 	var ex, ind, pro, imp []string
 	budget := 4 << 20
@@ -61,14 +63,16 @@ func xmlSignals(root element, nuget bool) (exclusions, indirection, profiles, im
 		if nuget {
 			if strings.EqualFold(e.XMLName.Local, "Import") {
 				add(&imp, parent+":"+conditions, e)
-				for _, a := range e.Attr {
-					if strings.EqualFold(a.Name.Local, "Condition") {
-						unmodeled = true
-					}
-				}
 			}
 		} else {
 			switch e.XMLName.Local {
+			case "version":
+				if parent == "dependency" {
+					v := strings.TrimSpace(string(e.Content))
+					if v == "" || strings.EqualFold(v, "RELEASE") || strings.EqualFold(v, "LATEST") {
+						unmodeled = true
+					}
+				}
 			case "exclusions":
 				add(&ex, dependency, e)
 			case "properties":
@@ -115,16 +119,20 @@ func mavenDetails(data []byte) File {
 	unmodeled = unmodeled || directive
 	return File{RemainderSHA256: remainder, OrderSHA256: order, Order: tokens, ExclusionsSHA256: ex, IndirectionSHA256: ind, ProfilesSHA256: pro, ImportsSHA256: imp, Unmodeled: unmodeled}
 }
-func nugetDetails(data []byte) File {
+func (f *File) observeNuGet(data []byte) {
 	root, trivia, directive, ok := parseXML(data, "Project")
 	if !ok {
-		return File{}
+		return
 	}
-	_, _, _, imports, unmodeled := xmlSignals(root, true)
-	remainder, order := nugetTree(root)
-	if remainder != "" {
-		remainder = digest([]byte(remainder + trivia))
+	_, _, _, f.ImportsSHA256, f.Unmodeled = xmlSignals(root, true)
+	f.Unmodeled = f.Unmodeled || directive
+	if resolutionrules.MemberRole("nuget", f.Path) == "" {
+		// Imported configuration is structural in full, including package items.
+		f.RemainderSHA256 = f.SHA256
+	} else if remainder := nugetTree(root); remainder != "" {
+		f.RemainderSHA256 = digest([]byte(remainder + trivia))
 	}
-	unmodeled = unmodeled || directive
-	return File{RemainderSHA256: remainder, OrderSHA256: order, ImportsSHA256: imports, Unmodeled: unmodeled}
+	if f.RemainderSHA256 != "" {
+		f.OrderSHA256 = digest([]byte("nuget-unordered"))
+	}
 }

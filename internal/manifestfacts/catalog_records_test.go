@@ -37,6 +37,8 @@ managed = { module = "g:managed" }
 }
 func TestCatalogUnsafeAmbiguousAndBounds(t *testing.T) {
 	for _, body := range []string{
+		"foo='g:a:'\n",
+		"foo={module='g:a',version=''}\n",
 		"foo-bar='g:a:1'\nfoo_bar='g:b:2'\n",
 		"foo={module='g:a',version='token=private-canary'}\n",
 		"foo={module='g:a',version='ghp_privatecanary'}\n",

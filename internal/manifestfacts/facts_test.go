@@ -11,6 +11,12 @@ func maven(data []byte) (string, string) {
 	return f.RemainderSHA256, f.OrderSHA256
 }
 
+func nugetDetails(data []byte) File {
+	f := File{Path: "app.csproj", SHA256: digest(data)}
+	f.observeNuGet(data)
+	return f
+}
+
 func nuget(data []byte) (string, string) {
 	f := nugetDetails(data)
 	return f.RemainderSHA256, f.OrderSHA256

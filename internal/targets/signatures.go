@@ -5,6 +5,9 @@ import (
 	"encoding/binary"
 )
 
+// SignatureBytes covers the furthest supported magic, the TAR marker.
+const SignatureBytes = 257 + len("ustar")
+
 // Signature reuses the scanner's already observed prefix; it does not read or
 // validate payloads. An empty result makes no claim about arbitrary binary data.
 func Signature(b []byte) string {
@@ -18,7 +21,7 @@ func Signature(b []byte) string {
 			}
 		}
 	}
-	if bytes.HasPrefix(b, []byte("PK\x03\x04")) || bytes.HasPrefix(b, []byte("PK\x05\x06")) || bytes.HasPrefix(b, []byte("7z\xbc\xaf\x27\x1c")) || bytes.HasPrefix(b, []byte("\x1f\x8b")) || bytes.HasPrefix(b, []byte("BZh")) || bytes.HasPrefix(b, []byte("\xfd7zXZ\x00")) || len(b) >= 262 && string(b[257:262]) == "ustar" {
+	if bytes.HasPrefix(b, []byte("PK\x03\x04")) || bytes.HasPrefix(b, []byte("PK\x05\x06")) || bytes.HasPrefix(b, []byte("7z\xbc\xaf\x27\x1c")) || bytes.HasPrefix(b, []byte("\x1f\x8b")) || bytes.HasPrefix(b, []byte("BZh")) || bytes.HasPrefix(b, []byte("\xfd7zXZ\x00")) || len(b) >= SignatureBytes && string(b[257:SignatureBytes]) == "ustar" {
 		return "archive"
 	}
 	return ""

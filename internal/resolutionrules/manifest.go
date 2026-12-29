@@ -5,6 +5,15 @@ import (
 	"strings"
 )
 
+// NuGetXMLInput selects MSBuild sources already retained by the NuGet adapter.
+func NuGetXMLInput(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".props", ".targets", ".user":
+		return true
+	}
+	return MemberRole("nuget", name) != ""
+}
+
 // MaxSolutionMembers bounds both generated and saved solution groups.
 const MaxSolutionMembers = 4096
 

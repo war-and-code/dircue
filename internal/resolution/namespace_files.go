@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
@@ -89,7 +90,7 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 			base := path.Base(in.Path)
 			switch family {
 			case "nuget":
-				if !nugetXMLInput(base) && !isNuGetProjectConfig(base) && !strings.EqualFold(base, "packages.config") {
+				if !resolutionrules.NuGetXMLInput(base) && !isNuGetProjectConfig(base) && !strings.EqualFold(base, "packages.config") {
 					continue
 				}
 			case "gradle":

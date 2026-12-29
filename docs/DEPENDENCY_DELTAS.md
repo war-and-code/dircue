@@ -86,6 +86,11 @@ changed byte.
 retained static direct declarations and structural evidence for this unit;
 it does not establish effective, resolved or transitive graph coverage. A
 conditional observation or omitted declaration makes coverage partial.
+Maven dependencies with an explicitly empty version or a dynamic
+`RELEASE` or `LATEST` selector also qualify coverage. A missing version
+element can instead reflect dependency management. MSBuild import evidence
+covers project files and shared `.props`, `.targets` and `.user` inputs.
+The entire shared configuration remains structural evidence.
 Missing declaration observations or incompatible comparison scope make it
 unavailable. Missing observations never establish an empty dependency set. An unmatched record is
 reported as added or removed only when the opposite manifest retains complete
@@ -101,7 +106,7 @@ equivalence, authenticate a report producer, or authorize reuse of a baseline
 SBOM. Those decisions require independent head evidence and caller policy.
 
 The reusable internal API is `NewIndex(declarations, manifestFacts)` followed
-by `Compare(baseUnit, headUnit, baseIndex, headIndex, limits)`. Indexing happens
+by `Compare(baseUnit, headUnit, baseIndex, headIndex, limits, scopeReasons...)`. Indexing happens
 once per saved snapshot. A nil unit is accepted only after the caller proves
 absence in a compatible complete inventory. The caller handles incompatible
 scope with `Unavailable(reason)`. `Limits` defaults to 2048 combined rows,

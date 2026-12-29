@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 const Version = "2"
@@ -78,10 +79,8 @@ func (c *Collector) Observe(name, status string, data []byte) {
 		default:
 			lower := strings.ToLower(path.Base(name))
 			switch {
-			case strings.HasSuffix(lower, ".csproj"), strings.HasSuffix(lower, ".fsproj"), strings.HasSuffix(lower, ".vbproj"):
-				detail := nugetDetails(data)
-				f.RemainderSHA256, f.OrderSHA256, f.ImportsSHA256 = detail.RemainderSHA256, detail.OrderSHA256, detail.ImportsSHA256
-				f.Unmodeled = detail.Unmodeled
+			case resolutionrules.NuGetXMLInput(name):
+				f.observeNuGet(data)
 			case lower == "requirements.txt" || strings.HasPrefix(lower, "requirements-") && strings.HasSuffix(lower, ".txt"):
 				f.RemainderSHA256, f.OrderSHA256 = requirements(data)
 			case lower == "build.gradle" || lower == "build.gradle.kts":
@@ -201,14 +200,12 @@ func mavenTree(root element) (string, string, []string) {
 	walk = func(e *element, depth int, parent string) bool {
 		if depth == 2 && parent == "dependencies" && e.XMLName.Local == "dependency" {
 			vals := map[string]string{}
-			seen := map[string]bool{}
 			for _, ch := range e.Children {
 				switch ch.XMLName.Local {
 				case "groupId", "artifactId", "version", "scope", "type", "classifier", "optional":
-					if len(ch.Children) > 0 || len(ch.Attr) > 0 || seen[ch.XMLName.Local] {
+					if _, seen := vals[ch.XMLName.Local]; seen || len(ch.Children) > 0 || len(ch.Attr) > 0 {
 						return false
 					}
-					seen[ch.XMLName.Local] = true
 					v := strings.TrimSpace(string(ch.Content))
 					if strings.ContainsAny(v, "$@{}") && ch.XMLName.Local != "version" {
 						return false
@@ -236,7 +233,6 @@ func mavenTree(root element) (string, string, []string) {
 				tokens = nil
 				orderOK = false
 			}
-			*e = element{XMLName: e.XMLName}
 			return true
 		}
 		if strings.TrimSpace(string(e.Content)) == "" {

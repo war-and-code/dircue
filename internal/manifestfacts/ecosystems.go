@@ -97,7 +97,7 @@ func parseXML(data []byte, rootName string) (element, string, bool, bool) {
 	return root, hex.EncodeToString(trivia.Sum(nil)), hasDirective, true
 }
 
-func nugetTree(root element) (string, string) {
+func nugetTree(root element) string {
 	var visit func(*element, bool) bool
 	visit = func(e *element, conditional bool) bool {
 		for _, a := range e.Attr {
@@ -158,13 +158,13 @@ func nugetTree(root element) (string, string) {
 		return true
 	}
 	if !visit(&root, false) {
-		return "", ""
+		return ""
 	}
 	b, err := json.Marshal(root)
 	if err != nil {
-		return "", ""
+		return ""
 	}
-	return digest(b), digest([]byte("nuget-unordered"))
+	return digest(b)
 }
 
 func gomod(data []byte) (string, string) {

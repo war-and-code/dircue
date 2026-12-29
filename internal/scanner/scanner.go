@@ -1280,13 +1280,17 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 	if opts.Projects && vendored {
 		value.role = "vendored"
 	}
+	signatureOnly := false
 	if vendored && !(item.attrs.vendored == nil && isCIHookPath(item.path)) {
 		value.skipped = true
 		if opts.Metrics == nil || opts.Metrics.Scope != "text" {
 			if trace != nil {
 				setLanguageTraceDecision(trace, "excluded", "vendored", "", "", "")
 			}
-			return value, nil
+			if opts.Targets == nil || item.size < 2 || targets.Kind(item.path, false) != "" {
+				return value, nil
+			}
+			signatureOnly = true
 		}
 	}
 	if opts.MaxFileBytes > 0 && item.size > opts.MaxFileBytes {
@@ -1302,6 +1306,9 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 		return value, nil
 	}
 	visibleLimit, limit := workerReadLimits(item, opts)
+	if signatureOnly {
+		limit = min(limit, int64(targets.SignatureBytes))
+	}
 	var content []byte
 	var err error
 	var actualSize int64
@@ -1369,6 +1376,9 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 	classContent := content[:min(int64(len(content)), ClassificationBytes)]
 	if opts.Targets != nil {
 		value.targetKind = targets.Signature(classContent)
+		if signatureOnly {
+			return value, nil
+		}
 	}
 	if trace != nil {
 		trace.Extent.ClassifiedBytes = int64(len(classContent))

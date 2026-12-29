@@ -142,3 +142,56 @@ func TestWithheldVersionDoesNotImplyRemoval(t *testing.T) {
 		}
 	}
 }
+
+func TestMavenEvidenceAcrossReadPaths(t *testing.T) {
+	dep := "<dependency><groupId>org.example</groupId><artifactId>other</artifactId><version>1</version></dependency>"
+	a := strings.Replace(fixturePOM, "<dependencies>", "<dependencies>"+dep, 1)
+	b := strings.Replace(fixturePOM, "</dependencies>", dep+"</dependencies>", 1)
+	for _, projects := range []bool{false, true} {
+		opts := snapshotOptions()
+		opts.Projects = projects
+		opts.Map.DeclarationMaxInputBytes = int64(len(a))
+		d := compareSaved(t, saveFixture(t, map[string]string{"pom.xml": a}, opts), saveFixture(t, map[string]string{"pom.xml": b}, opts)).ResolutionUnits.Units[0].DependencyDelta
+		if len(d.StructuralChanges) != 1 || d.StructuralChanges[0].Code != "declaration_order_changed" {
+			t.Fatalf("projects=%v: %+v", projects, d)
+		}
+	}
+}
+
+func TestVendoredSignaturesIndependentOfMetrics(t *testing.T) {
+	files := map[string]string{"vendor/tool": "\x7fELFexample", "vendor/asset": "PK\x03\x04test", "vendor/data": strings.Repeat("0", 257) + "ustar"}
+	opts := snapshotOptions()
+	base := saveFixture(t, files, opts)
+	opts.Metrics, opts.MetricsScope = true, "text"
+	c := compareSaved(t, base, saveFixture(t, files, opts))
+	if c.Base.TargetCoverage.Retained != 3 || c.Head.TargetCoverage.Retained != 3 {
+		t.Fatal(c.Base.TargetCoverage, c.Head.TargetCoverage)
+	}
+	for _, row := range c.Targets.Entries {
+		if row.Status == "added" || row.Status == "removed" {
+			t.Fatal(row)
+		}
+	}
+}
+
+func TestSharedMSBuildImportChanges(t *testing.T) {
+	for _, name := range []string{"Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"} {
+		save := func(condition string) []byte {
+			return saveFixture(t, map[string]string{
+				"App.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+				name:         "<Project><Import Project=\"x.props\" Condition=\"" + condition + "\" /></Project>",
+				"x.props":    "<Project/>",
+			}, snapshotOptions())
+		}
+		d := compareSaved(t, save("A==1"), save("A==2")).ResolutionUnits.Units[0].DependencyDelta
+		found := false
+		for _, v := range d.StructuralChanges {
+			if v.Code == "conditional_imports_changed" && v.Path == name {
+				found = true
+			}
+		}
+		if !found || d.Coverage == "complete" {
+			t.Fatalf("%s: %+v", name, d)
+		}
+	}
+}

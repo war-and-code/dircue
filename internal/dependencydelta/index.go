@@ -11,6 +11,7 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
 	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
 )
 
 type project struct {
@@ -82,7 +83,20 @@ func NewIndex(r *declarations.Report, facts *manifestfacts.Report) *Index {
 	for _, p := range r.Projects {
 		q := project{partial: diagnostics[p.ID], absencePartial: absenceDiagnostics[p.ID], structural: map[string]string{}}
 		structural := map[string][]string{}
+		addRecord := func(req declarations.Requirement) {
+			d, relevant, ok := parse(p.ID, req)
+			if !relevant {
+				return
+			}
+			if ok {
+				q.records = append(q.records, d)
+			}
+			if !ok || conditional(req) {
+				q.partial, q.absencePartial = true, true
+			}
+		}
 		for _, r := range p.Requirements {
+			addRecord(r)
 			code := ""
 			switch r.Kind {
 			case "maven-parent", "maven-bom-import":
@@ -101,24 +115,8 @@ func NewIndex(r *declarations.Report, facts *manifestfacts.Report) *Index {
 			slices.Sort(values)
 			q.structural[code] = strings.Join(values, "\x00")
 		}
-		for _, req := range p.Requirements {
-			if d, relevant, ok := parse(p.ID, req); relevant {
-				if ok {
-					q.records = append(q.records, d)
-				}
-				q.partial = q.partial || !ok || conditional(req)
-				q.absencePartial = q.absencePartial || !ok || conditional(req)
-			}
-		}
 		for _, ref := range p.References {
-			req := declarations.Requirement{Kind: ref.Kind, Value: ref.Value, State: ref.State, Condition: ref.Condition, Evidence: ref.Evidence}
-			if d, relevant, ok := parse(p.ID, req); relevant {
-				if ok {
-					q.records = append(q.records, d)
-				}
-				q.partial = q.partial || !ok || conditional(req)
-				q.absencePartial = q.absencePartial || !ok || conditional(req)
-			}
+			addRecord(declarations.Requirement{Kind: ref.Kind, Value: ref.Value, State: ref.State, Condition: ref.Condition, Evidence: ref.Evidence})
 		}
 		if _, exists := x.projects[p.ID]; exists {
 			q.partial = true
@@ -150,7 +148,7 @@ var pythonName = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)(.*)$`)
 var separators = regexp.MustCompile(`[-_.]+`)
 var sensitiveAssignment = regexp.MustCompile(`(?i)(?:token|password|passwd|secret|credential|api[_-]?key|authorization)\s*[:=]`)
 var textAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
-var versionText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+*\[\](),<>!~^| =-]*$`)
+var versionText = regexp.MustCompile(`^[A-Za-z0-9*\[\](][A-Za-z0-9._+*\[\](),<>!~^| =-]*$`)
 
 func literalVersion(s string) bool {
 	return s != "" && safe(s) && versionText.MatchString(s) && !manifestfacts.WithholdVersion(s)
@@ -181,7 +179,6 @@ func atom(s string) bool {
 func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool) {
 	d := Declaration{Manifest: manifest}
 	v := strings.TrimSpace(r.Value)
-	relevant := true
 	switch r.Kind {
 	case "maven-dependency":
 		d.Ecosystem = "maven"
@@ -270,9 +267,6 @@ func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool
 		d.Coordinate = m[1]
 		d.Key = separators.ReplaceAllString(strings.ToLower(m[1]), "-")
 		d.Version = strings.TrimSpace(m[2])
-		if strings.ContainsAny(d.Version, "/@:") {
-			return d, true, false
-		}
 	case "cargo-dependency":
 		d.Ecosystem = "cargo"
 		parts := strings.Fields(v)
@@ -299,12 +293,12 @@ func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool
 			d.Optional = "true"
 		}
 	default:
-		relevant = false
-	}
-	if !relevant {
 		return d, false, false
 	}
-	for _, s := range []string{d.Manifest, d.Key, d.Coordinate, d.Version, d.Scope, d.Optional, d.Type, d.Classifier} {
+	if !resolution.ValidPath(manifest) || strings.IndexFunc(manifest, unicode.IsControl) >= 0 {
+		return d, true, false
+	}
+	for _, s := range []string{d.Key, d.Coordinate, d.Version, d.Scope, d.Optional, d.Type, d.Classifier} {
 		if !safe(s) {
 			return d, true, false
 		}

@@ -26,7 +26,7 @@ func Validate(r *Report, d *mapdoc.Document) error {
 	if r == nil {
 		return fmt.Errorf("missing targets")
 	}
-	if r.Provider != "dircue-targets" || r.Version != Version && r.Version != PreviousVersion {
+	if r.Provider != "dircue-targets" || r.Version != Version && r.Version != "1.1.0" && r.Version != "1.0.0" {
 		return fmt.Errorf("unsupported target provider/version")
 	}
 	if normalized, err := NormalizeLimits(r.Limits); err != nil {
@@ -189,11 +189,14 @@ func Validate(r *Report, d *mapdoc.Document) error {
 		}
 		if e.Inspection.Metadata != nil {
 			o := e.Inspection.Metadata
+			if o.WithheldFields < 0 || o.Status == "complete" && o.WithheldFields != 0 {
+				return fmt.Errorf("inconsistent target metadata withholding")
+			}
 			if !safeCode(o.Format) || !safeCode(o.Status) || len(o.Diagnostics) > 128 {
 				return fmt.Errorf("invalid metadata codes")
 			}
 			for _, code := range o.Diagnostics {
-				if !safeCode(code) {
+				if !safeCode(code) || code == "fields_withheld" && o.WithheldFields == 0 {
 					return fmt.Errorf("invalid metadata diagnostic")
 				}
 			}
@@ -219,7 +222,7 @@ func Validate(r *Report, d *mapdoc.Document) error {
 		}
 		assoc := map[Association]bool{}
 		for _, a := range e.Associations {
-			if (a.UnitID == "" && a.ComponentID == "") || a.Evidence == "" || assoc[a] {
+			if !a.validReferences() || assoc[a] {
 				return fmt.Errorf("invalid or duplicate target association")
 			}
 			assoc[a] = true
@@ -230,12 +233,6 @@ func Validate(r *Report, d *mapdoc.Document) error {
 			}
 			if d != nil && a.MemberID != "" && a.UnitID != "" && !memberUnits[a.UnitID][a.MemberID] {
 				return fmt.Errorf("target association refers to unknown unit member")
-			}
-			if a.MemberID != "" && !safePath(a.MemberID) {
-				return fmt.Errorf("invalid associated member")
-			}
-			if !safePath(a.Evidence) && a.Evidence != "." {
-				return fmt.Errorf("invalid association evidence")
 			}
 			if d != nil && a.ComponentID != "" && !components[a.ComponentID] {
 				return fmt.Errorf("target association refers to unknown component")

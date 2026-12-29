@@ -187,3 +187,18 @@ func TestSnapshotTargetsExtensionlessSignaturesAndManifestNames(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestVendoredExecutableArchive(t *testing.T) {
+	root := fixtures(t, map[string]string{"vendor/bundle": "PK\x05\x06" + string(make([]byte, 18))})
+	if err := os.Chmod(filepath.Join(root, "vendor", "bundle"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	observer := &SnapshotTargets{}
+	if _, err := Scan(t.Context(), root, Options{Source: "directory", Targets: observer, SharedReads: true}); err != nil {
+		t.Fatal(err)
+	}
+	rows := observer.Report.Entries
+	if len(rows) != 1 || rows[0].Kind != "archive" || rows[0].Membership == "" {
+		t.Fatal(rows)
+	}
+}
