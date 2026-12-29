@@ -252,7 +252,7 @@
     "worktree_windows.go": "fb5d55935669edcdd1d390dc919bce7f2c453e8729343474392034863f732cb4"
   },
   "generator_script": "third_party/update_go_git.py",
-  "generator_script_sha256": "972f911bbad37b6eaf2dcc13a438fd0cb8ef0166bdd9ed5ee6be5fc4a191664b",
+  "generator_script_sha256": "a197bf22a98b7a848ea39f1ebea373f0a69d781f766a77bbc48b340e7c37c068",
   "go_mod_sum": "h1:QqCBE1EFN5ddFmrliLQ3/ntRCUjZU3EJuwuB/jWEHjk=",
   "module": "github.com/go-git/go-git/v5",
   "module_path_rewrite": {
@@ -261,6 +261,8 @@
   },
   "module_sum": "h1:wkfn7vOlUBu8ivAWKBWisTiwJK4jYHzTF8Ndv1LyGqY=",
   "patch": "third_party/patches/go-git-reader-delta.patch",
+  "patch_bytes": 63259,
+  "patch_lines": 2095,
   "patch_sha256": "0d84a27dbf57a0685c155e6b01ed12ff378ce9b2b195f07954c79ae61ec7fdf8",
   "rewritten_import_files": [
     "blame.go",

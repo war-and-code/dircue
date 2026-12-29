@@ -11,8 +11,10 @@
   "linguist_centroid_model_sha256": "13a5bb39a79e60c5bdb08f49c069445e664b475e82a9a65b018590293cd75743",
   "linguist_centroid_binary_format": 1,
   "linguist_centroid_binary_sha256": "ddd73e86b34b4e3407ebf41b7aa5ccec1779a3e74a4e736d78b3f40128999a85",
+  "patch_bytes": 72432,
+  "patch_lines": 2030,
   "patch_sha256": "0977129ea0c5410767eefea2036f0cbd5893820459a19606ef4bf642c22e5e60",
-  "generator_script_sha256": "498cd2fe12103dd8dbbfb110ab1b936470137354c150bac052c1cf4379a49633",
+  "generator_script_sha256": "993d987bebef56b25fedc388e70a8ecac94eca1ffec6e634ccf06fe433c288eb",
   "runtime_module": "github.com/war-and-code/dircue/v2/third_party/go-enry",
   "module_path_rewrite": {
     "from": "github.com/go-enry/go-enry/v2",

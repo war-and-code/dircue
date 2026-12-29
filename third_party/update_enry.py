@@ -838,6 +838,8 @@ def main():
                 'linguist_centroid_model_sha256': MODEL_SHA,
                 'linguist_centroid_binary_format': CENTROID_FORMAT_VERSION,
                 'linguist_centroid_binary_sha256': centroid_metadata['binary_sha256'],
+                'patch_bytes': patch.stat().st_size,
+                'patch_lines': len(patch.read_bytes().splitlines()),
                 'patch_sha256': file_sha256(patch),
                 'generator_script_sha256': file_sha256(Path(__file__)),
                 'runtime_module': RUNTIME_MODULE,

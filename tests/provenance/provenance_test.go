@@ -1,6 +1,7 @@
 package provenance_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -101,5 +102,29 @@ func TestRootModuleSupportsVersionedInstallShape(t *testing.T) {
 	}
 	if strings.Contains(text, "replace ") {
 		t.Fatal("root module still uses replace directives, which break versioned go install")
+	}
+}
+
+func TestMaintainedPatchSizes(t *testing.T) {
+	root := filepath.Join("..", "..", "third_party")
+	for fork, name := range map[string]string{"go-git": "go-git-reader-delta.patch", "go-enry": "enry-linguist-9.7.patch"} {
+		data, err := os.ReadFile(filepath.Join(root, fork, "PROVENANCE.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recorded struct {
+			Bytes int `json:"patch_bytes"`
+			Lines int `json:"patch_lines"`
+		}
+		if err := json.Unmarshal(data, &recorded); err != nil {
+			t.Fatal(err)
+		}
+		patch, err := os.ReadFile(filepath.Join(root, "patches", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recorded.Bytes != len(patch) || recorded.Lines != bytes.Count(patch, []byte{'\n'}) {
+			t.Errorf("%s patch size differs from provenance", fork)
+		}
 	}
 }

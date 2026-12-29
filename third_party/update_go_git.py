@@ -149,6 +149,8 @@ def regenerate(stage):
         "rewritten_import_files": changed_imports,
         "selection": "production Go files excluding _examples and test directories; LICENSE, go.mod, go.sum, patch_delta_test.go",
         "patch": "third_party/patches/go-git-reader-delta.patch",
+        "patch_bytes": PATCH.stat().st_size,
+        "patch_lines": len(PATCH.read_bytes().splitlines()),
         "patch_sha256": digest(PATCH.read_bytes()),
         "generator_script": "third_party/update_go_git.py",
         "generator_script_sha256": digest(Path(__file__).read_bytes()),

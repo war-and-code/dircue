@@ -1,6 +1,6 @@
 # Maintained upstream patches: release audit and handoff
 
-Audit date: 2026-12-22. This is a local, read-only assessment; no issue, PR, comment, upload, or source submission was made. Retain all three snapshots for now. The [upstream audit probes](../tests/upstream/README.md) pin released packages in separate test-only modules and leave production dependencies unchanged.
+Release selection dates from 2026-12-22. The probes and patch sizes were checked again on 2026-12-29. This is a local, read-only assessment; no issue, PR, comment, upload, or source submission was made. Retain all three snapshots for now. The [upstream audit probes](../tests/upstream/README.md) pin released packages in separate test-only modules and leave production dependencies unchanged.
 
 ## go-git
 
@@ -8,7 +8,7 @@ The maintained snapshot is based on v5.19.2. The newest v5 release checked was [
 
 The isolated probe confirms backward/forward copies and failed reopen behavior in v5.19.5. It also independently reproduces three remaining retirement blockers: a truncated delta insertion and a short base can yield partial bytes with a nil error, and successful loose-object size lookup leaves its underlying file open. The maintained reader rejects the first two and closes that file. The upstream release contains the linked-worktree `commondir` close fix, but that does not establish equivalence for malformed loose or packed readers and cache-eviction cleanup. Those retained tests must be run against a candidate refresh. The maintained fork also has reader metrics and transport removal that are not upstream-equivalent and have distinct project requirements.
 
-On this Apple M1 Max, an illustrative in-memory 1 MiB base with 16 large backward/forward seeks measured about 315 µs/op upstream and 24 µs/op maintained, using `BenchmarkReleasedLongRewinds` and `BenchmarkMaintainedLongRewinds`. This is a synthetic reader microbenchmark, not packed-repository throughput or an RSS measurement. Recheck the corpus and real packfiles before adopting a change. The currently recorded patch has 2,027 lines and 61,257 bytes including tests and instrumentation; it is not a count of production-only changes.
+On this Apple M1 Max, an illustrative in-memory 1 MiB base with 16 large backward/forward seeks measured about 315 µs/op upstream and 24 µs/op maintained, using `BenchmarkReleasedLongRewinds` and `BenchmarkMaintainedLongRewinds`. This is a synthetic reader microbenchmark, not packed-repository throughput or an RSS measurement. Recheck the corpus and real packfiles before adopting a change. The currently recorded patch has 2,095 lines and 63,259 bytes including tests and instrumentation; it is not a count of production-only changes.
 
 Suggested upstream handoff, subject to maintainer authorization: send independently reviewable minimal reports for (1) short copy and truncated insertion handling, using the two retirement-gate tests, and (2) loose-file ownership on success and error, using `loose_test.go` and the existing maintained file-lifecycle regressions. Link the existing merged rewind work rather than offering it again. Reader metrics and transport exclusion remain separate local decisions. Preserve error precedence and close ownership in any proposed fix.
 
