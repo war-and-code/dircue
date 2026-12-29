@@ -80,7 +80,7 @@ func addMapSettingsFlags(command *cobra.Command, flags *mapSettingsFlags, name s
 	command.Flags().StringVar(&flags.MemoryLimit, "memory-limit", "0", "Cooperative Go memory limit in bytes or KiB/MiB/GiB; 0 inherits the process setting")
 }
 
-func validCPUQuota(n float64) bool { return n >= 0 && n <= 1024 }
+func validCPUQuota(n float64) bool { return !math.Signbit(n) && n <= 1024 }
 
 func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flags mapSettingsFlags) (resolvedMapSettings, error) {
 	if !slices.Contains(mapPresetNames, flags.Preset) {

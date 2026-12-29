@@ -111,6 +111,7 @@
           }
         },
         "git": {
+          "description": "Git read measurements, present when the resolved source mode is git.",
           "type": "object",
           "additionalProperties": false,
           "required": ["object_reads", "inflaters_started", "inflated_bytes", "delta_resolutions", "delta_base_bytes_read", "pack_bytes_read", "loose_bytes_read", "index_bytes_read", "object_cache_hits", "object_cache_misses", "object_cache_puts", "active_delta_readers"],

@@ -305,8 +305,10 @@ func newMapCommand(opts *options) *cobra.Command {
 				sourceMode := report.Discovery.Source.Mode
 				statsDoc := buildStatsDoc("map", sourceMode, report, counters, rec)
 				if statsJSONPath != "" {
-					snapshot := gitMetrics.Snapshot()
-					statsDoc.Measurements.Git = &snapshot
+					if sourceMode == "git" {
+						snapshot := gitMetrics.Snapshot()
+						statsDoc.Measurements.Git = &snapshot
+					}
 					statsDoc.Measurements.Workers = &workerMeasurements{TasksStarted: counters.TasksStarted.Load(), IdleNanos: counters.WorkerIdleNanos.Load(), MaxQueueDepth: counters.MaxQueueDepth.Load()}
 				}
 				if statsText {

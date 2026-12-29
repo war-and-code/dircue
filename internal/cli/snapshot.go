@@ -17,6 +17,9 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 		Long:    "Write one JSON snapshot. Languages, declarations, discovery, formats, registries, environments and the map share a selected source. Additional observers are opt-in. Inspect each section's coverage before treating missing evidence as absence.",
 		Example: "  " + opts.displayName + " snapshot --assessment --resolution-units --content .\n  " + opts.displayName + " snapshot --source git --rev HEAD --metrics --shapes --suppress-names .",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("json") && !opts.json {
+				return fmt.Errorf("snapshot emits JSON only")
+			}
 			root := "."
 			if len(args) > 0 {
 				root = args[0]

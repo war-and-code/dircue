@@ -44,7 +44,7 @@ func TestProgressProfilesAndStats(t *testing.T) {
 		}
 	}
 	raw, _ := os.ReadFile(stats)
-	if !strings.Contains(string(raw), `"object_reads"`) || !strings.Contains(string(raw), `"tasks_started"`) {
+	if strings.Contains(string(raw), `"object_reads"`) || !strings.Contains(string(raw), `"tasks_started"`) {
 		t.Fatal(string(raw))
 	}
 }
