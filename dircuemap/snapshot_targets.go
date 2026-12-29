@@ -144,13 +144,7 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 				row.Reason = "head_absence_unverified"
 			}
 		default:
-			if l.Inspection.Status == "complete" && r.Inspection.Status == "complete" && l.Inspection.Metadata != nil && r.Inspection.Metadata != nil {
-				row.MetadataStatus = "unchanged"
-				lm, rm := l.Inspection.Metadata, r.Inspection.Metadata
-				if lm.Format != rm.Format || !slices.Equal(lm.Facts, rm.Facts) {
-					row.MetadataStatus = "changed"
-				}
-			}
+			row.MetadataStatus = compareTargetMetadata(l.Inspection.Metadata, r.Inspection.Metadata)
 			switch {
 			case l.Identity.Status != "complete" || r.Identity.Status != "complete":
 				row.Reason = "whole_file_digest_unavailable"
@@ -177,6 +171,46 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 		return true
 	})
 	return out
+}
+
+// Withheld fields cannot establish metadata parity. They do not erase a
+// changed value for the same uniquely identified fact on both sides.
+func compareTargetMetadata(a, b *artifacts.Observation) string {
+	if a == nil || b == nil {
+		return "unverified"
+	}
+	if a.Status == "complete" && b.Status == "complete" {
+		if a.Format != b.Format || !slices.Equal(a.Facts, b.Facts) {
+			return "changed"
+		}
+		return "unchanged"
+	}
+	usable := func(o *artifacts.Observation) bool {
+		return o.Status == "complete" || o.Status == "partial" && len(o.Diagnostics) == 1 && o.Diagnostics[0] == "fields_withheld"
+	}
+	if !usable(a) || !usable(b) || a.Format != b.Format {
+		return "unverified"
+	}
+	type key struct{ kind, name, source string }
+	unique := func(o *artifacts.Observation) map[key]string {
+		m := make(map[key]string, len(o.Facts))
+		for _, f := range o.Facts {
+			k := key{f.Kind, f.Name, f.Source}
+			if _, seen := m[k]; seen {
+				m[k] = ""
+			} else {
+				m[k] = f.Version
+			}
+		}
+		return m
+	}
+	left, right := unique(a), unique(b)
+	for k, v := range left {
+		if v != "" && right[k] != "" && v != right[k] {
+			return "changed"
+		}
+	}
+	return "unverified"
 }
 
 func unassignedIndex(r *mapdoc.ResolutionReport) map[string]string {

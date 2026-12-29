@@ -427,3 +427,40 @@ func TestSnapshotNugetOverrideAndConditionalImport(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestJarMetadataChangesDespiteWithheldFields(t *testing.T) {
+	save := func(version string) []byte {
+		var buf bytes.Buffer
+		z := zip.NewWriter(&buf)
+		for _, part := range [][2]string{
+			{"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nPrivate-Field: private-canary\n\n"},
+			{"META-INF/maven/example/app/pom.properties", "groupId=example\nartifactId=app\nversion=" + version + "\n"},
+		} {
+			w, err := z.Create(part[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = w.Write([]byte(part[1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return saveFixture(t, map[string]string{"lib.jar": buf.String()}, snapshotOptions())
+	}
+	a, b := save("1"), save("2")
+	if bytes.Contains(a, []byte("private-canary")) {
+		t.Fatal("retained private field")
+	}
+	c := compareSaved(t, a, b).Targets
+	if c.Coverage != "partial" || len(c.Entries) != 1 || c.Entries[0].Status != "changed" || c.Entries[0].MetadataStatus != "changed" {
+		t.Fatal(c)
+	}
+	if compareSaved(t, a, a).Targets.Entries[0].MetadataStatus != "unverified" {
+		t.Fatal("partial metadata equality")
+	}
+	if compareSaved(t, a, save("2\nversion=3")).Targets.Entries[0].MetadataStatus != "unverified" {
+		t.Fatal("ambiguous metadata pair")
+	}
+}

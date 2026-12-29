@@ -46,7 +46,9 @@ A partial population can still contain verified differences. A missing row alone
 
 Target additions and removals require complete opposite enumeration. For members of an existing
 archive, the opposite archive must also establish membership. Matching prefixes, names, sizes and
-embedded metadata cannot prove byte equality. An opaque archive can have unchanged bytes and unknown
+embedded metadata cannot prove byte equality. Withheld fields keep inspection partial. A changed
+value for a uniquely paired metadata field can still be reported, but equal retained fields
+cannot establish equality of partial observations. An opaque archive can have unchanged bytes and unknown
 membership. Even an unchanged Dockerfile has unknown build context, including directory copies, ignore
 rules and externally supplied paths. No comparison result authorizes reuse or skipping work.
 
