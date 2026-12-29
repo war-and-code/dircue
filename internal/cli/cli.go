@@ -299,6 +299,7 @@ func newRootCommand(name string, out, errOut io.Writer) *cobra.Command {
 	setSavedReportHelp(history)
 	setSavedReportHelp(cache)
 	root.AddCommand(history, cache)
+	root.AddCommand(newSnapshotCommand(opts))
 	root.AddCommand(newCompareCommand(opts))
 	root.AddCommand(newPlanCommand(opts))
 	root.AddCommand(newCapabilitiesCommand(opts))

@@ -24,6 +24,16 @@ Use [`dircue map --resolution-units --json`](docs/RESOLUTION.md) to see which pr
 
 For large checkouts, run [`dircue map scope --base HEAD~1 --head HEAD`](docs/SCOPED_INPUTS.md) at the repository root to select units affected by changed inputs. Use [`dircue history --first-parent --composition`](docs/FACT_CACHE_HISTORY.md) for a local time series or [`dircue map --forest --forest-details`](docs/FOREST_DETAILS.md) to profile a directory of repositories.
 
+## One-shot profile in the v2 candidate
+
+Build this checkout with `make build`, then run
+
+```sh
+bin/dircue snapshot --source git --rev HEAD --resolution-units --lockfiles --content --json .
+```
+
+The [snapshot guide](docs/SNAPSHOT.md) explains the nested map and profile, optional observers, reading limits and Go module migration. The existing language, map and analysis commands remain available.
+
 ## Quick example
 
 The summary for [GoogleCloudPlatform/microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo):
@@ -107,9 +117,9 @@ uvx dircue@1.0.1 map --summary /path/to/checkout
 ```
 
 ```sh
-# Go toolchain (1.26.12 or later): installs the module at the release tag
-go install github.com/war-and-code/dircue@v1.0.0           # dircue
-go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # dirq, the same program
+# After v2.0.0 publication, with Go 1.26.12 or later
+go install github.com/war-and-code/dircue/v2@v2.0.0           # dircue
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # dirq, the same program
 
 # Release archive + checksum verification (Linux amd64 shown; substitute your platform)
 curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/dircue_1.0.0_linux_amd64.tar.gz

@@ -63,7 +63,7 @@ Use `benchstat` to compare repeated measurements from the same machine and build
 dircue map --source directory --stats-json .cache/stats.json /path/to/input
 ```
 
-The `deterministic_costs` section describes enumerated files, reads, requested bytes and limit hits. The `measurements` section contains observed wall time, phase times, sampled peak heap and GC count. Heap measurements are not process RSS or an enforced memory quota.
+The `deterministic_costs` section describes enumerated files, content-read files, their logical source sizes and limit hits. `bytes_requested` is not a count of physical I/O or Git inflation. The `measurements` section contains wall time, phase times, a maximum over sampled heap checkpoints, process-lifetime GC count and, where available, process-lifetime peak RSS. It also reports Git object-cache and delta measurements and worker tasks, aggregate idle time and sampled maximum queue depth. Those physical and scheduling measurements vary between runs. Heap checkpoints and RSS do not establish an enforced memory quota.
 
 The `counter-regression` CI job validates the exact fixture inventory and its content hashes, then enforces reviewed ceilings from `tests/bench/counter_budget.json`. It runs on event-driven CI, including draft pull requests. Base/head differences remain context; the gate uses the committed 1.3.0 baseline rather than automatically accepting the previous commit's costs. Missing or malformed statistics and unexpected fixture changes fail the check.
 
@@ -74,6 +74,18 @@ python3 tests/bench/counter_compare.py --base OLD --head NEW \
   --budget tests/bench/counter_budget.json tests/map_corpus/fixtures/*/
 ```
 
+## Stats overhead on compact fixtures
+
+The separately invoked `stats_overhead.py` compares complete CLI invocations with `--stats-json` disabled and enabled on the checked-in `tests/map_corpus/fixtures/manifest.json` corpus. It uses one worker, alternates the order for each fixture, rotates fixture order across rounds, performs warmups and verifies byte-identical map output for every pair. It checks the stats envelope and hashes the binary and fixture contents before and after the run. The optional receipt contains every timing and the recorded identities:
+
+```sh
+python3 tests/map_corpus/stats_overhead.py \
+  --binary .cache/release-smoke/dircue \
+  --warmups 2 --rounds 30 --output .cache/stats-overhead.json
+```
+
+Use an existing executable and a writable output directory; the harness does not build the binary or fetch repositories. Python 3.11 or later is required. The estimate is the ratio of total enabled and disabled wall times; its 95% interval resamples paired rounds with a fixed bootstrap seed. Process startup and stats-file I/O are included. Machine load, cache state and other systematic effects are not captured by that interval. These are small, project-authored fixtures, not the pinned public repository corpus, and a single run does not establish a general overhead guarantee. The harness does not enforce a CI timing threshold.
+
 ## Manual performance workflow
 
 The `Paired CLI performance` workflow in `.github/workflows/perf-stable.yml` requires an explicit `baseline_ref`. It builds that commit and the selected workflow revision with the same flags, records their commits and build settings, then runs the strict whole-CLI comparison. Its other inputs select a fixture, source mode, worker count, sample count and optional notes. The default is a directory-mode map of `polyglot-deployable` with five alternating pairs.
@@ -82,7 +94,7 @@ Results and failures are uploaded as `perf-paired-results`. A changed map preven
 
 ## Profiling and release evidence
 
-`map --cpuprofile PATH` and `map --memprofile PATH` write Go diagnostic profiles. These flags add overhead and are off by default. Inspect profiles with `go tool pprof`; the scanner profiling harness is documented in `tests/profiling/README.md`.
+`map --cpuprofile PATH`, `--memprofile PATH`, `--blockprofile PATH` and `--mutexprofile PATH` write Go profiles; `--trace PATH` writes a Go execution trace. `--stats` prints a short summary and `--progress` or `--progress=json` emits progress on stderr. These flags are off by default and add overhead. Inspect profiles with `go tool pprof`; the scanner profiling harness is documented in `tests/profiling/README.md`.
 
 Release validation combines compatibility, schemas, corpus expectations, mutation tests and appropriate performance measurements. Historical reports in `docs/releases/` describe the actual scope of each run; they are not a promise that every release benchmarks every tool or every resource preset. Preserve first-run and frozen receipts, and label later adjudicated runs as regression evidence. See `docs/RESOURCE_BUDGETS.md` for the distinction between cooperative settings and externally enforced resource limits.
 

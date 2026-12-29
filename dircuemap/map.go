@@ -74,10 +74,10 @@ func DefaultOptions() Options {
 // cancellation; errors wrap underlying scan or filesystem errors where possible.
 // No inspected content is executed. Provider attachments are a CLI-only feature.
 func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, error) {
-	return build(ctx, path, opts, nil)
+	return build(ctx, path, opts, nil, nil)
 }
 
-func build(ctx context.Context, path string, opts Options, scope *scopeScan) (mapdoc.Document, error) {
+func build(ctx context.Context, path string, opts Options, scope *scopeScan, request *snapshotRequest) (mapdoc.Document, error) {
 	if err := ctx.Err(); err != nil {
 		return mapdoc.Document{}, err
 	}
@@ -229,6 +229,11 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan) (ma
 		scanOpts.Formats, scanOpts.Availability, scanOpts.Environments = true, true, true
 	}
 	var store *factcache.Store
+	if request != nil {
+		if err := request.configure(&scanOpts); err != nil {
+			return mapdoc.Document{}, err
+		}
+	}
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {
 		store = instrumentation.FactCache
@@ -236,11 +241,15 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan) (ma
 		if instrumentation.CountLines && scope == nil {
 			scanOpts.Metrics = &scanner.MetricsOptions{}
 		}
+		scanOpts.GitReadMetrics = instrumentation.GitMetrics
 	}
 	scanOpts.FactCache = store.ForDir(cacheDir)
 	report, err := scanner.Scan(ctx, path, scanOpts)
 	if err != nil {
 		return mapdoc.Document{}, err
+	}
+	if request != nil {
+		request.report.Profile = report
 	}
 	if instrumentation != nil && instrumentation.AfterScan != nil {
 		if hookErr := instrumentation.AfterScan(report); hookErr != nil {
@@ -273,6 +282,13 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan) (ma
 		}
 		if digestErr != nil {
 			return mapdoc.Document{}, digestErr
+		}
+		// A separate walk can observe different bytes in a live directory,
+		// even when every selected file retains its size. The digest describes
+		// that walk alone and cannot establish atomic cross-section identity.
+		if request != nil && digest != nil {
+			binding.Status = mapdoc.CoveragePartial
+			binding.Reasons = append(binding.Reasons, "live_directory_not_atomic")
 		}
 		buildOpts.SourceDigest, buildOpts.SourceBinding = digest, binding
 	}

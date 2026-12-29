@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dircue.invalid/schema/snapshot.schema.json",
+  "title": "dircue v2 shared-source snapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "profile", "map"],
+  "properties": {
+    "schema_version": {"const": "2.0.0"},
+    "kind": {"const": "snapshot"},
+    "profile": {"$ref": "profile.schema.json"},
+    "map": {"$ref": "map.schema.json"},
+    "content": {"$ref": "content.schema.json"}
+  }
+}

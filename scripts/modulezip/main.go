@@ -11,7 +11,7 @@ import (
 
 const (
 	modulePath = "github.com/war-and-code/dircue/v2"
-	version    = "v1.0.0"
+	version    = "v2.0.0"
 )
 
 func main() {

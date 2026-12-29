@@ -54,10 +54,10 @@ Starting with 1.0.0, the binary answers to both `dircue` and `dirq`. The two nam
   ```
   The Windows zip ships `dircue.exe` and a byte-identical `dirq.exe` copy.
 
-- **Go install:** two entry points are published:
+- **Go install** supports two entry points after the v2.0.0 tag is published.
   ```sh
-  go install github.com/war-and-code/dircue@v1.0.0        # installs dircue
-  go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # installs dirq
+  go install github.com/war-and-code/dircue/v2@v2.0.0        # installs dircue
+  go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # installs dirq
   ```
 
 - **Wheel:** both console scripts are included in every wheel:
@@ -70,11 +70,11 @@ Starting with 1.0.0, the binary answers to both `dircue` and `dirq`. The two nam
 
 ## Go module installation
 
-The root module embeds its maintained Enry and go-git packages beneath `github.com/war-and-code/dircue/third_party/...`; it uses no local module `replace` directives. After the repository is public and a version tag exists, the expected installation forms are:
+The root module embeds its maintained Enry and go-git packages beneath `github.com/war-and-code/dircue/v2/third_party/...`; it uses no local module `replace` directives. Build the candidate locally with `make build`. After the v2.0.0 tag is published, use the following installation commands.
 
 ```sh
-go install github.com/war-and-code/dircue@v1.0.0        # installs dircue
-go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # installs dirq
+go install github.com/war-and-code/dircue/v2@v2.0.0        # installs dircue
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # installs dirq
 ```
 
 Verify these commands against a clean module cache and the public tag as a

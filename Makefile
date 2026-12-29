@@ -1,4 +1,4 @@
-VERSION ?= 1.12.0
+VERSION ?= 2.0.0
 REFERENCE_IMAGE ?= dircue-linguist:9.7.0
 RELEASE_DIR ?= dist
 WHEEL_DIR ?= $(RELEASE_DIR)/wheels
@@ -8,7 +8,7 @@ ATLAS_OUTPUT ?= .cache/atlas
 .PHONY: build test check fmt-check bench test-bench bench-cli reference conformance public-conformance classifier-window samples release release-archives hostile-fs forest-e2e atlas-fetch atlas atlas-smoke accuracy-cards golden corpus-availability fetch-receipts
 
 build:
-	CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags '-s -w -X github.com/war-and-code/dircue/internal/cli.Version=$(VERSION)' -o bin/dircue .
+	CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags '-s -w -X github.com/war-and-code/dircue/v2/internal/cli.Version=$(VERSION)' -o bin/dircue .
 
 test:
 	go test -race ./...
@@ -148,12 +148,12 @@ fetch-receipts: ## Restore archived evidence receipts from GitHub release eviden
 # formats, targeted analysis, context) against a version-stamped build. The release
 # workflow runs them on packaged artifacts; running them here catches drift
 # before a release. Offline.
-RELEASE_SMOKE_VERSION ?= 1.12.0-rc.1
+RELEASE_SMOKE_VERSION ?= 2.0.0-rc.1
 RELEASE_SMOKE_DIR ?= .cache/release-smoke
 .PHONY: release-smoke
 release-smoke: ## Run the offline core release smokes against a stamped binary
 	@mkdir -p "$(RELEASE_SMOKE_DIR)"
-	CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath -ldflags "-X github.com/war-and-code/dircue/internal/cli.Version=$(RELEASE_SMOKE_VERSION)" -o "$(RELEASE_SMOKE_DIR)/dircue" .
+	CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath -ldflags "-X github.com/war-and-code/dircue/v2/internal/cli.Version=$(RELEASE_SMOKE_VERSION)" -o "$(RELEASE_SMOKE_DIR)/dircue" .
 	ln -sf dircue "$(RELEASE_SMOKE_DIR)/dirq"
 	@dircue_v="$$("$(RELEASE_SMOKE_DIR)/dircue" --version 2>&1)"; \
 	 dirq_v="$$("$(RELEASE_SMOKE_DIR)/dirq" --version 2>&1)"; \
@@ -346,3 +346,8 @@ assessment-check:
 # for controlled property/item oracle queries, but is not required.
 assessment-structure-check:
 	python3 tests/assessment_v150/run.py --candidate "$(ASSESSMENT_BINARY)" --output ".cache/assessment150/receipt.json"
+
+# Explicitly writes to a delegated cgroup. Never runs in the default test target.
+test-cgroup:
+	@test -n "$(DIRCUE_CGROUP_TEST_PARENT)" || (echo "set DIRCUE_CGROUP_TEST_PARENT to the current delegated cgroup" >&2; exit 1)
+	DIRCUE_CGROUP_TEST_PARENT="$(DIRCUE_CGROUP_TEST_PARENT)" go test ./internal/osbudget -run '^TestDelegatedCgroup$$' -count=1

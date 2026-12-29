@@ -28,6 +28,8 @@ import wheel_release_smoke
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = tuple(worker_release.TARGETS)
 MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
+MAX_SIGNING_BUNDLE_BYTES = 1024 * 1024
+SIGNING_BUNDLE = "SHA256SUMS.sigstore.json"
 
 
 def digest(data):
@@ -322,13 +324,32 @@ def assemble(input_dir, output, version, commit, notes):
     return receipt
 
 
+def read_signing_bundle(path):
+    """Read the bounded regular signing bundle without accepting a symlink."""
+    try:
+        before = path.lstat()
+    except OSError as error:
+        raise ValueError('missing signing bundle') from error
+    checked(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= MAX_SIGNING_BUNDLE_BYTES,
+            'invalid signing bundle')
+    with path.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
+        checked(stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened), 'signing bundle changed')
+        data = stream.read(MAX_SIGNING_BUNDLE_BYTES + 1)
+    checked(len(data) == opened.st_size and len(data) <= MAX_SIGNING_BUNDLE_BYTES, 'signing bundle changed')
+    return data
+
+
 def upload(output, version, commit, notes):
+    bundle = output.parent / SIGNING_BUNDLE
+    bundle_hash = digest(read_signing_bundle(bundle))
     repo = github_context(commit)
     ensure_remote_unused(repo, version, commit)
     receipt = json.loads((output / 'release-candidate.json').read_bytes())
     checked(receipt['version'] == version and receipt['commit'] == commit and receipt['notes_sha256'] == digest(notes) and receipt['draft_only'] is True, 'draft receipt identity mismatch')
     sums = checksums((output / 'SHA256SUMS').read_bytes())
     checked(set(sums) == {p.name for p in output.iterdir()} - {'SHA256SUMS'}, 'upload asset inventory mismatch')
+    checked(SIGNING_BUNDLE not in sums, 'signing bundle collides with release assets')
     checked(all(not (output / name).is_symlink() and digest((output / name).read_bytes()) == checksum for name, checksum in sums.items()), 'upload asset checksum mismatch')
     checked({k: v for k, v in sums.items() if k != 'release-candidate.json'} == receipt['assets'], 'receipt asset inventory mismatch')
     with tempfile.TemporaryDirectory(prefix='dircue-release-notes-') as temp:
@@ -336,17 +357,22 @@ def upload(output, version, commit, notes):
         path.write_bytes(notes)
         subprocess.run(['gh', 'release', 'create', 'v' + version, '--repo', repo, '--draft', '--verify-tag',
                         '--title', 'dircue ' + version, '--notes-file', str(path),
-                        *[str(output / name) for name in sorted(sums)], str(output / 'SHA256SUMS')], check=True, env=dict(os.environ, GH_HOST='github.com'))
-    verify_uploaded_draft(output, repo, version)
+                        *[str(output / name) for name in sorted(sums)], str(output / 'SHA256SUMS'), str(bundle)], check=True, env=dict(os.environ, GH_HOST='github.com'))
+    verify_uploaded_draft(output, repo, version, bundle=bundle, bundle_sha256=bundle_hash)
 
 
-def verify_uploaded_draft(output, repo, version):
+def verify_uploaded_draft(output, repo, version, bundle=None, bundle_sha256=None):
     command = ['gh', 'release', 'view', 'v' + version, '--repo', repo, '--json', 'isDraft,tagName']
     def require_draft():
         state = json.loads(subprocess.check_output(command, env=dict(os.environ, GH_HOST='github.com')))
         checked(state.get('isDraft') is True and state.get('tagName') == 'v' + version, 'release is no longer the expected draft')
     require_draft()
     expected = {file.name: digest(file.read_bytes()) for file in output.iterdir()}
+    if bundle is not None:
+        checked(bundle.name == SIGNING_BUNDLE and bundle.name not in expected, 'invalid signing bundle name or collision')
+        actual_hash = digest(read_signing_bundle(bundle))
+        checked(bundle_sha256 is None or actual_hash == bundle_sha256, 'signing bundle changed during upload')
+        expected[bundle.name] = actual_hash
     with tempfile.TemporaryDirectory(prefix='dircue-download-check-') as temp:
         folder = Path(temp)
         subprocess.run(['gh', 'release', 'download', 'v' + version, '--repo', repo, '--dir', str(folder)], check=True, env=dict(os.environ, GH_HOST='github.com'))

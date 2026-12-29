@@ -20,3 +20,9 @@ go test ./dircuemap -run '^$' -bench '^BenchmarkScope$' -benchmem
 ```
 
 The 100-file worker fixture checks report parity across worker counts and one worker read per eligible file. The Git fixture compares an identical 256-file inventory with sharing enabled and disabled. These fixtures do not establish a whole-pipeline speed target against scc or Linguist. Pack-order scheduling, streaming larger blobs and corpus-wide memory measurements remain open.
+
+## Snapshot sharing across observers
+
+The v2 snapshot also shares selected file reads with deferred observers that use the same bounded reader, including declarations, format checks and content inspection. It admits files of at most 64 KiB and stops after 4,096 readers or 16 MiB of accounted bytes, including a charge per reader and path. This is an internal reuse budget. The limits do not cap the Go heap or modify observer selection. A larger request can extend a prefix after checking size and the previously observed bytes. A failed read stays failed for that reader. Consumers get isolated byte slices.
+
+Outside that budget, observers can reopen selected files. Streaming reads and optional digest walks are separate. These optimizations do not freeze a live directory or guarantee a single physical read per file.

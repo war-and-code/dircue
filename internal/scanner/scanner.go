@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/war-and-code/dircue/v2/internal/assessment"
 	"github.com/war-and-code/dircue/v2/internal/availability"
@@ -44,8 +45,12 @@ const ClassificationBytes int64 = 128 * 1024
 type Options struct {
 	// ResolutionOnly limits scoped input profiling to confined source metadata,
 	// declaration, registry and resolution observers.
-	ResolutionOnly                              bool
+	ResolutionOnly bool
+	// SharedReads enables bounded cross-observer reuse in a composed scan.
+	SharedReads                                 bool
+	snapshotReads                               *snapshotReadBudget
 	FactCache                                   *factcache.Store
+	Content                                     *SnapshotContent
 	LockfileLimits                              lockfiles.Limits
 	RegistryMaxConfigurations                   int
 	DeclarationMaxDocuments                     int
@@ -164,12 +169,14 @@ func isRecoverableFileError(err error) bool {
 }
 
 type job struct {
-	gitlink        *availability.Gitlink
-	path           string
-	size           int64
-	attrs          overrides
-	traceOverrides []explain.Override
-	read           func(int64) ([]byte, int64, error)
+	sharedDirectoryRead bool
+	executable          bool
+	gitlink             *availability.Gitlink
+	path                string
+	size                int64
+	attrs               overrides
+	traceOverrides      []explain.Override
+	read                func(int64) ([]byte, int64, error)
 	// vendorPath caches enry's vendor path rule for path; nil until evaluated.
 	vendorPath *bool
 }
@@ -314,6 +321,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if opts.SharedReads {
+		opts.snapshotReads = &snapshotReadBudget{}
 	}
 	abs, err := filepath.Abs(directory)
 	if err != nil {
@@ -489,6 +499,11 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 				unitFiles.incomplete = true
 				report.ResolutionUnits = unitFiles.finish(nil)
 			}
+			if opts.Content != nil {
+				if err := opts.Content.finish(ctx, root, snapshot, opts, report, gitFallbackWarning); err != nil {
+					return nil, err
+				}
+			}
 			return report, nil
 		}
 	}
@@ -653,7 +668,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 				return err
 			}
 			select {
-			case jobs <- job{path: filename, size: info.Size(), attrs: attrs, traceOverrides: traceOverrides}:
+			case jobs <- job{path: filename, size: info.Size(), executable: info.Mode()&0111 != 0, attrs: attrs, traceOverrides: traceOverrides}:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -667,7 +682,28 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for item := range jobs {
+			for {
+				var idleStart time.Time
+				if opts.RunCounters != nil {
+					idleStart = time.Now()
+				}
+				item, ok := <-jobs
+				if opts.RunCounters != nil {
+					opts.RunCounters.WorkerIdleNanos.Add(time.Since(idleStart).Nanoseconds())
+					if ok {
+						opts.RunCounters.TasksStarted.Add(1)
+						depth := int64(len(jobs))
+						for {
+							old := opts.RunCounters.MaxQueueDepth.Load()
+							if depth <= old || opts.RunCounters.MaxQueueDepth.CompareAndSwap(old, depth) {
+								break
+							}
+						}
+					}
+				}
+				if !ok {
+					break
+				}
 				if ctx.Err() != nil {
 					return
 				}
@@ -753,6 +789,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	var targetTrace *explain.LanguageTrace
 	targetNonRegular := false
 	for value := range results {
+		if opts.Content != nil && value.selectedJob != nil && value.selectedJob.size >= 0 {
+			opts.Content.add(value.selectedJob)
+		}
 		if opts.ResolutionUnits {
 			unitFiles.observe(value, opts.MaxFileBytes)
 		}
@@ -1142,6 +1181,11 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	if opts.ResolutionUnits {
 		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
 	}
+	if opts.Content != nil {
+		if err := opts.Content.finish(ctx, root, snapshot, opts, report, gitFallbackWarning); err != nil {
+			return nil, err
+		}
+	}
 	return report, nil
 }
 
@@ -1226,21 +1270,22 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 	}
 	visibleLimit, limit := workerReadLimits(item, opts)
 	var content []byte
-	var tooLarge bool
 	var err error
 	var actualSize int64
-	var workerBytes int64
 	if item.read != nil {
-		content, actualSize, err = item.read(limit)
-		workerBytes = int64(len(content))
-		tooLarge = opts.MaxFileBytes > 0 && actualSize > opts.MaxFileBytes
-	} else {
-		content, tooLarge, actualSize, err = readBoundedSize(root, item.path, limit)
-		workerBytes = int64(len(content))
-		tooLarge = opts.MaxFileBytes > 0 && (actualSize > opts.MaxFileBytes || (limit == opts.MaxFileBytes && tooLarge))
-		if int64(len(content)) > limit {
-			content = content[:limit]
+		requested := limit
+		if item.sharedDirectoryRead {
+			// Preserve the directory reader's one-byte growth check.
+			requested++
 		}
+		content, actualSize, err = item.read(requested)
+	} else {
+		content, _, actualSize, err = readBoundedSize(root, item.path, limit)
+	}
+	workerBytes := int64(len(content))
+	tooLarge := opts.MaxFileBytes > 0 && (actualSize > opts.MaxFileBytes || workerBytes > opts.MaxFileBytes)
+	if workerBytes > limit {
+		content = content[:limit]
 	}
 	if opts.RunCounters != nil && !opts.Projects && opts.Structure == nil {
 		opts.RunCounters.WorkerSourceReads.Add(1)

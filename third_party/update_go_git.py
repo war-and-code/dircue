@@ -15,7 +15,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 MODULE = "github.com/go-git/go-git/v5"
 VERSION = "v5.19.2"
-RUNTIME_MODULE = "github.com/war-and-code/dircue/third_party/go-git"
+RUNTIME_MODULE = "github.com/war-and-code/dircue/v2/third_party/go-git"
 MODULE_SUM = "h1:wkfn7vOlUBu8ivAWKBWisTiwJK4jYHzTF8Ndv1LyGqY="
 MOD_SUM = "h1:QqCBE1EFN5ddFmrliLQ3/ntRCUjZU3EJuwuB/jWEHjk="
 ZIP_SHA256 = "8912b30dd8f38491ea74ab818cacc50b0083fafb4c5c896b2824e36090dab133"

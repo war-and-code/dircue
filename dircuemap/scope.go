@@ -125,13 +125,13 @@ func Scope(ctx context.Context, root string, opts Options, q ScopeRequest) (Scop
 		left.changes = new(scanner.GitChanges)
 		right.changes = left.changes
 		opts.Revision = q.Base
-		before, err = build(ctx, root, opts, &left)
+		before, err = build(ctx, root, opts, &left, nil)
 		if err != nil {
 			return zero, err
 		}
 		opts.Revision = q.Head
 	}
-	after, err := build(ctx, root, opts, &right)
+	after, err := build(ctx, root, opts, &right, nil)
 	if err != nil {
 		return zero, err
 	}

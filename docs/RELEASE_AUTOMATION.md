@@ -84,6 +84,10 @@ The final job requires all five platform artifacts. It verifies:
 
 The draft contains five core archives, five worker archives, seven wheels, per-platform core/wheel provenance and native smoke receipts (including function receipts for 0.4.0 and later, declaration receipts for 0.5.0 and later, targeted profiling receipts for 0.7.0 and later, and context receipts for 0.8.0 and later), an aggregate `release-candidate.json`, `SHA256SUMS`, and `SHA256SUMS.sigstore.json` (the Sigstore cosign bundle for `SHA256SUMS`). The aggregate records the assembly script/workflow hashes and release-note digest. The complete asset count is 39 for 0.4 and 44 for 0.5–0.6 with the five declaration receipts, 49 for 0.7 with five targeted profiling receipts, and 54 from 0.8 with five context receipts, plus one additional `SHA256SUMS.sigstore.json` bundle from 1.0 onward.
 
+The v2 draft adds seven checksummed documents before signing. Four Syft documents (SPDX and CycloneDX for each of the Linux amd64 core and worker inputs) carry the release version and corresponding executable digest in their subject identity. The worker scan includes Cargo metadata and may include dependencies outside the runtime. The validator checks the pinned output shapes and subject binding without attempting full standards conformance.
+
+The other three documents are `reproducibility.json` for an independent macOS rebuild of the Linux amd64 core archive, `benchmark.json` for output parity and timings from differently packaged builds of the same commit, and `release-quality.json` for their hashes, inputs and scope. These checks cover one target. They establish neither cross-platform worker reproducibility nor a speedup over a prior release.
+
 From 1.0.0, the final job additionally:
 
 1. Creates a **GitHub SLSA build-provenance attestation** for every assembled asset using `actions/attest-build-provenance`. Attestations are stored in GitHub's trust store and verified by `gh attestation verify <file> --repo war-and-code/dircue --signer-workflow war-and-code/dircue/.github/workflows/release-candidate.yml --source-ref refs/heads/main`.
@@ -92,7 +96,7 @@ From 1.0.0, the final job additionally:
 
 The `draft` job requests only the minimum additional permissions required for signing: `id-token: write` (OIDC token for cosign) and `attestations: write` (store provenance). The top-level workflow permissions remain `contents: read`.
 
-After uploading, the workflow downloads every attached asset into a fresh directory, compares its filename and SHA-256 with the assembled files, and checks that the release remains a draft. A separate Actions artifact retains the download-verification receipt.
+The signing bundle accompanies the initial draft upload. It sits outside the manifest it signs. After uploading, the workflow downloads every attached asset including that bundle into a fresh directory, compares its filename and SHA-256 with the assembled files, and checks that the release remains a draft. A separate Actions artifact retains the download-verification receipt.
 
 Temporary Actions artifacts expire after seven days. Release assets persist with the draft. Cargo caching retains crate archives because the worker distribution includes those sources; a cache miss still performs the same builds and checks.
 

@@ -13,6 +13,7 @@ type Hooks struct {
 	CountLines bool
 	FactCache  *factcache.Store
 	Counters   *scanner.RunCounters
+	GitMetrics *scanner.GitReadMetrics
 	AfterScan  func(*profile.Report) error
 }
 type key struct{}

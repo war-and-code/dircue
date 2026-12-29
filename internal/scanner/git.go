@@ -952,7 +952,7 @@ func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(resul
 			sharedBytes -= size
 			sharedFiles--
 		}
-		entries = append(entries, job{path: filename, size: size, read: read})
+		entries = append(entries, job{path: filename, size: size, read: read, executable: entry.Mode == filemode.Executable})
 		if !opts.ResolutionOnly && path.Base(filename) == ".gitattributes" {
 			if size > maxAttributesBytes {
 				warnings = append(warnings, profile.Warning{Path: filename, Code: "unsupported_gitattributes", Message: "attribute file exceeds 1 MiB; rules ignored"})
