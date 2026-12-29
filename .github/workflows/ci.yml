@@ -41,6 +41,7 @@ jobs:
         run: |
           python -m unittest discover -s tests/projects/graph -p 'test_*.py' -v
           python -m unittest discover -s tests/resources -p 'test_*.py' -v
+          python -m unittest scripts.test_resource_kernel_probe -v
           python -m unittest discover -s tests/bench -p 'test_*.py' -v
           python -m unittest discover -s tests/mutation -p 'test_*.py' -v
       - name: Test repository assessment assertion guards
