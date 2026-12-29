@@ -103,5 +103,8 @@ func (s *SnapshotContent) finish(ctx context.Context, root *os.Root, snap *gitSn
 	s.files = nil
 	var err error
 	s.Report, err = c.finish(ctx, root)
+	if err == nil {
+		s.Report.Overflow = s.Report.Overflow || s.overflow || s.Report.Omissions["tree_size_limit"] > 0
+	}
 	return err
 }

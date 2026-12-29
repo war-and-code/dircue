@@ -194,3 +194,38 @@ func TestResolutionDoesNotFollowManifestSymlink(t *testing.T) {
 		t.Fatalf("symlink evidence: %+v", got)
 	}
 }
+
+func TestSnapshotValidatesOptionsBeforeSource(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, tt := range []struct {
+		opts dircuemap.SnapshotOptions
+		want string
+	}{
+		{dircuemap.SnapshotOptions{SuppressNames: true}, "requires shapes"},
+		{dircuemap.SnapshotOptions{Metrics: true, MetricsScope: "invalid"}, "metrics scope"},
+		{dircuemap.SnapshotOptions{Metrics: true, MetricsMaxFileBytes: -1}, "metrics max file bytes"},
+		{dircuemap.SnapshotOptions{Lockfiles: true, LockfilesPerEcosystem: -1}, "lockfile limits"},
+		{dircuemap.SnapshotOptions{Structure: &dircuemap.StructuralOptions{}}, "explicit worker path"},
+	} {
+		tt.opts.Map = dircuemap.DefaultOptions()
+		if _, err := dircuemap.Snapshot(t.Context(), missing, tt.opts); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("want %q before source lookup, got %v", tt.want, err)
+		}
+	}
+}
+
+func TestCacheOverlapBeforeSourceTypeCheck(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := dircuemap.DefaultOptions()
+	opts.CacheDir = file
+	_, buildErr := dircuemap.Build(t.Context(), file, opts)
+	_, snapshotErr := dircuemap.Snapshot(t.Context(), file, dircuemap.SnapshotOptions{Map: opts})
+	for _, err := range []error{buildErr, snapshotErr} {
+		if err == nil || !strings.Contains(err.Error(), "cache directory") {
+			t.Errorf("want cache overlap error, got %v", err)
+		}
+	}
+}

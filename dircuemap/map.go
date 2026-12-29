@@ -178,6 +178,21 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan, req
 	if opts.DigestFormat != "sha1" && opts.DigestFormat != "sha256" {
 		return mapdoc.Document{}, fmt.Errorf("invalid digest format %q", opts.DigestFormat)
 	}
+	scanOpts := scanner.Options{
+		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
+		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes, GitSharedReadBytes: opts.GitSharedReadBytes,
+		SummarizeTrees: !opts.DisableTreeSummary, Discovery: true, Declarations: true, ResolutionOnly: scope != nil,
+		Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
+	}
+	if request != nil {
+		if err := request.configure(&scanOpts); err != nil {
+			return mapdoc.Document{}, err
+		}
+	}
+	cacheDir, err := ValidateCacheDir(path, opts.CacheDir)
+	if err != nil {
+		return mapdoc.Document{}, err
+	}
 	if st, err := os.Stat(path); err != nil {
 		return mapdoc.Document{}, err
 	} else if !st.IsDir() {
@@ -209,16 +224,6 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan, req
 	var deploy *deployables.Collector
 	var intent *intentmap.Detector
 	var mainframeCollector *mainframe.Collector
-	cacheDir, err := ValidateCacheDir(path, opts.CacheDir)
-	if err != nil {
-		return mapdoc.Document{}, err
-	}
-	scanOpts := scanner.Options{
-		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
-		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes, GitSharedReadBytes: opts.GitSharedReadBytes,
-		SummarizeTrees: !opts.DisableTreeSummary, Discovery: true, Declarations: true, ResolutionOnly: scope != nil,
-		Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
-	}
 	if scope != nil {
 		scope.observeEntries(&scanOpts)
 	} else {
@@ -229,11 +234,6 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan, req
 		scanOpts.Formats, scanOpts.Availability, scanOpts.Environments = true, true, true
 	}
 	var store *factcache.Store
-	if request != nil {
-		if err := request.configure(&scanOpts); err != nil {
-			return mapdoc.Document{}, err
-		}
-	}
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {
 		store = instrumentation.FactCache

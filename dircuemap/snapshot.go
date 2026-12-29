@@ -77,9 +77,15 @@ func (r *snapshotRequest) configure(o *scanner.Options) error {
 	if !q.Metrics && (q.MetricsScope != "" || q.MetricsMaxFileBytes != 0) {
 		return errors.New("metrics controls require metrics")
 	}
+	if q.SuppressNames && !q.Shapes {
+		return errors.New("suppressing field names requires shapes")
+	}
 	o.Assessment = q.Assessment
 	if q.Metrics {
 		o.Metrics = &scanner.MetricsOptions{Scope: q.MetricsScope, MaxFileBytes: q.MetricsMaxFileBytes, IncludeFiles: q.IncludeFiles}
+		if err := o.Metrics.Validate(); err != nil {
+			return err
+		}
 	}
 	if q.Structure != nil {
 		worker, err := structure.New(structure.Options(*q.Structure))
@@ -88,9 +94,6 @@ func (r *snapshotRequest) configure(o *scanner.Options) error {
 		}
 		o.Structure = worker
 		o.StructureFiles = q.IncludeFiles
-	}
-	if q.SuppressNames && !q.Shapes {
-		return errors.New("suppressing field names requires shapes")
 	}
 	if q.Content || q.Shapes || q.Artifacts {
 		r.content = &scanner.SnapshotContent{Shapes: q.Shapes, Artifacts: q.Artifacts, SuppressNames: q.SuppressNames}

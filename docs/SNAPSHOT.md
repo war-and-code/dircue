@@ -8,7 +8,7 @@ dircue snapshot --source git --rev HEAD --projects --resolution-units \
 dircue capabilities --schema snapshot > ../snapshot.schema.json
 ```
 
-Write output outside the input directory. Check the exit status before consuming stdout. For reproducible runs pin the executable and use a full commit ID with `--rev` or a tree ID with `--tree`. The default `auto` policy can select the working directory. For a directory without Git, pass `--source directory`.
+The command always emits JSON. You can omit `--json` or pass it explicitly. Passing `--json=false` fails before scanning. Write output outside the input directory. Check the exit status before consuming stdout. For reproducible runs pin the executable and use a full commit ID with `--rev` or a tree ID with `--tree`. The default `auto` policy can select the working directory. For a directory without Git, pass `--source directory`.
 
 ## Reading the result
 
@@ -55,4 +55,4 @@ The graph and profile use one scanner selection. Worker observers [share eligibl
 
 For directories, `--summarize-trees=false` selects individual files under recognized environment and build-output trees. The default summarizes those trees and records `summarized_tree` omissions in content. In Go set `Map.DisableTreeSummary` to expand them. For Git, `--git-shared-read-bytes` controls deferred read reuse from 0 (disabled) through 64 MiB. The default is 4 MiB. In Go use `Map.GitSharedReadBytes: -1` to disable sharing because zero selects the default.
 
-The snapshot content observer retains up to 100,000 selected jobs and 32 MiB of path bytes. Exceeding either limit omits that population with `snapshot_inventory_limit` rather than reporting a scheduling-dependent subset. Tree limits and summarized directories can reduce coverage earlier. For a streaming inventory above these bounds use `dircue analyze content --json` separately.
+The snapshot content observer retains up to 100,000 selected jobs and 32 MiB of path bytes. Exceeding either limit omits that population with `snapshot_inventory_limit` rather than reporting a scheduling-dependent subset. `content.overflow` is true when the inventory exceeds either cap or the scan reaches the tree size limit. Tree limits and summarized directories can reduce coverage earlier. For a streaming inventory above these bounds use `dircue analyze content --json` separately.

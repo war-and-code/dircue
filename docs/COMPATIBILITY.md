@@ -1,17 +1,28 @@
-# 1.x compatibility policy
+# Compatibility policy
 
-For v2 imports, the new envelope and supported legacy commands, see the [snapshot migration guide](SNAPSHOT.md).
+## v2.0.0 candidate
+
+The staged Go module is `github.com/war-and-code/dircue/v2`. Import `github.com/war-and-code/dircue/v2/dircuemap` and `github.com/war-and-code/dircue/v2/pkg/mapdoc` together. Go treats v1 and v2 types as distinct. See the [Go API](GO_API.md) and [snapshot migration guide](SNAPSHOT.md).
+
+Build this candidate with `make build`. **After the v2.0.0 tag is published**, install either command with the corresponding module path.
+
+```sh
+go install github.com/war-and-code/dircue/v2@v2.0.0
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0
+```
+
+The candidate retains the documented legacy commands. The new `snapshot` command emits a JSON envelope with its own schema version. Read each nested section according to its own version and coverage. See the [staged release notes](releases/2.0.0.md).
+
+## 1.x compatibility surfaces
 
 dircue 1.0 establishes a public contract centered on the directory map ([issue #81](https://github.com/war-and-code/dircue/issues/81)). This document lists the surfaces that keep their documented meaning across 1.x releases, and what is deliberately excluded. It complements [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md), which explains why documented compatibility surfaces matter.
 
 Anything not listed here is not covered. If a downstream consumer depends on unspecified behavior, the right next step is an [issue](https://github.com/war-and-code/dircue/issues) proposing that we cover it explicitly.
 
-## 1.x compatibility surfaces
-
 The surfaces below retain their documented meanings across 1.x releases. Compatibility tests compare exact outputs for fixed fixtures where applicable. That does not freeze classification data, detected findings, tool versions, or all report bytes: upstream language patterns and supported analysis can improve. Changes belong in `CHANGELOG.md` and focused regression tests. A harness exception does not authorize breaking an established CLI or report contract: those changes require the versioning and migration described below. Diagnostic-text exceptions apply only to wording explicitly left unfrozen.
 
-- **Go packages.** The supported Go API consists of `github.com/war-and-code/dircue/dircuemap` and the map document model at `github.com/war-and-code/dircue/pkg/mapdoc`. Other implementation packages live under `internal/` and are not supported external imports. See [GO_API.md](GO_API.md). Use keyed literals for exported structures. New fields may be added within 1.x.
-- **Command names.** `dircue` and `dirq` are the same program. Every documented invocation works under either name with the same flags, exit statuses and machine-readable output; help and usage text show the name that was invoked. Both names ship on every install route: release archives, wheels, `go install` (`github.com/war-and-code/dircue` for `dircue`, `github.com/war-and-code/dircue/cmd/dirq` for `dirq`) and images built from the `Dockerfile`.
+- **Go packages in 1.x.** The supported packages were `dircuemap` and `pkg/mapdoc` under the original module path without the `/v2` suffix. Packages under `internal/` are private. Use keyed literals for exported structures because new fields may be added.
+- **Command names.** `dircue` and `dirq` run the same program with the same flags, exit statuses and machine-readable output. Help and usage text show the invoked name. Both names ship in archives, wheels and images built from the `Dockerfile`. For 1.x only, the two `go install` entry points were the original module root and its `cmd/dirq` subpackage.
 - **The directory map.** `dircue map` and its subcommands (`map compare`, `map locate`, `map route`, `map settings`), with their documented flags, `--preset` names, `--set` setting names, and `--attach` report kinds. The map document (`schema/map.schema.json`, `schema_version` 1.0.0), the forest document (`schema/forest.schema.json`), the comparison document (`schema/map-compare.schema.json`) and the run-statistics document (`schema/stats.schema.json`) keep every documented field, type and meaning. Also frozen:
   - node kinds, edge types and coverage statuses: `complete`, `partial`, `unknown`, `not_run`, `tool_error`;
   - the rule that `complete` means exhaustive evidence for its scope;
@@ -58,7 +69,7 @@ In 1.3, the map adds partial Gradle settings-backed workspace membership, root P
 
 New fields, warning codes, or enum values still require a review of producer schemas and saved-report readers: a strict existing reader may reject them. Report versioning and consumer guidance must describe that impact. A newer binary reads the report versions it documents; an older binary is not promised to accept reports emitted by a newer version.
 
-Removing a field, tightening an enum, or narrowing accepted input requires a major bump and is not planned within 1.x. When the design requires such a change, we would ship it in a 2.0 with a migration note.
+Removing a field, tightening an enum or narrowing accepted input requires a major version change and a migration note.
 
 ## Deprecation policy
 
@@ -67,9 +78,9 @@ Removing a field, tightening an enum, or narrowing accepted input requires a maj
 - `dircue` prints a deprecation notice to stderr on invocations that touch the deprecated surface. `--json` output is never mutated to carry a deprecation message.
 - Removal happens no earlier than the next major release.
 
-## What a 2.0 would mean
+## Major releases
 
-A major bump is reserved for changes we cannot make additively: renaming or removing a documented CLI flag, tightening an existing JSON field's type or values, dropping support for a saved-report schema version, changing the exit-code semantics for a documented invocation, or removing the legacy Linguist directory JSON output. The release notes would list every such change and provide a migration recipe. We do not plan a 2.0 for the 1.x line.
+Changes to a documented CLI flag, JSON type, saved-report support, exit status or legacy Linguist output that break existing consumers require a major release. Release notes must identify each breaking change and explain how to migrate.
 
 ## Supported platforms and toolchains
 

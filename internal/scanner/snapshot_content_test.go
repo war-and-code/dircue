@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -58,14 +59,65 @@ func TestSnapshotContentOmissionsAndReuse(t *testing.T) {
 	if err := content.finish(t.Context(), nil, nil, Options{MaxTreeSize: 10}, &profile.Report{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if r := content.Report; r.Status != "partial" || r.Total.Files != 0 || r.Omissions["invalid_path"] != 1 || r.Omissions["snapshot_inventory_limit"] != 1 {
+	if r := content.Report; r.Status != "partial" || !r.Overflow || r.Total.Files != 0 || r.Omissions["invalid_path"] != 1 || r.Omissions["snapshot_inventory_limit"] != 1 {
 		t.Fatalf("incomplete population reported as %+v", r)
 	}
 	root := fixtures(t, map[string]string{"module/.git": "gitdir: ../git", "app.go": goSource})
 	if _, err := Scan(t.Context(), root, Options{Source: "directory", Content: content}); err != nil {
 		t.Fatal(err)
 	}
-	if r := content.Report; r.Status != "complete" || r.Total.Files != 1 || len(r.Omissions) != 0 {
+	if r := content.Report; r.Status != "complete" || r.Overflow || r.Total.Files != 1 || len(r.Omissions) != 0 {
 		t.Fatalf("reused content reported as %+v", r)
+	}
+}
+
+func TestSnapshotContentInventoryBoundaries(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*SnapshotContent)
+	}{
+		{"file count", func(s *SnapshotContent) { s.files = make([]*job, DefaultMaxTreeSize-1) }},
+		{"path bytes", func(s *SnapshotContent) { s.pathBytes = (32 << 20) - 1 }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &SnapshotContent{}
+			tt.setup(s)
+			s.add(&job{path: "a"})
+			if s.overflow {
+				t.Fatal("exact limit overflowed")
+			}
+			s.add(&job{path: "b"})
+			if !s.overflow || s.files != nil {
+				t.Fatal("exceeding limit did not discard inventory")
+			}
+			if err := s.finish(t.Context(), nil, nil, Options{MaxTreeSize: DefaultMaxTreeSize + 1}, &profile.Report{}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !s.Report.Overflow || s.Report.Omissions["snapshot_inventory_limit"] != 1 {
+				t.Fatalf("report: %+v", s.Report)
+			}
+		})
+	}
+}
+
+func TestSnapshotContentTreeLimitOverflow(t *testing.T) {
+	root, _, _ := gitFixture(t, map[string]string{"a.go": goSource, "b.go": goSource})
+	for _, source := range []string{"directory", "git"} {
+		for _, tc := range []struct {
+			limit    int
+			overflow bool
+		}{{1, true}, {3, false}} {
+			t.Run(fmt.Sprintf("%s/%d", source, tc.limit), func(t *testing.T) {
+				content := &SnapshotContent{}
+				_, err := Scan(t.Context(), root, Options{Source: source, MaxTreeSize: tc.limit, Content: content})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if content.Report.Overflow != tc.overflow || (content.Report.Omissions["tree_size_limit"] > 0) != tc.overflow {
+					t.Fatalf("report: %+v", content.Report)
+				}
+			})
+		}
 	}
 }
