@@ -16,6 +16,8 @@ import tempfile
 import sys
 from pathlib import Path
 
+from map_facts import map_facts
+
 from generated_trees import CI_SEEDS, MANUAL_SEEDS, create_tree
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import smoke_process
@@ -324,7 +326,7 @@ def run_directory_properties(binary: Path, seed: int, pair, workspace: Path) -> 
     relation_cases = 1  # Literal path membership in the legacy language breakdown.
 
     parallel = invoke(binary, "map", "--source", "directory", "--workers", "4", "--json", source)
-    if baseline != parallel:
+    if map_facts(baseline) != map_facts(parallel):
         raise AssertionError(f"seed {seed}: worker count changed map semantics")
     relation_cases += 1
 
@@ -337,7 +339,7 @@ def run_directory_properties(binary: Path, seed: int, pair, workspace: Path) -> 
     for controls in (("--preset", "low-memory"), ("--set", "workers=3"),
                      ("--set", "workers=16", "--set", "git.object_cache_bytes=128MiB")):
         controlled = invoke(binary, "map", "--source", "directory", *controls, "--json", source)
-        if baseline != controlled:
+        if map_facts(baseline) != map_facts(controlled):
             raise AssertionError(f"seed {seed}: answer-preserving control changed output: {controls}")
         relation_cases += 1
 
@@ -499,6 +501,11 @@ def run_git_storage_property(binary: Path, workspace: Path, seed: int, pair) -> 
     repacked_map = invoke(binary, "map", "--source", "git", "--workers", "1", "--json", origin)
     if repacked_map != loose_map:
         raise AssertionError(f"seed {seed}: map changed after aggressive delta repack (deltas={delta_count})")
+
+    unshared_map = invoke(binary, "map", "--source", "git", "--workers", "4",
+                          "--set", "git.shared_read_bytes=0", "--json", origin)
+    if map_facts(unshared_map) != map_facts(repacked_map):
+        raise AssertionError(f"seed {seed}: Git read sharing changed facts on packed objects")
 
     shallow = workspace / f"storage-shallow-{seed}"
     file_uri = origin.resolve().as_uri()

@@ -89,6 +89,10 @@ func countFileMetrics(ctx context.Context, root *os.Root, item job, opts Options
 		} else {
 			content, _, actual, err = readBoundedSize(root, item.path, limit)
 		}
+		if opts.RunCounters != nil && !opts.Projects && opts.Structure == nil {
+			opts.RunCounters.WorkerSourceReads.Add(1)
+			opts.RunCounters.WorkerSourceBytes.Add(int64(len(content)))
+		}
 		if err != nil {
 			return err
 		}

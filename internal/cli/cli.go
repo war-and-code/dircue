@@ -216,7 +216,7 @@ func newRootCommand(name string, out, errOut io.Writer) *cobra.Command {
 	flags.BoolVarP(&opts.strategies, "strategies", "s", false, "Show the language detection strategy for each file, text output (no effect on other profilers)")
 	flags.IntVar(&opts.workers, "workers", 0, "Number of concurrent file workers (0 selects automatically)")
 	flags.Int64Var(&opts.maxFileBytes, "max-file-bytes", 0, "Skip files larger than this many bytes (0 disables the optional size limit)")
-	flags.StringVar(&opts.source, "source", "auto", "Content source: auto (Git when present), git, or directory")
+	flags.StringVar(&opts.source, "source", "auto", "Content source: auto (self-contained checkout), git (including external metadata), or directory")
 	flags.StringVarP(&opts.revision, "rev", "r", "HEAD", "Git revision to analyze")
 	flags.StringVar(&opts.tree, "tree", "", "Exact Git tree object ID to analyze (mutually exclusive with --rev)")
 	flags.StringVar(&opts.onError, "on-error", "fail", "Per-file read errors: fail or continue with explicit omissions")
@@ -295,6 +295,10 @@ func newRootCommand(name string, out, errOut io.Writer) *cobra.Command {
 	}
 	analyze.AddCommand(newExplainCommand(opts), newContentCommand(opts))
 	root.AddCommand(analyze)
+	history, cache := newHistoryCommand(name), newCacheCommand(name)
+	setSavedReportHelp(history)
+	setSavedReportHelp(cache)
+	root.AddCommand(history, cache)
 	root.AddCommand(newCompareCommand(opts))
 	root.AddCommand(newPlanCommand(opts))
 	root.AddCommand(newCapabilitiesCommand(opts))
@@ -372,6 +376,9 @@ func run(cmd *cobra.Command, args []string, opts *options, mode string) error {
 	if opts.source != "auto" && opts.source != "git" && opts.source != "directory" {
 		return enumValueError("--source", "auto, git, or directory", opts.source, []string{"auto", "git", "directory"})
 	}
+	if cmd.Flags().Changed("rev") && opts.revision == "" {
+		return fmt.Errorf("--rev requires a Git revision")
+	}
 	if cmd.Flags().Changed("tree") && opts.tree == "" {
 		return fmt.Errorf("--tree requires a full Git tree object ID")
 	}
@@ -397,7 +404,7 @@ func run(cmd *cobra.Command, args []string, opts *options, mode string) error {
 	if cmd.Flags().Changed("rev") && opts.source == "directory" {
 		return fmt.Errorf("--rev requires a Git content source")
 	}
-	if cmd.Flags().Changed("rev") && opts.source == "auto" {
+	if (cmd.Flags().Changed("rev") || cmd.Flags().Changed("tree")) && opts.source == "auto" {
 		opts.source = "git"
 	}
 	if !cmd.Flags().Changed("rev") || opts.source == "directory" {

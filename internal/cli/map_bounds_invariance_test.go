@@ -47,6 +47,8 @@ func TestFixedMapBoundsAreDiscoverableAndReadOnly(t *testing.T) {
 		"git.object_lanes":                            {int64(lanes), "lanes"},
 		"git.retained_readers_single_lane":            {int64(singleLaneReaders), "readers"},
 		"git.retained_readers_per_concurrent_lane":    {int64(concurrentLaneReaders), "readers"},
+		"formats.notebook_file_bytes":                 {formats.MaxNotebookBytes, "bytes"},
+		"worker.read_ahead_bytes":                     {scanner.WorkerReadAheadBytes, "bytes"},
 		"formats.files":                               {int64(formats.MaxFiles), "files"},
 		"formats.file_bytes":                          {formats.MaxFileBytes, "bytes"},
 		"formats.input_bytes":                         {formats.MaxInputBytes, "bytes"},
@@ -154,7 +156,7 @@ func TestMapPerformanceSettingsPreserveAnswers(t *testing.T) {
 			}
 		}
 	}
-	if !disclosed || limited == base {
+	if !disclosed || sameMapAnswer(t, limited, base) {
 		t.Fatalf("coverage-changing limit not disclosed: %s", limited)
 	}
 }
@@ -168,12 +170,13 @@ func assertMapPerformanceSettings(t *testing.T, root, source string) {
 	for _, settings := range [][]string{
 		{"--workers", "1"}, {"--workers", "4"},
 		{"--set", "git.object_cache_bytes=1MiB"},
+		{"--set", "git.shared_read_bytes=0"}, {"--set", "git.shared_read_bytes=64MiB"},
 		{"--cpu-limit", "1"}, {"--memory-limit", "64MiB"},
 	} {
 		args := append([]string{"map", "--source", source, "--json"}, settings...)
 		args = append(args, root)
 		got, _, err := invoke(args...)
-		if err != nil || got != base {
+		if err != nil || !sameMapAnswer(t, got, base) {
 			t.Fatalf("performance preference changed answers: %v err=%v", settings, err)
 		}
 	}

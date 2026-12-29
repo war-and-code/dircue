@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "kind", "status", "source", "coverage", "coverage_ledger", "analyzer_coverage", "analyzer_blind_spots", "nodes", "edges"],
   "properties": {
+    "effective_settings": {"type": "array", "maxItems": 256, "items": {"type": "object", "additionalProperties": false, "required": ["name", "value", "unit", "category", "origin"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 256}, "value": {"type": "string", "minLength": 1, "maxLength": 256}, "unit": {"type": "string", "minLength": 1, "maxLength": 256}, "category": {"type": "string", "minLength": 1, "maxLength": 256}, "origin": {"type": "string", "minLength": 1, "maxLength": 256}}}},
     "dependency_reconciliation": {"$ref": "#/$defs/dependency_reconciliation"},
     "resolution_units": { "$ref": "#/$defs/resolution_report" },
     "schema_version": { "const": "1.0.0" },

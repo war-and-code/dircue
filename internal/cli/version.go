@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const defaultVersion = "1.11.0"
+const defaultVersion = "1.12.0"
 
 // effectiveVersion reports the ldflags-injected release version. A binary
 // built by `go install github.com/war-and-code/dircue@vX.Y.Z` carries no

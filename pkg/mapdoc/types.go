@@ -70,6 +70,7 @@ const (
 )
 
 type Document struct {
+	EffectiveSettings        []EffectiveSetting        `json:"effective_settings,omitempty"`
 	DependencyReconciliation *DependencyReconciliation `json:"dependency_reconciliation,omitempty"`
 	ResolutionUnits          *ResolutionReport         `json:"resolution_units,omitempty"`
 	SchemaVersion            string                    `json:"schema_version"`
@@ -209,4 +210,14 @@ type Span struct {
 type Producer struct {
 	ID      string `json:"id"`
 	Version string `json:"version"`
+}
+
+// EffectiveSetting records the resolved invocation policy separately from observations.
+// Library producers can omit the list when no CLI policy was applied.
+type EffectiveSetting struct {
+	Name     string `json:"name"`
+	Value    string `json:"value"`
+	Unit     string `json:"unit"`
+	Category string `json:"category"`
+	Origin   string `json:"origin"`
 }

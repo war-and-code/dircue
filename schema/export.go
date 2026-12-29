@@ -31,6 +31,9 @@ var languagesJSON []byte
 //go:embed planning.schema.json
 var planningJSON []byte
 
+//go:embed map-scope.schema.json
+var mapScopeJSON []byte
+
 //go:embed map.schema.json
 var mapJSON []byte
 
@@ -72,6 +75,7 @@ var exportResources = map[string][]byte{
 	"languages":        languagesJSON,
 	"lockfiles":        lockfilesJSON,
 	"map":              mapJSON,
+	"map-scope":        mapScopeJSON,
 	"map-compare":      mapCompareJSON,
 	"planning":         planningJSON,
 	"profile":          profileJSON,

@@ -181,7 +181,15 @@ def validate_stats(doc: Any, binary: str, fixture: Path) -> dict[str, int]:
     if not isinstance(costs, dict):
         raise GateError(f"{label}: deterministic_costs must be a JSON object")
     missing = sorted(EXPECTED_COST_KEYS - set(costs))
-    extra = sorted(set(costs) - EXPECTED_COST_KEYS)
+    # Older baselines predate worker I/O instrumentation. Validate the
+    # optional pair without adding new keys to the pinned baseline budgets.
+    worker_keys = {"worker_source_reads", "worker_source_bytes"}
+    if worker_keys.intersection(costs):
+        for key in sorted(worker_keys):
+            value = costs.get(key)
+            if type(value) is not int or value < 0:
+                raise GateError(f"{label}: {key} must be a non-negative integer")
+    extra = sorted(set(costs) - EXPECTED_COST_KEYS - worker_keys)
     if missing or extra:
         pieces = []
         if missing:

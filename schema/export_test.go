@@ -28,7 +28,7 @@ import (
 const exportResourceBase = "https://dircue.invalid/schema/"
 
 func TestSchemaExportNamesAndIsolation(t *testing.T) {
-	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "map", "map-compare", "planning", "profile", "stats"}
+	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "map", "map-compare", "map-scope", "planning", "profile", "stats"}
 	if got := schema.Names(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("schema export allowlist: got %v, want %v", got, want)
 	}
@@ -188,6 +188,7 @@ func TestExportedSchemasMatchOriginalResourcesOffline(t *testing.T) {
 		"findings": exportCLIValue(t, "analyze", "frameworks", "--json", "--source", "directory", root),
 		"focus":    focus["focus"], "formats": base["formats"], "hotspots": hotspots,
 		"languages": exportCLIValue(t, "--json", "--source", "directory", root),
+		"map-scope": exportCLIValue(t, "map", "scope", "--subtree", ".", "--source", "directory", root),
 		"map-compare": func() mapdiff.Report {
 			doc := mapdoc.Document{SchemaVersion: mapdoc.SchemaVersion, Kind: "map", Status: mapdoc.CoverageComplete, Source: mapdoc.Source{Mode: "directory", Digest: &mapdoc.Digest{Algorithm: "sha256", Scope: "full_selected_tree", Value: strings.Repeat("a", 64)}}, Coverage: []mapdoc.QuestionCoverage{}, CoverageLedger: []mapdoc.CoverageLedgerEntry{}, AnalyzerCoverage: []mapdoc.AnalyzerCoverageEntry{}, AnalyzerBlindSpots: []mapdoc.AnalyzerBlindSpot{}, Nodes: []mapdoc.Node{}, Edges: []mapdoc.Edge{}}
 			report, err := mapdiff.Compare(doc, doc)

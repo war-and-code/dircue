@@ -28,6 +28,8 @@ func newMapCommand(opts *options) *cobra.Command {
 	var attachCoverage []string
 	var attachBinding string
 	var forestMode bool
+	var forestDetails bool
+	var cacheDir string
 	var resolutionUnits bool
 	var namespaces []string
 	var settingsFlags mapSettingsFlags
@@ -73,6 +75,9 @@ func newMapCommand(opts *options) *cobra.Command {
 			if opts.source == "auto" && (cmd.Flags().Changed("rev") || cmd.Flags().Changed("tree")) {
 				opts.source = "git"
 			}
+			if cmd.Flags().Changed("rev") && opts.revision == "" {
+				return fmt.Errorf("--rev requires a Git revision")
+			}
 			if cmd.Flags().Changed("tree") && opts.tree == "" {
 				return fmt.Errorf("--tree requires a full Git tree object ID")
 			}
@@ -106,6 +111,34 @@ func newMapCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--attach-identity requires a separate Syft or CycloneDX attachment for each assertion")
 				}
 			}
+			root := "."
+			if len(args) == 1 {
+				root = args[0]
+			}
+			// Forest mode: discover nested roots and produce a forest document.
+			if forestDetails && !forestMode {
+				return fmt.Errorf("--forest-details requires --forest")
+			}
+			if !forestMode && !cmd.Flags().Changed("cache") {
+				cacheDir = os.Getenv("DIRCUE_CACHE_DIR")
+			}
+			if forestMode && cacheDir != "" {
+				return fmt.Errorf("--cache is not supported with --forest")
+			}
+			if forestMode {
+				if len(attachments) > 0 || len(attachIdentities) > 0 || len(attachCoverage) > 0 || attachBinding != "" {
+					return fmt.Errorf("attachments and assertions require a single map")
+				}
+				if resolutionUnits || len(namespaces) > 0 {
+					return fmt.Errorf("--resolution-units cannot be used with --forest")
+				}
+				if opts.source != "auto" && opts.source != "directory" {
+					return fmt.Errorf("--forest requires --source auto or --source directory")
+				}
+				if statsJSONPath != "" || memProfilePath != "" {
+					return fmt.Errorf("--stats-json and --memprofile require a single map")
+				}
+			}
 			// Start CPU profiling before the scan, if requested. The stop
 			// function is always safe to defer; it is a no-op when disabled.
 			stopCPU, err := startCPUProfile(cpuProfilePath)
@@ -122,22 +155,9 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			restoreRuntime := applyMapRuntimeSettings(settings)
 			defer restoreRuntime()
-			root := "."
-			if len(args) == 1 {
-				root = args[0]
-			}
-			// Forest mode: discover nested roots and produce a forest document.
+
 			if forestMode {
-				if len(attachments) > 0 || len(attachIdentities) > 0 || len(attachCoverage) > 0 || attachBinding != "" {
-					return fmt.Errorf("attachments and assertions require a single map")
-				}
-				if resolutionUnits || len(namespaces) > 0 {
-					return fmt.Errorf("--resolution-units cannot be used with --forest")
-				}
-				if opts.source != "auto" && opts.source != "directory" {
-					return fmt.Errorf("--forest requires --source auto or --source directory")
-				}
-				return runForest(cmd.Context(), cmd, root, summary, opts, settings)
+				return runForest(cmd.Context(), cmd, root, summary, opts, settings, forestDetails)
 			}
 			revision := ""
 			if cmd.Flags().Changed("rev") {
@@ -156,18 +176,11 @@ func newMapCommand(opts *options) *cobra.Command {
 				}
 				return nil
 			}})
-			digestBytes := settings.DigestBytes
-			if digestBytes == 0 {
-				digestBytes = -1
-			}
-			doc, err := dircuemap.Build(buildCtx, root, dircuemap.Options{
-				Source: opts.source, Revision: revision, Tree: opts.tree, ErrorPolicy: opts.onError,
-				Workers: settings.Workers, MaxFiles: settings.MaxFiles, MaxFileBytes: settings.MaxFileBytes,
-				GitCacheBytes: settings.GitCacheBytes, DigestScope: settings.DigestScope, DigestFormat: settings.DigestFormat,
-				DigestBytes: digestBytes, DisableTreeSummary: !settings.SummarizeTrees,
-				RegistryMaxConfigurations: settings.RegistryMaxConfigurations, DeclarationMaxDocuments: settings.DeclarationMaxDocuments, DeclarationMaxInputBytes: settings.DeclarationMaxInputBytes, IntentObservations: settings.IntentObservations, ResolutionUnits: resolutionUnits, ResolutionWork: settings.ResolutionWork, ResolutionMaxFiles: settings.ResolutionMaxFiles, ResolutionMaxBytes: settings.ResolutionMaxBytes, ResolutionLockfileBytes: settings.ResolutionLockfileBytes,
-				NamespacePatterns: namespaces,
-			})
+			buildOpts := settings.buildOptions(opts, revision)
+			buildOpts.CacheDir = cacheDir
+			buildOpts.ResolutionUnits = resolutionUnits
+			buildOpts.NamespacePatterns = namespaces
+			doc, err := dircuemap.Build(buildCtx, root, buildOpts)
 			if err != nil {
 				return missingPathCommandHint(cmd, args, err)
 			}
@@ -197,6 +210,7 @@ func newMapCommand(opts *options) *cobra.Command {
 			if summary || !opts.json && terminalOutput(cmd.OutOrStdout()) {
 				return writeMapSummary(cmd.OutOrStdout(), doc)
 			}
+			applyMapSettings(&doc, settings)
 			// Build and attachment joins already normalize the document.
 			data, err := json.MarshalIndent(doc, "", "  ")
 			if err != nil {
@@ -216,6 +230,8 @@ func newMapCommand(opts *options) *cobra.Command {
 	cmd.Flags().BoolVar(&summary, "summary", false, "Print a compact human-readable map summary")
 	cmd.Flags().StringArrayVar(&namespaces, "namespace", nil, "Match a declared package namespace (maven, gradle, nuget, npm, pypi, go, cargo) (repeatable, implies --resolution-units). Cargo prefixes such as cargo:acme-* or cargo:acme.* match acme-lib and acme_lib")
 	cmd.Flags().BoolVar(&resolutionUnits, "resolution-units", false, "Include dependency resolution units")
+	cmd.Flags().StringVar(&cacheDir, "cache", "", "Optional local directory for verified language facts")
+	cmd.Flags().BoolVar(&forestDetails, "forest-details", false, "Inspect bounded archive and non-Git forest details")
 	cmd.Flags().BoolVar(&forestMode, "forest", false, "Discover nested Git roots and produce a forest document instead of a single map")
 	cmd.Flags().IntVar(&budgetFiles, "budget-files", scanner.DefaultMaxTreeSize, "Maximum source entries to inventory; a hit returns partial coverage and exit 0")
 	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "Join a saved provider report as KIND=PATH (repeatable: syft-json, cyclonedx-json, sarif, noir-json, bifrost-code-query-json)")
@@ -226,7 +242,7 @@ func newMapCommand(opts *options) *cobra.Command {
 	cmd.Flags().StringVar(&cpuProfilePath, "cpuprofile", "", "Write a Go CPU profile to this path (off by default; for diagnostic use)")
 	cmd.Flags().StringVar(&memProfilePath, "memprofile", "", "Write a Go heap profile to this path after the scan completes (off by default; for diagnostic use)")
 	addMapSettingsFlags(cmd, &settingsFlags, opts.displayName)
-	cmd.AddCommand(newMapLocateCommand(opts), newMapRouteCommand(opts), newMapSettingsCommand(opts))
+	cmd.AddCommand(newMapScopeCommand(opts), newMapLocateCommand(opts), newMapRouteCommand(opts), newMapSettingsCommand(opts))
 	return cmd
 }
 
@@ -821,4 +837,45 @@ func componentRoot(n mapdoc.Node) string {
 		return "."
 	}
 	return path.Clean(root)
+}
+
+func (settings resolvedMapSettings) buildOptions(opts *options, revision string) dircuemap.Options {
+	sharedBytes := settings.GitSharedReadBytes
+	if sharedBytes == 0 {
+		sharedBytes = -1
+	}
+	digestBytes := settings.DigestBytes
+	if digestBytes == 0 {
+		digestBytes = -1
+	}
+	return dircuemap.Options{
+		Source:                    opts.source,
+		Revision:                  revision,
+		Tree:                      opts.tree,
+		ErrorPolicy:               opts.onError,
+		Workers:                   settings.Workers,
+		MaxFiles:                  settings.MaxFiles,
+		MaxFileBytes:              settings.MaxFileBytes,
+		GitCacheBytes:             settings.GitCacheBytes,
+		GitSharedReadBytes:        sharedBytes,
+		DigestScope:               settings.DigestScope,
+		DigestFormat:              settings.DigestFormat,
+		DigestBytes:               digestBytes,
+		DisableTreeSummary:        !settings.SummarizeTrees,
+		RegistryMaxConfigurations: settings.RegistryMaxConfigurations,
+		DeclarationMaxDocuments:   settings.DeclarationMaxDocuments,
+		DeclarationMaxInputBytes:  settings.DeclarationMaxInputBytes,
+		IntentObservations:        settings.IntentObservations,
+		ResolutionWork:            settings.ResolutionWork,
+		ResolutionMaxFiles:        settings.ResolutionMaxFiles,
+		ResolutionMaxBytes:        settings.ResolutionMaxBytes,
+		ResolutionLockfileBytes:   settings.ResolutionLockfileBytes,
+	}
+}
+
+func applyMapSettings(doc *mapdoc.Document, settings resolvedMapSettings) {
+	doc.EffectiveSettings = make([]mapdoc.EffectiveSetting, 0, len(settings.Report.Settings))
+	for _, s := range settings.Report.Settings {
+		doc.EffectiveSettings = append(doc.EffectiveSettings, mapdoc.EffectiveSetting{Name: s.Name, Value: s.Value, Unit: s.Unit, Category: s.Category, Origin: s.Origin})
+	}
 }

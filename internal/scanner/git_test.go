@@ -20,7 +20,7 @@ import (
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
 )
 
-func commitFixture(t *testing.T, root string, repo *git.Repository) plumbing.Hash {
+func commitFixture(t testing.TB, root string, repo *git.Repository) plumbing.Hash {
 	t.Helper()
 	wt, err := repo.Worktree()
 	if err != nil {
@@ -35,7 +35,7 @@ func commitFixture(t *testing.T, root string, repo *git.Repository) plumbing.Has
 	}
 	return hash
 }
-func gitFixture(t *testing.T, files map[string]string) (string, *git.Repository, plumbing.Hash) {
+func gitFixture(t testing.TB, files map[string]string) (string, *git.Repository, plumbing.Hash) {
 	t.Helper()
 	root := fixtures(t, files)
 	repo, err := git.PlainInit(root, false)
@@ -86,8 +86,9 @@ func TestGitSnapshotRevisionAndDirectorySource(t *testing.T) {
 	if subtree.Root != filepath.Join(root, "src") || len(subtree.Languages) != 1 || subtree.Languages[0].Name != "Go" {
 		t.Fatalf("subdirectory escaped into parent snapshot: %+v", subtree)
 	}
-	if _, err := Scan(context.Background(), filepath.Join(root, "src"), Options{Source: "git"}); err == nil {
-		t.Fatal("explicit Git subdirectory accepted")
+	selected, err := Scan(context.Background(), filepath.Join(root, "src"), Options{Source: "git", IncludeFiles: true, Discovery: true})
+	if err != nil || selected.Root != filepath.Join(root, "src") || !reflect.DeepEqual(languageFiles(selected), map[string][]string{"Go": {"main.go"}}) {
+		t.Fatalf("explicit Git subtree: %+v %v", selected, err)
 	}
 	commitFixture(t, root, repo)
 	previous, err := Scan(context.Background(), root, Options{Revision: first.String(), IncludeFiles: true})
@@ -426,7 +427,10 @@ func TestLinkedWorktreeCommonAttributesAndInspect(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("worktree fixture: %v: %s", err, output)
 	}
-	report, err := Scan(context.Background(), linked, Options{IncludeFiles: true})
+	if _, err := Scan(context.Background(), linked, Options{IncludeFiles: true}); err == nil {
+		t.Fatal("auto followed external worktree metadata")
+	}
+	report, err := Scan(context.Background(), linked, Options{Source: "git", IncludeFiles: true})
 	if err != nil {
 		t.Fatal(err)
 	}

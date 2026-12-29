@@ -8,6 +8,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
 
 func TestMapSettingsResolvesPresetAndOverride(t *testing.T) {
@@ -75,6 +77,9 @@ func TestMapSettingsPresetValuesAndValidation(t *testing.T) {
 		for _, s := range report.Settings {
 			byName[s.Name] = s
 		}
+		if preset == "low-memory" && (byName["git.shared_read_bytes"].Value != "1048576" || byName["git.shared_read_bytes"].Origin != "preset:low-memory") {
+			t.Fatalf("unexpected low-memory shared read budget: %+v", byName["git.shared_read_bytes"])
+		}
 		if preset == "low-memory" {
 			if byName["content.file_bytes"].Value != "524288" || byName["content.file_bytes"].Origin != "preset:low-memory" {
 				t.Fatalf("low-memory file byte cap not set: %+v", byName["content.file_bytes"])
@@ -99,6 +104,7 @@ func TestMapSettingsPresetValuesAndValidation(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"map", "settings", "--preset", "turbo"},
+		{"map", "settings", "--set", "git.shared_read_bytes=65MiB"},
 		{"map", "settings", "--preset", "fast"},
 		{"map", "settings", "--set", "workers=-1"},
 		{"map", "settings", "--set", "invented=1"},
@@ -154,7 +160,7 @@ func TestMapResolutionWorkWithoutInventoryDoesNotChangeMap(t *testing.T) {
 		t.Fatal(err)
 	}
 	limited, _, err := invoke("map", "--json", "--source", "directory", "--set", "resolution.work=1", root)
-	if err != nil || base != limited {
+	if err != nil || !sameMapAnswer(t, base, limited) {
 		t.Fatalf("disabled inventory changed map: %v", err)
 	}
 }
@@ -249,7 +255,24 @@ func TestMapRuntimeLimitsPrecedenceProvenanceAndRestoration(t *testing.T) {
 
 func sameMapAnswer(t *testing.T, left, right string) bool {
 	t.Helper()
-	return left == right
+	return string(mapFacts(t, left)) == string(mapFacts(t, right))
+}
+
+func mapFacts(t *testing.T, raw string) []byte {
+	t.Helper()
+	doc, err := mapdoc.UnmarshalStrict([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.EffectiveSettings) == 0 {
+		t.Fatal("missing effective settings")
+	}
+	doc.EffectiveSettings = nil
+	b, err := mapdoc.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func TestMapSettingsValidatesDigestOverrides(t *testing.T) {
@@ -318,5 +341,37 @@ func TestMapHelpNamesResolutionFamilies(t *testing.T) {
 		if !strings.Contains(help, word) {
 			t.Errorf("map help missing %s", word)
 		}
+	}
+}
+
+func TestMapEffectiveSettingsMatchRegistry(t *testing.T) {
+	args := []string{"--preset", "low-memory", "--set", "git.object_cache_bytes=16MiB", "--cpu-limit", "1", "--json"}
+	registry, _, err := invoke(append([]string{"map", "settings"}, args...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r mapSettingsReport
+	if err = json.Unmarshal([]byte(registry), &r); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := invoke(append(append([]string{"map"}, args...), t.TempDir())...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := mapdoc.UnmarshalStrict([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.EffectiveSettings) != len(r.Settings) {
+		t.Fatal("settings inventory mismatch")
+	}
+	for i, s := range r.Settings {
+		if d.EffectiveSettings[i] != (mapdoc.EffectiveSetting{Name: s.Name, Value: s.Value, Origin: s.Origin, Unit: s.Unit, Category: s.Category}) {
+			t.Fatalf("setting mismatch %s", s.Name)
+		}
+	}
+	d.EffectiveSettings = append(d.EffectiveSettings, d.EffectiveSettings[0])
+	if mapdoc.Validate(d) == nil {
+		t.Fatal("duplicate setting accepted")
 	}
 }

@@ -47,6 +47,20 @@ class CounterCompareTests(unittest.TestCase):
             "limit_hits.tree_size": 0,
         }, counters)
 
+    def test_worker_io_is_optional_but_must_be_a_pair_of_counts(self):
+        doc = stats_doc()
+        costs = doc["deterministic_costs"]
+        costs.update(worker_source_reads=2, worker_source_bytes=128)
+        self.assertEqual(counter_compare.validate_stats(stats_doc(), "base", FIXTURES),
+                         counter_compare.validate_stats(doc, "head", FIXTURES))
+        for invalid in (-1, False, "128", None):
+            costs["worker_source_bytes"] = invalid
+            with self.assertRaises(counter_compare.GateError):
+                counter_compare.validate_stats(doc, "head", FIXTURES)
+        del costs["worker_source_bytes"]
+        with self.assertRaises(counter_compare.GateError):
+            counter_compare.validate_stats(doc, "head", FIXTURES)
+
     def test_rejects_missing_and_unknown_top_level_and_counter_fields(self):
         cases = [
             (lambda doc: doc.pop("measurements"), "missing stats fields: measurements"),

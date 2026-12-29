@@ -168,9 +168,9 @@ func TestStructureNativeGlobalInputCapIsPartial(t *testing.T) {
 func TestStructureNativeReusesMetricsFullRead(t *testing.T) {
 	client := nativeStructure(t, 0, 0)
 	content := []byte("class A {\n" + strings.Repeat(" // comment\n", int(ClassificationBytes/8)) + " int f() { return 1; } }\n")
-	calls := 0
+	var reads []int64
 	item := job{path: "A.java", size: int64(len(content)), read: func(limit int64) ([]byte, int64, error) {
-		calls++
+		reads = append(reads, limit)
 		return content[:min(int64(len(content)), limit)], int64(len(content)), nil
 	}}
 	value, err := analyzeFile(context.Background(), nil, item, Options{
@@ -182,8 +182,8 @@ func TestStructureNativeReusesMetricsFullRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 2 {
-		t.Fatalf("expected one classification read and one shared full read, got %d", calls)
+	if len(reads) != 1 || reads[0] != int64(len(content)) {
+		t.Fatalf("expected one shared read of %d bytes, got %v", len(content), reads)
 	}
 	if value.metrics == nil || value.metrics.Status != "counted" || value.metrics.Counts.Bytes != int64(len(content)) {
 		t.Fatalf("incomplete metrics: %+v", value.metrics)

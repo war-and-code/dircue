@@ -51,9 +51,9 @@ func newContentCommand(o *options) *cobra.Command {
 		opts.ErrorPolicy = scanner.ErrorPolicy(o.onError)
 		if cmd.Flags().Changed("rev") {
 			opts.Revision = o.revision
-			if opts.Source == "auto" {
-				opts.Source = "git"
-			}
+		}
+		if (opts.Tree != "" || opts.Revision != "") && opts.Source == "auto" {
+			opts.Source = "git"
 		}
 		report, err := scanner.Content(cmd.Context(), dir, opts)
 		if err != nil {

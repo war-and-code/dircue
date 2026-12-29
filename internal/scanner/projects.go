@@ -54,7 +54,7 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 		ruleFile = &rules.File{Path: item.path, Size: item.size}
 	}
 	var metadata *discovery.File
-	if opts.Discovery {
+	if opts.Discovery && !opts.ResolutionOnly {
 		// Evaluate the vendor path rule once, in this worker, for discovery,
 		// assessment, and language statistics.
 		vendorPath := enry.IsVendor(item.path)
@@ -67,11 +67,15 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 			return result{path: item.path, skipped: true, discoveryFile: metadata}, nil
 		}
 	}
-	if opts.RegistriesOnly {
+	if opts.RegistriesOnly || opts.ResolutionOnly {
 		if err := ctx.Err(); err != nil {
 			return result{}, err
 		}
-		return result{path: item.path, skipped: true, discoveryFile: metadata, registryFile: registryFile, registrySource: registrySource}, nil
+		return result{
+			path: item.path, skipped: true, inventorySize: item.size, discoveryFile: metadata,
+			registryFile: registryFile, registrySource: registrySource,
+			declarationSelected: opts.Declarations, declarationFile: declarationFile,
+		}, nil
 	}
 	if opts.RulesOnly {
 		if err := ctx.Err(); err != nil {
@@ -80,7 +84,7 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 		return result{path: item.path, skipped: true, discoveryFile: metadata, rulesFile: ruleFile, rulesRead: originalRead}, nil
 	}
 	if opts.Projects || opts.Structure != nil {
-		item.read = cachedFileReader(root, item)
+		item.read = cachedFileReader(root, item, opts.RunCounters)
 	}
 	value, err := analyzeFileBase(ctx, root, item, opts)
 	value.formatFile = formatFile
@@ -176,7 +180,7 @@ func contentRole(filename, language string, vendored, generated, documentation b
 
 // A per-file cache lets optional consumers reuse complete reads. It is released
 // when that scanner job finishes and is never shared across goroutines.
-func cachedFileReader(root *os.Root, item job) func(int64) ([]byte, int64, error) {
+func cachedFileReader(root *os.Root, item job, counters *RunCounters) func(int64) ([]byte, int64, error) {
 	original := item.read
 	var cached []byte
 	var size int64
@@ -188,13 +192,20 @@ func cachedFileReader(root *os.Root, item job) func(int64) ([]byte, int64, error
 		var data []byte
 		var actual int64
 		var err error
+		var workerBytes int64
 		if original != nil {
 			data, actual, err = original(limit)
+			workerBytes = int64(len(data))
 		} else {
 			data, _, actual, err = readBoundedSize(root, item.path, limit)
+			workerBytes = int64(len(data))
 			if int64(len(data)) > limit {
 				data = data[:limit]
 			}
+		}
+		if counters != nil {
+			counters.WorkerSourceReads.Add(1)
+			counters.WorkerSourceBytes.Add(workerBytes)
 		}
 		if err != nil {
 			return nil, 0, err

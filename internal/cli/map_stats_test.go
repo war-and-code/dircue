@@ -71,6 +71,12 @@ func TestMapStatsJSON(t *testing.T) {
 		t.Errorf("bytes_requested=%d, want > 0", n)
 	}
 
+	for _, key := range []string{"worker_source_reads", "worker_source_bytes"} {
+		value, _ := det[key].(json.Number)
+		if n, _ := value.Int64(); n <= 0 {
+			t.Errorf("%s=%s, want positive", key, value)
+		}
+	}
 	hits, _ := det["limit_hits"].(map[string]any)
 	if hits == nil {
 		t.Fatal("limit_hits is missing or not an object")
@@ -172,7 +178,7 @@ func TestMapStatsJSONWorkerInvariant(t *testing.T) {
 	baseline := runStats("1")
 	for _, w := range []string{"2", "4"} {
 		got := runStats(w)
-		for _, field := range []string{"files_enumerated", "files_content_read", "bytes_requested"} {
+		for _, field := range []string{"files_enumerated", "files_content_read", "bytes_requested", "worker_source_reads", "worker_source_bytes"} {
 			bv, _ := baseline[field].(json.Number)
 			gv, _ := got[field].(json.Number)
 			if bv.String() != gv.String() {
@@ -212,9 +218,32 @@ func TestMapStatsJSONBudgetHitsLimit(t *testing.T) {
 		t.Fatalf("parse stats: %v", err)
 	}
 	det, _ := doc["deterministic_costs"].(map[string]any)
+	for _, key := range []string{"worker_source_reads", "worker_source_bytes"} {
+		value, _ := det[key].(json.Number)
+		if n, err := value.Int64(); err != nil || n != 0 {
+			t.Errorf("%s=%s, want no worker I/O after inventory cutoff", key, value)
+		}
+	}
 	hits, _ := det["limit_hits"].(map[string]any)
 	ts, _ := hits["tree_size"].(json.Number)
 	if n, _ := ts.Int64(); n != 1 {
 		t.Errorf("limit_hits.tree_size=%d after budget exhaustion, want 1", n)
+	}
+}
+
+func TestMapForestIgnoresAmbientCacheAndRejectsSingleMapOutputs(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(t.TempDir(), "cache")
+	t.Setenv("DIRCUE_CACHE_DIR", cache)
+	if _, _, err := invoke("map", "--forest", "--json", root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(cache); !os.IsNotExist(err) {
+		t.Fatalf("unexpected cache access: %v", err)
+	}
+	for _, flag := range []string{"--cache", "--stats-json", "--memprofile"} {
+		if _, _, err := invoke("map", "--forest", flag, cache, root); err == nil {
+			t.Errorf("accepted %s", flag)
+		}
 	}
 }

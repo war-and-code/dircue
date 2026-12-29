@@ -106,13 +106,18 @@ def check(identifier, binary):
                 ('dircue', 'analyze', 'registries'),
                 ('dircue', 'analyze', 'rules'),
                 ('dircue', 'analyze', 'structure'),
+                ('dircue', 'cache'),
+                ('dircue', 'cache', 'prune'),
+                ('dircue', 'cache', 'stats'),
                 ('dircue', 'capabilities'),
+                ('dircue', 'history'),
                 ('dircue', 'compare'),
                 ('dircue', 'help'),
                 ('dircue', 'map'),
                 ('dircue', 'map', 'compare'),
                 ('dircue', 'map', 'locate'),
                 ('dircue', 'map', 'route'),
+                ('dircue', 'map', 'scope'),
                 ('dircue', 'map', 'settings'),
                 ('dircue', 'plan'),
             }
@@ -142,6 +147,8 @@ def check(identifier, binary):
             guide = json.loads(run('capabilities','--guide','--json'))
             assert guide['kind'] == 'dircue-automation-guide'
             sections = guide['sections']
+            for title in ('dircue map scope', 'dircue history', 'dircue cache stats', 'dircue cache prune'):
+                assert any(x['title'] == title for x in sections), title
             assert sum(x['title'].startswith('dircue analyze ') for x in sections) == 21
             assert any(x['title'] == 'dircue analyze content' for x in sections), (
                 'offline guide omitted the content command'

@@ -7,8 +7,8 @@ import (
 	"io"
 	"os"
 	"path"
-	"strings"
 
+	"github.com/war-and-code/dircue/internal/gitmeta"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/filemode"
 	"github.com/war-and-code/dircue/third_party/go-git/plumbing/format/index"
 )
@@ -45,119 +45,8 @@ func readSmall(root *os.Root, name string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// gitDirFor returns the root-relative Git directory for a working tree at dir
-// (root-relative, "." for the root). A ".git" file's gitdir pointer is followed
-// only when it stays inside the selected root.
-func gitDirFor(root *os.Root, dir string) (string, bool) {
-	dotgit := path.Join(dir, ".git")
-	info, err := root.Lstat(dotgit)
-	if err != nil {
-		return "", false
-	}
-	if info.IsDir() {
-		return dotgit, true
-	}
-	if !info.Mode().IsRegular() {
-		return "", false
-	}
-	data, err := readSmall(root, dotgit, maxMetadataBytes)
-	if err != nil {
-		return "", false
-	}
-	line := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
-	target, ok := strings.CutPrefix(line, "gitdir:")
-	if !ok {
-		return "", false
-	}
-	target = strings.TrimSpace(target)
-	if target == "" || path.IsAbs(target) || strings.Contains(target, "\\") {
-		return "", false
-	}
-	resolved := path.Clean(path.Join(dir, target))
-	if resolved == ".." || strings.HasPrefix(resolved, "../") {
-		return "", false
-	}
-	return resolved, true
-}
-
-// commonDirFor follows a worktree's "commondir" pointer, confined to root.
-func commonDirFor(root *os.Root, gitDir string) string {
-	data, err := readSmall(root, path.Join(gitDir, "commondir"), maxMetadataBytes)
-	if err != nil {
-		return gitDir
-	}
-	target := strings.TrimSpace(string(data))
-	if target == "" || path.IsAbs(target) {
-		return gitDir
-	}
-	resolved := path.Clean(path.Join(gitDir, target))
-	if resolved == ".." || strings.HasPrefix(resolved, "../") {
-		return gitDir
-	}
-	return resolved
-}
-
-var errUnresolved = errors.New("repository HEAD is not resolvable")
-
-// resolveHEAD returns the commit checked out in the Git directory, reading
-// HEAD, loose refs and packed-refs as data. It never runs Git.
-func resolveHEAD(root *os.Root, gitDir string, format Format) (string, error) {
-	data, err := readSmall(root, path.Join(gitDir, "HEAD"), maxMetadataBytes)
-	if err != nil {
-		return "", errUnresolved
-	}
-	head := strings.TrimSpace(string(data))
-	common := commonDirFor(root, gitDir)
-	for depth := 0; depth < 8; depth++ {
-		ref, symbolic := strings.CutPrefix(head, "ref:")
-		if !symbolic {
-			if validObjectID(head, format) {
-				return strings.ToLower(head), nil
-			}
-			return "", errUnresolved
-		}
-		ref = strings.TrimSpace(ref)
-		if !strings.HasPrefix(ref, "refs/") || strings.Contains(ref, "..") {
-			return "", errUnresolved
-		}
-		next, found := "", false
-		for _, dir := range []string{gitDir, common} {
-			if loose, err := readSmall(root, path.Join(dir, ref), maxMetadataBytes); err == nil {
-				next, found = strings.TrimSpace(string(loose)), true
-				break
-			}
-		}
-		if !found {
-			packed, err := readSmall(root, path.Join(common, "packed-refs"), maxIndexBytes)
-			if err != nil {
-				return "", errUnresolved
-			}
-			for _, line := range strings.Split(string(packed), "\n") {
-				id, name, ok := strings.Cut(strings.TrimSpace(line), " ")
-				if ok && name == ref {
-					next, found = id, true
-					break
-				}
-			}
-			if !found {
-				return "", errUnresolved
-			}
-		}
-		head = next
-	}
-	return "", errUnresolved
-}
-
-func validObjectID(v string, format Format) bool {
-	if len(v) != format.hexLen() {
-		return false
-	}
-	for _, c := range v {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-			return false
-		}
-	}
-	return true
+func metadata(root *os.Root) gitmeta.Reader {
+	return gitmeta.Reader{Root: root, Read: readSmall}
 }
 
 // repositoryIndex is the subset of a root repository's index that changes
@@ -173,8 +62,8 @@ type repositoryIndex struct {
 
 // readRepositoryIndex decodes $GIT_DIR/index for a SHA-1 repository. It is
 // bounded and returns an error for anything it cannot interpret exactly.
-func readRepositoryIndex(root *os.Root, gitDir string) (idx *repositoryIndex, err error) {
-	config, _ := readSmall(root, path.Join(commonDirFor(root, gitDir), "config"), maxMetadataBytes)
+func readRepositoryIndex(root *os.Root, gitDir, common string) (idx *repositoryIndex, err error) {
+	config, _ := readSmall(root, path.Join(common, "config"), maxMetadataBytes)
 	lower := bytes.ToLower(config)
 	if bytes.Contains(lower, []byte("objectformat")) && bytes.Contains(lower, []byte("sha256")) {
 		return nil, errors.New("repository object format is not SHA-1")

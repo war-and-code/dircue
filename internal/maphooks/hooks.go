@@ -4,13 +4,16 @@ package maphooks
 import (
 	"context"
 
+	"github.com/war-and-code/dircue/internal/factcache"
 	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/internal/scanner"
 )
 
 type Hooks struct {
-	Counters  *scanner.RunCounters
-	AfterScan func(*profile.Report) error
+	CountLines bool
+	FactCache  *factcache.Store
+	Counters   *scanner.RunCounters
+	AfterScan  func(*profile.Report) error
 }
 type key struct{}
 

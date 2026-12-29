@@ -13,6 +13,7 @@ import (
 	"github.com/war-and-code/dircue/internal/declarations"
 	"github.com/war-and-code/dircue/internal/deployables"
 	"github.com/war-and-code/dircue/internal/detectors"
+	"github.com/war-and-code/dircue/internal/factcache"
 	"github.com/war-and-code/dircue/internal/intentmap"
 	"github.com/war-and-code/dircue/internal/mainframe"
 	"github.com/war-and-code/dircue/internal/mapbuild"
@@ -38,12 +39,17 @@ import (
 // NamespacePatterns is a list of up to 64 package namespace
 // expressions (for example maven:org.example.*). It implies ResolutionUnits.
 type Options struct {
-	RegistryMaxConfigurations                   int
-	DeclarationMaxDocuments                     int
-	DeclarationMaxInputBytes                    int64
-	Source, Revision, Tree, ErrorPolicy         string
-	Workers, MaxFiles                           int
-	MaxFileBytes, GitCacheBytes                 int64
+	// CacheDir enables the optional local language fact cache. Empty disables it.
+	CacheDir                            string
+	RegistryMaxConfigurations           int
+	DeclarationMaxDocuments             int
+	DeclarationMaxInputBytes            int64
+	Source, Revision, Tree, ErrorPolicy string
+	Workers, MaxFiles                   int
+	MaxFileBytes, GitCacheBytes         int64
+	// GitSharedReadBytes bounds complete Git blobs reused between observers.
+	// Zero selects the balanced default. Set -1 to disable reuse.
+	GitSharedReadBytes                          int64
 	DigestScope, DigestFormat                   string
 	DigestBytes                                 int64
 	DisableTreeSummary                          bool
@@ -58,7 +64,7 @@ type Options struct {
 func DefaultOptions() Options {
 	return Options{
 		Source: "auto", ErrorPolicy: "fail", MaxFiles: scanner.DefaultMaxTreeSize,
-		GitCacheBytes: 96 << 20, DigestScope: "git", DigestFormat: "sha1", DigestBytes: 16 << 30,
+		GitCacheBytes: 96 << 20, GitSharedReadBytes: 4 << 20, DigestScope: "git", DigestFormat: "sha1", DigestBytes: 16 << 30,
 		ResolutionWork: resolution.DefaultWork, ResolutionMaxFiles: resolution.DefaultAdapterFiles,
 		ResolutionMaxBytes: resolution.DefaultAdapterBytes, ResolutionLockfileBytes: resolution.DefaultLockfileBytes,
 	}
@@ -68,6 +74,10 @@ func DefaultOptions() Options {
 // cancellation; errors wrap underlying scan or filesystem errors where possible.
 // No inspected content is executed. Provider attachments are a CLI-only feature.
 func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, error) {
+	return build(ctx, path, opts, nil)
+}
+
+func build(ctx context.Context, path string, opts Options, scope *scopeScan) (mapdoc.Document, error) {
 	if err := ctx.Err(); err != nil {
 		return mapdoc.Document{}, err
 	}
@@ -90,6 +100,14 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	}
 	if opts.MaxFiles == 0 {
 		opts.MaxFiles = defaults.MaxFiles
+	}
+	switch {
+	case opts.GitSharedReadBytes == 0:
+		opts.GitSharedReadBytes = defaults.GitSharedReadBytes
+	case opts.GitSharedReadBytes == -1:
+		opts.GitSharedReadBytes = 0
+	case opts.GitSharedReadBytes < 0 || opts.GitSharedReadBytes > 64<<20:
+		return mapdoc.Document{}, fmt.Errorf("GitSharedReadBytes must be -1 or between 0 and 64 MiB")
 	}
 	if opts.GitCacheBytes == 0 {
 		opts.GitCacheBytes = defaults.GitCacheBytes
@@ -188,20 +206,38 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 			walk.Wait()
 		}()
 	}
-	deploy := deployables.NewCollector(deployables.Options{})
-	intent := intentmap.New(intentmap.Options{MaxObservations: opts.IntentObservations})
-	mainframeCollector := mainframe.New()
-	hooks := append(detectors.Default(), deploy, intent, mainframeCollector)
+	var deploy *deployables.Collector
+	var intent *intentmap.Detector
+	var mainframeCollector *mainframe.Collector
+	cacheDir, err := ValidateCacheDir(path, opts.CacheDir)
+	if err != nil {
+		return mapdoc.Document{}, err
+	}
 	scanOpts := scanner.Options{
 		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
-		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes,
-		SummarizeTrees: !opts.DisableTreeSummary, Detectors: hooks, Discovery: true, Declarations: true, Formats: true,
-		Availability: true, Environments: true, Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
+		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes, GitSharedReadBytes: opts.GitSharedReadBytes,
+		SummarizeTrees: !opts.DisableTreeSummary, Discovery: true, Declarations: true, ResolutionOnly: scope != nil,
+		Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
 	}
+	if scope != nil {
+		scope.observeEntries(&scanOpts)
+	} else {
+		deploy = deployables.NewCollector(deployables.Options{})
+		intent = intentmap.New(intentmap.Options{MaxObservations: opts.IntentObservations})
+		mainframeCollector = mainframe.New()
+		scanOpts.Detectors = append(detectors.Default(), deploy, intent, mainframeCollector)
+		scanOpts.Formats, scanOpts.Availability, scanOpts.Environments = true, true, true
+	}
+	var store *factcache.Store
 	instrumentation := maphooks.From(ctx)
 	if instrumentation != nil {
+		store = instrumentation.FactCache
 		scanOpts.RunCounters = instrumentation.Counters
+		if instrumentation.CountLines && scope == nil {
+			scanOpts.Metrics = &scanner.MetricsOptions{}
+		}
 	}
+	scanOpts.FactCache = store.ForDir(cacheDir)
 	report, err := scanner.Scan(ctx, path, scanOpts)
 	if err != nil {
 		return mapdoc.Document{}, err
@@ -211,6 +247,16 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 			return mapdoc.Document{}, hookErr
 		}
 	}
+	buildOpts := mapbuild.Options{Revision: opts.Revision, Commit: report.Discovery.Source.Commit, ResolutionOnly: scope != nil}
+	if opts.Tree != "" {
+		buildOpts.Revision = "tree:" + opts.Tree
+	}
+	if scope != nil {
+		if err := scope.qualify(report); err != nil {
+			return mapdoc.Document{}, err
+		}
+		return mapbuild.Build(report, buildOpts)
+	}
 	if report.Declarations != nil {
 		intent.AddDeclarations(report.Declarations.Projects)
 	}
@@ -218,11 +264,7 @@ func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, err
 	if err != nil {
 		return mapdoc.Document{}, err
 	}
-	revision := opts.Revision
-	if opts.Tree != "" {
-		revision = "tree:" + opts.Tree
-	}
-	buildOpts := mapbuild.Options{Revision: revision, Commit: report.Discovery.Source.Commit, Deployables: deploy.Finish(), Intent: intentReport, Mainframe: mainframeCollector}
+	buildOpts.Deployables, buildOpts.Intent, buildOpts.Mainframe = deploy.Finish(), intentReport, mainframeCollector
 	if report.Discovery.Source.Mode == "directory" {
 		if parallel {
 			walk.Wait()

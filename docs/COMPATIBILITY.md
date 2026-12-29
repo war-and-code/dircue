@@ -26,6 +26,12 @@ The surfaces below retain their documented meanings across 1.x releases. Compati
 - **stdout/stderr discipline.** Machine-readable output goes to stdout only; process diagnostics go to stderr. Module diagnostics may also be represented in reports. Legacy language JSON has no warning field, so its warnings are available only on stderr.
 - **Boundary guarantees.** Built-in profiling is offline and does not execute inspected content. Directory containment, explicit caller inputs, Git object storage, and the trusted optional worker have distinct boundaries; see [SECURITY.md](../SECURITY.md). Documented resource controls retain their meanings. They are not hard operating-system memory or CPU limits.
 
+### Git source selection in 1.12
+
+Automatic selection now confines Git metadata to the requested scan root. Earlier versions could follow an external `.git` or `commondir` pointer. A direct scan of such a linked worktree or submodule now fails instead of opening that storage implicitly. To keep using committed content in a trusted checkout, pass `--source git` or set `Options.Source` to `"git"` in `dircuemap.Build`. This does not override the confinement of scope, history or forest scans. See [Git source layouts](GIT_SOURCE_LAYOUTS.md).
+
+A bare store still selects directory mode under `auto`. The new `git_bare_directory` warning and map content reason distinguish this case. Explicit Git subtree maps mark content and language coverage partial with `git_subtree_ancestor_attributes_uninspected`. This qualification leaves the selected tree identity intact.
+
 ### SIGPIPE caveat
 
 When stdout is closed by a downstream reader (`dircue --json . | head`), dircue may exit with the standard Unix SIGPIPE status (`141`) rather than `0`. Consumers that must treat that case as success should read all of stdout before closing. This matches Go's default runtime behavior and is not classified as an error.
@@ -84,7 +90,7 @@ See the [distribution guide](DISTRIBUTION.md) for the packaging matrix and the [
 
 These are current limitations and follow-up work. They do not establish support for untested inputs or override the coverage reported by each module.
 
-- Bare, unborn, or SHA-256 Git repositories, Git alternates, and `GIT_DIR` overrides; subdirectory discovery inside a repository root. Support and diagnostics vary by repository shape; do not assume all unsupported forms fail identically. When `--source auto` falls back from a SHA-256, unborn or unreadable Git directory to directory mode, it says so on stderr (`git_object_format_unsupported`, `git_no_commits_or_corrupt_gitdir`, `git_head_not_found`). Tracked in [#66](https://github.com/war-and-code/dircue/issues/66).
+- [Git layouts](GIT_SOURCE_LAYOUTS.md) support explicit bare and subdirectory selection in 1.12. Automatic directory scans stay at the selected root. Unsupported SHA-256 and unborn checkouts can fall back with warnings. Alternates are rejected and `GIT_DIR` is ignored. See [#66](https://github.com/war-and-code/dircue/issues/66).
 - `analyze focus --affected-by <path>` for a path with no matching declaration returns `status: complete` and echoes the query rather than emitting a dedicated "no match" sentinel. Tracked in [#67](https://github.com/war-and-code/dircue/issues/67).
 - Registry adapters cover selected NuGet, npm, Maven, Gradle, pip and Cargo inputs. See [registry coverage](REGISTRIES.md) for exact file selection and limits. Additional sources such as Yarn configuration remain under [#68](https://github.com/war-and-code/dircue/issues/68).
 - Environment adapter breadth: `analyze environments` covers the dimensions listed in [ENVIRONMENTS.md](ENVIRONMENTS.md); other ecosystems' environment declarations are not modeled yet. Tracked in [#65](https://github.com/war-and-code/dircue/issues/65).

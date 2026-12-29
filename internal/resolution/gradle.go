@@ -97,7 +97,9 @@ func (s settingsScope) composite(root string, tokens []gradlelexer.ScriptToken, 
 		return ""
 	}
 	target := path.Join(root, args[0].Value)
-	if !ValidPath(target) || target == root {
+	// A nested build can include the repository root. Only file paths
+	// derived from the target are used as inputs.
+	if target == root || (target != "." && !ValidPath(target)) {
 		return ""
 	}
 	return target
@@ -344,6 +346,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			case "includeBuild":
 				if target := scope.composite(c.root, tokens, i); target != "" {
 					c.composites = append(c.composites, target)
+					compositeRoots[target] = true
 				}
 				// Composite builds can apply substitutions and settings hooks.
 				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
@@ -422,6 +425,8 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		}
 		if len(claims[b]) == 0 {
 			uncertain := flatCandidate(path.Dir(b))
+			// A literal includeBuild establishes an independent build even
+			// when it has no settings script. Stop before its enclosing build.
 			for dir := path.Dir(b); !uncertain && len(uncertainRoots) != 0; dir = path.Dir(dir) {
 				work++
 				if work > maxWork {
@@ -433,7 +438,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 					uncertain = true
 					break
 				}
-				if dir == "." {
+				if dir == "." || compositeRoots[dir] {
 					break
 				}
 			}

@@ -27,10 +27,12 @@ type statsDoc struct {
 // statsDeterministic contains counters that are identical for the same input
 // and settings regardless of worker count. These are safe to use as CI gates.
 type statsDeterministic struct {
-	FilesEnumerated  int64          `json:"files_enumerated"`
-	FilesContentRead int64          `json:"files_content_read"`
-	BytesRequested   int64          `json:"bytes_requested"`
-	LimitHits        statsLimitHits `json:"limit_hits"`
+	FilesEnumerated   int64          `json:"files_enumerated"`
+	FilesContentRead  int64          `json:"files_content_read"`
+	WorkerSourceReads int64          `json:"worker_source_reads"`
+	WorkerSourceBytes int64          `json:"worker_source_bytes"`
+	BytesRequested    int64          `json:"bytes_requested"`
+	LimitHits         statsLimitHits `json:"limit_hits"`
 }
 
 type statsLimitHits struct {
@@ -96,10 +98,12 @@ func buildStatsDoc(
 ) statsDoc {
 	// Deterministic: from report summary (already deterministic) and counters.
 	filesEnumerated := report.Summary.ScannedFiles
-	var filesContentRead, bytesRequested int64
+	var filesContentRead, bytesRequested, workerReads, workerBytes int64
 	if counters != nil {
 		filesContentRead = counters.FilesContentRead.Load()
 		bytesRequested = counters.BytesRequested.Load()
+		workerReads = counters.WorkerSourceReads.Load()
+		workerBytes = counters.WorkerSourceBytes.Load()
 	}
 	var fileBytesHits, treeSizeHits int64
 	for _, w := range report.Warnings {
@@ -135,9 +139,11 @@ func buildStatsDoc(
 		Command:       cmd,
 		SourceMode:    sourceMode,
 		DeterministicCosts: statsDeterministic{
-			FilesEnumerated:  filesEnumerated,
-			FilesContentRead: filesContentRead,
-			BytesRequested:   bytesRequested,
+			FilesEnumerated:   filesEnumerated,
+			FilesContentRead:  filesContentRead,
+			BytesRequested:    bytesRequested,
+			WorkerSourceReads: workerReads,
+			WorkerSourceBytes: workerBytes,
 			LimitHits: statsLimitHits{
 				FileBytes: fileBytesHits,
 				TreeSize:  treeSizeHits,

@@ -191,7 +191,7 @@ func flagErrorWithHint(cmd *cobra.Command, err error) error {
 		}
 		var names []string
 		collect := func(flag *pflag.Flag) {
-			if !flag.Hidden && flag.Deprecated == "" && !savedReportFlagRejected(cmd, flag.Name) {
+			if !flag.Hidden && flag.Deprecated == "" && !inheritedFlagRejected(cmd, flag.Name) {
 				names = append(names, flag.Name)
 			}
 		}
@@ -220,8 +220,13 @@ func flagErrorWithHint(cmd *cobra.Command, err error) error {
 
 var analysisFlagNames = []string{"breakdown", "strategies", "workers", "max-file-bytes", "source", "rev", "tree", "tree-size", "on-error"}
 
-func savedReportFlagRejected(cmd *cobra.Command, name string) bool {
-	return slices.Contains([]string{"capabilities", "plan", "compare", "locate", "route", "settings"}, cmd.Name()) && slices.Contains(analysisFlagNames, name)
+var scopeRejectedFlags = []string{"breakdown", "strategies"}
+
+func inheritedFlagRejected(cmd *cobra.Command, name string) bool {
+	if cmd.Name() == "scope" {
+		return slices.Contains(scopeRejectedFlags, name)
+	}
+	return slices.Contains([]string{"capabilities", "plan", "compare", "locate", "route", "settings", "history", "cache", "stats", "prune"}, cmd.Name()) && slices.Contains(analysisFlagNames, name)
 }
 
 func analysisSelectionError(cmd *cobra.Command, args []string) error {

@@ -394,3 +394,70 @@ func TestParseGitConfigRemotes(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverRootsCommonDirectory(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git not in PATH")
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	marker := filepath.Join(repo, ".git", "commondir")
+	// Even with a valid local commit, malformed metadata cannot identify
+	// a shared store. The local files may belong to another checkout.
+	for _, target := range []string{"", "/outside", "../../../outside", "C:/outside", "missing", "HEAD", "one\ntwo", strings.Repeat("x", 4097)} {
+		if err := os.WriteFile(marker, []byte(target+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		result := forest.DiscoverRoots(root, forest.DiscoverOptions{IncludeRemotes: true})
+		if len(result.Roots) != 1 || result.Roots[0].IdentityStatus != forest.IdentityUnknown || result.Roots[0].IdentityReason != "commondir_invalid" || result.Roots[0].Commit != "" {
+			t.Fatalf("invalid pointer of length %d produced %+v", len(target), result.Roots)
+		}
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(marker, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if result := forest.DiscoverRoots(root, forest.DiscoverOptions{}); len(result.Roots) != 1 || result.Roots[0].IdentityReason != "commondir_invalid" {
+		t.Fatalf("nonregular commondir: %+v", result.Roots)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+
+	// A linked worktree with confined, relative pointers still resolves.
+	write := func(name, data string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("linked/.git", "gitdir: ../repo/.git/worktrees/linked\n")
+	write("repo/.git/worktrees/linked/commondir", "../..\n")
+	write("repo/.git/worktrees/linked/HEAD", "ref: refs/heads/main\n")
+	result := forest.DiscoverRoots(root, forest.DiscoverOptions{})
+	if len(result.Roots) != 2 || result.Roots[0].IdentityStatus != forest.IdentityResolved || result.Roots[0].Commit != result.Roots[1].Commit {
+		t.Fatalf("confined linked worktree: %+v", result.Roots)
+	}
+	// An unreadable loose ref takes precedence over a stale packed ref.
+	write("repo/.git/packed-refs", result.Roots[0].Commit+" refs/heads/main\n")
+	write("repo/.git/refs/heads/main", strings.Repeat("x", 64<<10+1))
+	result = forest.DiscoverRoots(root, forest.DiscoverOptions{})
+	if len(result.Roots) != 2 || result.Roots[0].IdentityReason != "head_unresolvable" || result.Roots[1].IdentityReason != "head_unresolvable" {
+		t.Fatalf("used a stale packed ref: %+v", result.Roots)
+	}
+}

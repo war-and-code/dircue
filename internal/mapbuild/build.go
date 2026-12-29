@@ -24,8 +24,11 @@ import (
 const ruleVersion = "1.0.0"
 
 type Options struct {
-	Revision string
-	Commit   string
+	// ResolutionOnly validates the selected source and its dependency inventory
+	// without constructing the unrelated whole-map graph.
+	ResolutionOnly bool
+	Revision       string
+	Commit         string
 	// SourceDigest and SourceBinding describe a directory source's content
 	// identity. A nil SourceBinding keeps the unqualified default.
 	SourceDigest  *mapdoc.Digest
@@ -63,11 +66,16 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 		d.Coverage = append(d.Coverage, question("source_binding", mapdoc.CoverageComplete))
 	}
 
+	if opts.ResolutionOnly {
+		return mapdoc.Normalize(d)
+	}
+
 	contentStatus := status(r.Discovery.Status)
 	contentReasons := reasons(r.Discovery.Omissions, r.Discovery.OmittedCandidates)
 	for _, warning := range r.Warnings {
 		switch warning.Code {
-		case "file_too_large", "file_read_error", "unsupported_gitattributes", "tree_size_limit", "permission_denied", "walk_error":
+		case "file_too_large", "file_read_error", "unsupported_gitattributes", "tree_size_limit", "permission_denied", "walk_error",
+			"git_subtree_ancestor_attributes_uninspected", "git_bare_directory":
 			contentStatus = mapdoc.CoveragePartial
 			contentReasons = append(contentReasons, warning.Code)
 		}

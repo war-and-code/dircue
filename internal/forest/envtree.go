@@ -1,10 +1,11 @@
 // Package forest discovers nested Git roots and summarizes environment trees
 // inside a plain directory. It never executes inspected content, never contacts
-// a network service, and never reads more than metadata.
+// a network service, and confines its optional content reads to the selected sources.
 package forest
 
 import (
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"strings"
@@ -200,13 +201,17 @@ func isPythonVenv(root *os.Root, dirPath string) bool {
 // first line starts with the standard signature.
 func hasCachedirTag(root *os.Root, dirPath string) bool {
 	tagPath := path.Join(dirPath, "CACHEDIR.TAG")
-	f, err := root.Open(tagPath)
+	before, err := root.Lstat(tagPath)
+	if err != nil || !before.Mode().IsRegular() {
+		return false
+	}
+	f, err := openForestFile(root, tagPath)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
 		return false
 	}
 	// Read only the first line (up to 200 bytes).
@@ -305,33 +310,35 @@ func SummarizeEnvTree(root *os.Root, match EnvTreeMatch, cap int64) EnvTreeSumma
 		cap = defaultEnvTreeEntryCap
 	}
 	s := EnvTreeSummary{EnvTreeMatch: match, Bounded: true}
-	dirFS := root.FS()
-	_ = fs.WalkDir(dirFS, match.Path, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			s.WalkErrors++
-			s.LowerBound = true
-			if s.Reason == "" {
-				s.Reason = "walk_errors"
-			} else if s.Reason != "walk_errors" && s.Reason != "entry_cap_reached_and_walk_errors" {
-				s.Reason = "entry_cap_reached_and_walk_errors"
-			}
-			return nil
-		}
-		if p == match.Path {
-			return nil // skip the root itself
-		}
-		s.Entries++
-		if s.Entries > cap {
+	walkBounded(root, match.Path, int(min(cap, math.MaxInt)), func(p string, d fs.DirEntry, err error) error {
+		if err == errEntryLimit {
 			s.Bounded = false
 			s.LowerBound = true
 			s.Reason = "entry_cap_reached"
+			if s.WalkErrors != 0 {
+				s.Reason = "entry_cap_reached_and_walk_errors"
+			}
 			return fs.SkipAll
 		}
-		if !d.IsDir() {
-			info, err := d.Info()
-			if err == nil {
-				s.Bytes += info.Size()
+		if err == nil && p != match.Path {
+			s.Entries++
+			if !d.IsDir() {
+				var info fs.FileInfo
+				info, err = root.Lstat(p)
+				if err == nil {
+					if info.Size() < 0 || info.Size() > math.MaxInt64-s.Bytes {
+						s.LowerBound = true
+						s.Reason = "size_overflow"
+						return fs.SkipAll
+					}
+					s.Bytes += info.Size()
+				}
 			}
+		}
+		if err != nil {
+			s.WalkErrors++
+			s.LowerBound = true
+			s.Reason = "walk_errors"
 		}
 		return nil
 	})

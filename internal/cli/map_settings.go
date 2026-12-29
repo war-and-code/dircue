@@ -54,7 +54,7 @@ type resolvedMapSettings struct {
 	Workers                                     int
 	MaxFiles                                    int
 	MaxFileBytes                                int64
-	GitCacheBytes                               int64
+	GitCacheBytes, GitSharedReadBytes           int64
 	DigestScope                                 string // git, raw or off
 	DigestFormat                                string
 	DigestBytes                                 int64
@@ -83,6 +83,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	defaults := dircuemap.DefaultOptions()
 	workers, maxFiles, maxFileBytes := defaults.Workers, defaults.MaxFiles, defaults.MaxFileBytes
 	gitCacheBytes := defaults.GitCacheBytes
+	gitSharedReadBytes := defaults.GitSharedReadBytes
 	cpuLimit, memoryLimit := 0, int64(0)
 	digestMode, digestFormat, digestBytes := defaults.DigestScope, defaults.DigestFormat, defaults.DigestBytes
 	summarizeTrees := !defaults.DisableTreeSummary
@@ -93,10 +94,11 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	registryMaxConfigurations := registries.MaxConfigurationsPerEcosystem
 	resolutionWork := defaults.ResolutionWork
 	resolutionMaxFiles, resolutionMaxBytes, resolutionLockfileBytes := defaults.ResolutionMaxFiles, defaults.ResolutionMaxBytes, defaults.ResolutionLockfileBytes
-	origins := map[string]string{"workers": "default", "inventory.files": "default", "content.file_bytes": "default", "git.object_cache_bytes": "default", "runtime.cpu": "inherited", "runtime.memory_bytes": "inherited", "source.digest": "default", "source.digest_format": "default", "source.digest_bytes": "default", "content.summarize_trees": "default", "attachment.record_limit": "default", "content.intent_observations": "default", "declarations.documents": "default", "declarations.input_bytes": "default", "registries.max_configurations": "default", "resolution.work": "default", "resolution.max_files": "default", "resolution.max_bytes": "default", "resolution.lockfile_bytes": "default"}
+	origins := map[string]string{"workers": "default", "inventory.files": "default", "content.file_bytes": "default", "git.object_cache_bytes": "default", "git.shared_read_bytes": "default", "runtime.cpu": "inherited", "runtime.memory_bytes": "inherited", "source.digest": "default", "source.digest_format": "default", "source.digest_bytes": "default", "content.summarize_trees": "default", "attachment.record_limit": "default", "content.intent_observations": "default", "declarations.documents": "default", "declarations.input_bytes": "default", "registries.max_configurations": "default", "resolution.work": "default", "resolution.max_files": "default", "resolution.max_bytes": "default", "resolution.lockfile_bytes": "default"}
 	switch flags.Preset {
 	case "low-memory":
 		workers, origins["workers"] = 2, "preset:low-memory"
+		gitSharedReadBytes, origins["git.shared_read_bytes"] = 1<<20, "preset:low-memory"
 		gitCacheBytes, origins["git.object_cache_bytes"] = 8<<20, "preset:low-memory"
 		maxFileBytes, origins["content.file_bytes"] = 512<<10, "preset:low-memory"
 		intentObservations, origins["content.intent_observations"] = 2048, "preset:low-memory"
@@ -129,6 +131,12 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 				return resolvedMapSettings{}, fmt.Errorf("--set %s requires an integer between 0 and %d", name, int64(math.MaxInt64-1))
 			}
 			maxFileBytes = parsed
+		case "git.shared_read_bytes":
+			parsed, err := parseByteSize(value)
+			if err != nil || parsed > 64<<20 {
+				return resolvedMapSettings{}, fmt.Errorf("--set %s requires 0 to 64MiB", name)
+			}
+			gitSharedReadBytes = parsed
 		case "git.object_cache_bytes":
 			parsed, err := parseMemoryLimit(value)
 			if err != nil || parsed == 0 || parsed > 2<<30 {
@@ -230,7 +238,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 					return resolvedMapSettings{}, fmt.Errorf("map setting %q is a fixed bound and cannot be overridden", diagnosticValue(name))
 				}
 			}
-			return resolvedMapSettings{}, fmt.Errorf("unknown map setting %q; supported settings: declarations.documents, declarations.input_bytes, registries.max_configurations, workers, inventory.files, content.file_bytes, git.object_cache_bytes, runtime.cpu, runtime.memory_bytes, source.digest, source.digest_format, source.digest_bytes, content.summarize_trees, attachment.record_limit, content.intent_observations, resolution.work, resolution.max_files, resolution.max_bytes, resolution.lockfile_bytes", diagnosticValue(name))
+			return resolvedMapSettings{}, fmt.Errorf("unknown map setting %q; supported settings: declarations.documents, declarations.input_bytes, registries.max_configurations, workers, inventory.files, content.file_bytes, git.object_cache_bytes, git.shared_read_bytes, runtime.cpu, runtime.memory_bytes, source.digest, source.digest_format, source.digest_bytes, content.summarize_trees, attachment.record_limit, content.intent_observations, resolution.work, resolution.max_files, resolution.max_bytes, resolution.lockfile_bytes", diagnosticValue(name))
 		}
 		origins[name] = "--set"
 	}
@@ -273,6 +281,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	settings := []mapEffectiveSetting{
 		{Name: "workers", Value: strconv.Itoa(workers), Unit: "workers", Category: "performance-only", Origin: origins["workers"], Description: "Concurrent file workers; 0 selects min(GOMAXPROCS, 16).", Minimum: "0", Maximum: "1024"},
 		{Name: "git.object_cache_bytes", Value: strconv.FormatInt(gitCacheBytes, 10), Unit: "bytes", Category: "performance-only", Origin: origins["git.object_cache_bytes"], Description: "Retained decoded Git object cache; lower values may save memory and cost extra object reads.", Minimum: "1048576", Maximum: "2147483648"},
+		{Name: "git.shared_read_bytes", Value: strconv.FormatInt(gitSharedReadBytes, 10), Unit: "bytes", Category: "performance-only", Origin: origins["git.shared_read_bytes"], Description: "Maximum complete Git blob bytes retained for reuse by format and other deferred consumers. Zero disables sharing.", Minimum: "0", Maximum: "67108864"},
 		{Name: "inventory.files", Value: strconv.Itoa(maxFiles), Unit: "entries", Category: "coverage-affecting", Origin: origins["inventory.files"], Description: "Maximum selected-source entries inventoried before partial coverage.", Minimum: "1", Maximum: "10000000"},
 		{Name: "content.file_bytes", Value: strconv.FormatInt(maxFileBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["content.file_bytes"], Description: "Skip larger files with explicit partial coverage; 0 disables this optional limit.", Minimum: "0", Maximum: strconv.FormatInt(math.MaxInt64-1, 10)},
 		{Name: "runtime.cpu", Value: strconv.Itoa(cpuLimit), Unit: "logical CPUs", Category: "performance-only", Origin: origins["runtime.cpu"], Description: "Cooperative GOMAXPROCS setting scoped to this command; 0 inherits the process setting.", Minimum: "0", Maximum: "1024"},
@@ -307,19 +316,41 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		mapEffectiveSetting{Name: "declarations.documents", Value: strconv.Itoa(declarationMaxDocuments), Unit: "files per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.documents"], Description: "Set a per-ecosystem manifest limit; zero for both declaration limits retains the historical shared budget.", Minimum: "0", Maximum: strconv.Itoa(declarations.MaxConfigurableDocuments)},
 		mapEffectiveSetting{Name: "declarations.input_bytes", Value: strconv.FormatInt(declarationMaxInputBytes, 10), Unit: "bytes per ecosystem", Category: "coverage-affecting", Origin: origins["declarations.input_bytes"], Description: "Set a per-ecosystem manifest input limit; zero for both declaration limits retains the historical shared budget.", Minimum: "0", Maximum: strconv.FormatInt(declarations.MaxConfigurableInputBytes, 10)})
 	settings = append(settings, fixedMapSettings()...)
-	return resolvedMapSettings{RegistryLimitExplicit: origins["registries.max_configurations"] != "default", DeclarationMaxDocuments: declarationMaxDocuments, DeclarationMaxInputBytes: declarationMaxInputBytes, RegistryMaxConfigurations: registryMaxConfigurations, Workers: workers, MaxFiles: maxFiles, MaxFileBytes: maxFileBytes, GitCacheBytes: gitCacheBytes, DigestScope: digestMode, DigestFormat: digestFormat, DigestBytes: digestBytes, CPULimit: cpuLimit, MemoryLimit: memoryLimit, SummarizeTrees: summarizeTrees, AttachmentRecordLimit: attachmentRecordLimit, IntentObservations: intentObservations, ResolutionWork: resolutionWork, ResolutionMaxFiles: resolutionMaxFiles, ResolutionMaxBytes: resolutionMaxBytes, ResolutionLockfileBytes: resolutionLockfileBytes, Report: mapSettingsReport{
-		SchemaVersion: "1.0.0", Kind: "map_settings", Preset: flags.Preset, Settings: settings,
-		Notes: []string{
-			"balanced is the default preset; it suits most repositories and serves as the reference for answer-stability guarantees",
-			"low-memory reduces workers, Git object cache, per-file content reads (512 KiB cap), and retained intent observations; these coverage-affecting limits may omit interface and capability evidence, with omissions reported",
-			"low-memory is a measured relative preference, not an RSS guarantee or hard memory ceiling",
-			"thorough raises the inventory file limit and retains 4x more intent observations; it may produce more interface answers than balanced on large monorepos",
-			"GOMEMLIMIT is a cooperative Go runtime limit inherited from the process environment; it is not a hard process or native-worker limit",
-			"--cpu-limit and --memory-limit are scoped cooperative runtime controls, not hard CPU, RSS, subprocess, or operating-system ceilings",
-			"source.digest reads every in-scope directory file once more to compute its Git-compatible tree ID; set it to off for metadata-only runs",
-			"content.summarize_trees only applies to directory-mode maps; Git-mode maps always scan committed content",
-		},
-	}}, nil
+	return resolvedMapSettings{
+		RegistryLimitExplicit:     origins["registries.max_configurations"] != "default",
+		DeclarationMaxDocuments:   declarationMaxDocuments,
+		DeclarationMaxInputBytes:  declarationMaxInputBytes,
+		RegistryMaxConfigurations: registryMaxConfigurations,
+		Workers:                   workers,
+		MaxFiles:                  maxFiles,
+		MaxFileBytes:              maxFileBytes,
+		GitCacheBytes:             gitCacheBytes,
+		GitSharedReadBytes:        gitSharedReadBytes,
+		DigestScope:               digestMode,
+		DigestFormat:              digestFormat,
+		DigestBytes:               digestBytes,
+		CPULimit:                  cpuLimit,
+		MemoryLimit:               memoryLimit,
+		SummarizeTrees:            summarizeTrees,
+		AttachmentRecordLimit:     attachmentRecordLimit,
+		IntentObservations:        intentObservations,
+		ResolutionWork:            resolutionWork,
+		ResolutionMaxFiles:        resolutionMaxFiles,
+		ResolutionMaxBytes:        resolutionMaxBytes,
+		ResolutionLockfileBytes:   resolutionLockfileBytes,
+		Report: mapSettingsReport{
+			SchemaVersion: "1.0.0", Kind: "map_settings", Preset: flags.Preset, Settings: settings,
+			Notes: []string{
+				"balanced is the default preset; it suits most repositories and serves as the reference for answer-stability guarantees",
+				"low-memory reduces workers, Git object cache, per-file content reads (512 KiB cap), and retained intent observations; these coverage-affecting limits may omit interface and capability evidence, with omissions reported",
+				"low-memory is a measured relative preference, not an RSS guarantee or hard memory ceiling",
+				"thorough raises the inventory file limit and retains 4x more intent observations; it may produce more interface answers than balanced on large monorepos",
+				"GOMEMLIMIT is a cooperative Go runtime limit inherited from the process environment; it is not a hard process or native-worker limit",
+				"--cpu-limit and --memory-limit are scoped cooperative runtime controls, not hard CPU, RSS, subprocess, or operating-system ceilings",
+				"source.digest reads every in-scope directory file once more to compute its Git-compatible tree ID; set it to off for metadata-only runs",
+				"content.summarize_trees only applies to directory-mode maps; Git-mode maps always scan committed content",
+			},
+		}}, nil
 }
 
 // defaultAttachmentRecordLimit is the per-attachment record cap. Attachments
