@@ -199,6 +199,9 @@ func TestScopeGitContextOwnershipAndBinding(t *testing.T) {
 	}
 	bare := t.TempDir()
 	git("clone", "--bare", "--no-local", "-q", root, bare)
+	if r, err := dircuemap.Scope(t.Context(), bare, dircuemap.Options{}, dircuemap.ScopeRequest{Subtree: "."}); err != nil || r.Status != "partial" || !slices.Contains(r.After.ReasonCodes, "git_bare_directory") {
+		t.Fatalf("bare directory fallback: %v %+v", err, r)
+	}
 	if r, err := dircuemap.Scope(t.Context(), bare, dircuemap.Options{}, q); err != nil || len(r.ChangedPaths) != 0 || r.Before == nil || len(r.Before.Source.Commit) != 40 {
 		t.Fatalf("bare range %v %+v", err, r)
 	}
@@ -333,5 +336,123 @@ func TestScopeGitIndirectBOMAmbiguity(t *testing.T) {
 				t.Fatalf("revision %s: got %v, want %v", side.Source.Revision, ids, want)
 			}
 		}
+	}
+}
+
+func TestScopeSubtreeSolutions(t *testing.T) {
+	root := t.TempDir()
+	writeInventoryFiles(t, root, map[string]string{
+		"dotnet/App.sln":            "Microsoft Visual Studio Solution File, Format Version 12.00\nProject(\"{GUID}\") = \"Svc\", \"Svc/Svc.csproj\", \"{A}\"\nProject(\"{GUID}\") = \"Native\", \"Native.vcxproj\", \"{B}\"\n",
+		"dotnet/Svc/Svc.csproj":     "<Project/>",
+		"dotnet/Native.vcxproj":     "<Project/>",
+		"dotnet/other/Library.slnx": `<Solution><Project Path="../../lib/Lib.csproj"/></Solution>`,
+		"dotnet/Service.slnf":       `{"solution":{"path":"App.sln","projects":["Svc/Svc.csproj"]}}`,
+		"lib/Lib.csproj":            "<Project/>",
+		"dotnet-other/Other.slnx":   `<Solution><Project Path="../dotnet/Svc/Svc.csproj"/></Solution>`,
+	})
+	scope := func(q dircuemap.ScopeRequest) dircuemap.ScopedInventory {
+		t.Helper()
+		r, err := dircuemap.Scope(t.Context(), root, dircuemap.Options{Source: "directory"}, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.After
+	}
+	sub := scope(dircuemap.ScopeRequest{Subtree: "dotnet"})
+	if len(sub.Groups) != 3 || sub.Groups[0].Path != "dotnet/App.sln" || sub.Groups[1].Base != "dotnet/App.sln" || sub.Groups[2].Path != "dotnet/other/Library.slnx" ||
+		!slices.Contains(sub.Groups[0].Reasons, "mixed_project_unmodeled") || !slices.Contains(sub.ReasonCodes, "solution_incomplete") {
+		t.Fatalf("lost in-scope solution evidence: %+v, %v", sub.Groups, sub.ReasonCodes)
+	}
+	if len(sub.Units) != 1 || sub.Units[0].ID != "nuget:dotnet/Svc/Svc.csproj" {
+		t.Fatalf("solution metadata expanded the subtree: %+v", sub.Units)
+	}
+	explicit := scope(dircuemap.ScopeRequest{Solution: "dotnet/other/Library.slnx"})
+	if len(explicit.Units) != 1 || explicit.Units[0].ID != "nuget:lib/Lib.csproj" || !reflect.DeepEqual(explicit.Groups, sub.Groups[2:]) {
+		t.Fatalf("explicit solution lost remote member: %+v", explicit)
+	}
+	if all := scope(dircuemap.ScopeRequest{Subtree: "."}); len(all.Groups) != 4 || len(all.Units) != 2 {
+		t.Fatalf("root subtree omitted evidence: %+v", all)
+	}
+}
+
+func TestScopeGitGradleCompositeChanges(t *testing.T) {
+	root := t.TempDir()
+	const plugin = "gradle/build-logic/src/main/kotlin/Conv.kt"
+	writeInventoryFiles(t, root, map[string]string{
+		"gradle/settings.gradle.kts":                        `pluginManagement { includeBuild("build-logic") }`,
+		"gradle/build-logic/settings.gradle.kts":            `includeBuild("../../shared")`,
+		"gradle/build-logic/build.gradle.kts":               "",
+		"gradle/build-logic/gradle/libs.versions.toml":      "[versions]\n",
+		"gradle/build-logic/standalone/settings.gradle.kts": "",
+		"tools/settings.gradle.kts":                         "",
+		"tools/buildSrc/settings.gradle.kts":                `includeBuild("../../shared")`,
+		"shared/build.gradle.kts":                           "",
+		"other/settings.gradle":                             "includeBuild '../shared'\n",
+		plugin:                                              "class Conv\n",
+	})
+	git := scopeGitFixture(t, root)
+	edit := func(name, content string, want ...string) {
+		t.Helper()
+		writeInventoryFiles(t, root, map[string]string{name: content})
+		git("add", ".")
+		git("commit", "-qm", "edit source")
+		r, err := dircuemap.Scope(t.Context(), root, dircuemap.Options{}, dircuemap.ScopeRequest{Base: "HEAD^", Head: "HEAD"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(r.ChangedPaths, []string{name}) || len(want) != 0 && r.Status != "partial" {
+			t.Fatalf("%s: got paths=%v, status=%s", name, r.ChangedPaths, r.Status)
+		}
+		for _, side := range []*dircuemap.ScopedInventory{r.Before, &r.After} {
+			var ids []string
+			for _, u := range side.Units {
+				ids = append(ids, u.ID)
+			}
+			if !slices.Equal(ids, want) {
+				t.Errorf("%s at %s selected %v, want %v", name, side.Source.Revision, ids, want)
+			}
+		}
+	}
+	const logic, app = "gradle:gradle/build-logic/settings.gradle.kts", "gradle:gradle/settings.gradle.kts"
+	edit(plugin, "class UpdatedConv\n", logic, app)
+	edit("shared/src/main/groovy/Convention.groovy", "class Convention {}\n", logic, app, "gradle:other/settings.gradle", "gradle:shared/build.gradle.kts", "gradle:tools/settings.gradle.kts")
+	edit("gradle/build-logic-other/src/main/kotlin/Other.kt", "class Other\n")
+	edit("gradle/build-logic/standalone/src/main/kotlin/Other.kt", "class Other\n")
+	edit("gradle/src/main/kotlin/App.kt", "class App\n")
+}
+
+func TestScopeGradleCompositeLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings, target, script, source string
+	}{
+		{"parent", "app/settings.gradle.kts", "..", "settings.gradle.kts", "src/Plugin.kt"},
+		{"build script only", "settings.gradle.kts", "logic", "logic/build.gradle.kts", "logic/src/Plugin.kt"},
+		{"unobserved", "settings.gradle.kts", "logic", "", "logic/src/Plugin.kt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			files := map[string]string{tc.settings: "includeBuild(\"" + tc.target + "\")"}
+			if tc.script != "" {
+				files[tc.script] = ""
+			}
+			writeInventoryFiles(t, root, files)
+			git := scopeGitFixture(t, root)
+			writeInventoryFiles(t, root, map[string]string{tc.source: "class Plugin\n"})
+			git("add", ".")
+			git("commit", "-qm", "add source")
+			r, err := dircuemap.Scope(t.Context(), root, dircuemap.Options{}, dircuemap.ScopeRequest{Base: "HEAD^", Head: "HEAD"})
+			if err != nil || r.Status != "partial" {
+				t.Fatalf("coverage: %s, %v", r.Status, err)
+			}
+			for _, side := range []*dircuemap.ScopedInventory{r.Before, &r.After} {
+				if tc.script == "" {
+					if !slices.Contains(side.ReasonCodes, "gradle_composite_uninspected") {
+						t.Errorf("missing composite not qualified: %v", side.ReasonCodes)
+					}
+				} else if len(side.Units) != 2 || slices.Contains(side.ReasonCodes, "unassigned_manifests") {
+					t.Errorf("expected included build and consumer, got %+v", side)
+				}
+			}
+		})
 	}
 }

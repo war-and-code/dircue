@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -74,7 +75,7 @@ func (s *scopeScan) qualify(report *profile.Report) error {
 		}
 		switch w.Code {
 		case "tree_size_limit", "file_read_error", "missing_git_object", "walk_error", "permission_denied",
-			"git_object_format_unsupported", "git_head_not_found", "git_no_commits_or_corrupt_gitdir":
+			"git_bare_directory", "git_object_format_unsupported", "git_head_not_found", "git_no_commits_or_corrupt_gitdir":
 			if !slices.Contains(s.reasons, w.Code) {
 				s.reasons = append(s.reasons, w.Code)
 			}
@@ -191,17 +192,29 @@ func markAssociationChanges(before, after []mapdoc.ResolutionUnit, affected map[
 			after = after[1:]
 		default:
 			a, b := &before[0], &after[0]
-			if a.Fingerprint != b.Fingerprint || a.Coverage != b.Coverage ||
-				!slices.Equal(a.ReasonCodes, b.ReasonCodes) || !slices.Equal(a.Members, b.Members) ||
-				!slices.Equal(a.Relationships, b.Relationships) || !slices.Equal(a.Conditions, b.Conditions) ||
-				!slices.EqualFunc(a.Inputs, b.Inputs, func(x, y mapdoc.ResolutionInput) bool {
-					return x.Path == y.Path && x.Status == y.Status && slices.Equal(x.Roles, y.Roles)
-				}) {
+			if !sameUnitEvidence(a, b) {
 				affected[a.ID] = true
 			}
 			before, after = before[1:], after[1:]
 		}
 	}
+}
+
+// Matching IDs can have different evidence even when both digests are
+// absent. Compare normalized slices directly and reserve recursive comparison
+// for optional observations with nested slices.
+func sameUnitEvidence(a, b *mapdoc.ResolutionUnit) bool {
+	return a.Fingerprint == b.Fingerprint && a.Coverage == b.Coverage &&
+		a.AdapterVersion == b.AdapterVersion && a.Ecosystem == b.Ecosystem && a.Root == b.Root &&
+		slices.Equal(a.Members, b.Members) && slices.Equal(a.ReasonCodes, b.ReasonCodes) &&
+		slices.Equal(a.Relationships, b.Relationships) && slices.Equal(a.Conditions, b.Conditions) &&
+		slices.Equal(a.ExternalReferences, b.ExternalReferences) && slices.Equal(a.PackageSources, b.PackageSources) &&
+		slices.Equal(a.GradleDependencies, b.GradleDependencies) &&
+		reflect.DeepEqual(a.MavenManagement, b.MavenManagement) && reflect.DeepEqual(a.NuGetLinks, b.NuGetLinks) &&
+		reflect.DeepEqual(a.NamespaceEvidence, b.NamespaceEvidence) &&
+		slices.EqualFunc(a.Inputs, b.Inputs, func(x, y mapdoc.ResolutionInput) bool {
+			return x.Path == y.Path && x.Status == y.Status && x.SHA256 == y.SHA256 && slices.Equal(x.Roles, y.Roles)
+		})
 }
 
 func (s *scopeScan) selectUnits(q ScopeRequest, d mapdoc.Document, changedPaths []string, affected, members map[string]bool) *ScopedInventory {
@@ -216,13 +229,21 @@ func (s *scopeScan) selectUnits(q ScopeRequest, d mapdoc.Document, changedPaths 
 	if len(inv.Unassigned) > 0 {
 		out.ReasonCodes = append(out.ReasonCodes, "unassigned_manifests")
 	}
+	prefix := q.Subtree + "/"
+	inSubtree := func(p string) bool { return q.Subtree == "." || strings.HasPrefix(p, prefix) }
 	for _, g := range inv.SolutionGroups {
-		if g.Path != q.Solution && !(s.changes != nil && (s.changes.Changed(g.Path) || s.changes.Changed(g.Base))) {
+		changed := s.changes != nil && (s.changes.Changed(g.Path) || s.changes.Changed(g.Base))
+		if g.Path != q.Solution && !changed && !inSubtree(g.Path) {
 			continue
 		}
 		out.Groups = append(out.Groups, g)
 		if g.Status != "complete" {
 			out.ReasonCodes = append(out.ReasonCodes, "solution_incomplete")
+		}
+		// Keep whole groups for context without widening a directory
+		// selection to include projects outside it.
+		if q.Subtree != "" {
+			continue
 		}
 		for _, m := range g.Members {
 			if m.Unit != "" {
@@ -233,13 +254,19 @@ func (s *scopeScan) selectUnits(q ScopeRequest, d mapdoc.Document, changedPaths 
 	if q.Solution != "" && len(out.Groups) == 0 {
 		out.ReasonCodes = append(out.ReasonCodes, "solution_not_observed")
 	}
-	prefix := q.Subtree + "/"
+	if len(changedPaths) > 0 {
+		markGradleCompositeChanges(inv.Units, changedPaths, affected)
+		// With no observed target file, the inventory has no edge to
+		// follow. A changed path could still belong to that build.
+		if slices.ContainsFunc(inv.Units, func(u mapdoc.ResolutionUnit) bool {
+			return slices.Contains(u.ReasonCodes, "gradle_composite_uninspected")
+		}) {
+			out.ReasonCodes = append(out.ReasonCodes, "gradle_composite_uninspected")
+		}
+	}
 	for _, u := range inv.Units {
-		if q.Subtree != "" {
-			if q.Subtree == "." || u.Root == q.Subtree || strings.HasPrefix(u.Root, prefix) ||
-				slices.ContainsFunc(u.Members, func(m string) bool { return strings.HasPrefix(m, prefix) }) {
-				affected[u.ID] = true
-			}
+		if q.Subtree != "" && (u.Root == q.Subtree || inSubtree(u.Root) || slices.ContainsFunc(u.Members, inSubtree)) {
+			affected[u.ID] = true
 		}
 		if s.changes != nil && (affected[u.ID] || s.touches(u, changedPaths)) {
 			affected[u.ID] = true
@@ -272,4 +299,84 @@ func (s *scopeScan) touches(u mapdoc.ResolutionUnit, changedPaths []string) bool
 		return i < len(changedPaths) && strings.HasPrefix(changedPaths[i], prefix)
 	}
 	return false
+}
+
+// A literal includeBuild can supply convention code without changing any
+// manifest. Follow observed edges from the included build back to consumers.
+func markGradleCompositeChanges(units []mapdoc.ResolutionUnit, changedPaths []string, affected map[string]bool) {
+	parents := map[string][]string{}
+	for i := range units {
+		u := &units[i]
+		if u.Ecosystem != "gradle" {
+			continue
+		}
+		for _, rel := range u.Relationships {
+			// buildSrc settings can include sibling builds. Follow scripts
+			// there, but never treat a custom catalog as its own build.
+			buildSrcScript := rel.Kind == "gradle-buildsrc" &&
+				(strings.HasSuffix(rel.To, ".gradle") || strings.HasSuffix(rel.To, ".gradle.kts"))
+			if rel.Kind != "gradle-composite" && !buildSrcScript {
+				continue
+			}
+			root := path.Dir(rel.To)
+			if path.Base(rel.To) == "libs.versions.toml" {
+				root = path.Dir(root)
+			}
+			parents[root] = append(parents[root], u.Root)
+		}
+	}
+	if len(parents) == 0 {
+		return
+	}
+
+	// Independent nested builds stop ownership at their root. Bound the
+	// ancestor walk by the longest observed root even for deep Git paths.
+	for i := range units {
+		u := &units[i]
+		if _, ok := parents[u.Root]; u.Ecosystem == "gradle" && !ok {
+			parents[u.Root] = nil
+		}
+	}
+	longest := 0
+	for root := range parents {
+		longest = max(longest, len(root))
+	}
+	nearest := func(name string) string {
+		p := name[:min(len(name), longest+1)]
+		for {
+			i := strings.LastIndexByte(p, '/')
+			if i < 0 {
+				return "."
+			}
+			p = p[:i]
+			if _, known := parents[p]; known {
+				return p
+			}
+		}
+	}
+
+	seen := map[string]bool{}
+	var queue []string
+	enqueue := func(root string) {
+		if !seen[root] {
+			seen[root] = true
+			queue = append(queue, root)
+		}
+	}
+	for _, name := range changedPaths {
+		if root := nearest(name); len(parents[root]) != 0 {
+			enqueue(root)
+		}
+	}
+	for i := 0; i < len(queue); i++ {
+		for _, parent := range parents[queue[i]] {
+			enqueue(parent)
+		}
+	}
+	for i := range units {
+		u := &units[i]
+		if u.Ecosystem == "gradle" && seen[u.Root] {
+			affected[u.ID] = true
+		}
+	}
 }

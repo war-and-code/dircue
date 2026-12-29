@@ -13,11 +13,13 @@ The Go entry point is `dircuemap.Scope`. The command writes a `map_scope` JSON d
 
 ## Selecting evidence
 
-- `--subtree` selects units whose root or member manifests are in the directory. Use `.` for all units. A project file path does not select a directory.
+- `--subtree` selects units whose root or member manifests are in the directory. It also retains observed membership and coverage for solution files inside the directory. Members outside the subtree remain visible in `solution_groups` without expanding the unit selection. Use `.` for all units and groups. A project file path does not select a directory.
 - `--solution` selects the observed members of a Visual Studio `.sln`, `.slnx` or `.slnf`. Check `solution_groups` for missing members, mixed projects and filter qualifications.
 - `--base` and `--head` compare local commits. Each side includes its commit and tree IDs. `changed_paths` lists additions, deletions, content and mode changes in lexical order. A rename appears as two paths. Source edits appear even when no resolution input changed.
 
-Each selected unit keeps its shared and enclosing inputs. Examples include MSBuild props, NuGet configuration, Maven parents, Gradle catalogs and npm configuration. Git ranges also follow context paths such as Maven settings, which are observed separately from the unit fingerprint. A change under a Gradle build’s observed `buildSrc/` selects the owning unit even when the convention code has no build script. The code remains uninspected. A changed solution selects the associated members. The comparison retains matching unit IDs and members on both sides, including when workspaces split or merge. It also detects indirect association changes, such as a second Maven BOM making a previously unique local import ambiguous.
+Each selected unit keeps its shared and enclosing inputs. Examples include MSBuild props, NuGet configuration, Maven parents, Gradle catalogs and npm configuration. Git ranges also follow context paths such as Maven settings, which are observed separately from the unit fingerprint. A changed solution selects the associated members. The comparison retains matching unit IDs and members on both sides, including when workspaces split or merge. It compares all normalized unit evidence, including indirect changes such as a second Maven BOM making a previously unique local import ambiguous. This also works when partial units lack fingerprint digests.
+
+For Gradle, changing a file under an observed `buildSrc/` selects the owning unit even when the convention code has no build script. A change inside an observed `includeBuild` target selects the included build and its direct and transitive consumers. An independent nested Gradle build starts a new ownership boundary. This conservative path check can select non-code edits too. It follows observed relationships only and never evaluates convention code. If a literal composite target has no recognized input, a nonempty range reports `gradle_composite_uninspected` because ownership cannot be established.
 
 ## Interpreting coverage
 
@@ -27,7 +29,7 @@ Check `after.reason_codes` and, for ranges, `before.reason_codes`. Reasons disti
 
 ## Sources and cost
 
-At a Git checkout root the default source selects committed HEAD. To inspect local edits, pass `--source directory`. Subtree and solution selectors also accept a single explicit Git revision or tree. Ranges require a self-contained checkout or bare store. Git scope never searches parent directories, invokes Git or reads working files for comparison. Ancestor input collection stops at the selected repository root.
+At a self-contained Git checkout root the default source selects committed HEAD. Scoped Git scans require metadata inside the selected root even with `--source git`. To inspect local edits, pass `--source directory`. Subtree and solution selectors also accept a single explicit Git revision or tree. Ranges require a self-contained checkout or bare store. Git scope never searches parent directories, invokes Git or reads working files for comparison. Ancestor input collection stops at the selected repository root.
 
 Each scan inventories metadata and inspects bounded candidate inputs across the repository so shared settings and remote workspace members remain visible. It skips language classification, format analysis, graph construction and the directory content digest. A range compares entries during those same two scans. It still inspects unchanged committed input candidates.
 
