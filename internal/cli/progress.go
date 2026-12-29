@@ -16,24 +16,28 @@ type progressEvent struct {
 	Bytes int64  `json:"bytes"`
 }
 
-func startProgress(w io.Writer, format string, c *scanner.RunCounters) func() {
+func startProgress(w io.Writer, format string, c *scanner.RunCounters) func(string) error {
 	if format == "" {
-		return func() {}
+		return func(string) error { return nil }
 	}
+	var err error
+	emit := func(event string) {
+		if err != nil {
+			return
+		}
+		p := progressEvent{event, c.FilesContentRead.Load(), c.BytesRequested.Load()}
+		if format == "json" {
+			err = json.NewEncoder(w).Encode(p)
+		} else {
+			_, err = fmt.Fprintf(w, "progress: %s files=%d bytes=%d\n", p.Event, p.Files, p.Bytes)
+		}
+	}
+	emit("start")
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		emit := func(event string) {
-			p := progressEvent{event, c.FilesContentRead.Load(), c.BytesRequested.Load()}
-			if format == "json" {
-				_ = json.NewEncoder(w).Encode(p)
-			} else {
-				_, _ = fmt.Fprintf(w, "progress: %s files=%d bytes=%d\n", p.Event, p.Files, p.Bytes)
-			}
-		}
-		emit("start")
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
@@ -41,11 +45,17 @@ func startProgress(w io.Writer, format string, c *scanner.RunCounters) func() {
 			case <-ticker.C:
 				emit("update")
 			case <-done:
-				emit("complete")
 				return
 			}
 		}
 	}()
 	var once sync.Once
-	return func() { once.Do(func() { close(done); wg.Wait() }) }
+	return func(event string) error {
+		once.Do(func() {
+			close(done)
+			wg.Wait()
+			emit(event)
+		})
+		return err
+	}
 }

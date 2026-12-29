@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"runtime"
+	"runtime/metrics"
 	"time"
 
 	"github.com/war-and-code/dircue/v2/internal/profile"
@@ -47,7 +47,7 @@ type statsMeasurements struct {
 	WallTimeNs         int64                           `json:"wall_time_ns"`
 	Phases             statsPhases                     `json:"phases,omitempty"`
 	PeakHeapInuseBytes uint64                          `json:"peak_heap_inuse_bytes"`
-	GCCount            uint32                          `json:"gc_count"`
+	GCCount            uint64                          `json:"gc_count"`
 	PeakRSSBytes       int64                           `json:"peak_rss_bytes,omitempty"`
 	Git                *scanner.GitReadMetricsSnapshot `json:"git,omitempty"`
 	Workers            *workerMeasurements             `json:"workers,omitempty"`
@@ -65,35 +65,46 @@ type statsPhases struct {
 }
 
 // statsRecorder holds timing state across phases of the map command.
-// It is only allocated when --stats-json is provided.
+// It is only allocated for --stats and --stats-json.
 type statsRecorder struct {
 	start    time.Time
 	scanEnd  time.Time
 	buildEnd time.Time
-	// peak heap tracked across checkpoints
+	samples  [3]metrics.Sample
+	gcStart  uint64
 	peakHeap uint64
 }
 
 func newStatsRecorder() *statsRecorder {
-	return &statsRecorder{start: time.Now()}
+	s := &statsRecorder{
+		samples: [3]metrics.Sample{
+			{Name: "/gc/cycles/total:gc-cycles"},
+			{Name: "/memory/classes/heap/objects:bytes"},
+			{Name: "/memory/classes/heap/unused:bytes"},
+		},
+	}
+	metrics.Read(s.samples[:1])
+	s.gcStart = s.samples[0].Value.Uint64()
+	s.start = time.Now()
+	return s
+}
+
+func (s *statsRecorder) sample() {
+	// Objects plus unused space in their spans is runtime.MemStats.HeapInuse.
+	// Read just these metrics and the GC counter without stopping the world.
+	metrics.Read(s.samples[:])
+	heap := s.samples[1].Value.Uint64() + s.samples[2].Value.Uint64()
+	s.peakHeap = max(s.peakHeap, heap)
 }
 
 func (s *statsRecorder) endScan() {
 	s.scanEnd = time.Now()
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	if ms.HeapInuse > s.peakHeap {
-		s.peakHeap = ms.HeapInuse
-	}
+	s.sample()
 }
 
 func (s *statsRecorder) endBuild() {
 	s.buildEnd = time.Now()
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	if ms.HeapInuse > s.peakHeap {
-		s.peakHeap = ms.HeapInuse
-	}
+	s.sample()
 }
 
 // buildStatsDoc assembles the stats document from the report summary,
@@ -125,8 +136,12 @@ func buildStatsDoc(
 	}
 
 	// Measurements: from timing and runtime.
-	now := time.Now()
-	wallNs := now.Sub(rec.start).Nanoseconds()
+	end := rec.buildEnd
+	if end.IsZero() {
+		end = time.Now()
+		rec.sample()
+	}
+	wallNs := end.Sub(rec.start).Nanoseconds()
 	scanNs := int64(0)
 	if !rec.scanEnd.IsZero() {
 		scanNs = rec.scanEnd.Sub(rec.start).Nanoseconds()
@@ -135,13 +150,6 @@ func buildStatsDoc(
 	if !rec.scanEnd.IsZero() && !rec.buildEnd.IsZero() {
 		buildNs = rec.buildEnd.Sub(rec.scanEnd).Nanoseconds()
 	}
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	peakHeap := rec.peakHeap
-	if ms.HeapInuse > peakHeap {
-		peakHeap = ms.HeapInuse
-	}
-
 	return statsDoc{
 		SchemaVersion: "1.0.0",
 		Kind:          "run-stats",
@@ -164,9 +172,9 @@ func buildStatsDoc(
 				ScanNs:  scanNs,
 				BuildNs: buildNs,
 			},
-			PeakHeapInuseBytes: peakHeap,
+			PeakHeapInuseBytes: rec.peakHeap,
 			PeakRSSBytes:       peakRSSBytes(),
-			GCCount:            ms.NumGC,
+			GCCount:            rec.samples[0].Value.Uint64() - rec.gcStart,
 		},
 	}
 }
@@ -179,10 +187,13 @@ func writeStatsJSON(path string, doc statsDoc) error {
 	if err != nil {
 		return fmt.Errorf("stats-json: create %s: %w", path, err)
 	}
-	defer f.Close()
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(doc); err != nil {
+	err = enc.Encode(doc)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return fmt.Errorf("stats-json: write %s: %w", path, err)
 	}
 	return nil

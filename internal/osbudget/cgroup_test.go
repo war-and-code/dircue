@@ -3,7 +3,7 @@ package osbudget
 import (
 	"errors"
 	"os"
-	"path/filepath"
+	"path"
 	"strings"
 	"testing"
 )
@@ -48,16 +48,16 @@ func TestBoundedCgroupTransaction(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if s.Backend() != "cgroup_v2" || string(fake.files[filepath.Join(fake.dir, "cpu.max")]) != "50000 100000" {
+	if s.Backend() != "cgroup_v2" || string(fake.files[path.Join(fake.dir, "cpu.max")]) != "50000 100000" {
 		t.Fatal(fake.files)
 	}
-	fake.files[filepath.Join(fake.dir, "memory.peak")] = []byte("123\n")
-	fake.files[filepath.Join(fake.dir, "memory.events")] = []byte("oom 2\noom_kill 1\n")
+	fake.files[path.Join(fake.dir, "memory.peak")] = []byte("123\n")
+	fake.files[path.Join(fake.dir, "memory.events")] = []byte("oom 2\noom_kill 1\n")
 	m, e := s.Close()
 	if e != nil || m.MemoryPeak != 123 || m.OOMEvents != 2 || m.OOMKillEvents != 1 {
 		t.Fatalf("%+v %v", m, e)
 	}
-	if fake.writes[len(fake.writes)-1] != filepath.Join(parent, "cgroup.procs") {
+	if fake.writes[len(fake.writes)-1] != path.Join(parent, "cgroup.procs") {
 		t.Fatal(fake.writes)
 	}
 }
@@ -74,5 +74,24 @@ func TestCgroupFailureDoesNotJoin(t *testing.T) {
 	}
 	if _, e := setup(fake, Limits{Parent: "/outside", CPUs: 1}); !errors.Is(e, ErrUnavailable) {
 		t.Fatal(e)
+	}
+}
+
+func TestCPUQuotaRoundsUpWithoutDecimalDrift(t *testing.T) {
+	for _, tc := range []struct {
+		cpus float64
+		want string
+	}{{0.07, "7000 100000"}, {0.070001, "7001 100000"}, {0.29, "29000 100000"}} {
+		f := newScripted()
+		s, err := setup(f, Limits{Parent: testParent, CPUs: tc.cpus})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(f.files[f.dir+"/cpu.max"]); got != tc.want {
+			t.Fatalf("cpu.max for %g: got %q, want %q", tc.cpus, got, tc.want)
+		}
 	}
 }

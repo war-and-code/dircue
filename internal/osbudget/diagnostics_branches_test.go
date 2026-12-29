@@ -4,7 +4,7 @@ import (
 	"errors"
 	"math"
 	"os"
-	"path/filepath"
+	"path"
 	"strings"
 	"testing"
 )
@@ -64,7 +64,7 @@ func TestSetupRejectsInvalidLimitsAndMembership(t *testing.T) {
 			t.Fatalf("%+v: %v %v", limits, s, e)
 		}
 	}
-	for _, member := range []string{"0::relative\n", "0::/x/../escape\n", "5:cpu:/x\n"} {
+	for _, member := range []string{"0::/user.slice/test\n0::/other\n", "0::relative\n", "0::/x/../escape\n", "5:cpu:/x\n", "0::/user.slice/test-other\n"} {
 		f := newScripted()
 		f.membership = member
 		if _, e := setup(f, Limits{Parent: testParent, CPUs: 1}); !errors.Is(e, ErrUnavailable) {
@@ -106,7 +106,7 @@ func TestSetupVerifiesMembershipAndRestores(t *testing.T) {
 	if _, e := setup(f, Limits{Parent: testParent, CPUs: 1}); !errors.Is(e, ErrUnavailable) {
 		t.Fatal(e)
 	}
-	if f.removed != 1 || string(f.files[filepath.Join(testParent, "cgroup.procs")]) != "42" {
+	if f.removed != 1 || string(f.files[path.Join(testParent, "cgroup.procs")]) != "42" {
 		t.Fatalf("missing rollback: %+v", f)
 	}
 	f = newScripted()
@@ -127,10 +127,10 @@ func TestSessionPartialMeasurementsAndCleanup(t *testing.T) {
 				t.Fatal(e)
 			}
 			if tc.peak != "" {
-				f.files[filepath.Join(f.dir, "memory.peak")] = []byte(tc.peak)
+				f.files[path.Join(f.dir, "memory.peak")] = []byte(tc.peak)
 			}
 			if tc.events != "" {
-				f.files[filepath.Join(f.dir, "memory.events")] = []byte(tc.events)
+				f.files[path.Join(f.dir, "memory.events")] = []byte(tc.events)
 			}
 			m, e := s.Close()
 			if e != nil || m.ReadIncomplete != tc.wantIncomplete {
@@ -159,19 +159,60 @@ func TestSessionPartialMeasurementsAndCleanup(t *testing.T) {
 }
 
 func TestMemoryEventsRequireBothValidOOMCounters(t *testing.T) {
-	for _, events := range []string{"", "low 2\n", "oom 1\n", "oom_kill 1\n", "oom not-a-number\noom_kill 0\n", "oom 0\noom_kill not-a-number\n", "oom 0\noom_kill\n"} {
+	for _, events := range []string{"", "oom 0\noom_kill 0\noom_kill\n", "oom 2\noom 3\noom_kill 0\n", "low 2\n", "oom 1\n", "oom_kill 1\n", "oom not-a-number\noom_kill 0\n", "oom 0\noom_kill not-a-number\n", "oom 0\noom_kill\n"} {
 		t.Run(strings.ReplaceAll(events, "\n", "_"), func(t *testing.T) {
 			f := newScripted()
 			s, e := setup(f, Limits{Parent: testParent, MemoryBytes: 1024})
 			if e != nil {
 				t.Fatal(e)
 			}
-			f.files[filepath.Join(f.dir, "memory.peak")] = []byte("100\n")
-			f.files[filepath.Join(f.dir, "memory.events")] = []byte(events)
+			f.files[path.Join(f.dir, "memory.peak")] = []byte("100\n")
+			f.files[path.Join(f.dir, "memory.events")] = []byte(events)
 			m, e := s.Close()
 			if e != nil || !m.ReadIncomplete {
 				t.Fatalf("events %q: %+v %v", events, m, e)
 			}
 		})
+	}
+}
+
+func TestDelegationRequiresCleanCgroupPaths(t *testing.T) {
+	for _, parent := range []string{"/", "/sys/fs", "/sys/fs/cgroup/other/../user.slice", "relative"} {
+		f := newScripted()
+		if _, err := setup(f, Limits{Parent: parent, CPUs: 1}); !errors.Is(err, ErrUnavailable) || f.dir != "" {
+			t.Fatalf("unexpected setup under %q: %v", parent, err)
+		}
+	}
+	f := newScripted()
+	s, err := setup(f, Limits{Parent: "/sys/fs/cgroup/user.slice/", CPUs: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Close(); err != nil || string(f.files[testParent+"/cgroup.procs"]) != "42" {
+		t.Fatalf("failed to return to original group: %v", err)
+	}
+}
+
+func TestRollbackFailurePreventsCooperativeFallback(t *testing.T) {
+	for _, fail := range []string{"cpu.max", "cgroup.procs"} {
+		f := newScripted()
+		f.wrongRead, f.removeFail = fail, true
+		if _, err := setup(f, Limits{Parent: testParent, CPUs: 1}); err == nil || errors.Is(err, ErrUnavailable) || f.removed != 1 {
+			t.Fatalf("silent cleanup failure at %s: %v", fail, err)
+		}
+	}
+}
+
+func TestOverflowPeakIsNotReported(t *testing.T) {
+	f := newScripted()
+	s, err := setup(f, Limits{Parent: testParent, MemoryBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.files[f.dir+"/memory.peak"] = []byte("18446744073709551616")
+	f.files[f.dir+"/memory.events"] = []byte("oom 0\noom_kill 0\n")
+	m, err := s.Close()
+	if err != nil || !m.ReadIncomplete || m.MemoryPeak != 0 {
+		t.Fatalf("%+v %v", m, err)
 	}
 }

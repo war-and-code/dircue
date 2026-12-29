@@ -79,8 +79,8 @@ func TestDiagnosticsProgressModesAndStop(t *testing.T) {
 	c.FilesContentRead.Store(4)
 	c.BytesRequested.Store(37)
 	stop := startProgress(&b, "text", c)
-	stop()
-	stop()
+	stop("complete")
+	stop("complete")
 	if !strings.Contains(b.String(), "start files=4 bytes=37") || !strings.Contains(b.String(), "complete files=4 bytes=37") {
 		t.Fatal(b.String())
 	}
@@ -89,10 +89,10 @@ func TestDiagnosticsProgressModesAndStop(t *testing.T) {
 	select {
 	case <-w.update:
 	case <-time.After(5 * time.Second):
-		stop()
+		stop("complete")
 		t.Fatal("progress update timed out")
 	}
-	stop()
+	stop("complete")
 	lines := strings.Split(strings.TrimSpace(w.String()), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected live update: %q", w.String())
@@ -103,7 +103,7 @@ func TestDiagnosticsProgressModesAndStop(t *testing.T) {
 			t.Fatalf("%q: %+v %v", line, v, e)
 		}
 	}
-	startProgress(&b, "", nil)()
+	startProgress(&b, "", nil)("complete")
 }
 func TestDiagnosticsStatsCounterAndWriteErrors(t *testing.T) {
 	report := &profile.Report{Summary: profile.Summary{ScannedFiles: 7}, Warnings: []profile.Warning{{Code: "tree_size_limit"}, {Code: "file_too_large"}, {Code: "other"}}}

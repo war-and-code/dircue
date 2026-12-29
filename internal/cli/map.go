@@ -140,9 +140,6 @@ func newMapCommand(opts *options) *cobra.Command {
 				if opts.source != "auto" && opts.source != "directory" {
 					return fmt.Errorf("--forest requires --source auto or --source directory")
 				}
-				if statsJSONPath != "" || memProfilePath != "" {
-					return fmt.Errorf("--stats-json and --memprofile require a single map")
-				}
 			}
 			if settingsFlags.StrictLimits {
 				settingsFlags.EnforceLimits = true
@@ -150,8 +147,14 @@ func newMapCommand(opts *options) *cobra.Command {
 			if settingsFlags.CgroupParent != "" && !settingsFlags.EnforceLimits {
 				return fmt.Errorf("--cgroup-parent requires --enforce-limits")
 			}
-			if forestMode && (progressFormat != "" || statsText || statsJSONPath != "" || tracePath != "" || blockProfilePath != "" || mutexProfilePath != "") {
+			if cmd.Flags().Changed("progress") && progressFormat != "text" && progressFormat != "json" {
+				return fmt.Errorf("--progress supports text or json")
+			}
+			if forestMode && (progressFormat != "" || statsText) {
 				return errors.New("scan statistics and runtime diagnostics require a single map")
+			}
+			if err := validateDiagnosticFiles(cmd, parsedAttachments, forestMode); err != nil {
+				return err
 			}
 			if forestMode && settingsFlags.EnforceLimits {
 				return fmt.Errorf("OS enforcement is not supported for --forest")
@@ -189,16 +192,17 @@ func newMapCommand(opts *options) *cobra.Command {
 					runErr = errors.Join(runErr, cleanupErr)
 				}
 			}()
-			if progressFormat != "" && progressFormat != "text" && progressFormat != "json" {
-				return fmt.Errorf("--progress supports text or json")
-			}
 			stopTrace, e := startTrace(tracePath)
 			if e != nil {
 				return e
 			}
-			defer func() { _ = stopTrace() }()
 			stopContention := startContentionProfiles(blockProfilePath, mutexProfilePath)
-			defer func() { _ = stopContention() }()
+			stopProfiles := func() error { return errors.Join(stopTrace(), stopContention()) }
+			defer func() {
+				if stopProfiles != nil {
+					runErr = errors.Join(runErr, stopProfiles())
+				}
+			}()
 			// Start CPU profiling before the scan, if requested. The stop
 			// function is always safe to defer; it is a no-op when disabled.
 			stopCPU, err := startCPUProfile(cpuProfilePath)
@@ -216,11 +220,15 @@ func newMapCommand(opts *options) *cobra.Command {
 				rec = newStatsRecorder()
 			}
 			var gitMetrics *scanner.GitReadMetrics
-			if rec != nil {
+			if statsJSONPath != "" {
 				gitMetrics = &scanner.GitReadMetrics{}
 			}
 			stopProgress := startProgress(cmd.ErrOrStderr(), progressFormat, counters)
-			defer stopProgress()
+			defer func() {
+				if stopProgress != nil {
+					runErr = errors.Join(runErr, stopProgress("failed"))
+				}
+			}()
 			restoreRuntime := applyMapRuntimeSettings(settings)
 			defer restoreRuntime()
 
@@ -233,7 +241,11 @@ func newMapCommand(opts *options) *cobra.Command {
 			}
 			var report *profile.Report
 			buildCtx := maphooks.With(cmd.Context(), &maphooks.Hooks{Counters: counters, GitMetrics: gitMetrics, AfterScan: func(scanned *profile.Report) error {
-				stopProgress()
+				progressErr := stopProgress("complete")
+				stopProgress = nil
+				if progressErr != nil {
+					return progressErr
+				}
 				if rec != nil {
 					rec.endScan()
 				}
@@ -292,15 +304,17 @@ func newMapCommand(opts *options) *cobra.Command {
 				// Stats failures are non-fatal. The map is still written.
 				sourceMode := report.Discovery.Source.Mode
 				statsDoc := buildStatsDoc("map", sourceMode, report, counters, rec)
-				if gitMetrics != nil {
+				if statsJSONPath != "" {
 					snapshot := gitMetrics.Snapshot()
 					statsDoc.Measurements.Git = &snapshot
-				}
-				if counters != nil {
 					statsDoc.Measurements.Workers = &workerMeasurements{TasksStarted: counters.TasksStarted.Load(), IdleNanos: counters.WorkerIdleNanos.Load(), MaxQueueDepth: counters.MaxQueueDepth.Load()}
 				}
 				if statsText {
-					if _, e := fmt.Fprintf(cmd.ErrOrStderr(), "stats: wall=%s peak_rss=%d bytes files=%d\n", time.Duration(statsDoc.Measurements.WallTimeNs), statsDoc.Measurements.PeakRSSBytes, statsDoc.DeterministicCosts.FilesEnumerated); e != nil {
+					rss := "unavailable"
+					if peak := statsDoc.Measurements.PeakRSSBytes; peak > 0 {
+						rss = strconv.FormatInt(peak, 10) + " bytes"
+					}
+					if _, e := fmt.Fprintf(cmd.ErrOrStderr(), "stats: wall=%s peak_rss=%s files=%d\n", time.Duration(statsDoc.Measurements.WallTimeNs), rss, statsDoc.DeterministicCosts.FilesEnumerated); e != nil {
 						return e
 					}
 				}
@@ -312,9 +326,8 @@ func newMapCommand(opts *options) *cobra.Command {
 					}
 				}
 			}
-			profileErr := errors.Join(stopTrace(), stopContention())
-			stopTrace = func() error { return nil }
-			stopContention = func() error { return nil }
+			profileErr := stopProfiles()
+			stopProfiles = nil
 			if profileErr != nil {
 				return profileErr
 			}

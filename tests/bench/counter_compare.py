@@ -38,8 +38,11 @@ EXPECTED_COST_KEYS = {
     "files_enumerated", "files_content_read", "bytes_requested", "limit_hits",
 }
 EXPECTED_LIMIT_KEYS = {"file_bytes", "tree_size"}
-EXPECTED_MEASUREMENT_KEYS = {"wall_time_ns", "phases", "peak_heap_inuse_bytes", "gc_count"}
-EXPECTED_PHASE_KEYS = {"scan_ns", "build_ns"}
+# Accept both baseline and current measurement groups without making any
+# scheduler-dependent value part of the deterministic cost gate.
+MEASUREMENTS = json.loads(
+    (Path(__file__).resolve().parents[2] / "schema/stats.schema.json").read_text(encoding="utf-8")
+)["properties"]["measurements"]
 TIMEOUT_SECONDS = 60
 
 
@@ -156,8 +159,8 @@ def validate_stats(doc: Any, binary: str, fixture: Path) -> dict[str, int]:
     measurements = doc["measurements"]
     if not isinstance(measurements, dict):
         raise GateError(f"{label}: measurements must be a JSON object")
-    missing = sorted({"wall_time_ns"} - set(measurements))
-    extra = sorted(set(measurements) - EXPECTED_MEASUREMENT_KEYS)
+    missing = sorted(set(MEASUREMENTS["required"]) - set(measurements))
+    extra = sorted(set(measurements) - set(MEASUREMENTS["properties"]))
     if missing or extra:
         pieces = []
         if missing:
@@ -166,15 +169,15 @@ def validate_stats(doc: Any, binary: str, fixture: Path) -> dict[str, int]:
             pieces.append("unknown measurement fields: " + ", ".join(extra))
         raise GateError(f"{label}: " + "; ".join(pieces))
     for key, value in measurements.items():
-        if key == "phases":
+        spec = MEASUREMENTS["properties"][key]
+        if spec["type"] == "object":
             if not isinstance(value, dict):
-                raise GateError(f"{label}: measurements.phases must be a JSON object")
-            phase_extra = sorted(set(value) - EXPECTED_PHASE_KEYS)
-            if phase_extra:
-                raise GateError(f"{label}: unknown measurement phases: " + ", ".join(phase_extra))
-            for phase, phase_value in value.items():
-                if isinstance(phase_value, bool) or not isinstance(phase_value, int) or phase_value < 0:
-                    raise GateError(f"{label}: measurements.phases.{phase} must be a non-negative integer")
+                raise GateError(f"{label}: measurements.{key} must be a JSON object")
+            if set(value) - set(spec["properties"]) or set(spec.get("required", [])) - set(value):
+                raise GateError(f"{label}: missing or unknown measurements.{key} fields")
+            for field, count in value.items():
+                if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                    raise GateError(f"{label}: measurements.{key}.{field} must be a non-negative integer")
         elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise GateError(f"{label}: measurements.{key} must be a non-negative integer")
     costs = doc["deterministic_costs"]

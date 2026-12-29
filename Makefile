@@ -349,5 +349,6 @@ assessment-structure-check:
 
 # Explicitly writes to a delegated cgroup. Never runs in the default test target.
 test-cgroup:
+	@test "$$(uname -s)" = Linux || (echo "test-cgroup requires Linux" >&2; exit 1)
 	@test -n "$(DIRCUE_CGROUP_TEST_PARENT)" || (echo "set DIRCUE_CGROUP_TEST_PARENT to the current delegated cgroup" >&2; exit 1)
 	DIRCUE_CGROUP_TEST_PARENT="$(DIRCUE_CGROUP_TEST_PARENT)" go test ./internal/osbudget -run '^TestDelegatedCgroup$$' -count=1

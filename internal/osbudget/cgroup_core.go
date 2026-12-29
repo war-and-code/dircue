@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -42,67 +42,82 @@ func setup(ops cgOps, l Limits) (Session, error) {
 		return nil, fmt.Errorf("%w: cannot read current cgroup", ErrUnavailable)
 	}
 	var current string
+	var found bool
 	for _, line := range strings.Split(string(membership), "\n") {
 		if strings.HasPrefix(line, "0::") {
+			if found {
+				return nil, fmt.Errorf("%w: multiple current cgroups", ErrUnavailable)
+			}
 			current = strings.TrimPrefix(line, "0::")
-			break
+			found = true
 		}
 	}
-	if current == "" || !filepath.IsAbs(current) || filepath.Clean(current) != current {
+	if !path.IsAbs(current) || path.Clean(current) != current {
 		return nil, fmt.Errorf("%w: invalid current cgroup", ErrUnavailable)
 	}
 	// The common unified mount must match the process membership. Alternate mount
 	// layouts are deliberately unsupported rather than guessed.
-	expected := filepath.Join("/sys/fs/cgroup", current)
-	rel, err := filepath.Rel(filepath.Clean(l.Parent), filepath.Clean(expected))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	const mount = "/sys/fs/cgroup"
+	parent := strings.TrimRight(l.Parent, "/")
+	if path.Clean(parent) != parent || (parent != mount && !strings.HasPrefix(parent, mount+"/")) {
+		return nil, fmt.Errorf("%w: invalid delegated parent", ErrUnavailable)
+	}
+	expected := path.Join(mount, current)
+	if parent != expected && !strings.HasPrefix(expected, parent+"/") {
 		return nil, fmt.Errorf("%w: current cgroup must lie under the delegated parent", ErrUnavailable)
 	}
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, fmt.Errorf("%w: random name unavailable", ErrUnavailable)
 	}
-	child := filepath.Join(l.Parent, "dircue-"+strconv.Itoa(ops.PID())+"-"+hex.EncodeToString(random[:]))
+	child := path.Join(parent, "dircue-"+strconv.Itoa(ops.PID())+"-"+hex.EncodeToString(random[:]))
 	if err := ops.Mkdir(child, 0755); err != nil {
 		return nil, fmt.Errorf("%w: cannot create delegated child", ErrUnavailable)
 	}
-	cleanup := func(err error) (Session, error) {
-		_ = ops.Remove(child)
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	cleanup := func(reason string) (Session, error) {
+		if err := ops.Remove(child); err != nil {
+			return nil, fmt.Errorf("%s: cannot remove delegated cgroup: %w", reason, err)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrUnavailable, reason)
 	}
 	if l.MemoryBytes > 0 {
 		value := strconv.FormatInt(l.MemoryBytes, 10)
-		if err := ops.WriteFile(filepath.Join(child, "memory.max"), []byte(value), 0644); err != nil {
-			return cleanup(errors.New("memory controller unavailable"))
+		if err := ops.WriteFile(path.Join(child, "memory.max"), []byte(value), 0644); err != nil {
+			return cleanup("memory controller unavailable")
 		}
-		actual, err := ops.ReadFile(filepath.Join(child, "memory.max"))
+		actual, err := ops.ReadFile(path.Join(child, "memory.max"))
 		if err != nil || strings.TrimSpace(string(actual)) != value {
-			return cleanup(errors.New("memory limit could not be verified"))
+			return cleanup("memory limit could not be verified")
 		}
 	}
 	if l.CPUs > 0 {
-		quota := int64(math.Ceil(l.CPUs * 100000))
+		// Check the scaled quota against the original request. Ceil alone
+		// can add a microsecond to exact decimal inputs such as 0.07.
+		quota := int64(l.CPUs * 100000)
+		if float64(quota)/100000 < l.CPUs {
+			quota++
+		}
 		if quota < 1000 {
-			return cleanup(errors.New("CPU quota below kernel minimum"))
+			return cleanup("CPU quota below kernel minimum")
 		}
 		value := fmt.Sprintf("%d 100000", quota)
-		if err := ops.WriteFile(filepath.Join(child, "cpu.max"), []byte(value), 0644); err != nil {
-			return cleanup(errors.New("CPU controller unavailable"))
+		if err := ops.WriteFile(path.Join(child, "cpu.max"), []byte(value), 0644); err != nil {
+			return cleanup("CPU controller unavailable")
 		}
-		actual, err := ops.ReadFile(filepath.Join(child, "cpu.max"))
+		actual, err := ops.ReadFile(path.Join(child, "cpu.max"))
 		if err != nil || strings.Join(strings.Fields(string(actual)), " ") != value {
-			return cleanup(errors.New("CPU limit could not be verified"))
+			return cleanup("CPU limit could not be verified")
 		}
 	}
-	if err := ops.WriteFile(filepath.Join(child, "cgroup.procs"), []byte(strconv.Itoa(ops.PID())), 0644); err != nil {
-		return cleanup(errors.New("cannot join delegated child"))
+	if err := ops.WriteFile(path.Join(child, "cgroup.procs"), []byte(strconv.Itoa(ops.PID())), 0644); err != nil {
+		return cleanup("cannot join delegated child")
 	}
-	members, e := ops.ReadFile(filepath.Join(child, "cgroup.procs"))
+	members, e := ops.ReadFile(path.Join(child, "cgroup.procs"))
 	if e != nil || !containsPID(string(members), ops.PID()) {
-		if err := ops.WriteFile(filepath.Join(expected, "cgroup.procs"), []byte(strconv.Itoa(ops.PID())), 0644); err != nil {
+		if err := ops.WriteFile(path.Join(expected, "cgroup.procs"), []byte(strconv.Itoa(ops.PID())), 0644); err != nil {
 			return nil, fmt.Errorf("cannot restore original cgroup after failed membership verification: %w", err)
 		}
-		return cleanup(errors.New("cgroup membership could not be verified"))
+		return cleanup("cgroup membership could not be verified")
 	}
 	return &session{ops: ops, parent: expected, child: child, memory: l.MemoryBytes > 0}, nil
 }
@@ -113,20 +128,26 @@ func (s *session) Close() (Measurements, error) {
 	s.closed = true
 	m := Measurements{}
 	if s.memory {
-		peak, e := s.ops.ReadFile(filepath.Join(s.child, "memory.peak"))
+		peak, e := s.ops.ReadFile(path.Join(s.child, "memory.peak"))
 		if e != nil {
 			m.ReadIncomplete = true
-		} else if m.MemoryPeak, e = strconv.ParseUint(strings.TrimSpace(string(peak)), 10, 64); e != nil {
+		} else if n, err := strconv.ParseUint(strings.TrimSpace(string(peak)), 10, 64); err != nil {
 			m.ReadIncomplete = true
+		} else {
+			m.MemoryPeak = n
 		}
-		events, e := s.ops.ReadFile(filepath.Join(s.child, "memory.events"))
+		events, e := s.ops.ReadFile(path.Join(s.child, "memory.events"))
 		if e != nil {
 			m.ReadIncomplete = true
 		} else {
 			var oom, kill bool
 			for _, line := range strings.Split(string(events), "\n") {
 				f := strings.Fields(line)
+				if len(f) == 0 {
+					continue
+				}
 				if len(f) != 2 {
+					m.ReadIncomplete = true
 					continue
 				}
 				v, e := strconv.ParseUint(f[1], 10, 64)
@@ -148,7 +169,7 @@ func (s *session) Close() (Measurements, error) {
 			m.ReadIncomplete = m.ReadIncomplete || !oom || !kill
 		}
 	}
-	move := s.ops.WriteFile(filepath.Join(s.parent, "cgroup.procs"), []byte(strconv.Itoa(s.ops.PID())), 0644)
+	move := s.ops.WriteFile(path.Join(s.parent, "cgroup.procs"), []byte(strconv.Itoa(s.ops.PID())), 0644)
 	if move != nil {
 		return m, errors.New("cannot restore original cgroup")
 	}
