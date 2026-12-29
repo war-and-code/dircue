@@ -19,6 +19,9 @@ func (run *reconciliationRun) compare(a *analysis) {
 			if len(claims) == 0 {
 				claims = byMember[""]
 			}
+			// Each emitted comparison repeats its target context, even when
+			// many bindings share a single declaration.
+			cost := 1 + len(d.Frameworks) + len(d.Runtimes)
 			found := false
 			for _, c := range claims {
 				if !run.step(r) {
@@ -27,11 +30,14 @@ func (run *reconciliationRun) compare(a *analysis) {
 				if c.unit != "" && c.unit != id || c.member == "" && c.target != "" {
 					continue
 				}
+				if !run.charge(r, cost-1) {
+					return
+				}
 				found = true
 				run.compareOne(a, id, d, c)
 			}
 			if !found {
-				if !run.step(r) {
+				if !run.charge(r, cost) {
 					return
 				}
 				run.compareOne(a, id, d, claim{})
@@ -57,11 +63,20 @@ func (run *reconciliationRun) compareOne(a *analysis, id string, d reconcilerule
 		subject: subject{id, d.Member, c.target}, scope: b.Scope, framework: b.Framework, runtime: b.Runtime,
 		context: b.ContextSHA256, rules: d.RuleSet, key: d.Key, version: d.Version, declaredScope: d.Scope,
 	}
-	if len(run.observations) < 65536 || run.observations[k] != nil {
-		if run.observations[k] == nil {
-			run.observations[k] = map[string]bool{}
+	state, ok := run.observations[k]
+	if ok || len(run.observations) < 65536 {
+		if !ok {
+			state.status = row.Status
 		}
-		run.observations[k][row.Status] = true
+		state.disagrees = state.disagrees || state.status != row.Status
+		if row.ObservedVersion != "" {
+			if state.version != "" && !d.SameObservedVersion(state.version, row.ObservedVersion) {
+				state.disagrees = true
+			}
+			state.version = row.ObservedVersion
+		}
+		state.matched = state.matched || row.Status == "supported_match"
+		run.observations[k] = state
 	} else {
 		run.result.limit("summary_limit_reached")
 	}
@@ -81,6 +96,13 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	r := a.report
 	candidates := a.packages[packageKey{d.Ecosystem, d.Key}]
 	requested := subject{row.UnitID, d.Member, c.target}
+	// An occurrence can establish a root even without a caller-supplied
+	// reference. Never combine that traversal with an explicit root.
+	binding := ""
+	if c.RootStatus == "matched" {
+		binding = c.ID
+	}
+	root, rooted := a.rootStates[rootScope{requested, binding}]
 	version := ""
 	uncertain := false
 	direct, transitive := false, false
@@ -93,6 +115,11 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		row.Presence = "present"
 		row.Components = append(row.Components, i)
 		pkg, l := a.input.bom.Components[i], a.links[i]
+		if rooted && i == root.index {
+			// A root cannot be its own dependency.
+			uncertain = true
+			continue
+		}
 		owned := false
 		for _, o := range l.owners {
 			if !run.step(r) {
@@ -106,7 +133,7 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 			if o.BindingID != "" && o.BindingID != c.ID {
 				continue
 			}
-			if o.BindingID == "" && (c.target != "" || a.memberClaims[d.Member] > 1 || b.RootRefSHA256 != "") {
+			if o.BindingID == "" && (c.target != "" || a.memberClaims[d.Member] > 1 || b.RootRefSHA256 != "" || binding != "" && o.Basis == "graph") {
 				continue
 			}
 			if o.Basis == "graph" {
@@ -122,7 +149,7 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 			continue
 		}
 		attributed = true
-		if l.ambiguous || pkg.Conflict || pkg.Version == "" || version != "" && version != pkg.Version {
+		if l.ambiguous || pkg.Conflict || pkg.Version == "" || version != "" && !d.SameObservedVersion(version, pkg.Version) {
 			uncertain = true
 		}
 		if _, q, ok := strings.Cut(pkg.PURL, "?"); ok {
@@ -136,19 +163,21 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	if attributed {
 		row.Attribution = "attributed"
 	}
-	if uncertain {
+	if uncertain || root.ambiguous {
 		row.Attribution = "ambiguous"
+		return "package_attribution_or_identity_uncertain"
+	}
+	row.ObservedVersion = version
+	if reason := d.Qualify(b.Scope, b.Framework, b.Runtime); reason != "" {
+		return reason
 	}
 	switch {
 	case direct:
 		row.DirectEdge = "direct"
 	case transitive:
 		row.DirectEdge = "transitive_only"
-	case len(candidates) > 0 && a.completeRoots[c.ID]:
+	case len(candidates) > 0 && root.complete:
 		row.DirectEdge = "unreachable"
-	}
-	if reason := d.Qualify(b.Scope, b.Framework, b.Runtime); reason != "" {
-		return reason
 	}
 	if c.SourceStatus != "matched_assertion" {
 		return "source_unverified_or_mismatched"
@@ -162,7 +191,7 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	if c.RootStatus != "unspecified" && c.RootStatus != "matched" {
 		return "root_binding_unresolved"
 	}
-	if r.InventoryCoverage != "complete" || r.OmittedTraversals > 0 || run.work <= 0 {
+	if r.InventoryCoverage != "complete" || r.OmittedTraversals > 0 {
 		return "incomplete_report_evidence"
 	}
 	if len(candidates) == 0 {
@@ -176,16 +205,20 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		row.Status = "missing_from_report"
 		return ""
 	}
-	if !attributed || uncertain || r.HasDependenciesGraph && c.RootStatus == "matched" && row.DirectEdge == "unknown" {
+	if !attributed || r.HasDependenciesGraph && rooted && row.DirectEdge == "unknown" {
 		return "package_attribution_or_identity_uncertain"
 	}
 	if row.DirectEdge == "transitive_only" || row.DirectEdge == "unreachable" {
 		return "direct_relationship_not_observed"
 	}
-	if version != d.Version {
+	switch d.CompareVersion(version) {
+	case "equal":
+		row.Status = "supported_match"
+		return ""
+	case "different":
 		row.Status = "version_conflict"
 		return "different_literal_version"
+	default:
+		return "version_comparison_unresolved"
 	}
-	row.Status = "supported_match"
-	return ""
 }

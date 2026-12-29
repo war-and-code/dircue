@@ -21,12 +21,23 @@ func newReconcileCommand(opts *options) *cobra.Command {
 	c := &cobra.Command{Use: "reconcile SNAPSHOT | ROOT", Short: "Reconcile a snapshot with offline package reports", Long: "Reconcile explicitly supplied report bytes with saved evidence, or select a live directory or Git source with --source. Bindings are caller assertions, not authenticated provenance. No report paths are followed and no external tools are run.",
 		Example: "  " + opts.displayName + " reconcile snapshot.json --attach cyclonedx-json=bom.json --bindings bindings.json --json\n  " + opts.displayName + " reconcile --source git --rev HEAD --attach cyclonedx-json=bom.json .",
 		Args:    cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
+			for _, flag := range languageOutputFlags {
+				if cmd.Flags().Changed(flag) {
+					return fmt.Errorf("--%s does not apply to reconciliation", flag)
+				}
+			}
 			live := cmd.Flags().Changed("source")
 			if live && opts.source != "directory" && opts.source != "git" {
 				return fmt.Errorf("--source must be directory or git for live reconciliation")
 			}
 			if !live {
 				for _, flag := range analysisFlagNames {
+					if flag == "source" || flag == "breakdown" || flag == "strategies" {
+						continue
+					}
 					if cmd.Flags().Changed(flag) {
 						return fmt.Errorf("--%s requires live reconciliation with --source directory or git", flag)
 					}
@@ -37,7 +48,7 @@ func newReconcileCommand(opts *options) *cobra.Command {
 					}
 				}
 			} else {
-				for _, flag := range []string{"source", "rev", "tree", "on-error"} {
+				for _, flag := range []string{"rev", "tree", "on-error"} {
 					if cmd.Flags().Changed(flag) && cmd.Flags().Lookup(flag).Value.String() == "" {
 						return fmt.Errorf("--%s requires a value", flag)
 					}
@@ -48,17 +59,21 @@ func newReconcileCommand(opts *options) *cobra.Command {
 				if opts.source != "git" && (cmd.Flags().Changed("rev") || cmd.Flags().Changed("tree")) {
 					return fmt.Errorf("--rev and --tree require --source git")
 				}
-				for _, flag := range []string{"breakdown", "strategies"} {
-					if cmd.Flags().Changed(flag) {
-						return fmt.Errorf("--%s does not apply to reconciliation", flag)
-					}
-				}
 			}
 			if len(attachments) == 0 {
 				return fmt.Errorf("at least one --attach is required")
 			}
 			if len(attachments) > dircuemap.MaxReportAttachments {
 				return fmt.Errorf("attachments exceed report count limit")
+			}
+			type reportPath struct{ kind, path string }
+			paths := make([]reportPath, 0, len(attachments))
+			for _, value := range attachments {
+				kind, path, ok := strings.Cut(value, "=")
+				if !ok || path == "" || kind != "cyclonedx-json" && kind != "syft-json" {
+					return fmt.Errorf("--attach requires cyclonedx-json=PATH or syft-json=PATH")
+				}
+				paths = append(paths, reportPath{kind, path})
 			}
 			var snapshot []byte
 			if live {
@@ -105,25 +120,30 @@ func newReconcileCommand(opts *options) *cobra.Command {
 			}
 			reports := make([]dircuemap.ReportAttachment, 0, len(attachments))
 			total := 0
-			for _, a := range attachments {
-				kind, path, ok := strings.Cut(a, "=")
-				if !ok || path == "" || (kind != "cyclonedx-json" && kind != "syft-json") {
-					return fmt.Errorf("--attach requires cyclonedx-json=PATH or syft-json=PATH")
+			read := map[string][]byte{}
+			for _, a := range paths {
+				if err := cmd.Context().Err(); err != nil {
+					return err
 				}
 				remaining := dircuemap.MaxAttachmentsBytes - total
 				if remaining < 1 {
 					return fmt.Errorf("attachments exceed total byte limit")
 				}
 				limit := min(dircuemap.MaxAttachmentBytes, remaining)
-				data, err := readReconcileInput(path, "attachment", limit)
-				if err != nil {
-					return err
+				data, present := read[a.path]
+				if !present {
+					var err error
+					data, err = readReconcileInput(a.path, "attachment", limit)
+					if err != nil {
+						return err
+					}
+					read[a.path] = data
 				}
 				total += len(data)
 				if total > dircuemap.MaxAttachmentsBytes {
 					return fmt.Errorf("attachments exceed total byte limit")
 				}
-				reports = append(reports, dircuemap.ReportAttachment{Kind: kind, Data: data})
+				reports = append(reports, dircuemap.ReportAttachment{Kind: a.kind, Data: data})
 			}
 			var parsed []dircuemap.ReportBinding
 			if cmd.Flags().Changed("bindings") {
@@ -141,6 +161,9 @@ func newReconcileCommand(opts *options) *cobra.Command {
 			}
 			result, err := dircuemap.Reconcile(snapshot, reports, dircuemap.ReconcileOptions{Bindings: parsed, Limits: limits})
 			if err != nil {
+				return err
+			}
+			if err := cmd.Context().Err(); err != nil {
 				return err
 			}
 			if opts.json {

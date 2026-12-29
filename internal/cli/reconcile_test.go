@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -76,9 +77,61 @@ func TestReconcileCLI(t *testing.T) {
 		t.Error("schema accepted invalid shape")
 	}
 	report["shape"] = previous
+	for _, field := range []string{"unattributed_sample"} {
+		old := report[field]
+		report[field] = []any{"a", "b", "c", "d", "e", "f", "g", "h", "i"}
+		if schema.ValidateReconciliation(envelope) == nil {
+			t.Fatal("schema accepted oversized sample")
+		}
+		report[field] = old
+	}
+	originalReports := envelope["reports"]
+	envelope["reports"] = []any{}
+	if schema.ValidateReconciliation(envelope) == nil {
+		t.Fatal("schema accepted no reports")
+	}
+	envelope["reports"] = originalReports
+	oldAttributions := report["attributions"]
+	graph := map[string]any{"component": 0, "member_id": "package.json", "basis": "graph"}
+	report["attributions"] = []any{graph}
+	if schema.ValidateReconciliation(envelope) == nil {
+		t.Fatal("graph attribution omitted its path evidence")
+	}
+	graph["root"], graph["depth"] = 0, 1
+	if err := schema.ValidateReconciliation(envelope); err != nil {
+		t.Fatalf("valid graph attribution: %v", err)
+	}
+	graph["depth"] = 0
+	if schema.ValidateReconciliation(envelope) == nil {
+		t.Fatal("graph attribution accepted zero depth")
+	}
+	report["attributions"] = oldAttributions
+	oldRoots := report["rooted_units"]
+	rootEvidence := map[string]any{"report_sha256": report["sha256"], "member_id": "package.json", "component": 0, "basis": "caller", "adjacency": "empty", "complete": true}
+	report["rooted_units"] = []any{rootEvidence}
+	if schema.ValidateReconciliation(envelope) == nil {
+		t.Fatal("caller root omitted binding identity")
+	}
+	rootEvidence["binding_id"] = strings.Repeat("b", 64)
+	if err := schema.ValidateReconciliation(envelope); err != nil {
+		t.Fatalf("valid caller root: %v", err)
+	}
+	report["rooted_units"] = oldRoots
 
 	if live != offline {
 		t.Fatalf("live and saved results differ\nlive: %s\nsaved: %s", live, offline)
+	}
+	duplicate, stderr, err := invoke("reconcile", snapshot, "--attach", "cyclonedx-json="+bom, "--attach", "cyclonedx-json="+bom, "--json")
+	if err != nil || !strings.Contains(duplicate, `"copies":2`) {
+		t.Fatalf("cached repeated attachment: %v %s", err, stderr)
+	}
+	large := put("large-attachment.json", strings.Repeat(" ", dircuemap.MaxAttachmentBytes))
+	args := []string{"reconcile", snapshot, "--json"}
+	for i := 0; i < 5; i++ {
+		args = append(args, "--attach", "cyclonedx-json="+large)
+	}
+	if text, _, err := invoke(args...); err == nil || text != "" || !strings.Contains(err.Error(), "total byte limit") {
+		t.Fatalf("cached attachment bytes escaped aggregate budget: %v", err)
 	}
 
 	reportBytes, err := os.ReadFile(bom)
@@ -134,5 +187,39 @@ func TestReconcileMarkdownRespectsOutputBudget(t *testing.T) {
 	r := &dircuemap.Reconciliation{Limits: dircuemap.ReconcileLimits{OutputBytes: 1}}
 	if err := writeReconcileMarkdown(&output, r); err == nil || output.Len() != 0 {
 		t.Fatal("Markdown exceeded its output budget")
+	}
+}
+
+func TestReconcileMarkdownDifferentiatesTargetsAndVersions(t *testing.T) {
+	var output strings.Builder
+	r := &dircuemap.Reconciliation{Limits: dircuemap.ReconcileLimits{OutputBytes: 1 << 20}, Reports: []dircuemap.ReconciledReport{{
+		SHA256: strings.Repeat("a", 64), SourceStatus: "matched_assertion", Generator: "fixture", GeneratorVersion: "1", SpecVersion: "1.6", OmittedRows: 2,
+		Bindings:    []dircuemap.BindingEvidence{{ID: "binding-one", SourceStatus: "matched_assertion", ContextStatus: "mismatch", RootStatus: "matched", SavedContextSHA256: "saved-context", Assertion: dircuemap.ReportBinding{MemberID: "App.csproj", TargetID: "artifact-one", Scope: "all", Framework: "net8.0", Runtime: "linux-x64", SourceTree: "asserted-tree", ContextSHA256: "asserted-context", Coverage: "complete"}}},
+		Comparisons: []dircuemap.PackageComparison{{MemberID: "App.csproj", TargetID: "artifact-one", Framework: "net8.0", Runtime: "linux-x64", BindingID: "binding-one", DeclaredVersion: "1.0.0", ObservedVersion: "2.0.0", VersionSource: "Directory.Packages.props", DeclaredScope: "runtime", Status: "version_conflict", Reason: "different_literal_version"}, {MemberID: "App.csproj", Framework: "net9.0", Runtime: "win-x64", TargetID: "artifact-two", Status: "indeterminate"}},
+	}}}
+	if err := writeReconcileMarkdown(&output, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"net8.0", "net9.0", "linux-x64", "win-x64", "artifact-one", "artifact-two", "binding-one", "declared version `1.0.0`", "observed version `2.0.0`", "Directory.Packages.props", "different_literal_version", "asserted-tree", "saved-context", "asserted-context", "2 omitted rows"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("Markdown omitted %q", want)
+		}
+	}
+}
+
+func TestReconcileRejectsIgnoredFlagsAndCancelledContext(t *testing.T) {
+	for _, flag := range []string{"--breakdown", "--strategies"} {
+		for _, args := range [][]string{{"reconcile", "missing.json", flag, "--attach", "cyclonedx-json=missing-bom.json"}, {"reconcile", "--source", "directory", "missing-root", flag, "--attach", "cyclonedx-json=missing-bom.json"}} {
+			out, _, err := invoke(args...)
+			if err == nil || out != "" || !strings.Contains(err.Error(), "does not apply") {
+				t.Fatalf("ignored flag: %v %q", err, out)
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out, stderr strings.Builder
+	if err := Execute(ctx, []string{"reconcile", "missing.json", "--attach", "cyclonedx-json=missing.json"}, &out, &stderr); err == nil || !strings.Contains(err.Error(), "canceled") || out.Len() != 0 {
+		t.Fatalf("cancelled reconcile: %v %q", err, out.String())
 	}
 }

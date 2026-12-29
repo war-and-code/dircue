@@ -7,7 +7,9 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
 	"github.com/war-and-code/dircue/v2/internal/packageevidence"
 )
 
@@ -91,6 +93,12 @@ func NormalizePURL(value string) (normalized, ecosystem, key, version string, ok
 		hasQuery = false
 	}
 	if hasQuery {
+		for _, pair := range strings.Split(query, "&") {
+			_, value, _ := strings.Cut(pair, "=")
+			if manifestfacts.WithholdVersion(value) {
+				return "", "", "", "", false
+			}
+		}
 		if typ == "maven" {
 			if _, _, good := packageevidence.MavenQualifiers(query); !good {
 				return "", "", "", "", false
@@ -143,7 +151,11 @@ func safeVersion(s, typ string) bool {
 	if safeAtom(s) {
 		return true
 	}
-	if typ != "oci" {
+	if typ == "deb" || typ == "rpm" {
+		epoch, version, found := strings.Cut(s, ":")
+		return found && epoch != "" && strings.Trim(epoch, "0123456789") == "" && safeAtom(version)
+	}
+	if typ != "oci" && typ != "docker" {
 		return false
 	}
 	alg, value, found := strings.Cut(s, ":")
@@ -172,7 +184,7 @@ func safeGenericQualifiers(query string) bool {
 func encodePart(s string) string { return strings.ReplaceAll(url.PathEscape(s), "@", "%40") }
 
 func safeAtom(s string) bool {
-	if s == "" || len(s) > 512 || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, ":%?#\\=") {
+	if s == "" || len(s) > 512 || !utf8.ValidString(s) || manifestfacts.WithholdVersion(s) || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, ":%?#\\=") {
 		return false
 	}
 	for _, c := range s {
@@ -184,7 +196,7 @@ func safeAtom(s string) bool {
 }
 
 func safeText(s string) string {
-	if s == "" || len(s) > 256 || strings.TrimSpace(s) != s || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, "/@:%?#\\=") {
+	if s == "" || len(s) > 256 || strings.TrimSpace(s) != s || manifestfacts.WithholdVersion(s) || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, "/@:%?#\\=") {
 		return ""
 	}
 	for _, c := range s {
@@ -208,7 +220,7 @@ func cleanLocation(s string, virtualRoot bool) (string, bool) {
 	if virtualRoot {
 		s = strings.TrimPrefix(s, "/")
 	}
-	if s == "" || len(s) > 4096 || strings.HasPrefix(s, "/") || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, "@:%?#\\=") {
+	if s == "" || len(s) > 4096 || strings.HasPrefix(s, "/") || manifestfacts.WithholdVersion(s) || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, "@:%?#\\=") {
 		return "", false
 	}
 	for _, c := range s {
@@ -217,7 +229,7 @@ func cleanLocation(s string, virtualRoot bool) (string, bool) {
 		}
 	}
 	for _, part := range strings.Split(s, "/") {
-		if part == ".." {
+		if part == ".." || manifestfacts.WithholdVersion(part) {
 			return "", false
 		}
 	}

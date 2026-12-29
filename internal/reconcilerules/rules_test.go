@@ -364,3 +364,105 @@ func TestGradleRetainedValueBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionComparisonsDoNotInferResolvedVersions(t *testing.T) {
+	for _, tc := range []struct{ ecosystem, declared, observed, want string }{
+		{"nuget", "1.2.3", "1.2.3", "equal"},
+		{"nuget", "1.2.3", "1.2.4", "indeterminate"},
+		{"golang", "v1.2.3", "v1.3.0", "indeterminate"},
+		{"golang", "v1.2.3+incompatible", "v1.2.3", "indeterminate"},
+		{"golang", "v1.2", "v1.2.0", "indeterminate"},
+		{"pypi", "1.0", "1.0.0", "equal"},
+		{"pypi", "1.0", "1.1.0", "different"},
+		{"pypi", "1.0rc1", "1.0.0rc1", "indeterminate"},
+		{"npm", "1.0.0", "2.0.0", "different"},
+	} {
+		d := reconcilerules.Direct{Ecosystem: tc.ecosystem, Version: tc.declared}
+		if got := d.CompareVersion(tc.observed); got != tc.want {
+			t.Errorf("%s %s/%s: got %s want %s", tc.ecosystem, tc.declared, tc.observed, got, tc.want)
+		}
+	}
+}
+
+func TestNugetContradictoryLinkCannotCertifyDeclaration(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"reference", map[string]string{"App.csproj": `<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="A" Version="1.0.0"/></ItemGroup></Project>`}},
+		{"central", map[string]string{"Directory.Packages.props": `<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="A" Version="1.0.0"/></ItemGroup></Project>`, "App.csproj": `<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="A"/></ItemGroup></Project>`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, s := saved(t, tc.files)
+			u := unit(t, s, "App.csproj")
+			if len(u.NuGetLinks.Links) != 1 {
+				t.Fatal(u.NuGetLinks)
+			}
+			u.NuGetLinks.Links[0].ReferenceVersion = "2.0.0"
+			d := one(t, records(t, s, "App.csproj"))
+			if d.Reason == "" {
+				t.Fatalf("contradictory link accepted: %+v", d)
+			}
+		})
+	}
+}
+
+func TestIncompatibleDeclarationsAndInvalidPinsAreQualified(t *testing.T) {
+	_, s := saved(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"1.0.0"}}`})
+	for i := range s.Profile.Declarations.Projects {
+		p := &s.Profile.Declarations.Projects[i]
+		if p.ID == "package.json" {
+			p.Requirements = append(p.Requirements, declarations.Requirement{Kind: "maven-dependency", Value: "g:a:1.0.0", State: "declared"})
+		}
+	}
+	work := 100000
+	rows, reasons := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts).ForUnit(unit(t, s, "package.json"), &work)
+	if len(rows) != 1 || rows[0].Ecosystem != "npm" || !slices.Contains(reasons, "incompatible_declaration_ecosystem") {
+		t.Fatalf("misplaced declaration: %+v %+v", rows, reasons)
+	}
+	for _, tc := range []struct{ member, body string }{
+		{"package.json", `{"name":"app","dependencies":{"a":"01.2.3"}}`},
+		{"Cargo.toml", "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\na='=01.2.3'\n"},
+	} {
+		t.Run(tc.member, func(t *testing.T) {
+			_, snap := saved(t, map[string]string{tc.member: tc.body})
+			d := one(t, records(t, snap, tc.member))
+			if d.Reason == "" {
+				t.Fatalf("invalid version accepted: %+v", d)
+			}
+		})
+	}
+}
+
+func TestGoModuleMajorMismatchInSavedDeclaration(t *testing.T) {
+	_, s := saved(t, map[string]string{"go.mod": "module example.org/app\ngo 1.26\nrequire example.org/lib v1.2.3\n"})
+	if before := one(t, records(t, s, "go.mod")); before.Reason != "" {
+		t.Fatal(before)
+	}
+	for _, p := range s.Profile.Declarations.Projects {
+		for i, ref := range p.References {
+			if ref.Kind == "go-require" {
+				p.References[i].Value = "example.org/lib@v2.1.0"
+			}
+		}
+	}
+	if d := one(t, records(t, s, "go.mod")); d.Reason != "unresolved_declaration_version" {
+		t.Fatalf("mismatched major accepted: %+v", d)
+	}
+}
+
+func TestUnsupportedCargoScopeCannotEstablishComparison(t *testing.T) {
+	_, s := saved(t, map[string]string{"Cargo.toml": "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\na='=1.0.0'\n"})
+	for i := range s.Profile.Declarations.Projects {
+		for j := range s.Profile.Declarations.Projects[i].Requirements {
+			r := &s.Profile.Declarations.Projects[i].Requirements[j]
+			if r.Kind == "cargo-dependency" {
+				r.Condition = ""
+			}
+		}
+	}
+	d := one(t, records(t, s, "Cargo.toml"))
+	if d.Reason == "" || d.Qualify("all", "", "") == "" {
+		t.Fatalf("unknown scope accepted: %+v", d)
+	}
+}

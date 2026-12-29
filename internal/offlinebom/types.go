@@ -12,7 +12,11 @@ var (
 
 // Budget counters are shared across all reports and traversals in one call.
 // Components, Edges and Visits are soft limits; Nodes is a hard JSON limit.
-type Budget struct{ Components, Edges, Visits, Nodes int }
+type Budget struct {
+	Components, Edges, Visits, Nodes int
+	// OmittedTraversals counts actual early exits caused by an exhausted visit allowance.
+	OmittedTraversals int
+}
 
 type Component struct {
 	RefSHA256                     string
@@ -38,8 +42,8 @@ type Report struct {
 
 type Reachable struct{ Index, Depth int }
 
-// Reach returns descendants in breadth-first order, breaking ties by component
-// index. Depth is the shortest observed root-to-component distance. A false
+// Reach returns descendants in deterministic breadth-first order, visiting each
+// parent's children by component index. Depth is the shortest observed distance. A false
 // result qualifies even the absence of a component: omitted or opaque graph
 // evidence cannot establish that a component is unreachable.
 func (r *Report) Reach(root int, budget *Budget) ([]Reachable, bool) {
@@ -49,11 +53,11 @@ func (r *Report) Reach(root int, budget *Budget) ([]Reachable, bool) {
 	seen := map[int]bool{}
 	seen[root] = true
 	queue := []Reachable{{Index: root}}
-	out := []Reachable{}
 	complete := !r.graphIncomplete && r.OmittedComponents == 0
 	for pos := 0; pos < len(queue); pos++ {
 		if budget.Visits <= 0 {
-			return out, false
+			budget.OmittedTraversals++
+			return queue[1:], false
 		}
 		budget.Visits--
 		cur := queue[pos]
@@ -64,7 +68,8 @@ func (r *Report) Reach(root int, budget *Budget) ([]Reachable, bool) {
 		}
 		for _, next := range r.adj[cur.Index] {
 			if budget.Visits <= 0 {
-				return out, false
+				budget.OmittedTraversals++
+				return queue[1:], false
 			}
 			budget.Visits--
 			if seen[next] {
@@ -73,8 +78,7 @@ func (r *Report) Reach(root int, budget *Budget) ([]Reachable, bool) {
 			seen[next] = true
 			v := Reachable{Index: next, Depth: cur.Depth + 1}
 			queue = append(queue, v)
-			out = append(out, v)
 		}
 	}
-	return out, complete
+	return queue[1:], complete
 }

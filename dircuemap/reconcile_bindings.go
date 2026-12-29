@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -111,24 +112,31 @@ func (s subject) empty() bool { return s == (subject{}) }
 
 type subjectIndex struct {
 	units    map[string]*mapdoc.ResolutionUnit
-	members  map[string][]subject
+	members  map[string]string
 	paths    map[string][]subject
 	targets  map[string]*Target
+	derived  map[string][]TargetAssociation
 	contexts map[contextSubject]map[string]string
 }
 
 func indexSubjects(s *savedSnapshot) *subjectIndex {
 	x := &subjectIndex{
-		units: map[string]*mapdoc.ResolutionUnit{}, members: map[string][]subject{},
+		units: map[string]*mapdoc.ResolutionUnit{}, members: map[string]string{},
 		paths: map[string][]subject{}, targets: map[string]*Target{},
 		contexts: map[contextSubject]map[string]string{},
 	}
 	if r := s.Map.ResolutionUnits; r != nil {
 		for i := range r.Units {
 			u := &r.Units[i]
+			if len(u.ID) > 4096 {
+				return nil
+			}
 			x.units[u.ID] = u
 			for _, m := range u.Members {
-				x.members[m] = append(x.members[m], subject{unit: u.ID, member: m})
+				if len(m) > 4096 {
+					return nil
+				}
+				x.members[m] = u.ID
 			}
 			for _, in := range u.Inputs {
 				x.paths[in.Path] = append(x.paths[in.Path], subject{unit: u.ID})
@@ -136,8 +144,8 @@ func indexSubjects(s *savedSnapshot) *subjectIndex {
 		}
 	}
 	// A member path names that member even if it also supplies inherited inputs.
-	for p, owners := range x.members {
-		x.paths[p] = owners
+	for p, owner := range x.members {
+		x.paths[p] = []subject{{unit: owner, member: p}}
 	}
 	if s.Targets != nil {
 		for i := range s.Targets.Entries {
@@ -158,6 +166,29 @@ func indexSubjects(s *savedSnapshot) *subjectIndex {
 	return x
 }
 
+// Rebuild the bounded association index only for combined target/unit
+// assertions. Existing IDs alone cannot prove that they belong together.
+func (x *subjectIndex) associated(s *savedSnapshot, t *Target, c subject) bool {
+	if x.derived == nil {
+		inventory := *s.Targets
+		inventory.Omissions = maps.Clone(inventory.Omissions)
+		inventory.Entries = slices.Clone(inventory.Entries)
+		for i := range inventory.Entries {
+			e := &inventory.Entries[i]
+			e.Roles = slices.Clone(e.Roles)
+		}
+		inventory.Associate(&s.Map)
+		x.derived = make(map[string][]TargetAssociation, len(inventory.Entries))
+		for _, e := range inventory.Entries {
+			x.derived[e.ID] = e.Associations
+		}
+	}
+	return slices.ContainsFunc(t.Associations, func(a TargetAssociation) bool {
+		return a.UnitID == c.unit && a.Relation != "scope_hint" && (c.member == "" || c.member == a.MemberID) &&
+			slices.Contains(x.derived[t.ID], a)
+	})
+}
+
 type claim struct {
 	BindingEvidence
 	subject
@@ -172,22 +203,19 @@ func (x *subjectIndex) resolve(s *savedSnapshot, b ReportBinding) (claim, error)
 		return claim{}, errBinding
 	}
 	if b.MemberID != "" {
-		owners := x.members[b.MemberID]
-		if c.unit == "" && len(owners) == 1 {
-			c.unit = owners[0].unit
-		}
-		if !slices.Contains(owners, subject{unit: c.unit, member: c.member}) {
+		// mapdoc.Validate guarantees unique manifest ownership.
+		owner := x.members[b.MemberID]
+		if owner == "" || c.unit != "" && c.unit != owner {
 			return claim{}, errBinding
 		}
+		c.unit = owner
 	}
 	if b.TargetID != "" {
 		t := x.targets[b.TargetID]
 		if t == nil {
 			return claim{}, errBinding
 		}
-		if c.unit != "" && !slices.ContainsFunc(t.Associations, func(a TargetAssociation) bool {
-			return a.UnitID == c.unit && a.Relation != "scope_hint" && (c.member == "" || c.member == a.MemberID)
-		}) {
+		if c.unit != "" && !x.associated(s, t, c.subject) {
 			return claim{}, errBinding
 		}
 	}

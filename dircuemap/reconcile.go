@@ -10,6 +10,8 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/offlinebom"
 	"github.com/war-and-code/dircue/v2/internal/reconcilerules"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 var errReconcileLimit = errors.New("reconciliation input or output exceeds limits")
@@ -68,6 +70,14 @@ func prepareReports(attachments []ReportAttachment, bindings []ReportBinding, s 
 		return nil, err
 	}
 	seen := map[ReportBinding]bool{}
+	// A root identifies one restore target. A shared report can name several
+	// targets with separate roots, or leave the mapping unspecified.
+	type localRef struct{ report, ref string }
+	type rootSubject struct {
+		subject
+		framework, runtime string
+	}
+	roots := map[localRef]rootSubject{}
 	for _, b := range rows {
 		in := byHash[b.ReportSHA256]
 		if in == nil {
@@ -83,6 +93,14 @@ func prepareReports(attachments []ReportAttachment, bindings []ReportBinding, s 
 			return nil, errBinding
 		}
 		seen[k] = true
+		if b.RootRefSHA256 != "" {
+			ref := localRef{b.ReportSHA256, b.RootRefSHA256}
+			owner := rootSubject{c.subject, b.Framework, b.Runtime}
+			if prior, ok := roots[ref]; ok && prior != owner {
+				return nil, errBinding
+			}
+			roots[ref] = owner
+		}
 		if b.SourceTree != "" {
 			if in.assertedTree != "" && in.assertedTree != b.SourceTree {
 				return nil, errBinding
@@ -142,6 +160,11 @@ type observationKey struct {
 	subject
 	scope, framework, runtime, context, rules, key, version, declaredScope string
 }
+type observation struct {
+	status, version    string
+	matched, disagrees bool
+}
+
 type reconciliationRun struct {
 	result       *Reconciliation
 	subjects     *subjectIndex
@@ -152,7 +175,7 @@ type reconciliationRun struct {
 	work         int
 	output       diffBudget
 	totals       map[string]UnitAttribution
-	observations map[observationKey]map[string]bool
+	observations map[observationKey]observation
 	conflicts    map[string]bool
 }
 
@@ -197,7 +220,10 @@ func Reconcile(snapshot []byte, attachments []ReportAttachment, options Reconcil
 		result: out, subjects: indexSubjects(s), graph: offlinebom.Budget{Components: l.Components,
 			Edges: l.Edges, Visits: l.Visits, Nodes: 2000000}, work: 1000000,
 		declarations: map[string][]reconcilerules.Direct{}, incomplete: map[string]bool{},
-		totals: map[string]UnitAttribution{}, observations: map[observationKey]map[string]bool{},
+		totals: map[string]UnitAttribution{}, observations: map[observationKey]observation{},
+	}
+	if run.subjects == nil {
+		return nil, errReconcileLimit
 	}
 	inputs, err := prepareReports(attachments, options.Bindings, s, run.subjects, &run.graph)
 	if err != nil {
@@ -212,11 +238,13 @@ func Reconcile(snapshot []byte, attachments []ReportAttachment, options Reconcil
 	// variable evidence rows. Never return an invalid or clipped JSON value.
 	header, _ := json.Marshal(out)
 	run.output = diffBudget{rows: l.Rows, bytes: l.OutputBytes - len(header) - 3072 - 3072*len(inputs)}
+	// Keep comparisons and unit summaries ahead of verbose graph detail
+	// across the entire set, including when the first report is very large.
+	analyses := make([]*analysis, 0, len(inputs))
 	for _, in := range inputs {
 		a := run.attribute(in)
 		run.compare(a)
-		run.retainGraph(a)
-		run.aggregate(a)
+		analyses = append(analyses, a)
 	}
 	for _, id := range run.units {
 		row := run.totals[id]
@@ -227,11 +255,15 @@ func Reconcile(snapshot []byte, attachments []ReportAttachment, options Reconcil
 			out.limit("output_limit_reached")
 		}
 	}
-	for _, states := range run.observations {
-		if states["supported_match"] {
+	for _, a := range analyses {
+		run.retainGraph(a)
+		run.aggregate(a)
+	}
+	for _, state := range run.observations {
+		if state.matched {
 			out.Summary.UniqueMatches++
 		}
-		if len(states) > 1 {
+		if state.disagrees {
 			out.Summary.Disagreements++
 		}
 	}
@@ -267,15 +299,20 @@ func (run *reconciliationRun) indexDeclarations(s *savedSnapshot) {
 	run.units = slices.Sorted(maps.Keys(run.subjects.units))
 	for _, id := range run.units {
 		u := run.subjects.units[id]
+		run.totals[id] = UnitAttribution{UnitID: id}
+		if !resolutionrules.Supported(r.Version, r.RuleSet, u.Ecosystem, u.AdapterVersion) {
+			run.result.limit("incompatible_resolution_adapter")
+			continue
+		}
 		rows, reasons := rules.ForUnit(u, &run.work)
 		run.declarations[id] = rows
 		run.incomplete[id] = coverage.Coverage != "complete" || coverage.Compatibility != "comparable" ||
 			r.OmittedManifests > 0 || len(reasons) > 0 ||
+			u.Fingerprint.Status != "complete" || u.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet ||
 			u.Coverage.LocalMembership != "complete" || u.Coverage.LocalInputs != "complete"
 		for _, reason := range reasons {
 			run.result.limit(reason)
 		}
-		run.totals[id] = UnitAttribution{UnitID: id}
 	}
 }
 

@@ -59,7 +59,7 @@ func TestNormalization(t *testing.T) {
 		})
 	}
 	for _, input := range []string{
-		"pkg:npm/a?token=secret", "pkg:maven/g/a?repository_url=https://user:secret@host", "pkg:maven/g/a?type=jar&type=jar", "pkg:maven/g/a?type=jar&token=secret", "pkg:maven/g/a?type=%6aar", "pkg:npm/a#secret", "pkg:npm/a%2fb", "pkg:npm/a%252fb", "pkg:npm/../a", "pkg:npm/a@", "pkg:npm/a@https%3A%2F%2Fsecret", "pkg:nuget/name%3Asecret%40host", "pkg:pypi/token%3Dsecret", "pkg:npm/name\n", "pkg:maven/g/a%3Fsecret", "pkg:npm/name@1@2", "pkg:INVALID/name@1",
+		"pkg:maven/g/%FF@1", "pkg:npm/a@%FF", "pkg:npm/a?token=secret", "pkg:maven/g/a?repository_url=https://user:secret@host", "pkg:maven/g/a?type=jar&type=jar", "pkg:maven/g/a?type=jar&token=secret", "pkg:maven/g/a?type=%6aar", "pkg:npm/a#secret", "pkg:npm/a%2fb", "pkg:npm/a%252fb", "pkg:npm/../a", "pkg:npm/a@", "pkg:npm/a@https%3A%2F%2Fsecret", "pkg:nuget/name%3Asecret%40host", "pkg:pypi/token%3Dsecret", "pkg:npm/name\n", "pkg:maven/g/a%3Fsecret", "pkg:npm/name@1@2", "pkg:INVALID/name@1",
 	} {
 		if _, _, _, _, ok := NormalizePURL(input); ok {
 			t.Errorf("accepted unsafe/unsupported PURL %q", input)
@@ -266,7 +266,7 @@ func TestReferencesScopedToEachReportAndStable(t *testing.T) {
 
 func TestOtherSafePURLTypesRemainInventoryIdentities(t *testing.T) {
 	digestVersion := "sha256:" + strings.Repeat("a", 64)
-	for _, purl := range []string{"pkg:oci/alpine@" + digestVersion, "pkg:deb/debian/curl@7.88.1?arch=amd64&distro=debian-12", "pkg:gem/rake@13.0.0"} {
+	for _, purl := range []string{"pkg:oci/alpine@" + digestVersion, "pkg:docker/alpine@" + digestVersion, "pkg:deb/debian/curl@7.88.1?arch=amd64&distro=debian-12", "pkg:gem/rake@13.0.0"} {
 		p, ecosystem, key, version, ok := NormalizePURL(purl)
 		if !ok || p == "" || ecosystem == "" || key == "" || version == "" {
 			t.Fatalf("safe other PURL lost: %s", purl)
@@ -277,7 +277,7 @@ func TestOtherSafePURLTypesRemainInventoryIdentities(t *testing.T) {
 			t.Fatalf("other inventory identity poisoned package coverage: %+v", r.Components[0])
 		}
 	}
-	for _, purl := range []string{"pkg:oci/alpine@sha256:secret", "pkg:deb/debian/curl?arch=user%3Asecret%40host", "pkg:oci/alpine?repository_url=private.example/repository", "pkg:gem/rake?token=secret", "pkg:npm/a?arch=amd64"} {
+	for _, purl := range []string{"pkg:oci/alpine@sha256:secret", "pkg:docker/alpine@sha256:secret", "pkg:deb/debian/curl?arch=user%3Asecret%40host", "pkg:oci/alpine?repository_url=private.example/repository", "pkg:gem/rake?token=secret", "pkg:npm/a?arch=amd64"} {
 		if _, _, _, _, ok := NormalizePURL(purl); ok {
 			t.Fatalf("unsafe other PURL accepted: %s", purl)
 		}
@@ -312,4 +312,120 @@ func FuzzDecode(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestCredentialMarkersAreWithheldAcrossSafeFields(t *testing.T) {
+	for _, secret := range []string{"ghp_exampletoken", "github_pat_exampletoken", "glpat-exampletoken", "xoxb-exampletoken", "npm_exampletoken", "sk-exampletoken"} {
+		t.Run(secret, func(t *testing.T) {
+			for _, purl := range []string{"pkg:npm/a@" + secret, "pkg:maven/" + secret + "/a@1", "pkg:maven/g/a@1?classifier=" + secret, "pkg:deb/debian/a@1?arch=" + secret} {
+				if _, _, _, _, ok := NormalizePURL(purl); ok {
+					t.Fatalf("credential identity accepted: %s", purl)
+				}
+			}
+			components, _ := json.Marshal([]any{map[string]any{"type": "library", "name": "a", "purl": "pkg:npm/a@1", "version": secret, "evidence": map[string]any{"occurrences": []any{map[string]string{"location": "src/" + secret + "/package.json"}}}}})
+			metadata, _ := json.Marshal(map[string]any{"tools": []map[string]string{{"name": secret, "version": secret}}})
+			r := decode(t, cdx(string(components), string(metadata), ""))
+			encoded, _ := json.Marshal(r)
+			if strings.Contains(string(encoded), secret) || r.Generator != "" || r.GeneratorVersion != "" || !r.Components[0].Conflict || !r.Components[0].InvalidLocation {
+				t.Fatalf("credential evidence escaped qualification: %s", encoded)
+			}
+		})
+	}
+}
+
+func TestTraversalBudgetCountsOnlyActualOmission(t *testing.T) {
+	r := decode(t, cdx("["+component("a", "a")+","+component("b", "b")+"]", "", `[{"ref":"a","dependsOn":["b"]},{"ref":"b","dependsOn":[]}]`))
+	exact := generous()
+	exact.Visits = 3
+	reached, complete := r.Reach(0, exact)
+	if !complete || len(reached) != 1 || exact.Visits != 0 || exact.OmittedTraversals != 0 {
+		t.Fatalf("exact budget counted as omission: %+v %v %+v", reached, complete, exact)
+	}
+	partial := generous()
+	partial.Visits = 2
+	reached, complete = r.Reach(0, partial)
+	if complete || len(reached) != 1 || partial.Visits != 0 || partial.OmittedTraversals != 1 {
+		t.Fatalf("real omission not recorded: %+v %v %+v", reached, complete, partial)
+	}
+	missing := decode(t, cdx("["+component("a", "a")+"]", "", ""))
+	exact = generous()
+	exact.Visits = 1
+	if _, complete = missing.Reach(0, exact); complete || exact.OmittedTraversals != 0 {
+		t.Fatal("missing adjacency confused with budget omission")
+	}
+}
+
+func TestSyftWithheldOccurrencesStillObserved(t *testing.T) {
+	data := `{"descriptor":{"name":"syft"},"artifacts":[{"id":"a","name":"a","type":"npm","purl":"pkg:npm/a@1","locations":[{"path":"unrelated/package.json","accessPath":"lib/a.jar"}]}]}`
+	r, err := Decode("syft-json", []byte(data), generous())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.HasOccurrences || !r.Components[0].InvalidLocation || len(r.Components[0].Locations) != 0 {
+		t.Fatalf("observed unsafe paths became absent occurrences: %+v", r)
+	}
+}
+
+func TestIdentityConflictsQualifyGraphBeforeAdjacency(t *testing.T) {
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	cs := `[{"type":"library","name":"a","bom-ref":"a","purl":"pkg:npm/a@1","hashes":[{"alg":"SHA-256","content":"` + a + `"}]},{"type":"library","name":"a","bom-ref":"b","purl":"pkg:npm/a@1","hashes":[{"alg":"SHA-256","content":"` + b + `"}]}]`
+	r := decode(t, cdx(cs, `{"component":{"type":"application","name":"root","bom-ref":"root"}}`, `[{"ref":"root","dependsOn":["a"]},{"ref":"a","dependsOn":[]},{"ref":"b","dependsOn":[]}]`))
+	if _, complete := r.Reach(0, generous()); complete || r.UnresolvedRefs == 0 || !r.Components[1].Conflict || r.Components[1].Adjacency == "empty" {
+		t.Fatalf("conflicting identity retained complete graph evidence: %+v", r)
+	}
+}
+
+func TestMalformedProducerFields(t *testing.T) {
+	for _, tc := range []struct{ kind, body string }{
+		{"cyclonedx-json", cdx(`[{"type":"not-a-component-type","name":"a"}]`, "", "")},
+		{"cyclonedx-json", strings.Replace(cdx(`[{"type":"cryptographic-asset","name":"key"}]`, "", ""), `"1.6"`, `"1.5"`, 1)},
+		{"syft-json", `{"descriptor":{"name":"syft"},"artifacts":[{"id":"a","name":"a","type":42}]}`},
+		{"syft-json", `{"descriptor":{"name":"syft"},"artifacts":[],"artifactRelationships":[{"parent":"a","child":"b","type":null}]}`},
+		{"syft-json", `{"descriptor":{"name":"syft"},"artifacts":[],"source":{"id":"source","ID":"other"}}`},
+	} {
+		if _, err := Decode(tc.kind, []byte(tc.body), generous()); err == nil {
+			t.Fatalf("malformed producer evidence accepted: %s", tc.body)
+		}
+	}
+}
+
+func TestSafeNumericEpochsRetainInventoryIdentity(t *testing.T) {
+	for _, purl := range []string{"pkg:deb/debian/curl@1%3A7.88.1", "pkg:rpm/fedora/pkg@2%3A1.0-1"} {
+		normalized, _, _, version, ok := NormalizePURL(purl)
+		if !ok || normalized == "" || !strings.Contains(version, ":") {
+			t.Fatalf("safe epoch discarded %s", purl)
+		}
+	}
+	for _, purl := range []string{"pkg:deb/debian/curl@secret%3Aversion", "pkg:rpm/fedora/pkg@1%3Aghp_exampletoken"} {
+		if _, _, _, _, ok := NormalizePURL(purl); ok {
+			t.Fatalf("unsafe epoch accepted %s", purl)
+		}
+	}
+}
+
+func TestObservedOccurrencesSurviveComponentOmissions(t *testing.T) {
+	cases := []struct{ kind, body string }{
+		{"cyclonedx-json", cdx(`[{"type":"library","name":"a","purl":"pkg:npm/a@1"},{"type":"library","name":"b","evidence":{"occurrences":[{"location":"src/package.json"}]}}]`, "", "")},
+		{"syft-json", `{"descriptor":{"name":"syft"},"artifacts":[{"id":"a","name":"a","type":"npm","purl":"pkg:npm/a@1"},{"id":"b","name":"b","type":"npm","locations":[{"path":"src/package.json"}]}]}`},
+	}
+	for _, tc := range cases {
+		b := generous()
+		b.Components = 1
+		r, err := Decode(tc.kind, []byte(tc.body), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.HasOccurrences || r.OmittedComponents != 1 {
+			t.Fatalf("omission erased occurrence fact: %+v", r)
+		}
+	}
+}
+
+func TestRejectMissingOccurrenceLocation(t *testing.T) {
+	for _, occurrence := range []string{`{}`, `{"location":""}`} {
+		body := cdx(`[{"name":"x","type":"library","evidence":{"occurrences":[`+occurrence+`]}}]`, "", "")
+		if _, err := Decode("cyclonedx-json", []byte(body), generous()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("accepted invalid occurrence %s", occurrence)
+		}
+	}
 }

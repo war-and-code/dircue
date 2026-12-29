@@ -12,6 +12,15 @@ type componentLinks struct {
 	ambiguous, root bool
 	depth           int
 }
+type rootScope struct {
+	subject
+	binding string
+}
+type rootState struct {
+	index               int
+	complete, ambiguous bool
+}
+
 type analysis struct {
 	input           *reportInput
 	report          *ReconciledReport
@@ -20,7 +29,7 @@ type analysis struct {
 	packages        map[packageKey][]int
 	claimed         map[string]bool
 	roots, complete int
-	completeRoots   map[string]bool
+	rootStates      map[rootScope]rootState
 	memberClaims    map[string]int
 	subjects        map[subject]bool
 }
@@ -34,12 +43,17 @@ func (run *reconciliationRun) keep(r *ReconciledReport, v any) bool {
 }
 
 func (run *reconciliationRun) step(r *ReconciledReport) bool {
-	if run.work <= 0 {
+	return run.charge(r, 1)
+}
+
+func (run *reconciliationRun) charge(r *ReconciledReport, cost int) bool {
+	if cost > run.work {
+		run.work = 0
 		r.limit("join_work_limit")
 		r.AttributionCoverage = "partial"
 		return false
 	}
-	run.work--
+	run.work -= cost
 	return true
 }
 
@@ -72,7 +86,7 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 	}
 	a := &analysis{
 		input: in, report: r, links: make([]componentLinks, len(b.Components)), packages: map[packageKey][]int{},
-		claimed: map[string]bool{}, completeRoots: map[string]bool{}, memberClaims: map[string]int{},
+		claimed: map[string]bool{}, rootStates: map[rootScope]rootState{}, memberClaims: map[string]int{},
 		subjects: map[subject]bool{},
 	}
 	r.ComponentCount = len(b.Components)
@@ -101,7 +115,8 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 	for i, c := range b.Components {
 		if c.Root {
 			metadata = i
-		} else if c.Key != "" {
+		}
+		if c.Key != "" {
 			k := packageKey{c.Ecosystem, c.Key}
 			a.packages[k] = append(a.packages[k], i)
 		}
@@ -124,6 +139,7 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 		l := &a.links[i]
 		l.ambiguous = c.InvalidLocation
 		seen := map[subject]bool{}
+	locations:
 		for _, p := range c.Locations {
 			choices := run.subjects.paths[p]
 			if len(choices) > 1 {
@@ -131,18 +147,24 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 			}
 			for _, s := range choices {
 				if !run.step(r) {
-					break
+					l.ambiguous = true
+					break locations
 				}
 				if !seen[s] {
 					seen[s] = true
 					a.link(i, s, "occurrence", "", nil, 0)
 				}
 			}
-			if run.work <= 0 {
-				break
-			}
 		}
 	}
+	run.resolveRoots(a, refs, metadata)
+	run.describe(a)
+	return a
+}
+
+func (run *reconciliationRun) resolveRoots(a *analysis, refs map[string][]int, metadata int) {
+	in, r := a.input, a.report
+	b := in.bom
 	// Resolve explicit roots first. Only a single subject can inherit a
 	// document root or unlocated flat inventory without a local reference.
 	var sole *claim
@@ -155,9 +177,9 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 			sole = c
 			a.observe(c.subject)
 		}
-		if i == 0 {
+		if i == 0 || c.SourceStatus == "mismatch" {
 			r.SourceStatus = c.SourceStatus
-		} else if r.SourceStatus != c.SourceStatus {
+		} else if r.SourceStatus != "mismatch" && r.SourceStatus != c.SourceStatus {
 			r.SourceStatus = "unverified"
 		}
 	}
@@ -210,7 +232,7 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 	}
 	for i, c := range b.Components {
 		l := &a.links[i]
-		if !l.ambiguous && !c.Conflict && (c.Root || c.Kind == "application") {
+		if !l.root && !l.ambiguous && !c.Conflict && (c.Root || c.Kind == "application") {
 			var observed subject
 			count := 0
 			for _, o := range l.owners {
@@ -219,7 +241,7 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 					count++
 				}
 			}
-			if count == 1 && !l.root {
+			if count == 1 {
 				run.traverse(a, i, observed, "occurrence", "")
 			}
 		}
@@ -228,8 +250,6 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 			a.link(i, sole.subject, "caller", sole.ID, nil, 0)
 		}
 	}
-	run.describe(a)
-	return a
 }
 
 func compatible(o Attribution, s subject) bool {
@@ -244,11 +264,16 @@ func (run *reconciliationRun) traverse(a *analysis, i int, s subject, basis, id 
 	a.links[i].root = true
 	var reached []offlinebom.Reachable
 	complete := false
+	before := run.graph.OmittedTraversals
 	if b.HasGraph {
 		reached, complete = b.Reach(i, &run.graph)
 	}
-	if complete && id != "" {
-		a.completeRoots[id] = true
+	key := rootScope{s, id}
+	_, multiple := a.rootStates[key]
+	a.rootStates[key] = rootState{index: i, complete: complete, ambiguous: multiple}
+	if multiple {
+		r.AttributionCoverage = "partial"
+		r.limit("ambiguous_subject_roots")
 	}
 	a.roots++
 	if complete {
@@ -260,7 +285,7 @@ func (run *reconciliationRun) traverse(a *analysis, i int, s subject, basis, id 
 	}
 	if !complete && b.HasGraph {
 		r.GraphCoverage = "partial"
-		if run.graph.Visits == 0 {
+		if run.graph.OmittedTraversals > before {
 			r.OmittedTraversals++
 			r.limit("visit_limit_reached")
 			r.AttributionCoverage = "partial"
@@ -292,6 +317,36 @@ func subjectCount(subjects map[subject]bool) int {
 	return n
 }
 
+// Keep both forms of evidence. A location in one member and a graph
+// rooted only in other members do not independently corroborate each other.
+func conflictingMembers(owners []Attribution) bool {
+	if len(owners) < 2 {
+		return false
+	}
+	var locations map[string]bool
+	for _, o := range owners {
+		if o.Basis == "occurrence" && o.MemberID != "" {
+			if locations == nil {
+				locations = map[string]bool{}
+			}
+			locations[o.MemberID] = true
+		}
+	}
+	if len(locations) == 0 {
+		return false
+	}
+	hasMemberGraph := false
+	for _, o := range owners {
+		if o.Basis == "graph" && o.MemberID != "" {
+			if locations[o.MemberID] {
+				return false
+			}
+			hasMemberGraph = true
+		}
+	}
+	return hasMemberGraph
+}
+
 func (run *reconciliationRun) describe(a *analysis) {
 	r := a.report
 	switch subjectCount(a.subjects) {
@@ -313,6 +368,10 @@ func (run *reconciliationRun) describe(a *analysis) {
 	}
 	for i, c := range a.input.bom.Components {
 		l := &a.links[i]
+		if conflictingMembers(l.owners) {
+			l.ambiguous = true
+			r.limit("occurrence_graph_disagreement")
+		}
 		e := ComponentEvidence{
 			Index: i, RefSHA256: c.RefSHA256, PURL: c.PURL, Version: c.Version, Conflict: c.Conflict,
 			HashConflict: run.conflicts[c.PURL], Adjacency: c.Adjacency, Reachability: "unknown",
@@ -332,7 +391,6 @@ func (run *reconciliationRun) describe(a *analysis) {
 		units := map[string]bool{}
 		owners := map[subject]bool{}
 		for _, o := range l.owners {
-
 			if o.UnitID != "" && !units[o.UnitID] {
 				units[o.UnitID] = true
 				counts[o.UnitID]++
@@ -377,7 +435,6 @@ func (run *reconciliationRun) describe(a *analysis) {
 	}
 }
 
-// Preserve per-member comparisons before potentially much larger node lists.
 func (run *reconciliationRun) retainGraph(a *analysis) {
 	r := a.report
 	for i, e := range a.components {

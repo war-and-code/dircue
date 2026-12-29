@@ -29,9 +29,6 @@ var fields = map[string]map[string]string{
 }
 
 func validateJSON(data []byte, kind string, budget *Budget) error {
-	if len(data) > 16<<20 {
-		return ErrLimit
-	}
 	if !jsontext.ValidUnicode(data) {
 		return ErrInvalid
 	}
@@ -97,6 +94,22 @@ func validateJSON(data []byte, kind string, budget *Budget) error {
 				}
 				if err := read(depth+1, next); err != nil {
 					return err
+				}
+			}
+			// Reject malformed arrays of empty records before allocating the
+			// corresponding typed slices in the second decoding pass.
+			switch shape {
+			case "component", "artifact":
+				if !seen["name"] || !seen["type"] || shape == "artifact" && !seen["id"] {
+					return ErrInvalid
+				}
+			case "dependency":
+				if !seen["ref"] {
+					return ErrInvalid
+				}
+			case "occurrence":
+				if !seen["location"] {
+					return ErrInvalid
 				}
 			}
 			end, err := d.Token()

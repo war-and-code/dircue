@@ -187,7 +187,11 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		}
 		fs, rs, contextReason := []string{}, []string{}, ""
 		contextLimited := false
-		for _, req := range p.Requirements {
+		contextRequirements := p.Requirements
+		if u.Ecosystem != "nuget" {
+			contextRequirements = nil
+		}
+		for _, req := range contextRequirements {
 			if !charge(remaining) {
 				return finish(out, append(reasons, "declaration_work_limit"))
 			}
@@ -237,8 +241,13 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			if !relevant {
 				continue
 			}
+			if d.Ecosystem != packageEcosystem(u.Ecosystem) {
+				reasons = append(reasons, "incompatible_declaration_ecosystem")
+				continue
+			}
 			d.RuleSet = ruleSet(u.Ecosystem)
 			if u.Ecosystem == "nuget" {
+				referenceVersion := d.Version
 				observed := links[member+"\x00"+d.Key]
 				if d.Version == "" {
 					version, source := centralVersion(observed, inputs)
@@ -253,7 +262,7 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 				d.Frameworks, d.Runtimes = fs, rs
 				d.Reason = first(d.Reason, contextReason)
 				in, f := inputs[member], x.files[member]
-				if f.Status != "complete" || f.SHA256 != in.SHA256 || f.RemainderSHA256 == "" || f.Unmodeled || !safeNugetLinks(observed) {
+				if f.Status != "complete" || f.SHA256 != in.SHA256 || f.RemainderSHA256 == "" || f.Unmodeled || !safeNugetLinks(observed, referenceVersion) {
 					d.Reason = first(d.Reason, "nuget_metadata_or_static_semantics_unavailable")
 				}
 			}
@@ -311,7 +320,7 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			if g.State != "declared" {
 				d.Reason = first(d.Reason, "conditional_or_unresolved_declaration")
 			}
-			if !slices.Contains(members, g.Evidence) {
+			if _, found := slices.BinarySearch(members, g.Evidence); !found {
 				d.Reason = first(d.Reason, "declaration_member_unobserved")
 			}
 			if !gradleScope(g.Configuration) {
@@ -321,6 +330,11 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		}
 	}
 	if u.Ecosystem == "nuget" {
+		project, named := strings.CutPrefix(u.ID, "nuget:")
+		_, observed := slices.BinarySearch(members, project)
+		if len(legacy) > 0 && (!named || !observed) {
+			return finish(out, append(reasons, "legacy_member_unobserved"))
+		}
 		for _, name := range legacy {
 			p, ok := x.projects[name]
 			if !ok {
@@ -332,11 +346,11 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 					return finish(out, append(reasons, "declaration_work_limit"))
 				}
 				d, relevant := parse(name, req)
-				if relevant {
-					d.Member = strings.TrimPrefix(u.ID, "nuget:")
+				if relevant && d.Ecosystem == "nuget" {
+					d.Member = project
 					d.RuleSet = ruleSet("nuget")
 					d.Reason = "legacy_packages_config_directness_unknown"
-					out = append(out, d)
+					add(d, p)
 				}
 			}
 		}
@@ -344,11 +358,14 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 	return finish(out, reasons)
 }
 
-func safeNugetLinks(links []mapdoc.NuGetLink) bool {
+func safeNugetLinks(links []mapdoc.NuGetLink, referenceVersion string) bool {
 	if len(links) == 0 {
 		return false
 	}
 	for _, l := range links {
+		if l.ReferenceVersion != referenceVersion {
+			return false
+		}
 		if l.State == "indeterminate" && l.Reason != "lock_evidence_unavailable" {
 			return false
 		}
@@ -408,4 +425,19 @@ func first(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func packageEcosystem(s string) string {
+	switch s {
+	case "gradle", "maven":
+		return "maven"
+	case "npm", "pnpm", "yarn", "bun":
+		return "npm"
+	case "go":
+		return "golang"
+	case "python":
+		return "pypi"
+	default:
+		return s
+	}
 }

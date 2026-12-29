@@ -170,6 +170,7 @@ type PackageComparison struct {
 	RuleSet            string   `json:"rule_set"`
 	Coordinate         string   `json:"coordinate,omitempty"`
 	Key                string   `json:"key,omitempty"`
+	ObservedVersion    string   `json:"observed_version,omitempty"`
 	DeclaredVersion    string   `json:"declared_version,omitempty"`
 	VersionSource      string   `json:"version_source,omitempty"`
 	DeclaredScope      string   `json:"declared_scope,omitempty"`

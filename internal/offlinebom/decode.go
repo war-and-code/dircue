@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -97,8 +98,14 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 		var add func(nativeComponent, bool) error
 		add = func(c nativeComponent, root bool) error {
 			// The mandatory component fields cannot be missing or wrong-shaped.
-			if c.Name == "" || c.Type == "" {
+			if c.Name == "" || !validCycloneType(c.Type, doc.Spec) {
 				return ErrInvalid
+			}
+			for _, occ := range c.Evidence.Occurrences {
+				if occ.Location == "" {
+					return ErrInvalid
+				}
+				r.HasOccurrences = true
 			}
 			if budget.Components <= 0 {
 				r.OmittedComponents++
@@ -107,7 +114,7 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 				budget.Components--
 				x := makeComponent(c, root)
 				for _, occ := range c.Evidence.Occurrences {
-					r.addLocation(&x, occ.Location, false)
+					addLocation(&x, occ.Location, false)
 				}
 				r.Components = append(r.Components, x)
 				refs = append(refs, c.Ref)
@@ -170,6 +177,7 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 			if a.ID == "" || a.Name == "" || a.Type == "" {
 				return nil, ErrInvalid
 			}
+			r.HasOccurrences = r.HasOccurrences || len(a.Locations) > 0
 			if budget.Components <= 0 {
 				r.OmittedComponents++
 				r.reason("component_limit_reached")
@@ -192,7 +200,7 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 					}
 					p = loc.AccessPath
 				}
-				r.addLocation(&x, p, virtual)
+				addLocation(&x, p, virtual)
 			}
 			r.Components = append(r.Components, x)
 			refs = append(refs, a.ID)
@@ -217,12 +225,14 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 			deps[idx].DependsOn = append(deps[idx].DependsOn, relation.Parent)
 		}
 	}
-	r.buildGraph(refs, deps, budget)
+	// Graph construction must see all identity conflicts, including conflicts
+	// discovered across normalized PURLs, before assigning adjacency evidence.
 	r.checkIdentities()
+	r.buildGraph(refs, deps, budget)
 	for i := range r.Components {
 		c := &r.Components[i]
 		sort.Strings(c.Locations)
-		c.Locations = compact(c.Locations)
+		c.Locations = slices.Compact(c.Locations)
 		if c.InvalidLocation {
 			r.reason("component_location_withheld_or_unconfined")
 		}
@@ -317,10 +327,7 @@ func makeComponent(c nativeComponent, root bool) Component {
 	return x
 }
 
-func (r *Report) addLocation(c *Component, p string, virtual bool) {
-	if p != "" {
-		r.HasOccurrences = true
-	}
+func addLocation(c *Component, p string, virtual bool) {
 	if clean, ok := cleanLocation(p, virtual); ok {
 		c.Locations = append(c.Locations, clean)
 	} else {
@@ -342,15 +349,6 @@ func digest(s string) string {
 	}
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
-}
-func compact(in []string) []string {
-	out := in[:0]
-	for _, s := range in {
-		if len(out) == 0 || out[len(out)-1] != s {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 func generator(raw json.RawMessage) (string, string) {
@@ -381,4 +379,14 @@ func generator(raw json.RawMessage) (string, string) {
 		name, version = n, v
 	}
 	return name, version
+}
+
+func validCycloneType(kind, spec string) bool {
+	switch kind {
+	case "application", "framework", "library", "container", "operating-system", "device", "device-driver", "firmware", "file", "machine-learning-model", "data":
+		return true
+	case "cryptographic-asset":
+		return spec == "1.6"
+	}
+	return false
 }

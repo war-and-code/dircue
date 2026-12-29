@@ -472,6 +472,7 @@ func TestReportBindingSchemaStrict(t *testing.T) {
 			t.Fatalf("valid binding: %v", err)
 		}
 		for _, bad := range []any{
+			[]any{good[0], good[0]},
 			[]any{map[string]any{"report_sha256": "bad"}},
 			[]any{map[string]any{"report_sha256": strings.Repeat("a", 64), "coverage": "trusted"}},
 			[]any{map[string]any{"report_sha256": strings.Repeat("a", 64), "extra": true}},

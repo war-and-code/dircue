@@ -93,7 +93,7 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 		} else if atom(name) {
 			d.Key = name
 		}
-		if !pinned.MatchString(d.Version) {
+		if !pinned.MatchString(d.Version) || !semver.IsValid("v"+d.Version) {
 			d.Reason = "unresolved_declaration_version"
 		}
 		if d.Scope == "optionalDependencies" || d.Scope == "peerDependencies" {
@@ -111,7 +111,7 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 		if module.CheckPath(d.Coordinate) == nil {
 			d.Key = d.Coordinate
 		}
-		if !semver.IsValid(d.Version) {
+		if !semver.IsValid(d.Version) || d.Key != "" && module.Check(d.Key, d.Version) != nil {
 			d.Reason = "unresolved_declaration_version"
 		}
 	case "python-dependency":
@@ -131,6 +131,9 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 	case "cargo-dependency":
 		d.Ecosystem = "cargo"
 		d.Scope, _, _ = strings.Cut(r.Condition, ";")
+		if !slices.Contains([]string{"dependencies", "dev-dependencies", "build-dependencies"}, d.Scope) {
+			d.Reason = "unsupported_cargo_dependency_scope"
+		}
 		parts := strings.Fields(value)
 		if len(parts) > 0 {
 			d.Coordinate = parts[0]
@@ -149,7 +152,7 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 				d.Version = strings.TrimSpace(rest[1:])
 			}
 		}
-		if !pinned.MatchString(d.Version) {
+		if !pinned.MatchString(d.Version) || !semver.IsValid("v"+d.Version) {
 			d.Reason = "unresolved_declaration_version"
 		}
 		if strings.Contains(r.Condition, "target=") || strings.Contains(r.Condition, "optional=true") || !strings.HasSuffix(r.Condition, "; source=registry") {
@@ -252,4 +255,65 @@ func (d Direct) Qualify(scope, framework, runtime string) string {
 		}
 	}
 	return "dependency_scope_incompatible_or_unmodeled"
+}
+
+// CompareVersion describes what can be concluded from a declaration and an
+// observed resolved package version. A different minimum request does not
+// predict the selected version. Python release tuples allow trailing zeros.
+// Unknown or unmodeled comparisons must not be treated as conflicts.
+func (d Direct) CompareVersion(observed string) string {
+	if observed == "" || d.Version == "" {
+		return "indeterminate"
+	}
+	if observed == d.Version {
+		return "equal"
+	}
+	switch d.Ecosystem {
+	case "nuget", "golang":
+		return "indeterminate"
+	case "pypi":
+		a, okA := pythonRelease(d.Version)
+		b, okB := pythonRelease(observed)
+		if okA && okB {
+			if a == b {
+				return "equal"
+			}
+			return "different"
+		}
+		return "indeterminate"
+	default:
+		return "different"
+	}
+}
+
+// SameObservedVersion compares two report literals independently of the
+// declaration, including when neither version satisfies that declaration.
+func (d Direct) SameObservedVersion(a, b string) bool {
+	d.Version = a
+	return d.CompareVersion(b) == "equal"
+}
+
+// pythonRelease recognizes only numeric PEP 440 release tuples. Other forms
+// are left indeterminate rather than approximating pre/post-release ordering.
+func pythonRelease(v string) (string, bool) {
+	parts := strings.Split(v, ".")
+	for i, part := range parts {
+		if part == "" {
+			return "", false
+		}
+		for _, c := range part {
+			if c < '0' || c > '9' {
+				return "", false
+			}
+		}
+		part = strings.TrimLeft(part, "0")
+		if part == "" {
+			part = "0"
+		}
+		parts[i] = part
+	}
+	for len(parts) > 1 && parts[len(parts)-1] == "0" {
+		parts = parts[:len(parts)-1]
+	}
+	return strings.Join(parts, "."), true
 }

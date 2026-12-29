@@ -88,7 +88,8 @@
       "maxItems": 32,
       "items": {
         "$ref": "#/$defs/report"
-      }
+      },
+      "minItems": 1
     },
     "summary": {
       "type": "object",
@@ -234,7 +235,7 @@
         },
         "unattributed_sample": {
           "type": "array",
-          "maxItems": 65536,
+          "maxItems": 8,
           "items": {
             "type": "string",
             "minLength": 1,
@@ -366,7 +367,43 @@
         "complete": {
           "type": "boolean"
         }
-      }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "unit_id"
+          ]
+        },
+        {
+          "required": [
+            "member_id"
+          ]
+        },
+        {
+          "required": [
+            "target_id"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "basis"
+            ],
+            "properties": {
+              "basis": {
+                "const": "caller"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "binding_id"
+            ]
+          }
+        }
+      ]
     },
     "binding_evidence": {
       "type": "object",
@@ -530,6 +567,70 @@
           "minimum": 0,
           "maximum": 2147483647
         }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "unit_id"
+          ]
+        },
+        {
+          "required": [
+            "member_id"
+          ]
+        },
+        {
+          "required": [
+            "target_id"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "basis"
+            ],
+            "properties": {
+              "basis": {
+                "const": "caller"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "binding_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "basis"
+            ],
+            "properties": {
+              "basis": {
+                "const": "graph"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "root",
+              "depth"
+            ],
+            "properties": {
+              "depth": {
+                "minimum": 1
+              }
+            }
+          }
+        }
+      ],
+      "dependentRequired": {
+        "root": [
+          "depth"
+        ]
       }
     },
     "comparison": {
@@ -672,6 +773,11 @@
             "minimum": 0,
             "maximum": 2147483647
           }
+        },
+        "observed_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         }
       }
     },
@@ -825,12 +931,13 @@
         },
         "unattributed_sample": {
           "type": "array",
-          "maxItems": 65536,
+          "maxItems": 8,
           "items": {
             "type": "string",
             "minLength": 1,
             "maxLength": 4096
-          }
+          },
+          "uniqueItems": true
         },
         "units": {
           "type": "array",
@@ -901,7 +1008,8 @@
           "maxItems": 1024,
           "items": {
             "$ref": "#/$defs/binding_evidence"
-          }
+          },
+          "uniqueItems": true
         },
         "components": {
           "type": "array",
