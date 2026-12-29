@@ -24,13 +24,17 @@ var catalogModule = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,255}:[A-Za-z0-9_.-]{1,
 
 var catalogVersion = regexp.MustCompile(`^[A-Za-z0-9*\[\](][A-Za-z0-9._+*^~<>=!| (),\[\]-]{0,255}$`)
 
-// Recognizable credential prefixes are never retained as literal versions.
-// This does not purport to identify every possible opaque secret.
-var catalogCredential = regexp.MustCompile(`(?i)^(?:gh[opusr]_|github_pat_|glpat-|xox[baprs]-|npm_|sk-)`)
-var catalogAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
+var credentialVersion = regexp.MustCompile(`(?i)(^|[[:space:]<>=~^|,!(\[])(gh[opusr]_|github_pat_|glpat-|xox[baprs]-|npm_|sk-|AIza[[:alnum:]_-]{20}|(AKIA|ASIA)[A-Z0-9]{16})`)
+var versionAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
+
+// WithholdVersion excludes assignments, expression tails and recognizable
+// credential prefixes from both catalog records and direct version deltas.
+func WithholdVersion(s string) bool {
+	return strings.ContainsRune(s, ';') || strings.ContainsRune(s, '=') && versionAssignment.MatchString(s) || credentialVersion.MatchString(s)
+}
 
 func ValidCatalogEntry(e CatalogEntry) bool {
-	return catalogAlias.MatchString(e.Alias) && !strings.ContainsAny(e.Alias, "-_") && catalogModule.MatchString(e.Module) && (e.Version == "" || catalogVersion.MatchString(e.Version) && !catalogAssignment.MatchString(e.Version) && !catalogCredential.MatchString(e.Version))
+	return catalogAlias.MatchString(e.Alias) && !strings.ContainsAny(e.Alias, "-_") && catalogModule.MatchString(e.Module) && (e.Version == "" || catalogVersion.MatchString(e.Version) && !WithholdVersion(e.Version))
 }
 func catalogCost(entries []CatalogEntry) int {
 	cost := 0
@@ -140,7 +144,7 @@ func catalogLiteral(value any, versions map[string]any) (string, string, bool) {
 			}
 		}
 	}
-	if !catalogModule.MatchString(module) || version != "" && (!catalogVersion.MatchString(version) || catalogAssignment.MatchString(version) || catalogCredential.MatchString(version)) {
+	if !catalogModule.MatchString(module) || version != "" && (!catalogVersion.MatchString(version) || WithholdVersion(version)) {
 		return "", "", false
 	}
 	return module, version, true

@@ -153,7 +153,7 @@ var textAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
 var versionText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+*\[\](),<>!~^| =-]*$`)
 
 func literalVersion(s string) bool {
-	return s != "" && safe(s) && versionText.MatchString(s) && !strings.ContainsAny(s, "/:@;")
+	return s != "" && safe(s) && versionText.MatchString(s) && !manifestfacts.WithholdVersion(s)
 }
 
 func safe(s string) bool {
@@ -310,7 +310,7 @@ func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool
 		}
 	}
 	// Arbitrary URL/protocol syntax can never become a version observation.
-	if strings.ContainsAny(d.Version, "/@:") || d.Key == "" || d.Coordinate == "" {
+	if strings.ContainsAny(d.Version, "/@:") || manifestfacts.WithholdVersion(d.Version) || d.Key == "" || d.Coordinate == "" {
 		return d, true, false
 	}
 	return d, true, true

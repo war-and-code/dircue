@@ -201,7 +201,7 @@ func TestUnsupportedSensitiveAndMalformedSavedObservations(t *testing.T) {
 		}
 	}
 	u, x = saved(t, "gradle", "build.gradle", "dependencies {}")
-	for _, v := range []string{"g:a:", "g:a:token=private-canary", "g:a:1; secret=private-canary", "g:a:https://example.org"} {
+	for _, v := range []string{"g:a:", "g:a:token=private-canary", "g:a:1; secret=private-canary", "g:a:ghp_private-canary", "g:a:https://example.org"} {
 		u.GradleDependencies = []mapdoc.GradleDependency{{Kind: "dependency", State: "declared", Configuration: "implementation", Value: v, Evidence: "build.gradle"}}
 		d = Compare(nil, u, nil, x, Limits{})
 		data, _ := json.Marshal(d)

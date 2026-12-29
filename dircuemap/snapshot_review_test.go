@@ -125,3 +125,20 @@ func TestUnassignedManifestGainsOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestWithheldVersionDoesNotImplyRemoval(t *testing.T) {
+	save := func(v string) []byte {
+		pom := strings.Replace(fixturePOM, ">1</version></dependency>", ">"+v+"</version></dependency>", 1)
+		return saveFixture(t, map[string]string{"pom.xml": pom}, snapshotOptions())
+	}
+	base := save("release")
+	for _, v := range []string{"ghp_private-canary", "sk-private-canary", "1; private-canary"} {
+		head := save(v)
+		for _, c := range []*dircuemap.SnapshotComparison{compareSaved(t, base, head), compareSaved(t, head, base)} {
+			d := c.ResolutionUnits.Units[0].DependencyDelta
+			if d.Coverage != "partial" || len(d.Added)+len(d.Removed)+len(d.Changed) != 0 || strings.Contains(string(snapshotBytes(t, c)), "private-canary") || !slices.Contains(d.Reasons, "declaration_absence_unverified") {
+				t.Fatalf("withheld version yielded an unsupported change or escaped the comparison")
+			}
+		}
+	}
+}
