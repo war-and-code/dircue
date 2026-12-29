@@ -22,6 +22,7 @@ import (
 const archiveFileBytes = 16 << 20
 const archiveTotalBytes = 64 << 20
 const archiveExpandedBytes = 16 << 20
+const zipRatioFloor = 64 << 10
 const archiveEntries = 4096
 const archiveCount = 256
 
@@ -100,6 +101,11 @@ func archiveFormat(p string) string {
 		return "unsupported"
 	}
 	return ""
+}
+
+// Strip one conventional prefix without cleaning away traversal or interior dots.
+func archiveMemberName(name string) string {
+	return strings.TrimPrefix(strings.TrimSuffix(name, "/"), "./")
 }
 
 func memberPath(p string) bool {
@@ -239,22 +245,22 @@ func CollectArchives(ctx context.Context, root *os.Root, excluded map[string]boo
 	}
 	return out, partial
 }
+
 func (b *archiveBudget) inspect(data []byte, a *Archive) {
 	a.Status = "partial"
+	limit := min(int64(archiveExpandedBytes), b.expanded)
+	ratioLimit := int64(len(data)) * 100
 	if !strings.HasPrefix(a.Format, "tar") {
-		n, reason := safeZipIndex(data)
+		z, directoryOffset, reason := safeZipIndex(data)
 		if reason != "" {
 			a.Reason = reason
 			return
 		}
-		z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil && err != zip.ErrInsecurePath || z == nil || len(z.File) != n {
-			a.Reason = "invalid_archive"
-			return
-		}
-		sum := uint64(0)
+		// ZIP listing never inflates payloads. Allow small, highly compressible
+		// archives while charging every declared size to both byte budgets.
+		limit = min(limit, max(zipRatioFloor, ratioLimit))
 		for _, f := range z.File {
-			name := strings.TrimSuffix(f.Name, "/")
+			name := archiveMemberName(f.Name)
 			if !memberPath(name) {
 				a.Reason = "unsafe_member_path"
 				return
@@ -263,21 +269,20 @@ func (b *archiveBudget) inspect(data []byte, a *Archive) {
 				continue
 			}
 			offset, err := f.DataOffset()
-			if err != nil || offset < 0 || offset > int64(len(data)) || f.CompressedSize64 > uint64(int64(len(data))-offset) {
+			if err != nil || offset < 0 || offset > directoryOffset ||
+				f.CompressedSize64 > uint64(directoryOffset-offset) ||
+				(f.CompressedSize64 == 0 && f.UncompressedSize64 != 0) {
 				a.Reason = "invalid_archive"
 				return
 			}
-			if f.UncompressedSize64 > archiveExpandedBytes {
+			if f.UncompressedSize64 > uint64(limit) {
 				a.Reason = "bomb_limit"
 				return
 			}
-			sum += f.UncompressedSize64
-			if sum > archiveExpandedBytes || f.UncompressedSize64 > f.CompressedSize64*100 || int64(f.UncompressedSize64) > b.expanded {
-				a.Reason = "bomb_limit"
-				return
-			}
-			b.expanded -= int64(f.UncompressedSize64)
-			if !b.add(a, f.Name, int64(f.UncompressedSize64)) {
+			size := int64(f.UncompressedSize64)
+			limit -= size
+			b.expanded -= size
+			if !b.add(a, name, size) {
 				return
 			}
 		}
@@ -297,7 +302,7 @@ func (b *archiveBudget) inspect(data []byte, a *Archive) {
 	} else if a.Format == "tar_bzip2" {
 		reader = bzip2.NewReader(reader)
 	}
-	limit := min(int64(archiveExpandedBytes), int64(len(data))*100, b.expanded)
+	limit = min(limit, ratioLimit)
 	limited := &io.LimitedReader{R: reader, N: limit + 1}
 	defer func() { b.expanded -= min(limit, limit+1-limited.N) }()
 	tr := tar.NewReader(limited)
@@ -339,9 +344,7 @@ func (b *archiveBudget) inspect(data []byte, a *Archive) {
 		if h.Typeflag == tar.TypeDir && (h.Name == "." || h.Name == "./") {
 			continue
 		}
-		// Common tar writers prefix members with "./". Do not clean paths
-		// that escape or contain interior "." or ".." segments.
-		name := strings.TrimPrefix(strings.TrimSuffix(h.Name, "/"), "./")
+		name := archiveMemberName(h.Name)
 		if !memberPath(name) {
 			a.Reason = "unsafe_member_path"
 			return
@@ -353,58 +356,80 @@ func (b *archiveBudget) inspect(data []byte, a *Archive) {
 		}
 	}
 }
-func safeZipIndex(b []byte) (int, string) {
-	const invalid = "unsupported_or_invalid_index"
-	if len(b) < 22 {
-		return 0, invalid
-	}
-	end := -1
-	for i := len(b) - 22; i >= max(0, len(b)-22-65535); i-- {
-		if bytes.Equal(b[i:i+4], []byte{'P', 'K', 5, 6}) {
-			if i+22+int(binary.LittleEndian.Uint16(b[i+20:i+22])) != len(b) {
-				return 0, invalid
-			}
-			end = i
-			break
+
+const zipEndSize = 22
+const zipEndSignature = "PK\x05\x06"
+
+// Search only the maximum comment window. A marker inside a comment can even
+// have the right comment length, so require a contiguous directory as well.
+func zipDirectoryEnd(b []byte) int {
+	for i := len(b) - zipEndSize; i >= max(0, len(b)-zipEndSize-65535); i-- {
+		h := b[i:]
+		if string(h[:4]) != zipEndSignature || zipEndSize+int(binary.LittleEndian.Uint16(h[20:])) != len(h) {
+			continue
+		}
+		size := uint64(binary.LittleEndian.Uint32(h[12:]))
+		off := uint64(binary.LittleEndian.Uint32(h[16:]))
+		if off+size == uint64(i) && (size != 0 || i == 0) {
+			return i
 		}
 	}
+	return -1
+}
+
+// Check the index before archive/zip allocates entries. Return the start
+// of the directory as an exclusive upper bound on member data.
+func safeZipIndex(b []byte) (*zip.Reader, int64, string) {
+	const invalid = "unsupported_or_invalid_index"
+	end := zipDirectoryEnd(b)
 	if end < 0 {
-		return 0, invalid
+		return nil, 0, invalid
 	}
 	h := b[end:]
 	if binary.LittleEndian.Uint16(h[4:6]) != 0 || binary.LittleEndian.Uint16(h[6:8]) != 0 {
-		return 0, invalid
+		return nil, 0, invalid
 	}
 	count := int(binary.LittleEndian.Uint16(h[10:12]))
-	if count > archiveEntries {
-		return 0, "bomb_limit"
+	if count > archiveEntries || binary.LittleEndian.Uint32(h[12:16]) > 2<<20 {
+		return nil, 0, "bomb_limit"
 	}
 	if count != int(binary.LittleEndian.Uint16(h[8:10])) {
-		return 0, invalid
+		return nil, 0, invalid
 	}
-	size := uint64(binary.LittleEndian.Uint32(h[12:16]))
-	off := uint64(binary.LittleEndian.Uint32(h[16:20]))
-	if size > 2<<20 {
-		return 0, "bomb_limit"
-	}
-	if off+size != uint64(end) {
-		return 0, invalid
-	}
+	off := int64(binary.LittleEndian.Uint32(h[16:20]))
 	p := int(off)
-	for i := 0; i < count; i++ {
-		if p < 0 || p+46 > end || !bytes.Equal(b[p:p+4], []byte{'P', 'K', 1, 2}) {
-			return 0, invalid
+	for range count {
+		if p+46 > end || string(b[p:p+4]) != "PK\x01\x02" {
+			return nil, 0, invalid
 		}
-		if binary.LittleEndian.Uint16(b[p+34:p+36]) != 0 || binary.LittleEndian.Uint32(b[p+20:p+24]) == 0xffffffff || binary.LittleEndian.Uint32(b[p+24:p+28]) == 0xffffffff || binary.LittleEndian.Uint32(b[p+42:p+46]) == 0xffffffff {
-			return 0, invalid
+		entry := b[p : p+46]
+		// Reject spanning and ZIP64 sentinels before any size conversions.
+		if binary.LittleEndian.Uint16(entry[34:]) != 0 ||
+			binary.LittleEndian.Uint32(entry[20:]) == 0xffffffff ||
+			binary.LittleEndian.Uint32(entry[24:]) == 0xffffffff ||
+			binary.LittleEndian.Uint32(entry[42:]) == 0xffffffff {
+			return nil, 0, invalid
 		}
-		p += 46 + int(binary.LittleEndian.Uint16(b[p+28:p+30])) + int(binary.LittleEndian.Uint16(b[p+30:p+32])) + int(binary.LittleEndian.Uint16(b[p+32:p+34]))
+		name := int(binary.LittleEndian.Uint16(entry[28:]))
+		extra := int(binary.LittleEndian.Uint16(entry[30:]))
+		comment := int(binary.LittleEndian.Uint16(entry[32:]))
+		p += len(entry) + name + extra + comment
 		if p > end {
-			return 0, invalid
+			return nil, 0, invalid
 		}
 	}
 	if p != end {
-		return 0, invalid
+		return nil, 0, invalid
 	}
-	return count, ""
+	// archive/zip does its own signature search. Hide ambiguous comments so
+	// it reads exactly the index validated above, without changing the input.
+	if bytes.Contains(h[zipEndSize:], []byte(zipEndSignature)) {
+		b = bytes.Clone(b[:end+zipEndSize])
+		clear(b[end+20:])
+	}
+	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil && err != zip.ErrInsecurePath || z == nil || len(z.File) != count {
+		return nil, 0, "invalid_archive"
+	}
+	return z, off, ""
 }
