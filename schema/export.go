@@ -64,6 +64,12 @@ var manifestFactsJSON []byte
 //go:embed snapshot-compare.schema.json
 var snapshotCompareJSON []byte
 
+//go:embed reconciliation.schema.json
+var reconciliationJSON []byte
+
+//go:embed report-bindings.schema.json
+var reportBindingsJSON []byte
+
 //go:embed stats.schema.json
 var statsJSON []byte
 
@@ -72,6 +78,8 @@ const resourceBase = "https://dircue.invalid/schema/"
 // The explicit registry is also the export allowlist. In particular, a name
 // supplied by a caller is never interpreted as a filename or a URL.
 var exportResources = map[string][]byte{
+	"reconciliation":   reconciliationJSON,
+	"report-bindings":  reportBindingsJSON,
 	"snapshot-compare": snapshotCompareJSON,
 	"manifest-facts":   manifestFactsJSON,
 	"targets":          targetsJSON,

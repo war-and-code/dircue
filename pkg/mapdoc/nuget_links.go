@@ -84,6 +84,14 @@ func validateNuGetLinks(u ResolutionUnit, roles map[string][]string) error {
 				return fmt.Errorf("invalid NuGet link value")
 			}
 		}
+		if x.Reason == "lock_evidence_unavailable" {
+			// This qualified observation identifies only an unconditional static
+			// declaration; it must never imply a target or lockfile comparison.
+			version := cmp.Or(x.ReferenceVersion, x.CentralVersion)
+			if x.State != "indeterminate" || x.LockPath != "" || x.TargetGroup != "" || x.Requested != "" || x.Resolved != "" || status[project] != "complete" || x.CentralPath != "" && status[x.CentralPath] != "complete" || (x.ReferenceVersion == "") == (x.CentralVersion == "") || !resolutionrules.PlainNuGetVersion(version) {
+				return fmt.Errorf("invalid declaration-only NuGet link")
+			}
+		}
 		if x.State == "indeterminate" {
 			if m.Status == "complete" {
 				return fmt.Errorf("invalid complete NuGet links")

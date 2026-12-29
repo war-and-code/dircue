@@ -223,7 +223,7 @@ var analysisFlagNames = []string{"breakdown", "strategies", "workers", "max-file
 var languageOutputFlags = []string{"breakdown", "strategies"}
 
 func inheritedFlagRejected(cmd *cobra.Command, name string) bool {
-	if cmd.Name() == "scope" || cmd.Name() == "snapshot" {
+	if cmd.Name() == "scope" || cmd.Name() == "snapshot" || cmd.Name() == "reconcile" {
 		return slices.Contains(languageOutputFlags, name)
 	}
 	return slices.Contains([]string{"capabilities", "plan", "compare", "locate", "route", "settings", "history", "cache", "stats", "prune"}, cmd.Name()) && slices.Contains(analysisFlagNames, name)

@@ -258,7 +258,8 @@
             "whole output",
             "profile component",
             "snapshot component",
-            "comparison component"
+            "comparison component",
+            "input document"
           ]
         },
         "profile_pointer": {

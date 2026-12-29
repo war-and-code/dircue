@@ -1,0 +1,226 @@
+package offlinebom
+
+import (
+	"net/url"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/war-and-code/dircue/v2/internal/packageevidence"
+)
+
+var pythonSeparators = regexp.MustCompile(`[-_.]+`)
+
+// NormalizePURL supports identities used by the offline comparison adapters.
+// Unknown qualifiers are withheld rather than silently discarded: they can
+// contain credentials or change the identity represented by the producer.
+func NormalizePURL(value string) (normalized, ecosystem, key, version string, ok bool) {
+	if len(value) > 4096 || !strings.HasPrefix(value, "pkg:") || strings.Contains(value, "#") {
+		return
+	}
+	base, query, hasQuery := strings.Cut(value, "?")
+	typ, body, found := strings.Cut(strings.TrimPrefix(base, "pkg:"), "/")
+	if !found {
+		return
+	}
+	if typ == "" || len(typ) > 64 || typ[0] < 'a' || typ[0] > 'z' || strings.Trim(typ, "abcdefghijklmnopqrstuvwxyz0123456789.+-") != "" {
+		return
+	}
+	coordinate := body
+	if at := strings.LastIndex(body, "@"); at >= 0 {
+		// An npm scope is the only permitted @ in an unversioned coordinate.
+		if at > 0 {
+			coordinate, version = body[:at], body[at+1:]
+			if version == "" {
+				return "", "", "", "", false
+			}
+		}
+	}
+	parts := strings.Split(coordinate, "/")
+	for i, part := range parts {
+		decoded, err := url.PathUnescape(part)
+		if err != nil || !safeAtom(decoded) || decoded == "." || decoded == ".." || strings.Contains(decoded, "/") {
+			return "", "", "", "", false
+		}
+		parts[i] = decoded
+	}
+	if version != "" {
+		v, err := url.PathUnescape(version)
+		if err != nil || !safeVersion(v, typ) {
+			return "", "", "", "", false
+		}
+		version = v
+	}
+	switch typ {
+	case "maven":
+		if len(parts) != 2 || strings.ContainsAny(strings.Join(parts, ""), "@") {
+			return "", "", "", "", false
+		}
+		key = parts[0] + ":" + parts[1]
+	case "npm":
+		unscoped := len(parts) == 1 && simpleName(parts[0], "._-")
+		scoped := len(parts) == 2 && strings.HasPrefix(parts[0], "@") && simpleName(strings.TrimPrefix(parts[0], "@"), "._-") && simpleName(parts[1], "._-")
+		if !unscoped && !scoped {
+			return "", "", "", "", false
+		}
+		key = strings.Join(parts, "/")
+	case "nuget", "pypi", "cargo":
+		if len(parts) != 1 || !simpleName(parts[0], "._-") {
+			return "", "", "", "", false
+		}
+		if typ == "nuget" || typ == "pypi" {
+			parts[0] = strings.ToLower(parts[0])
+		}
+		if typ == "pypi" {
+			parts[0] = pythonSeparators.ReplaceAllString(parts[0], "-")
+		}
+		if typ == "cargo" {
+			parts[0] = strings.ReplaceAll(strings.ToLower(parts[0]), "_", "-")
+		}
+		key = parts[0]
+	default:
+		// Go module paths and other safe inventory types retain the full path.
+		if strings.Contains(strings.Join(parts, ""), "@") {
+			return "", "", "", "", false
+		}
+		key = strings.Join(parts, "/")
+	}
+	if typ == "golang" && query == "type=module" {
+		hasQuery = false
+	}
+	if hasQuery {
+		if typ == "maven" {
+			if _, _, good := packageevidence.MavenQualifiers(query); !good {
+				return "", "", "", "", false
+			}
+			kept := []string{}
+			for _, pair := range strings.Split(query, "&") {
+				if pair != "type=jar" {
+					kept = append(kept, pair)
+				}
+			}
+			query = strings.Join(kept, "&")
+		} else {
+			switch typ {
+			case "nuget", "npm", "golang", "pypi", "cargo":
+				return "", "", "", "", false
+			}
+			if !safeGenericQualifiers(query) {
+				return "", "", "", "", false
+			}
+		}
+		pairs := strings.Split(query, "&")
+		sort.Strings(pairs)
+		query = strings.Join(pairs, "&")
+		hasQuery = query != ""
+	}
+	for i, part := range parts {
+		parts[i] = encodePart(part)
+	}
+	normalized = "pkg:" + typ + "/" + strings.Join(parts, "/")
+	if version != "" {
+		normalized += "@" + encodePart(version)
+	}
+	if hasQuery {
+		normalized += "?" + query
+	}
+	if len(normalized) > 4096 || len(key) > 1024 || len(version) > 256 {
+		return "", "", "", "", false
+	}
+	return normalized, typ, key, version, true
+}
+
+func simpleName(s, punctuation string) bool {
+	return s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"+punctuation) == "" && s != "." && s != ".."
+}
+
+func safeVersion(s, typ string) bool {
+	if len(s) > 256 || strings.ContainsAny(s, "/@") {
+		return false
+	}
+	if safeAtom(s) {
+		return true
+	}
+	if typ != "oci" {
+		return false
+	}
+	alg, value, found := strings.Cut(s, ":")
+	size := map[string]int{"sha256": 64, "sha384": 96, "sha512": 128}[alg]
+	return found && size > 0 && len(value) == size && strings.Trim(value, "0123456789abcdefABCDEF") == ""
+}
+
+func safeGenericQualifiers(query string) bool {
+	seen := map[string]bool{}
+	for _, pair := range strings.Split(query, "&") {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok || seen[key] || len(value) > 128 || !simpleName(value, "._+-") {
+			return false
+		}
+		// These literal qualifiers cannot carry URLs, user information or paths.
+		switch key {
+		case "arch", "distro", "epoch":
+		default:
+			return false
+		}
+		seen[key] = true
+	}
+	return true
+}
+
+func encodePart(s string) string { return strings.ReplaceAll(url.PathEscape(s), "@", "%40") }
+
+func safeAtom(s string) bool {
+	if s == "" || len(s) > 512 || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, ":%?#\\=") {
+		return false
+	}
+	for _, c := range s {
+		if unicode.IsSpace(c) || unicode.IsControl(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func safeText(s string) string {
+	if s == "" || len(s) > 256 || strings.TrimSpace(s) != s || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, "/@:%?#\\=") {
+		return ""
+	}
+	for _, c := range s {
+		if unicode.IsControl(c) {
+			return ""
+		}
+	}
+	return s
+}
+
+func validNestedLocation(nested, outer string) bool {
+	switch strings.ToLower(path.Ext(outer)) {
+	case ".jar", ".war", ".ear":
+		return strings.HasPrefix(nested, outer+"/") || strings.HasPrefix(nested, outer+"!/")
+	default:
+		return false
+	}
+}
+
+func cleanLocation(s string, virtualRoot bool) (string, bool) {
+	if virtualRoot {
+		s = strings.TrimPrefix(s, "/")
+	}
+	if s == "" || len(s) > 4096 || strings.HasPrefix(s, "/") || packageevidence.SafeText(s) == "" || strings.ContainsAny(s, "@:%?#\\=") {
+		return "", false
+	}
+	for _, c := range s {
+		if unicode.IsControl(c) {
+			return "", false
+		}
+	}
+	for _, part := range strings.Split(s, "/") {
+		if part == ".." {
+			return "", false
+		}
+	}
+	s = path.Clean(s)
+	return s, s != "." && s != ".." && !strings.HasPrefix(s, "../")
+}

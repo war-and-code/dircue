@@ -377,3 +377,33 @@ func TestNuGetCentralVersionMetadataParity(t *testing.T) {
 		}
 	}
 }
+
+func TestNuGetLinksDistinguishNoLockStaticDeclarations(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref, props string
+		safe             bool
+	}{
+		{"literal", `<PackageReference Include="Example.Core" Version="2.0.0"/>`, "", true},
+		{"central", `<PackageReference Include="Example.Core"/>`, nugetProps, true},
+		{"private", `<PackageReference Include="Example.Core" Version="2.0.0" PrivateAssets="all"/>`, "", false},
+		{"conditional", `<PackageReference Include="Example.Core" Condition="x"/>`, nugetProps, false},
+		{"central_private", `<PackageReference Include="Example.Core" PrivateAssets="all"/>`, nugetProps, false},
+		{"central_condition", `<PackageReference Include="Example.Core"/>`, strings.Replace(nugetProps, `Include="Example.Core"`, `Include="Example.Core" Condition="x"`, 1), false},
+		{"range", `<PackageReference Include="Example.Core" Version="[1,3)"/>`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"a/A.csproj": "<Project><ItemGroup>" + tc.ref + "</ItemGroup></Project>"}
+			if tc.props != "" {
+				files["Directory.Packages.props"] = tc.props
+			}
+			u := adapterUnit(t, files, "nuget:a/A.csproj")
+			if u.NuGetLinks == nil || len(u.NuGetLinks.Links) != 1 {
+				t.Fatalf("no link: %+v", u)
+			}
+			l := u.NuGetLinks.Links[0]
+			if (l.Reason == "lock_evidence_unavailable") != tc.safe || l.State != "indeterminate" || l.LockPath != "" || l.TargetGroup != "" {
+				t.Fatalf("static/restore distinction lost: %+v", l)
+			}
+		})
+	}
+}

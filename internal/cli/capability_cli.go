@@ -179,6 +179,7 @@ func describeCLI(root *cobra.Command) cliContract {
 		{"map-settings", "effective map settings", "", "self-described", "Typed execution and coverage controls with resolved values, categories, origins, and honest resource-limit qualifications."},
 		{"sarif-located", "SARIF 2.1.0 log with dircue.map location properties", "", "self-described", "Upstream SARIF with a dircue.map property extension. Unknown SARIF fields are retained; source binding and URI resolution determine annotation resolution."},
 		{"sarif-location-summary", "resolution and per-node count object", "", "self-described", "Selected by --summary; emits counts instead of the annotated SARIF log."},
+		{"reconciliation", "offline report reconciliation", "reconciliation", "whole output", "Caller bindings remain assertions; report and scope observations retain independent coverage. Markdown by default, JSON with --json."},
 		{"snapshot-comparison", "saved snapshot changes", "snapshot-compare", "whole output", "Local input, declaration, target and context comparisons. Markdown by default, JSON with --json."},
 		{"comparison", "saved-report comparison", "comparison", "whole output", "Successful comparisons can contain differences; inspect coverage and module compatibility."},
 		{"planner-capabilities", "planner module registry", "capabilities", "whole output", "Default capabilities output retains its independent versioned contract."},
@@ -196,6 +197,8 @@ func describeCLI(root *cobra.Command) cliContract {
 			scope, pointer = "profile component", "/"+name
 		case "targets":
 			scope, pointer = "snapshot component", "/targets"
+		case "report-bindings":
+			scope = "input document"
 		case "manifest-facts":
 			scope, pointer = "snapshot component", "/manifest_facts"
 		case "dependency-delta":
@@ -219,10 +222,13 @@ func flagAllowedValues(cmd *cobra.Command, name string) []string {
 	if name == "preset" && (canonical == "dircue map" || canonical == "dircue map settings" || canonical == "dircue map scope" || canonical == "dircue history") {
 		return slices.Clone(mapPresetNames)
 	}
+	if canonical == "dircue reconcile" && name == "source" {
+		return []string{"git", "directory"}
+	}
 	if canonical == "dircue snapshot" && name == "digest" {
 		return []string{"off", "git", "raw"}
 	}
-	scanCommand := canonical == "dircue snapshot" || canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
+	scanCommand := canonical == "dircue reconcile" || canonical == "dircue snapshot" || canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
 	if scanCommand {
 		switch name {
 		case "source":
@@ -282,6 +288,8 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 		return []string{"map", "map-summary"}
 	case "dircue snapshot":
 		return []string{"snapshot"}
+	case "dircue reconcile":
+		return []string{"reconciliation"}
 	case "dircue map scope":
 		return []string{"map-scope"}
 	case "dircue map route":
@@ -330,6 +338,8 @@ func commandRestrictions(cmd *cobra.Command) []string {
 		r = append(r, "Optional modules require explicit flags; --environments and --lockfiles reuse declarations, --npm-workspace-locks implies --lockfiles, --assessment implies discovery, declarations, and lockfiles with npm workspace semantics, --graph includes projects. --files and metrics options require --metrics unless --files is used with --structure. Structural options require --structure.")
 	case "map":
 		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Use --forest-details only with --forest. Cache, diagnostics, OS enforcement, attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question. --stats and --progress write to stderr. --stats-json, --cpuprofile, --memprofile, --blockprofile, --mutexprofile and --trace write separate diagnostic files. --enforce-limits opts into a delegated cgroup, and --strict-limits rejects fallback.")
+	case "reconcile":
+		r = append(r, "One saved snapshot, or one root with explicit --source directory or git. Repeat --attach with CycloneDX or Syft JSON; --bindings supplies caller assertions. Limits apply to the entire report set. Markdown is the default; --json emits structured output. Saved evidence does not reopen the source.")
 	case "snapshot":
 		r = append(r, "One selected root. JSON output only. --targets enables resolution units and accepts independent --target-* limits. --context-file supplies per-scope digests for observed IDs. --namespace enables resolution units. --shapes and --artifacts enable content. Name suppression requires shapes. Per-file output requires metrics or a structural worker. Structure requires an explicit trusted worker.")
 	case "scope":

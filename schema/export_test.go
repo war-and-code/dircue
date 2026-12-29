@@ -28,7 +28,7 @@ import (
 const exportResourceBase = "https://dircue.invalid/schema/"
 
 func TestSchemaExportNamesAndIsolation(t *testing.T) {
-	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "dependency-delta", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "manifest-facts", "map", "map-compare", "map-scope", "planning", "profile", "snapshot", "snapshot-compare", "stats", "targets"}
+	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "dependency-delta", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "manifest-facts", "map", "map-compare", "map-scope", "planning", "profile", "reconciliation", "report-bindings", "snapshot", "snapshot-compare", "stats", "targets"}
 	if got := schema.Names(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("schema export allowlist: got %v, want %v", got, want)
 	}
@@ -264,6 +264,12 @@ func TestExportedSchemasMatchOriginalResourcesOffline(t *testing.T) {
 	if err := os.WriteFile(pair, encoded, 0600); err != nil {
 		t.Fatal(err)
 	}
+	reportPath := filepath.Join(t.TempDir(), "bom.json")
+	if err := os.WriteFile(reportPath, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"components":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	values["reconciliation"] = exportCLIValue(t, "reconcile", "--json", "--attach", "cyclonedx-json="+reportPath, pair)
+	values["report-bindings"] = []any{map[string]any{"report_sha256": strings.Repeat("a", 64)}}
 	delta := exportCLIValue(t, "compare", "--json", pair, pair).(map[string]any)
 	values["snapshot-compare"] = delta
 	units := delta["resolution_units"].(map[string]any)["units"].([]any)
@@ -290,7 +296,7 @@ func TestExportedSchemasMatchOriginalResourcesOffline(t *testing.T) {
 				for _, row := range invalid.(map[string]any) {
 					row.(map[string]any)["unexpected_contract_field"] = true
 				}
-			case "findings":
+			case "findings", "report-bindings":
 				rows := invalid.([]any)
 				if len(rows) == 0 {
 					t.Fatal("framework fixture produced no finding")
@@ -454,6 +460,26 @@ func TestOptionalDependencySchemasPreserveUnusualSelectedFilenames(t *testing.T)
 		}
 		if err := after.Validate(value); err != nil {
 			t.Fatalf("%s exported schema: %v", name, err)
+		}
+	}
+}
+
+func TestReportBindingSchemaStrict(t *testing.T) {
+	good := []any{map[string]any{"report_sha256": strings.Repeat("a", 64), "scope": "runtime", "coverage": "complete"}}
+	before, after := compileExportPair(t, "report-bindings")
+	for _, validator := range []func(any) error{schema.ValidateReportBindings, before.Validate, after.Validate} {
+		if err := validator(good); err != nil {
+			t.Fatalf("valid binding: %v", err)
+		}
+		for _, bad := range []any{
+			[]any{map[string]any{"report_sha256": "bad"}},
+			[]any{map[string]any{"report_sha256": strings.Repeat("a", 64), "coverage": "trusted"}},
+			[]any{map[string]any{"report_sha256": strings.Repeat("a", 64), "extra": true}},
+			make([]any, 1025),
+		} {
+			if err := validator(bad); err == nil {
+				t.Fatalf("accepted invalid binding: %#v", bad)
+			}
 		}
 	}
 }

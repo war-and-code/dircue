@@ -15,6 +15,7 @@ For snapshots the default output is Markdown. Use `--markdown` to request it exp
 A successful comparison returns zero even if there are changes or gaps.
 Comparison opens only the supplied reports. It works after the checkout has been discarded.
 It never follows evidence paths, evaluates a build, performs a restore or fetches dependencies.
+To check package reports against a single saved revision, use [offline reconciliation](RECONCILE.md).
 Two aggregate [profiles](COMPARISON.md) still use the profile comparator.
 Use `map compare` for standalone maps. Mixed document families fail.
 

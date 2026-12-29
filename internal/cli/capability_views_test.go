@@ -37,7 +37,7 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &contract); err != nil {
 		t.Fatal(err)
 	}
-	if len(contract.Commands) != 38 || contract.Kind != "dircue-cli-capabilities" {
+	if len(contract.Commands) != 39 || contract.Kind != "dircue-cli-capabilities" {
 		t.Fatalf("commands=%d kind=%s", len(contract.Commands), contract.Kind)
 	}
 	flagLine := regexp.MustCompile(`(?m)^\s+(?:-[A-Za-z0-9],\s+)?--([a-z0-9-]+)(?:\s|$)`)
@@ -93,6 +93,20 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 		if _, _, err := invoke(append([]string{"map", "--forest"}, extra...)...); err == nil {
 			t.Fatalf("accepted %v in forest mode", extra)
 		}
+	}
+	var reconcileFound, bindingsFound bool
+	for _, command := range contract.Commands {
+		if strings.Join(command.Path, " ") == "dircue reconcile" {
+			reconcileFound = strings.Contains(strings.Join(command.Restrictions, " "), "--bindings") && len(command.OutputContracts) == 1 && command.OutputContracts[0] == "reconciliation"
+		}
+	}
+	for _, resource := range contract.SchemaResources {
+		if resource.Name == "report-bindings" && resource.Scope == "input document" {
+			bindingsFound = true
+		}
+	}
+	if !reconcileFound || !bindingsFound {
+		t.Fatal("reconciliation command or bindings schema missing from CLI contract")
 	}
 	for _, resource := range contract.SchemaResources {
 		if resource.Name == "hotspots" && (resource.Scope != "profile component" || resource.Pointer != "/structure/hotspots") {

@@ -1,0 +1,80 @@
+// Package offlinebom decodes bounded, caller-supplied package inventories.
+// It does not open report locations, authenticate producers, or execute tools.
+package offlinebom
+
+import "errors"
+
+var (
+	ErrInvalid     = errors.New("invalid offline report")
+	ErrUnsupported = errors.New("unsupported offline report format or version")
+	ErrLimit       = errors.New("offline report input limit reached")
+)
+
+// Budget counters are shared across all reports and traversals in one call.
+// Components, Edges and Visits are soft limits; Nodes is a hard JSON limit.
+type Budget struct{ Components, Edges, Visits, Nodes int }
+
+type Component struct {
+	RefSHA256                     string
+	Root                          bool
+	Kind                          string
+	PURL, Ecosystem, Key, Version string
+	Hashes                        map[string]string
+	Locations                     []string
+	InvalidLocation, Conflict     bool
+	// Adjacency distinguishes an explicit empty list from absent graph evidence.
+	Adjacency string
+}
+
+type Report struct {
+	SpecVersion, Generator, GeneratorVersion                                           string
+	Components                                                                         []Component
+	HasGraph, HasOccurrences                                                           bool
+	Edges, UnresolvedRefs, DuplicateRefs, OpaqueNodes, OmittedComponents, OmittedEdges int
+	Reasons                                                                            []string
+	adj                                                                                [][]int
+	graphIncomplete                                                                    bool
+}
+
+type Reachable struct{ Index, Depth int }
+
+// Reach returns descendants in breadth-first order, breaking ties by component
+// index. Depth is the shortest observed root-to-component distance. A false
+// result qualifies even the absence of a component: omitted or opaque graph
+// evidence cannot establish that a component is unreachable.
+func (r *Report) Reach(root int, budget *Budget) ([]Reachable, bool) {
+	if root < 0 || root >= len(r.Components) || budget == nil {
+		return nil, false
+	}
+	seen := map[int]bool{}
+	seen[root] = true
+	queue := []Reachable{{Index: root}}
+	out := []Reachable{}
+	complete := !r.graphIncomplete && r.OmittedComponents == 0
+	for pos := 0; pos < len(queue); pos++ {
+		if budget.Visits <= 0 {
+			return out, false
+		}
+		budget.Visits--
+		cur := queue[pos]
+		c := r.Components[cur.Index]
+		if c.Conflict || c.Adjacency == "missing" || c.Adjacency == "ambiguous" {
+			complete = false
+			continue
+		}
+		for _, next := range r.adj[cur.Index] {
+			if budget.Visits <= 0 {
+				return out, false
+			}
+			budget.Visits--
+			if seen[next] {
+				continue
+			}
+			seen[next] = true
+			v := Reachable{Index: next, Depth: cur.Depth + 1}
+			queue = append(queue, v)
+			out = append(out, v)
+		}
+	}
+	return out, complete
+}

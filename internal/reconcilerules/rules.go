@@ -1,0 +1,411 @@
+// Package reconcilerules interprets saved direct declarations without opening
+// source paths, evaluating expressions, or inferring a restored dependency graph.
+package reconcilerules
+
+import (
+	"cmp"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
+)
+
+// Direct is a source declaration. Reason qualifies its static interpretation;
+// even an unqualified declaration establishes neither package presence nor a
+// direct edge in a separately supplied report.
+type Direct struct {
+	Member, RuleSet, Ecosystem, Key, Coordinate, Version, VersionSource, Scope, Reason string
+	Frameworks, Runtimes                                                               []string
+}
+
+type Index struct {
+	projects             map[string]declarations.Project
+	files                map[string]manifestfacts.File
+	diagnostics          map[string]bool
+	duplicates           map[string]bool
+	unavailable, partial bool
+}
+
+// New indexes bounded saved observations. Duplicate project/file identities are
+// retained as uncertainty, never resolved by input order.
+func New(r *declarations.Report, facts *manifestfacts.Report) *Index {
+	x := &Index{projects: map[string]declarations.Project{}, files: map[string]manifestfacts.File{}, diagnostics: map[string]bool{}, duplicates: map[string]bool{}}
+	if r == nil || r.ProviderVersion != declarations.ProviderVersion || len(r.Projects) > declarations.MaxDocuments || len(r.Diagnostics) > declarations.MaxTotalObservations {
+		x.unavailable = true
+		return x
+	}
+	count := 0
+	for _, p := range r.Projects {
+		count += len(p.Requirements) + len(p.References)
+		if count > declarations.MaxTotalObservations {
+			x.unavailable = true
+			return x
+		}
+	}
+	x.partial = r.Coverage.OmittedFiles > 0 || r.Coverage.OmittedDiagnostics > 0
+	for _, d := range r.Diagnostics {
+		if d.Code != "unsupported-package-manager-semantics" {
+			x.diagnostics[d.Path] = true
+		}
+	}
+	for _, p := range r.Projects {
+		if _, ok := x.projects[p.ID]; ok {
+			x.duplicates[p.ID] = true
+		}
+		x.projects[p.ID] = p
+	}
+	if facts != nil && facts.Version == manifestfacts.Version && len(facts.Files) <= manifestfacts.MaxFiles {
+		x.partial = x.partial || facts.Truncated
+		for _, f := range facts.Files {
+			if _, ok := x.files[f.Path]; ok {
+				x.files[f.Path] = manifestfacts.File{Path: f.Path, Status: "ambiguous"}
+			} else {
+				x.files[f.Path] = f
+			}
+		}
+	}
+	return x
+}
+
+func charge(remaining *int) bool {
+	if remaining == nil || *remaining <= 0 {
+		return false
+	}
+	*remaining -= 1
+	return true
+}
+
+// ForUnit returns literal and qualified declarations independently of any report.
+// Every visited input, requirement, reference, link and catalog entry consumes
+// shared work. Exhaustion is explicit and never represents an empty population.
+func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []string) {
+	out, reasons := []Direct{}, []string{}
+	if x == nil || x.unavailable {
+		return out, []string{"missing_declaration_observation"}
+	}
+	if u == nil {
+		return out, []string{"missing_unit_observation"}
+	}
+	if !supported(u.Ecosystem) {
+		return out, []string{"unsupported_ecosystem"}
+	}
+	if x.partial {
+		reasons = append(reasons, "declaration_retention_incomplete")
+	}
+	inputs := map[string]mapdoc.ResolutionInput{}
+	replacement := false
+	legacy := []string{}
+	for _, in := range u.Inputs {
+		if !charge(remaining) {
+			return finish(out, append(reasons, "declaration_work_limit"))
+		}
+		if _, exists := inputs[in.Path]; exists {
+			reasons = append(reasons, "ambiguous_unit_inputs")
+		}
+		inputs[in.Path] = in
+		if slices.Contains(in.Roles, "legacy-packages") {
+			legacy = append(legacy, in.Path)
+		}
+		if u.Ecosystem == "go" {
+			if p, ok := x.projects[in.Path]; ok {
+				for _, r := range p.References {
+					if !charge(remaining) {
+						return finish(out, append(reasons, "declaration_work_limit"))
+					}
+					if r.Kind == "go-local-replacement" || r.Kind == "go-remote-replacement" {
+						replacement = true
+					}
+				}
+			}
+		}
+	}
+	links := map[string][]mapdoc.NuGetLink{}
+	if u.Ecosystem == "nuget" && u.NuGetLinks != nil && u.NuGetLinks.RuleSet == mapdoc.NuGetLinksRuleSet {
+		for _, l := range u.NuGetLinks.Links {
+			if !charge(remaining) {
+				return finish(out, append(reasons, "declaration_work_limit"))
+			}
+			links[l.Project+"\x00"+strings.ToLower(l.PackageID)] = append(links[l.Project+"\x00"+strings.ToLower(l.PackageID)], l)
+		}
+	}
+	conditions := map[string]bool{}
+	for _, c := range u.Conditions {
+		if !charge(remaining) {
+			return finish(out, append(reasons, "declaration_work_limit"))
+		}
+		conditions[c.Path] = true
+	}
+	add := func(d Direct, p declarations.Project) {
+		if d.Ecosystem == "" {
+			return
+		}
+		if len(d.Member) > 4096 || len(d.VersionSource) > 4096 {
+			reasons = append(reasons, "declaration_value_limit")
+			return
+		}
+		for _, field := range []*string{&d.Key, &d.Coordinate, &d.Version, &d.Scope} {
+			if !safe(*field) {
+				*field = ""
+				d.Reason = first(d.Reason, "unresolved_declaration_identity")
+			}
+		}
+		if x.duplicates[p.ID] {
+			d.Reason = "ambiguous_manifest_declarations"
+		}
+		if in, ok := inputs[p.ID]; !ok || in.Status != "complete" {
+			d.Reason = "incomplete_manifest_input"
+		}
+		if x.diagnostics[p.ID] || x.diagnostics["."] {
+			d.Reason = first(d.Reason, "incomplete_static_declarations")
+		}
+		if conditions[p.ID] || conditions[u.Root] || conditions["."] {
+			d.Reason = first(d.Reason, "unevaluated_resolution_conditions")
+		}
+		if d.Ecosystem == "golang" && replacement {
+			d.Reason = first(d.Reason, "go_replacement_unevaluated")
+		}
+		out = append(out, d)
+	}
+	members := slices.Clone(u.Members)
+	slices.Sort(members)
+	for _, member := range members {
+		if !charge(remaining) {
+			reasons = append(reasons, "declaration_work_limit")
+			break
+		}
+		p, exists := x.projects[member]
+		if !exists && u.Ecosystem != "gradle" {
+			reasons = append(reasons, "missing_manifest_declarations")
+			continue
+		}
+		if u.Ecosystem == "gradle" {
+			continue
+		}
+		fs, rs, contextReason := []string{}, []string{}, ""
+		contextLimited := false
+		for _, req := range p.Requirements {
+			if !charge(remaining) {
+				return finish(out, append(reasons, "declaration_work_limit"))
+			}
+			if req.Kind == "target-framework" || req.Kind == "runtime-identifier" {
+				if req.State != "declared" || req.Condition != "" || !atom(req.Value) || len(req.Value) > 128 {
+					contextReason = "unresolved_target_context"
+					continue
+				}
+				if contextLimited {
+					continue
+				}
+				if req.Kind == "target-framework" {
+					if len(fs) >= 1024 {
+						contextLimited = true
+					} else {
+						fs = append(fs, req.Value)
+					}
+				} else {
+					if len(rs) >= 1024 {
+						contextLimited = true
+					} else {
+						rs = append(rs, req.Value)
+					}
+				}
+				if contextLimited {
+					fs, rs = nil, nil
+					contextReason = "target_context_limit"
+				}
+			}
+		}
+		slices.Sort(fs)
+		fs = slices.Compact(fs)
+		slices.Sort(rs)
+		rs = slices.Compact(rs)
+		reqs := slices.Clone(p.Requirements)
+		for _, ref := range p.References {
+			if !charge(remaining) {
+				return finish(out, append(reasons, "declaration_work_limit"))
+			}
+			reqs = append(reqs, declarations.Requirement{Kind: ref.Kind, Value: ref.Value, State: ref.State, Condition: ref.Condition, Evidence: ref.Evidence})
+		}
+		for _, req := range reqs {
+			if !charge(remaining) {
+				return finish(out, append(reasons, "declaration_work_limit"))
+			}
+			d, relevant := parse(member, req)
+			if !relevant {
+				continue
+			}
+			d.RuleSet = ruleSet(u.Ecosystem)
+			if u.Ecosystem == "nuget" {
+				observed := links[member+"\x00"+d.Key]
+				if d.Version == "" {
+					version, source := centralVersion(observed, inputs)
+					if version != "" {
+						copyReq := req
+						copyReq.Value = d.Coordinate + "@" + version
+						d, _ = parse(member, copyReq)
+						d.RuleSet = ruleSet(u.Ecosystem)
+						d.VersionSource = source
+					}
+				}
+				d.Frameworks, d.Runtimes = fs, rs
+				d.Reason = first(d.Reason, contextReason)
+				in, f := inputs[member], x.files[member]
+				if f.Status != "complete" || f.SHA256 != in.SHA256 || f.RemainderSHA256 == "" || f.Unmodeled || !safeNugetLinks(observed) {
+					d.Reason = first(d.Reason, "nuget_metadata_or_static_semantics_unavailable")
+				}
+			}
+			add(d, p)
+		}
+	}
+	if u.Ecosystem == "gradle" {
+		catalog := path.Join(u.Root, "gradle/libs.versions.toml")
+		f, in := x.files[catalog], inputs[catalog]
+		entries, ambiguous := map[string]manifestfacts.CatalogEntry{}, map[string]bool{}
+		if len(f.CatalogEntries) <= manifestfacts.MaxCatalogEntries && f.Status == "complete" && in.Status == "complete" && f.SHA256 == in.SHA256 {
+			for _, e := range f.CatalogEntries {
+				if !charge(remaining) {
+					return finish(out, append(reasons, "declaration_work_limit"))
+				}
+				if !manifestfacts.ValidCatalogEntry(e) {
+					continue
+				}
+				if _, ok := entries[e.Alias]; ok {
+					ambiguous[e.Alias] = true
+				}
+				entries[e.Alias] = e
+			}
+		}
+		for _, g := range u.GradleDependencies {
+			if !charge(remaining) {
+				return finish(out, append(reasons, "declaration_work_limit"))
+			}
+			d := Direct{Member: g.Evidence, RuleSet: ruleSet("gradle"), Ecosystem: "maven", Scope: g.Configuration, VersionSource: g.Evidence}
+			value := g.Value
+			if strings.HasPrefix(value, "libs.") {
+				e, ok := entries[strings.TrimPrefix(value, "libs.")]
+				if ok && !ambiguous[e.Alias] && f.CatalogStatus == "complete" {
+					value = e.Module + ":" + e.Version
+					d.VersionSource = catalog
+				} else {
+					d.Reason = "missing_or_ambiguous_default_catalog"
+					value = ""
+				}
+			}
+			parts := strings.Split(value, ":")
+			if len(parts) == 3 && atom(parts[0]) && atom(parts[1]) {
+				d.Key = parts[0] + ":" + parts[1]
+				d.Coordinate = d.Key
+				d.Version = parts[2]
+			} else {
+				d.Reason = first(d.Reason, "unresolved_declaration_identity")
+			}
+			if !exact(d.Version) {
+				d.Reason = first(d.Reason, "unresolved_declaration_version")
+			}
+			if g.Kind != "dependency" {
+				d.Reason = "gradle_platform_or_constraint_not_direct"
+			}
+			if g.State != "declared" {
+				d.Reason = first(d.Reason, "conditional_or_unresolved_declaration")
+			}
+			if !slices.Contains(members, g.Evidence) {
+				d.Reason = first(d.Reason, "declaration_member_unobserved")
+			}
+			if !gradleScope(g.Configuration) {
+				d.Reason = first(d.Reason, "unsupported_gradle_configuration")
+			}
+			add(d, declarations.Project{ID: g.Evidence})
+		}
+	}
+	if u.Ecosystem == "nuget" {
+		for _, name := range legacy {
+			p, ok := x.projects[name]
+			if !ok {
+				reasons = append(reasons, "missing_legacy_packages_declarations")
+				continue
+			}
+			for _, req := range p.Requirements {
+				if !charge(remaining) {
+					return finish(out, append(reasons, "declaration_work_limit"))
+				}
+				d, relevant := parse(name, req)
+				if relevant {
+					d.Member = strings.TrimPrefix(u.ID, "nuget:")
+					d.RuleSet = ruleSet("nuget")
+					d.Reason = "legacy_packages_config_directness_unknown"
+					out = append(out, d)
+				}
+			}
+		}
+	}
+	return finish(out, reasons)
+}
+
+func safeNugetLinks(links []mapdoc.NuGetLink) bool {
+	if len(links) == 0 {
+		return false
+	}
+	for _, l := range links {
+		if l.State == "indeterminate" && l.Reason != "lock_evidence_unavailable" {
+			return false
+		}
+	}
+	return true
+}
+
+func centralVersion(links []mapdoc.NuGetLink, inputs map[string]mapdoc.ResolutionInput) (string, string) {
+	version, source := "", ""
+	for _, l := range links {
+		if l.CentralPath == "" || l.ReferenceVersion != "" || !resolutionrules.PlainNuGetVersion(l.CentralVersion) ||
+			inputs[l.CentralPath].Status != "complete" || l.State == "indeterminate" && l.Reason != "lock_evidence_unavailable" {
+			return "", ""
+		}
+		if version != "" && (version != l.CentralVersion || source != l.CentralPath) {
+			return "", ""
+		}
+		version, source = l.CentralVersion, l.CentralPath
+	}
+	return version, source
+}
+
+func finish(out []Direct, reasons []string) ([]Direct, []string) {
+	slices.SortFunc(out, func(a, b Direct) int {
+		return cmp.Or(strings.Compare(a.Member, b.Member),
+			strings.Compare(a.Ecosystem, b.Ecosystem),
+			strings.Compare(a.Key, b.Key),
+			strings.Compare(a.Scope, b.Scope),
+			strings.Compare(a.Version, b.Version),
+			strings.Compare(a.Coordinate, b.Coordinate),
+			strings.Compare(a.Reason, b.Reason),
+			strings.Compare(a.VersionSource, b.VersionSource))
+	})
+	// Distinct normalized spellings cannot silently establish a unique declaration.
+	for i := 0; i < len(out); {
+		j := i + 1
+		for j < len(out) && out[j].Member == out[i].Member && out[j].Ecosystem == out[i].Ecosystem && out[j].Key == out[i].Key && out[j].Scope == out[i].Scope {
+			j++
+		}
+		if j-i > 1 {
+			for k := i; k < j; k++ {
+				out[k].Reason = "duplicate_or_colliding_declarations"
+			}
+		}
+		i = j
+	}
+	slices.Sort(reasons)
+	return out, slices.Compact(reasons)
+}
+
+func supported(s string) bool {
+	return slices.Contains([]string{"maven", "nuget", "gradle", "npm", "pnpm", "yarn", "bun", "go", "python", "cargo"}, s)
+}
+func ruleSet(s string) string { return s + "-direct-package-comparison-v1" }
+func first(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}

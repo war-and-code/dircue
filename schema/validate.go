@@ -132,3 +132,24 @@ func ValidateSnapshotComparison(value any) error {
 	}
 	return compiled.Validate(value)
 }
+
+// ValidateReportBindings checks a bounded, decoded array of caller assertions.
+func ValidateReportBindings(value any) error {
+	compiled, err := compileReportBindings()
+	if err != nil {
+		return err
+	}
+	return compiled.Validate(value)
+}
+
+// ValidateReconciliation checks a bounded, decoded reconciliation document.
+func ValidateReconciliation(value any) error {
+	compiled, err := compileReconciliation()
+	if err != nil {
+		return err
+	}
+	return compiled.Validate(value)
+}
+
+var compileReportBindings = sync.OnceValues(func() (*jsonschema.Schema, error) { return compileBundled("report-bindings") })
+var compileReconciliation = sync.OnceValues(func() (*jsonschema.Schema, error) { return compileBundled("reconciliation") })

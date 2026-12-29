@@ -372,6 +372,8 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 		return
 	}
 	p.unit.NuGetLinks = result
+	// Retain declaration certainty independently from optional restore-lock evidence.
+	declarationUncertain := uncertain
 	locks := index.locks(project)
 	lockPath := ""
 	var lock *nugetLockObservation
@@ -442,7 +444,7 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 		key := strings.ToLower(ref.id)
 		matches := central.versionsByID[key]
 		version := ref.version
-		localUncertain := uncertain || ref.uncertain || refCounts[key] != 1
+		literalUncertain := declarationUncertain || ref.uncertain || refCounts[key] != 1
 		if strings.EqualFold(central.central, "true") {
 			if len(matches) == 1 {
 				if len(matches[0].version) > 4096 {
@@ -450,22 +452,26 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 					continue
 				}
 				base.CentralVersion = matches[0].version
-				localUncertain = localUncertain || matches[0].uncertain
+				literalUncertain = literalUncertain || matches[0].uncertain
 				if version != "" {
-					localUncertain = true
+					literalUncertain = true
 				} else {
 					version = matches[0].version
 				}
 			} else {
-				localUncertain = true
+				literalUncertain = true
 			}
 		} else if central.central != "" && !strings.EqualFold(central.central, "false") {
-			localUncertain = true
+			literalUncertain = true
 		}
 		if !resolutionrules.PlainNuGetVersion(version) {
-			localUncertain = true
+			literalUncertain = true
 		}
+		localUncertain := uncertain || literalUncertain
 		if lock == nil || !lock.valid || len(lock.groups) == 0 {
+			if len(locks) == 0 && !literalUncertain {
+				base.Reason = "lock_evidence_unavailable"
+			}
 			if !appendLink(base) {
 				return
 			}
