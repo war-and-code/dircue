@@ -107,6 +107,16 @@ class PyPIUvxReadinessTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(sleeps, [ready.RETRY_DELAY])
 
+    def test_tool_resolver_wraps_at_terminal_width(self):
+        error = ('  × No solution found when resolving tool dependencies:\n'
+                 '  ╰─▶ Because there is no version of dircue==1.12.0 and you require\n'
+                 '      dircue==1.12.0, we can conclude that your requirements are\n'
+                 '      unsatisfiable.\n').encode()
+        with self.assertRaises(ready.RetryableUvFailure):
+            ready.classify_uv_failure('1.12.0', 1, b'', error)
+        for invalid in (error.replace(b'1.12.0,', b'1.12.1,'), error + b'uvx crashed'):
+            self.assertIsNone(ready.classify_uv_failure('1.12.0', 1, b'', invalid))
+
     def test_tool_resolver_propagation(self):
         error = ('× No solution found when resolving tool dependencies:\n'
                  '╰─▶ Because there is no version of dircue==1.5.0 and you require\n'

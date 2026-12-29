@@ -13,15 +13,21 @@ SOURCE_SHA256 = '007123836ffec243f41c8b35584fb3db0498aa12a440a9e0efc675d0000f4c3
 URL = f'https://raw.githubusercontent.com/npm/ini/{REVISION}/lib/ini.js'
 
 
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    assert not args.output.exists()
+    require(not args.output.exists() and not args.output.is_symlink(), 'output must be fresh')
     fixtures = json.loads((Path(__file__).parent / 'npm-cases.json').read_text())
     # The oracle is trusted upstream tooling; no inspected repository code runs.
-    source = urllib.request.urlopen(URL, timeout=30).read(1024 * 1024)
-    assert hashlib.sha256(source).hexdigest() == SOURCE_SHA256, 'upstream oracle source differs'
+    with urllib.request.urlopen(URL, timeout=30) as response:
+        source = response.read(1024 * 1024 + 1)
+    require(hashlib.sha256(source).hexdigest() == SOURCE_SHA256, 'upstream oracle source differs')
     oracle = ROOT / '.cache/registries-oracle' / REVISION / 'ini.cjs'
     oracle.parent.mkdir(parents=True, exist_ok=True)
     oracle.write_bytes(source)
@@ -31,14 +37,14 @@ def main():
     observed = json.loads(subprocess.check_output(['go', 'run', './tests/registries/probe'], cwd=ROOT, input=payload))
     results = []
     for fixture, npm, report in zip(fixtures, actual, observed, strict=True):
-        assert npm['value'] == fixture['npm'], fixture['id'] + ': pinned npm interpretation changed'
+        require(npm['value'] == fixture['npm'], fixture['id'] + ': pinned npm interpretation changed')
         if 'npm_types' in fixture:
-            assert npm['types'] == fixture['npm_types'], fixture['id'] + ': pinned npm type changed'
+            require(npm['types'] == fixture['npm_types'], fixture['id'] + ': pinned npm type changed')
         origins = [d['endpoint']['origin'] for d in report['declarations'] if d.get('endpoint', {}).get('origin')]
-        assert origins == fixture['origins'] and report['status'] == fixture['status'], fixture['id'] + ': Go subset mismatch'
+        require(origins == fixture['origins'] and report['status'] == fixture['status'], fixture['id'] + ': Go subset mismatch')
         encoded = json.dumps(report)
         for sentinel in ['synthetic-user', 'synthetic-password', 'synthetic-query', 'synthetic-fragment', 'synthetic-auth-token']:
-            assert sentinel not in encoded, fixture['id'] + ': sentinel escaped'
+            require(sentinel not in encoded, fixture['id'] + ': sentinel escaped')
         results.append({'id': fixture['id'], 'passed': True, 'status': report['status'], 'origins': origins})
     receipt = {'passed': True, 'upstream_url': URL, 'upstream_revision': REVISION,
                'upstream_source_sha256': hashlib.sha256(source).hexdigest(),

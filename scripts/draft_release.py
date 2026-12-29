@@ -30,6 +30,8 @@ PLATFORMS = tuple(worker_release.TARGETS)
 MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_SIGNING_BUNDLE_BYTES = 1024 * 1024
 SIGNING_BUNDLE = "SHA256SUMS.sigstore.json"
+SBOM_NAMES = ("core.spdx.json", "core.cdx.json", "worker.spdx.json", "worker.cdx.json")
+QUALITY_NAMES = (*SBOM_NAMES, "reproducibility.json", "benchmark.json", "release-quality.json")
 
 
 def digest(data):
@@ -347,7 +349,12 @@ def upload(output, version, commit, notes):
     ensure_remote_unused(repo, version, commit)
     receipt = json.loads((output / 'release-candidate.json').read_bytes())
     checked(receipt['version'] == version and receipt['commit'] == commit and receipt['notes_sha256'] == digest(notes) and receipt['draft_only'] is True, 'draft receipt identity mismatch')
-    sums = checksums((output / 'SHA256SUMS').read_bytes())
+    manifest = output / 'SHA256SUMS'
+    checked(manifest.is_file() and not manifest.is_symlink(), 'invalid upload manifest')
+    manifest_bytes = manifest.read_bytes()
+    sums = checksums(manifest_bytes)
+    if int(version.split('.')[0]) >= 2:
+        checked(set(QUALITY_NAMES) <= set(sums), 'release evidence missing from upload')
     checked(set(sums) == {p.name for p in output.iterdir()} - {'SHA256SUMS'}, 'upload asset inventory mismatch')
     checked(SIGNING_BUNDLE not in sums, 'signing bundle collides with release assets')
     checked(all(not (output / name).is_symlink() and digest((output / name).read_bytes()) == checksum for name, checksum in sums.items()), 'upload asset checksum mismatch')
@@ -358,16 +365,19 @@ def upload(output, version, commit, notes):
         subprocess.run(['gh', 'release', 'create', 'v' + version, '--repo', repo, '--draft', '--verify-tag',
                         '--title', 'dircue ' + version, '--notes-file', str(path),
                         *[str(output / name) for name in sorted(sums)], str(output / 'SHA256SUMS'), str(bundle)], check=True, env=dict(os.environ, GH_HOST='github.com'))
-    verify_uploaded_draft(output, repo, version, bundle=bundle, bundle_sha256=bundle_hash)
+    verify_uploaded_draft(output, repo, version, bundle=bundle, bundle_sha256=bundle_hash,
+                          asset_hashes={**sums, 'SHA256SUMS': digest(manifest_bytes)})
 
 
-def verify_uploaded_draft(output, repo, version, bundle=None, bundle_sha256=None):
+def verify_uploaded_draft(output, repo, version, bundle=None, bundle_sha256=None, asset_hashes=None):
     command = ['gh', 'release', 'view', 'v' + version, '--repo', repo, '--json', 'isDraft,tagName']
     def require_draft():
         state = json.loads(subprocess.check_output(command, env=dict(os.environ, GH_HOST='github.com')))
         checked(state.get('isDraft') is True and state.get('tagName') == 'v' + version, 'release is no longer the expected draft')
     require_draft()
-    expected = {file.name: digest(file.read_bytes()) for file in output.iterdir()}
+    expected = {file.name: digest(file.read_bytes()) for file in output.iterdir()
+                if file.is_file() and not file.is_symlink()}
+    checked(asset_hashes is None or expected == asset_hashes, 'release assets changed during upload')
     if bundle is not None:
         checked(bundle.name == SIGNING_BUNDLE and bundle.name not in expected, 'invalid signing bundle name or collision')
         actual_hash = digest(read_signing_bundle(bundle))

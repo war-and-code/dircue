@@ -116,11 +116,14 @@ def classify_uv_failure(version, returncode, stdout, stderr):
     if returncode == 1:
         # Only the tool resolver's pinned-version diagnostic is known to
         # use exit 1. Do not extend transport retries to application errors.
-        if re.fullmatch(
-                r'\s*×\s*No solution found when resolving tool dependencies:\s*'
-                rf'╰─▶\s*Because there is no version of dircue=={pin} and you require\s+'
-                rf'dircue=={pin}, we can conclude that your requirements are unsatisfiable\.\s*',
-                output):
+        # uv wraps this message to the terminal width, including in the
+        # middle of the explanation. Match every token and both pins.
+        expected = (
+            "× No solution found when resolving tool dependencies: "
+            f"╰─▶ Because there is no version of dircue=={version} and you require "
+            f"dircue=={version}, we can conclude that your requirements are unsatisfiable."
+        )
+        if output.split() == expected.split():
             raise RetryableUvFailure('uv could not resolve the pinned dircue tool version')
         return
     # A mixed diagnostic can include unrelated application errors.

@@ -1,20 +1,41 @@
-#!/usr/bin/env python3
 """Verify, prepare and attach release-quality evidence without publishing."""
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
-from pathlib import Path
 import re
 import statistics
+from pathlib import Path
 
 import draft_release as draft
 import wheels
 
 SYFT_IMAGE = "anchore/syft@sha256:500e2d872ac019436926e8322b4fc1f39441d94d21f6f4046c6ff29b30e8cb02"
-NAMES = ("core.spdx.json", "core.cdx.json", "worker.spdx.json", "worker.cdx.json")
+NAMES = draft.SBOM_NAMES
+REBUILD_SCOPE = (
+    "linux-amd64 core archive; native Linux build independently rebuilt on macOS"
+)
 MAX_EVIDENCE = 32 * 1024 * 1024
+
+
+def document(data):
+    def unique_fields(pairs):
+        result = dict(pairs)
+        draft.checked(len(result) == len(pairs), "duplicate JSON member")
+        return result
+
+    def finite(value):
+        number = float(value)
+        draft.checked(math.isfinite(number), "nonfinite JSON number")
+        return number
+
+    obj = json.loads(
+        data, object_pairs_hook=unique_fields, parse_float=finite, parse_constant=finite
+    )
+    draft.checked(isinstance(obj, dict), "expected a JSON object")
+    return obj
 
 
 def read(path):
@@ -71,7 +92,7 @@ def compare(reference, rebuilt, version, commit):
         "version": version,
         "commit": commit,
         "status": "match",
-        "scope": "linux-amd64 core archive; native Linux build independently rebuilt on macOS",
+        "scope": REBUILD_SCOPE,
         "archive": left["name"],
         "sha256": a,
     }
@@ -103,8 +124,14 @@ def prepare(candidate, output, version, commit):
 
 def validate_sbom(name, data, version, binary_sha):
     """Check the pinned generator's document shape and subject, not full spec conformance."""
-    obj = json.loads(data)
-    draft.checked(name in NAMES and isinstance(obj, dict), "unexpected SBOM")
+    obj = document(data)
+    draft.checked(name in NAMES, "unexpected SBOM")
+
+    def has_strings(row, *keys):
+        return isinstance(row, dict) and all(
+            isinstance(row.get(k), str) and row[k].strip() for k in keys
+        )
+
     subject = f"dircue-{name.split('.')[0]}-{binary_sha}"
     if name.endswith(".spdx.json"):
         packages = obj.get("packages")
@@ -115,12 +142,9 @@ def validate_sbom(name, data, version, binary_sha):
             and isinstance(packages, list)
             and len(packages) > 1
             and all(
-                isinstance(p, dict)
-                and p.get("name")
-                and p.get("SPDXID")
-                and p.get("downloadLocation")
-                for p in packages
-            ),
+                has_strings(p, "name", "SPDXID", "downloadLocation") for p in packages
+            )
+            and len({p["SPDXID"] for p in packages}) == len(packages),
             "invalid or empty SPDX document",
         )
         roots = [
@@ -145,47 +169,77 @@ def validate_sbom(name, data, version, binary_sha):
         draft.checked(
             obj.get("bomFormat") == "CycloneDX"
             and obj.get("specVersion") == "1.7"
-            and obj.get("version") == 1
+            and type(obj.get("version")) is int
+            and obj["version"] == 1
             and root.get("name") == subject
             and root.get("version") == version
             and isinstance(components, list)
             and components
-            and all(
-                isinstance(p, dict)
-                and p.get("name")
-                and p.get("type")
-                and p.get("bom-ref")
-                for p in components
-            ),
+            and all(has_strings(p, "name", "type", "bom-ref") for p in components)
+            and len({p["bom-ref"] for p in components}) == len(components),
             "invalid or empty CycloneDX document",
         )
 
 
+def benchmark_harness():
+    spec = importlib.util.spec_from_file_location(
+        "release_benchmark", draft.ROOT / "tests/bench/run.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def validate_benchmark(bench, candidate_sha):
+    harness = benchmark_harness()
     manifest = read(draft.ROOT / "tests/bench/scenarios.json")
+    expected = document(manifest)["scenarios"]
+    inputs = {
+        s["name"]: {
+            path: harness.digest_tree(draft.ROOT, path, s.get("exclude", []))
+            for path in s["inputs"]
+        }
+        for s in expected
+    }
     binaries = bench.get("binaries", {})
     baseline = binaries.get("baseline", {}).get("sha256", "")
     method = bench.get("methodology", {})
     scenarios = bench.get("scenarios", [])
     draft.checked(
-        bench.get("passed") is True
+        bench.get("schema_version") == "1.0.0"
+        and bench.get("passed") is True
+        and bench.get("performance_passed") is None
+        and bench.get("corpus_inputs_before")
+        == bench.get("corpus_inputs_after")
+        == inputs
         and bench.get("status") == "complete"
         and bench.get("manifest_sha256") == hash_bytes(manifest)
         and binaries.get("candidate", {}).get("sha256") == candidate_sha
         and re.fullmatch(r"[0-9a-f]{64}", baseline)
         and baseline != candidate_sha
-        and method.get("runs") == 3
-        and method.get("warmup") == 1
-        and [s["name"] for s in scenarios]
-        == [s["name"] for s in json.loads(manifest)["scenarios"]],
+        and type(method.get("runs")) is int
+        and method["runs"] == 3
+        and type(method.get("warmup")) is int
+        and method["warmup"] == 1
+        and [s["name"] for s in scenarios] == [s["name"] for s in expected],
         "benchmark identity, scenario inventory or status mismatch",
     )
-    for scenario in scenarios:
+    medians = {}
+    for scenario, plan in zip(scenarios, expected, strict=True):
+        name = plan["name"]
+        draft.checked(
+            scenario.get("inputs") == inputs[name]
+            and scenario.get("excluded_input_paths") == plan.get("exclude", [])
+            and scenario.get("env_overrides") == plan.get("env", {})
+            and scenario.get("provenance") == plan.get("provenance", {}),
+            "benchmark scenario inputs mismatch",
+        )
         outputs = scenario["outputs"]
         signature = outputs["baseline"]
         draft.checked(
             signature == outputs["candidate"]
-            and signature.get("exit_code") == 0
+            and type(signature.get("exit_code")) is int
+            and signature["exit_code"] == 0
             and all(
                 type(signature.get(stream + "_bytes")) is int
                 and signature[stream + "_bytes"] >= 0
@@ -194,7 +248,18 @@ def validate_benchmark(bench, candidate_sha):
             ),
             "invalid benchmark preflight",
         )
+        medians[name] = {}
+        cwd = harness.resolve_cwd(plan.get("cwd", "{corpus}"), draft.ROOT)
+        args = [harness.expand(arg, draft.ROOT, cwd) for arg in plan["args"]]
         for role in ("baseline", "candidate"):
+            draft.checked(
+                scenario["commands"][role]
+                == {
+                    "argv": [binaries[role]["path"], *args],
+                    "cwd": str(cwd),
+                },
+                "benchmark command mismatch",
+            )
             timing = scenario["timing"][role]
             samples = timing["samples"]
             draft.checked(
@@ -204,23 +269,44 @@ def validate_benchmark(bench, candidate_sha):
             for index, sample in enumerate(samples):
                 time = sample.get("seconds")
                 draft.checked(
-                    sample.get("iteration") == index
+                    type(sample.get("iteration")) is int
+                    and sample["iteration"] == index
+                    and sample.get("order")
+                    == (
+                        ["baseline", "candidate"]
+                        if index % 2 == 0
+                        else ["candidate", "baseline"]
+                    )
                     and type(time) in (int, float)
                     and math.isfinite(time)
                     and time > 0
                     and all(sample.get(k) == v for k, v in signature.items()),
                     "invalid benchmark sample",
                 )
+            summary = harness.timing_summary(samples)
             draft.checked(
-                timing["median_seconds"]
-                == statistics.median(s["seconds"] for s in samples),
-                "benchmark median mismatch",
+                all(timing.get(key) == value for key, value in summary.items()),
+                "benchmark timing summary mismatch",
             )
+            medians[name][role] = summary["median_seconds"]
+        pairs = [
+            a["seconds"] / b["seconds"]
+            for a, b in zip(
+                scenario["timing"]["baseline"]["samples"],
+                scenario["timing"]["candidate"]["samples"],
+            )
+        ]
+        draft.checked(
+            scenario.get("paired_speedups") == pairs
+            and scenario.get("paired_speedup_median") == statistics.median(pairs),
+            "benchmark paired timings mismatch",
+        )
+    return medians
 
 
 def finalize(assets, evidence, version, commit):
     receipt_path = assets / "release-candidate.json"
-    receipt = json.loads(read(receipt_path))
+    receipt = document(read(receipt_path))
     draft.checked(
         receipt["version"] == version
         and receipt["commit"] == commit
@@ -240,12 +326,15 @@ def finalize(assets, evidence, version, commit):
     )
     additions = {
         name: read(evidence / name)
-        for name in (*NAMES, "reproducibility.json", "benchmark.json")
+        for name in draft.QUALITY_NAMES
+        if name != "release-quality.json"
     }
-    rebuild = json.loads(additions["reproducibility.json"])
+    rebuild = document(additions["reproducibility.json"])
     archive = f"dircue_{version}_linux_amd64.tar.gz"
     draft.checked(
-        rebuild.get("status") == "match"
+        rebuild.get("schema_version") == "1.0.0"
+        and rebuild.get("scope") == REBUILD_SCOPE
+        and rebuild.get("status") == "match"
         and rebuild.get("version") == version
         and rebuild.get("commit") == commit
         and rebuild.get("archive") == archive
@@ -261,9 +350,12 @@ def finalize(assets, evidence, version, commit):
         assets / worker_name, "linux-amd64", version, commit
     )
     core = wheels.archive_payload((assets / archive).read_bytes(), False)
-    inputs = json.loads(read(evidence / "inputs.json"))
+    inputs = document(read(evidence / "inputs.json"))
     draft.checked(
-        inputs.get("core_sha256") == row["core_sha256"] == hash_bytes(core["dircue"])
+        set(inputs) == {"core_sha256", "worker_sha256", "worker_lock_sha256"}
+        and inputs.get("core_sha256")
+        == row["core_sha256"]
+        == hash_bytes(core["dircue"])
         and inputs.get("worker_sha256")
         == row["worker_sha256"]
         == worker["binary_sha256"]
@@ -271,7 +363,9 @@ def finalize(assets, evidence, version, commit):
         == hash_bytes(payload["source/Cargo.lock"]),
         "SBOM input identity mismatch",
     )
-    validate_benchmark(json.loads(additions["benchmark.json"]), row["core_sha256"])
+    medians = validate_benchmark(
+        document(additions["benchmark.json"]), row["core_sha256"]
+    )
     for name in NAMES:
         validate_sbom(
             name, additions[name], version, inputs[name.split(".")[0] + "_sha256"]
@@ -283,6 +377,7 @@ def finalize(assets, evidence, version, commit):
         "syft_image": SYFT_IMAGE,
         "scope": "SBOMs cover linux-amd64 core binary and worker binary plus committed Cargo lock; lock may include non-runtime dependencies",
         "quality_scope": "same-source differently packaged binaries; descriptive timings, no speedup or regression claim",
+        "benchmark_median_seconds": medians,
         "sbom_inputs": inputs,
         "files": {k: hash_bytes(v) for k, v in sorted(additions.items())},
     }
@@ -334,7 +429,14 @@ def main():
             print(json.dumps(prepare(a.candidate, a.output, a.version, a.commit)))
         else:
             finalize(a.assets, a.evidence, a.version, a.commit)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as e:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+    ) as e:
         p.exit(1, f"release evidence: {e}\n")
 
 

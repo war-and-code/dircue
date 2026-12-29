@@ -37,7 +37,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
             prototypes/structural/driver/go.mod
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -49,7 +50,11 @@ jobs:
           python scripts/wheels.py --release-dir .cache/native-release/core --output .cache/native-release/wheels
           python scripts/wheel_release_smoke.py --release-dir .cache/native-release/core --wheel-dir .cache/native-release/wheels --platform ${{ matrix.platform }} --version ${{ env.DIRCUE_CI_VERSION }} --output .cache/native-release/wheel-smoke.json
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.94.0 --profile minimal --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal --component clippy --target ${{ matrix.target }}
+          # Cargo invokes rustc and Clippy by name. Prefer this toolchain over system installs.
+          echo "$(rustup run 1.94.0 rustc --print sysroot)/bin" >> "$GITHUB_PATH"
       - name: Cache Rust dependencies, crate sources, and build outputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -62,10 +67,8 @@ jobs:
           key: rust-structural-worker-v1-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.target }}-1.94.0-${{ hashFiles('prototypes/structural/worker/Cargo.lock', 'prototypes/structural/worker/Cargo.toml', '.cargo/config.toml', 'prototypes/structural/worker/.cargo/config.toml') }}
           restore-keys: |
             rust-structural-worker-v1-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.target }}-1.94.0-
-      - name: Install pinned Clippy component
-        run: rustup component add --toolchain 1.94.0 clippy
       - name: Clippy native worker
-        run: rustup run 1.94.0 cargo-clippy clippy --locked --manifest-path prototypes/structural/worker/Cargo.toml -- -D warnings
+        run: cargo clippy --locked --all-targets --manifest-path prototypes/structural/worker/Cargo.toml -- -D warnings
       - name: Test native worker
         run: rustup run 1.94.0 cargo test --locked --manifest-path prototypes/structural/worker/Cargo.toml
       - name: Audit Rust dependencies for known advisories

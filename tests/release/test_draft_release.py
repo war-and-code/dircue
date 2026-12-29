@@ -522,10 +522,10 @@ class AssemblyContracts(unittest.TestCase):
 
 
 class SigningBundleContracts(unittest.TestCase):
-    def fixture(self, base):
+    def fixture(self, base, version='1.2.3'):
         output = base / 'assets'
         output.mkdir()
-        notes, version, commit = b'notes', '1.2.3', 'a' * 40
+        notes, commit = b'notes', 'a' * 40
         data = b'release asset'
         (output / 'example.tar.gz').write_bytes(data)
         receipt = {'version': version, 'commit': commit, 'notes_sha256': draft.digest(notes),
@@ -607,6 +607,34 @@ class SigningBundleContracts(unittest.TestCase):
                      mock.patch.object(subprocess, 'run', side_effect=download), \
                      self.assertRaisesRegex(ValueError, 'downloaded release asset'):
                     draft.verify_uploaded_draft(output, 'owner/project', version, bundle=bundle)
+
+    def test_v2_draft_requires_finalized_quality_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            args = self.fixture(Path(temp), version='2.0.0-rc.1')
+            (Path(temp) / draft.SIGNING_BUNDLE).write_bytes(b'bundle')
+            with mock.patch.object(draft, 'github_context', return_value='owner/project'), \
+                 mock.patch.object(draft, 'ensure_remote_unused'), \
+                 mock.patch.object(subprocess, 'run') as create, \
+                 self.assertRaisesRegex(ValueError, 'release evidence missing'):
+                output, notes, version, commit = args
+                draft.upload(output, version, commit, notes)
+            create.assert_not_called()
+
+    def test_assets_must_match_pre_upload_hashes(self):
+        for name in ('example.tar.gz', 'SHA256SUMS'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                output, notes, version, commit = self.fixture(Path(temp))
+                (Path(temp) / draft.SIGNING_BUNDLE).write_bytes(b'bundle')
+
+                def change_asset(*args, **kwargs):
+                    (output / name).write_bytes(b'changed during upload')
+
+                with mock.patch.object(draft, 'github_context', return_value='owner/project'), \
+                     mock.patch.object(draft, 'ensure_remote_unused'), \
+                     mock.patch.object(subprocess, 'run', side_effect=change_asset), \
+                     mock.patch.object(subprocess, 'check_output', return_value=b'{"isDraft":true,"tagName":"v1.2.3"}'), \
+                     self.assertRaisesRegex(ValueError, 'release assets changed during upload'):
+                    draft.upload(output, version, commit, notes)
 
     def test_bundle_change_between_upload_and_verification_fails(self):
         with tempfile.TemporaryDirectory() as temp:

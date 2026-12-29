@@ -1,14 +1,16 @@
+import contextlib
+import io
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-import release_evidence as evidence
 import draft_release as draft
+import release_evidence as evidence
 
 
 class ReleaseEvidenceTests(unittest.TestCase):
@@ -60,6 +62,8 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.write(
             "reproducibility.json",
             {
+                "schema_version": "1.0.0",
+                "scope": evidence.REBUILD_SCOPE,
                 "status": "match",
                 "version": self.version,
                 "commit": self.commit,
@@ -75,40 +79,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 "worker_lock_sha256": evidence.hash_bytes(b"lock"),
             },
         )
-        manifest = ROOT / "tests/bench/scenarios.json"
-        output = {
-            "exit_code": 0,
-            "stdout_bytes": 1,
-            "stdout_sha256": "a" * 64,
-            "stderr_bytes": 0,
-            "stderr_sha256": evidence.hash_bytes(b""),
-        }
-        timing = {
-            "runs": 3,
-            "median_seconds": 2,
-            "samples": [dict(output, iteration=i, seconds=i + 1) for i in range(3)],
-        }
-        self.write(
-            "benchmark.json",
-            {
-                "status": "complete",
-                "passed": True,
-                "manifest_sha256": evidence.hash_file(manifest),
-                "binaries": {
-                    "candidate": {"sha256": core},
-                    "baseline": {"sha256": "a" * 64},
-                },
-                "methodology": {"runs": 3, "warmup": 1},
-                "scenarios": [
-                    {
-                        "name": s["name"],
-                        "timing": {"baseline": timing, "candidate": timing},
-                        "outputs": {"baseline": output, "candidate": output},
-                    }
-                    for s in json.loads(manifest.read_bytes())["scenarios"]
-                ],
-            },
-        )
+        self.record_benchmark()
         for name in evidence.NAMES:
             component = name.split(".")[0]
             sha = core if component == "core" else worker
@@ -154,6 +125,48 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 },
             )
 
+    def record_benchmark(self):
+        harness = evidence.benchmark_harness()
+        baseline = self.root / "baseline"
+        candidate = self.root / "candidate"
+        for binary, payload in [(baseline, b"baseline"), (candidate, b"core")]:
+            binary.write_bytes(payload)
+            binary.chmod(0o755)
+
+        def execute(binary, scenario, corpus):
+            cwd = harness.resolve_cwd(scenario["_cwd_template"], corpus)
+            args = [harness.expand(arg, corpus, cwd) for arg in scenario["args"]]
+            return {
+                "exit_code": 0,
+                "stdout": b"result",
+                "stderr": b"",
+                "seconds": 2 if binary.name == baseline.name else 1,
+                "command": [str(binary), *args],
+                "cwd": str(cwd),
+            }
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = harness.main(
+                [
+                    "--manifest",
+                    str(ROOT / "tests/bench/scenarios.json"),
+                    "--corpus-root",
+                    str(ROOT),
+                    "--baseline",
+                    str(baseline),
+                    "--candidate",
+                    str(candidate),
+                    "--runs",
+                    "3",
+                    "--warmup",
+                    "1",
+                    "--output",
+                    str(self.evidence / "benchmark.json"),
+                ],
+                execute=execute,
+            )
+        self.assertEqual(result, 0)
+
     def test_swapped_or_truncated_documents_rejected(self):
         for suffix in ("spdx.json", "cdx.json"):
             path = self.evidence / ("core." + suffix)
@@ -174,6 +187,9 @@ class ReleaseEvidenceTests(unittest.TestCase):
             ("reproducibility.json", {"archive": None, "sha256": None}),
             ("inputs.json", {"worker_lock_sha256": "0" * 64}),
             ("core.spdx.json", {"relationships": []}),
+            ("inputs.json", {"unexpected": "value"}),
+            ("core.cdx.json", {"version": True}),
+            ("reproducibility.json", {"scope": "other"}),
         ]:
             path = self.evidence / name
             original = path.read_bytes()
@@ -182,10 +198,32 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 evidence.finalize(self.assets, self.evidence, self.version, self.commit)
             path.write_bytes(original)
 
+    def test_ambiguous_evidence_fails_before_attachment(self):
+        path = self.evidence / "core.cdx.json"
+        original = path.read_bytes()
+        doc = json.loads(original)
+        doc["components"] *= 2
+        for invalid in (
+            original.replace(b"{", b'{"version": 2,', 1),
+            json.dumps(doc).encode(),
+        ):
+            path.write_bytes(invalid)
+            with self.assertRaises(ValueError):
+                evidence.finalize(self.assets, self.evidence, self.version, self.commit)
+            self.assertFalse((self.assets / path.name).exists())
+
     def test_timings_must_match_preflight_and_manifest(self):
         original = (self.evidence / "benchmark.json").read_bytes()
         for mutate in (
             lambda d: d["scenarios"].pop(),
+            lambda d: d["corpus_inputs_after"].clear(),
+            lambda d: d["scenarios"][0]["inputs"].clear(),
+            lambda d: d["scenarios"][0]["commands"]["candidate"]["argv"].pop(),
+            lambda d: d["scenarios"][0]["timing"]["baseline"].update(p95_seconds=99),
+            lambda d: d["scenarios"][0].update(paired_speedup_median=99),
+            lambda d: d["scenarios"][0]["timing"]["baseline"]["samples"][0][
+                "order"
+            ].reverse(),
             lambda d: d["binaries"]["baseline"].update(d["binaries"]["candidate"]),
             lambda d: d["scenarios"][0]["timing"]["candidate"]["samples"].pop(),
             lambda d: d["scenarios"][0]["timing"]["baseline"].update(median_seconds=99),
@@ -219,6 +257,11 @@ class ReleaseEvidenceTests(unittest.TestCase):
         evidence.finalize(self.assets, self.evidence, self.version, self.commit)
         sums = draft.checksums((self.assets / "SHA256SUMS").read_bytes())
         self.assertIn("release-quality.json", sums)
+        quality = json.loads((self.assets / "release-quality.json").read_bytes())
+        self.assertEqual(
+            quality["benchmark_median_seconds"]["legacy-languages"],
+            {"baseline": 2, "candidate": 1},
+        )
         self.assertEqual(
             set(sums), {p.name for p in self.assets.iterdir()} - {"SHA256SUMS"}
         )
@@ -239,6 +282,8 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.write(
             "reproducibility.json",
             {
+                "schema_version": "1.0.0",
+                "scope": evidence.REBUILD_SCOPE,
                 "status": "match",
                 "version": self.version,
                 "commit": self.commit,

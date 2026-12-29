@@ -228,7 +228,7 @@ mod tests {
             for _ in 0..(seed * 5) {
                 // Small values deliberately create ties at the retention boundary.
                 let random = next_generated(&mut state);
-                values.push(if random % 3 == 0 { random % 16 } else { random });
+                values.push(if random.is_multiple_of(3) { random % 16 } else { random });
             }
             for order in 0..3 {
                 if order == 1 {
