@@ -63,7 +63,7 @@
     "identity": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["snapshot_sha256", "mode", "declarations_version", "declaration_documents", "declaration_bytes", "registry_version", "registry_configurations"],
+      "required": ["snapshot_sha256", "mode", "declaration_coverage", "declarations_version", "declaration_limits", "ecosystem_budgets", "registry_version", "registry_scope", "registry_coverage"],
       "properties": {
         "snapshot_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "mode": {"enum": ["git", "directory"]},
@@ -73,13 +73,18 @@
         "selection": {"$ref": "snapshot.schema.json#/$defs/selection"},
         "resolution_version": {"type": "string", "minLength": 1, "maxLength": 128},
         "resolution_rules": {"type": "string", "minLength": 1, "maxLength": 128},
-        "declaration_documents": {"type": "integer", "minimum": 1},
-        "declaration_bytes": {"type": "integer", "minimum": 1},
+        "declaration_limits": {"$ref": "declarations.schema.json#/properties/limits"},
+        "ecosystem_budgets": {"type": "boolean"},
+        "registry_scope": {"$ref": "profile.schema.json#/$defs/registries/properties/scope"},
+        "registry_coverage": {"$ref": "profile.schema.json#/$defs/registries/properties/coverage"},
         "registry_version": {"type": "string", "minLength": 1, "maxLength": 128},
-        "registry_configurations": {"type": "integer", "minimum": 1},
         "declarations_version": {"type": "string", "minLength": 1, "maxLength": 128},
         "manifest_facts_version": {"type": "string", "minLength": 1, "maxLength": 128},
         "target_version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "declaration_coverage": {"$ref": "declarations.schema.json#/properties/coverage"},
+        "manifest_facts_truncated": {"type": "boolean"},
+        "target_coverage": {"$ref": "targets.schema.json#/$defs/coverage"},
+        "target_omissions": {"$ref": "targets.schema.json#/$defs/report/properties/omissions"},
         "target_limits": {"$ref": "targets.schema.json#/$defs/limits"}
       }
     },
@@ -92,6 +97,8 @@
         "ecosystem": {"type": "string", "minLength": 1, "maxLength": 128},
         "status": {"enum": ["added", "removed", "changed", "unchanged", "unmappable"]},
         "reason": {"type": "string", "minLength": 1, "maxLength": 128},
+        "base_adapter": {"type": "string", "minLength": 1, "maxLength": 128},
+        "head_adapter": {"type": "string", "minLength": 1, "maxLength": 128},
         "base_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "head_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "omitted_inputs": {"type": "integer", "minimum": 1},
@@ -138,6 +145,7 @@
         "id": {"type": "string", "minLength": 1, "maxLength": 2048},
         "scope": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"},
         "status": {"enum": ["equal", "different", "unavailable", "incompatible"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 128},
         "base_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "head_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
       }

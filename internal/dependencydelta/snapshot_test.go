@@ -155,3 +155,42 @@ func TestSavedProfileContradictionAndChangedCatalog(t *testing.T) {
 		t.Fatalf("default catalog module/version.ref bump missing: %+v", d)
 	}
 }
+
+func TestSavedSnapshotMissingProjectDoesNotInventRemoval(t *testing.T) {
+	a := snapshot(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"1"}}`}, 1)
+	b := snapshot(t, map[string]string{"package.json": `{"name":"app","dependencies":{"a":"1"}}`}, 2)
+	b.Profile.Declarations.Projects = nil
+	b.Profile.Declarations.Coverage.OmittedFiles = 1
+	x := dependencydelta.NewIndex(a.Profile.Declarations, a.ManifestFacts)
+	y := dependencydelta.NewIndex(b.Profile.Declarations, b.ManifestFacts)
+	d := dependencydelta.Compare(&a.Map.ResolutionUnits.Units[0], &b.Map.ResolutionUnits.Units[0], x, y, dependencydelta.Limits{})
+	if len(d.Removed) != 0 || len(d.Added) != 0 || d.Coverage != "partial" {
+		t.Fatalf("partially missing saved declarations manufactured absence: %+v", d)
+	}
+}
+
+func TestSavedLiteralRemovalsWithIndependentCoverageGaps(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest, base, head string
+		extras                     map[string]string
+	}{{"gradle", "build.gradle", "dependencies { implementation 'g:a:1' }", "dependencies {}", map[string]string{"settings.gradle": "rootProject.name='app'\n"}}, {"gradle_catalog", "build.gradle", "dependencies { implementation(libs.core) }", "dependencies {}", map[string]string{"settings.gradle": "rootProject.name='app'\n", "gradle/libs.versions.toml": "[libraries]\ncore='g:a:1'\n"}}, {"pnpm", "package.json", `{"name":"app","packageManager":"pnpm@10","dependencies":{"a":"1"}}`, `{"name":"app","packageManager":"pnpm@10","dependencies":{}}`, map[string]string{"pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .: {}\n"}}, {"yarn", "package.json", `{"name":"app","packageManager":"yarn@1","dependencies":{"a":"1"}}`, `{"name":"app","packageManager":"yarn@1","dependencies":{}}`, map[string]string{"yarn.lock": "# yarn lockfile v1\n"}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{}
+			for p, s := range tc.extras {
+				files[p] = s
+			}
+			files[tc.manifest] = tc.base
+			a := snapshot(t, files, 1)
+			files[tc.manifest] = tc.head
+			b := snapshot(t, files, 2)
+			b.Profile.Declarations.Coverage.OmittedFiles++ // An unrelated omitted manifest must not erase this manifest's proof.
+			x := dependencydelta.NewIndex(a.Profile.Declarations, a.ManifestFacts)
+			y := dependencydelta.NewIndex(b.Profile.Declarations, b.ManifestFacts)
+			old, next := &a.Map.ResolutionUnits.Units[0], &b.Map.ResolutionUnits.Units[0]
+			d := dependencydelta.Compare(old, next, x, y, dependencydelta.Limits{})
+			if len(d.Removed) != 1 || len(d.Added) != 0 {
+				t.Fatalf("supported literal removal lost: %+v; unit %+v; declarations %+v", d, next, b.Profile.Declarations)
+			}
+		})
+	}
+}

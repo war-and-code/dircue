@@ -172,7 +172,7 @@ func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotR
 		r.report.Targets.Associate(&d)
 	}
 	r.report.ManifestFacts = r.facts.Result()
-	if err := r.report.validateContextIDs(); err != nil {
+	if _, err := r.report.resolveContexts(); err != nil {
 		return SnapshotReport{}, err
 	}
 	return r.report, nil

@@ -13,12 +13,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/war-and-code/dircue/v2/internal/artifacts"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 	"github.com/war-and-code/dircue/v2/internal/formats"
 	"github.com/war-and-code/dircue/v2/internal/projects"
-	"github.com/war-and-code/dircue/v2/internal/resolution"
 )
 
-const Version = "1.0.0"
+const Version = "1.1.0"
+const PreviousVersion = "1.0.0"
 const outputReserve = 1536
 
 type Limits struct {
@@ -107,7 +108,7 @@ type Report struct {
 
 func Kind(p string, executable bool) string {
 	b := strings.ToLower(path.Base(p))
-	if b == "dockerfile" || b == "containerfile" || strings.HasPrefix(b, "dockerfile.") || strings.HasPrefix(b, "containerfile.") {
+	if b == "dockerfile" || b == "containerfile" || strings.HasPrefix(b, "dockerfile.") || strings.HasPrefix(b, "containerfile.") || strings.HasSuffix(b, ".dockerfile") || strings.HasSuffix(b, ".containerfile") {
 		return "container_definition"
 	}
 	if strings.Contains(p, "/blobs/sha256/") || strings.HasPrefix(p, "blobs/sha256/") {
@@ -125,7 +126,7 @@ func Kind(p string, executable bool) string {
 	case ".dll", ".exe", ".so", ".dylib", ".a", ".o", ".class":
 		return "compiled_artifact"
 	}
-	if projects.IsManifest(p) || resolution.IsInput(p) {
+	if declarations.IsManifest(p) || projects.IsManifest(p) {
 		return "manifest"
 	}
 	if executable {
@@ -141,13 +142,23 @@ func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(
 func New(l Limits) *Report {
 	return &Report{Provider: "dircue-targets", Version: Version, Status: "complete", Limits: l.Defaults(), Coverage: Coverage{Enumeration: "complete", Identity: "complete", Inspection: "complete"}, Entries: []Entry{}, Omissions: map[string]int64{}}
 }
+
+// A skipped subtree or capped association does not identify a specific
+// number of omitted targets. Only these failures count identified candidates.
+func countsCandidates(reason string) bool {
+	switch reason {
+	case "row_limit", "output_limit", "path_limit", "archive_member_invalid":
+		return true
+	}
+	return false
+}
+
 func (r *Report) Omit(reason string, n int64) {
 	if n > 0 {
 		r.Omissions[reason] += n
 		r.Status = "partial"
 		r.Coverage.Enumeration = "partial"
-		switch reason {
-		case "row_limit", "output_limit", "path_limit", "archive_member_invalid":
+		if countsCandidates(reason) {
 			r.Coverage.Omitted += n
 		}
 	}
@@ -250,9 +261,10 @@ func (r *Report) observe(ctx context.Context, c formats.Candidate, kind, skipRea
 			}
 		}
 	}
+	r.Coverage.Observed += int64(len(embedded))
 	encoded, _ := json.Marshal(e)
 	if r.retainedBytes+len(encoded)+outputReserve > r.Limits.OutputBytes {
-		r.Omit("output_limit", 1)
+		r.Omit("output_limit", 1+int64(len(embedded)))
 		return ctx.Err()
 	}
 	r.retainedBytes += len(encoded) + 1
@@ -260,7 +272,6 @@ func (r *Report) observe(ctx context.Context, c formats.Candidate, kind, skipRea
 	r.Coverage.Retained++
 	parentIndex := len(r.Entries) - 1
 	for _, child := range embedded {
-		r.Coverage.Observed++
 		if len(r.Entries) >= r.Limits.Rows {
 			r.Omit("row_limit", 1)
 			r.Entries[parentIndex].Membership = "partial"
@@ -350,6 +361,9 @@ func (r *Report) Finish() {
 }
 
 func safePath(p string) bool {
+	if len(p) >= 2 && p[1] == ':' && (p[0] >= 'A' && p[0] <= 'Z' || p[0] >= 'a' && p[0] <= 'z') {
+		return false
+	}
 	for _, c := range p {
 		if unicode.IsControl(c) {
 			return false

@@ -98,14 +98,17 @@ func ValidateSnapshot(value any) error {
 	if graph["mode"] != source["mode"] || graph["tree"] != source["tree"] || graph["commit"] != source["commit"] {
 		return fmt.Errorf("snapshot map and profile sources disagree")
 	}
-	for _, name := range []string{"formats", "availability", "registries"} {
-		module := profile[name].(map[string]any)
+	for _, name := range []string{"formats", "availability", "registries", "assessment", "explanation"} {
+		module, ok := profile[name].(map[string]any)
+		if !ok {
+			continue
+		}
 		src, ok := module["source"].(map[string]any)
 		if !ok || src["mode"] != graph["mode"] || src["tree"] != graph["tree"] {
 			return fmt.Errorf("snapshot %s source disagrees with map", name)
 		}
 	}
-	for _, name := range []string{"declarations", "projects", "metrics", "lockfiles", "environments"} {
+	for _, name := range []string{"declarations", "projects", "metrics", "lockfiles", "environments", "focus"} {
 		module, ok := profile[name].(map[string]any)
 		if ok && (module["source"] != graph["mode"] || module["tree"] != graph["tree"]) {
 			return fmt.Errorf("snapshot %s source disagrees with map", name)

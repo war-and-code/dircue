@@ -210,3 +210,69 @@ func TestMavenOrderTokensMixedEdit(t *testing.T) {
 		t.Fatal("common declaration order cannot be compared")
 	}
 }
+
+func TestXMLTriviaAndMixedContent(t *testing.T) {
+	pom := func(comment, version string) File {
+		return mavenDetails([]byte(`<project><dependencies><!--` + comment + `--><dependency><groupId>g</groupId><artifactId>a</artifactId><version>` + version + `</version></dependency></dependencies></project>`))
+	}
+	base, bump, edited := pom("first", "1"), pom("first", "2"), pom("second", "2")
+	if base.RemainderSHA256 == "" || base.RemainderSHA256 != bump.RemainderSHA256 || bump.RemainderSHA256 == edited.RemainderSHA256 {
+		t.Fatal("comments were lost or direct bump changed trivia")
+	}
+	mixed := mavenDetails([]byte(`<project><properties><x>a<y/>b</x></properties></project>`))
+	if mixed.RemainderSHA256 != "" {
+		t.Fatal("mixed text accepted after losing position")
+	}
+}
+
+func TestNuGetImportGroupConditionSignal(t *testing.T) {
+	project := func(condition string) File {
+		return nugetDetails([]byte(`<Project><ImportGroup Condition="` + condition + `"><Import Project="s.props"/></ImportGroup></Project>`))
+	}
+	a, b := project("'$(TargetFramework)' == 'net8'"), project("'$(TargetFramework)' == 'net9'")
+	if a.ImportsSHA256 == "" || a.ImportsSHA256 == b.ImportsSHA256 || !a.Unmodeled || !b.Unmodeled {
+		t.Fatal("ancestor import condition was lost")
+	}
+}
+
+func TestMavenOrderDefaultTypeIdentity(t *testing.T) {
+	makeFact := func(typ string) File {
+		return mavenDetails([]byte(`<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId>` + typ + `<version>1</version></dependency></dependencies></project>`))
+	}
+	a, b := makeFact(""), makeFact("<type>jar</type>")
+	if len(a.Order) != 1 || len(b.Order) != 1 || a.Order[0] != b.Order[0] {
+		t.Fatal("default jar changed the Maven identity token")
+	}
+}
+
+func TestConflictingRepeatedReadDiscardsAffectedAggregate(t *testing.T) {
+	pom := []byte(`<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version></dependency></dependencies></project>`)
+	c := New()
+	c.Observe("a/pom.xml", "complete", pom)
+	c.Observe("b/pom.xml", "complete", pom)
+	c.Observe("a/pom.xml", "unreadable", nil)
+	result := c.Result()
+	if len(result.Files) != 2 || result.Files[0].Status != "changed" || len(result.Files[1].Order) != 0 {
+		t.Fatal("conflicting read left order budget dependent on arrival", result)
+	}
+	catalog := []byte("[libraries]\na='g:a:1'\n")
+	d := New()
+	d.Observe("a/gradle/libs.versions.toml", "complete", catalog)
+	d.Observe("b/gradle/libs.versions.toml", "complete", catalog)
+	d.Observe("a/gradle/libs.versions.toml", "unreadable", nil)
+	files := d.Result().Files
+	if len(files) != 2 || files[0].Status != "changed" || files[1].CatalogStatus != "partial" || len(files[1].CatalogEntries) != 0 {
+		t.Fatal("conflicting read left catalog budget dependent on arrival", files)
+	}
+}
+
+func TestDuplicateEmptyVersionIsUnmodeled(t *testing.T) {
+	m := mavenDetails([]byte(`<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version/><version>1</version></dependency></dependencies></project>`))
+	if m.RemainderSHA256 != "" {
+		t.Fatal("duplicate Maven version fields accepted")
+	}
+	n := nugetDetails([]byte(`<Project><ItemGroup><PackageReference Include="A"><Version/><Version>1</Version></PackageReference></ItemGroup></Project>`))
+	if n.RemainderSHA256 != "" {
+		t.Fatal("duplicate NuGet version fields accepted")
+	}
+}

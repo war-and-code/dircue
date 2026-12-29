@@ -2,8 +2,11 @@ package manifestfacts
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -13,26 +16,38 @@ import (
 )
 
 // parseXML bounds both the tree size and recursion before decoding.
-func parseXML(data []byte, rootName string) (element, bool) {
+func parseXML(data []byte, rootName string) (element, string, bool, bool) {
 	pre := xml.NewDecoder(bytes.NewReader(data))
 	depth, count := 0, 0
+	trivia := sha256.New()
+	hasDirective := false
 	for {
 		tok, err := pre.Token()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return element{}, false
+			return element{}, "", false, false
 		}
 		count++
 		if count > 100000 {
-			return element{}, false
+			return element{}, "", false, false
 		}
-		switch tok.(type) {
+		switch t := tok.(type) {
+		case xml.Comment:
+			fmt.Fprintf(trivia, "comment:%d:%d:", count, len(t))
+			trivia.Write(t)
+		case xml.ProcInst:
+			fmt.Fprintf(trivia, "pi:%d:%d:%s:%d:", count, len(t.Target), t.Target, len(t.Inst))
+			trivia.Write(t.Inst)
+		case xml.Directive:
+			hasDirective = true
+			fmt.Fprintf(trivia, "directive:%d:%d:", count, len(t))
+			trivia.Write(t)
 		case xml.StartElement:
 			depth++
 			if depth > 128 {
-				return element{}, false
+				return element{}, "", false, false
 			}
 		case xml.EndElement:
 			depth--
@@ -41,7 +56,7 @@ func parseXML(data []byte, rootName string) (element, bool) {
 	d := xml.NewDecoder(bytes.NewReader(data))
 	var root element
 	if d.Decode(&root) != nil || root.XMLName.Local != rootName {
-		return element{}, false
+		return element{}, "", false, false
 	}
 	for {
 		tok, err := d.Token()
@@ -49,14 +64,37 @@ func parseXML(data []byte, rootName string) (element, bool) {
 			break
 		}
 		if err != nil {
-			return element{}, false
+			return element{}, "", false, false
 		}
-		text, ok := tok.(xml.CharData)
-		if !ok || strings.TrimSpace(string(text)) != "" {
-			return element{}, false
+		switch v := tok.(type) {
+		case xml.Comment, xml.ProcInst:
+			// Legal XML epilog trivia was already included in its digest.
+		case xml.CharData:
+			if strings.TrimSpace(string(v)) != "" {
+				return element{}, "", false, false
+			}
+		default:
+			return element{}, "", false, false
 		}
 	}
-	return root, true
+	// encoding/xml merges text on both sides of child elements. Such mixed
+	// content cannot be faithfully reconstructed by this structural model.
+	var pure func(element) bool
+	pure = func(e element) bool {
+		if len(e.Children) > 0 && strings.TrimSpace(string(e.Content)) != "" {
+			return false
+		}
+		for _, child := range e.Children {
+			if !pure(child) {
+				return false
+			}
+		}
+		return true
+	}
+	if !pure(root) {
+		return element{}, "", false, false
+	}
+	return root, hex.EncodeToString(trivia.Sum(nil)), hasDirective, true
 }
 
 func nugetTree(root element) (string, string) {
@@ -72,6 +110,7 @@ func nugetTree(root element) (string, string) {
 				return false
 			}
 			id, version := "", ""
+			hasVersion := false
 			seen := map[string]bool{}
 			for _, a := range e.Attr {
 				name := strings.ToLower(a.Name.Local)
@@ -84,15 +123,17 @@ func nugetTree(root element) (string, string) {
 					id = a.Value
 				case "version":
 					version = a.Value
+					hasVersion = true
 				default:
 					return false
 				}
 			}
 			for _, ch := range e.Children {
-				if ch.XMLName.Local != "Version" || version != "" || len(ch.Attr) > 0 || len(ch.Children) > 0 {
+				if ch.XMLName.Local != "Version" || hasVersion || len(ch.Attr) > 0 || len(ch.Children) > 0 {
 					return false
 				}
 				version = strings.TrimSpace(string(ch.Content))
+				hasVersion = true
 			}
 			if id == "" || strings.ContainsAny(id+version, "$@{}\n\r") {
 				return false

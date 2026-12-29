@@ -88,7 +88,7 @@ func load(reader io.Reader, targeted bool) (*Snapshot, error) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		return nil, ErrInvalid
 	}
-	if !validStates(result) || !validTargetedStates(result) {
+	if !ValidProfileStates(result) {
 		return nil, ErrInvalid
 	}
 	digest := sha256.Sum256(data)
@@ -334,7 +334,9 @@ func validShape(value any, typ reflect.Type) bool {
 	return false
 }
 
-func validStates(p profile.Report) bool {
+// ValidProfileStates checks cross-module contracts on a schema-validated
+// profile, whether standalone or inside a saved snapshot.
+func ValidProfileStates(p profile.Report) bool {
 	status := func(s string) bool {
 		return s == "complete" || s == "partial" || s == "skipped" || s == "not_applicable"
 	}
@@ -356,7 +358,7 @@ func validStates(p profile.Report) bool {
 	if p.Metrics != nil && (!status(p.Metrics.Status) || !sourceMode(p.Metrics.Source)) {
 		return false
 	}
-	return true
+	return validTargetedStates(p)
 }
 
 func sourceMode(mode string) bool { return mode == "git" || mode == "directory" }

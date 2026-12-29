@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/war-and-code/dircue/v2/internal/formats"
@@ -90,6 +91,27 @@ func TestArchiveMemberAddressAndBudget(t *testing.T) {
 	r.Finish()
 	if r.Coverage.Enumeration != "partial" {
 		t.Fatal("row cap claimed absence")
+	}
+	// An oversized parent row must account for the children already enumerated.
+	r = New(Limits{OutputBytes: 4096})
+	name := strings.Repeat("dir/", 450) + "outer.zip"
+	if err := r.Observe(t.Context(), *candidate(name, b.Bytes()), "archive"); err != nil {
+		t.Fatal(err)
+	}
+	r.Finish()
+	if len(r.Entries) != 0 || r.Coverage.Observed != 4 || r.Coverage.Omitted != 4 || r.Omissions["output_limit"] != 3 || r.Omissions["archive_member_invalid"] != 1 {
+		t.Fatal(r.Coverage, r.Omissions)
+	}
+	if err := Validate(r, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.Omissions["output_limit"]--
+	if Validate(r, nil) == nil {
+		t.Fatal("accepted missing target omission")
+	}
+	r.Omissions["output_limit"] += 2
+	if Validate(r, nil) == nil {
+		t.Fatal("accepted inflated target omission")
 	}
 }
 func TestAssociationsPreserveOverlap(t *testing.T) {
@@ -286,6 +308,76 @@ func TestRejectInconsistentExtentAndAccounting(t *testing.T) {
 		mutate(r)
 		if Validate(r, nil) == nil {
 			t.Fatal("accepted inconsistent target evidence")
+		}
+	}
+}
+func TestTargetSignatureAndNamedCandidates(t *testing.T) {
+	for _, b := range [][]byte{{'P', 'K', 5, 6}, {'7', 'z', 0xbc, 0xaf, 0x27, 0x1c}} {
+		if Signature(b) != "archive" {
+			t.Fatalf("missing archive signature: %x", b)
+		}
+	}
+	for _, b := range [][]byte{{0xbe, 0xba, 0xfe, 0xca}, {0xca, 0xfe, 0xba, 0xbf}, {0xbf, 0xba, 0xfe, 0xca}} {
+		if Signature(b) != "compiled_artifact" {
+			t.Fatalf("missing fat Mach-O signature: %x", b)
+		}
+	}
+	for _, p := range []string{"Makefile", "Pipfile", "pubspec.yaml", "node_modules/a/package.json", "vendor/package.json"} {
+		if Kind(p, false) != "manifest" {
+			t.Fatalf("manifest disappeared: %s", p)
+		}
+	}
+	for _, p := range []string{".Dockerfile", "app.Dockerfile", "app.Containerfile", "docker/Dockerfile.debug"} {
+		if Kind(p, false) != "container_definition" {
+			t.Fatalf("container definition disappeared: %s", p)
+		}
+	}
+}
+func TestAssociationAdmissionIndependentOfEvidenceOrder(t *testing.T) {
+	d := &mapdoc.Document{ResolutionUnits: &mapdoc.ResolutionReport{Units: []mapdoc.ResolutionUnit{{ID: "unit", Root: "unrelated"}}}}
+	for i := 0; i < 400; i++ {
+		d.ResolutionUnits.Units[0].Inputs = append(d.ResolutionUnits.Units[0].Inputs, mapdoc.ResolutionInput{Path: fmt.Sprintf("lib/%03d.jar", i)})
+	}
+	build := func() []byte {
+		r := New(Limits{OutputBytes: 4096})
+		r.Observe(t.Context(), *candidate("lib/000.jar", []byte("jar")), "archive")
+		r.Associate(d)
+		b, _ := json.Marshal(r)
+		return b
+	}
+	a := build()
+	slices.Reverse(d.ResolutionUnits.Units[0].Inputs)
+	b := build()
+	if !bytes.Equal(a, b) {
+		t.Fatalf("input attachment order changed bounded associations:\n%s\n%s", a, b)
+	}
+}
+func TestRejectDriveArchivePathsAndContradictoryReadScopes(t *testing.T) {
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	w, _ := z.Create("C:/private/child.jar")
+	w.Write([]byte("child"))
+	z.Close()
+	r := New(Limits{})
+	r.Observe(t.Context(), *candidate("outer.zip", b.Bytes()), "archive")
+	r.Finish()
+	if len(r.Entries) != 1 || r.Entries[0].Membership != "partial" || r.Omissions["archive_member_invalid"] != 1 {
+		t.Fatalf("drive-prefixed member admitted: %+v", r)
+	}
+	if err := Validate(r, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*Report){func(r *Report) { r.Entries[0].Inspection.Metadata.ReadScope = "prefix" }, func(r *Report) {
+		r.Entries[0].Identity = Identity{Status: "uninspected", Bytes: 1}
+		r.Coverage.Identity = "partial"
+		r.Status = "partial"
+	}} {
+		r = New(Limits{})
+		r.Observe(t.Context(), *candidate("x.jar", []byte("input")), "archive")
+		r.Finish()
+		mutate(r)
+		if Validate(r, nil) == nil {
+			t.Fatal("contradictory extent admitted")
 		}
 	}
 }

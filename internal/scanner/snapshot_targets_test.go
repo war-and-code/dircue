@@ -173,3 +173,17 @@ func TestSnapshotTargetsSkippedScopes(t *testing.T) {
 		t.Fatal(observer.Report)
 	}
 }
+func TestSnapshotTargetsExtensionlessSignaturesAndManifestNames(t *testing.T) {
+	root := fixtures(t, map[string]string{"empty-archive": "PK\x05\x06" + string(make([]byte, 18)), "compressed": "7z\xbc\xaf\x27\x1c", "Makefile": "all:\n\ttrue\n", "Pipfile": "[packages]\n", "pubspec.yaml": "name: app\n", ".Dockerfile": "FROM scratch\n", "app.Containerfile": "FROM scratch\n"})
+	observer := &SnapshotTargets{}
+	_, err := Scan(t.Context(), root, Options{Source: "directory", Targets: observer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(observer.Report.Entries) != 7 {
+		t.Fatalf("missing independently named/signature candidates: %+v", observer.Report.Entries)
+	}
+	if err := targets.Validate(observer.Report, nil); err != nil {
+		t.Fatal(err)
+	}
+}

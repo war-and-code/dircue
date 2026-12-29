@@ -297,3 +297,40 @@ func TestConflictingDeclarationsRequireIdenticalSupportingInputs(t *testing.T) {
 		t.Fatalf("changed supporting input manufactured contradiction: %+v", d)
 	}
 }
+
+func TestMissingOrPartialDeclarationsCannotProveRemoval(t *testing.T) {
+	a, x := saved(t, "npm", "package.json", `{"name":"app","dependencies":{"keep":"1","gone":"1"}}`)
+	b, y := saved(t, "npm", "package.json", `{"name":"app","dependencies":{"keep":"2"}}`)
+	for _, mode := range []string{"missing", "manifest_partial", "report_partial"} {
+		t.Run(mode, func(t *testing.T) {
+			limited := *y
+			limited.projects = map[string]project{}
+			for p, q := range y.projects {
+				limited.projects[p] = q
+			}
+			switch mode {
+			case "missing":
+				delete(limited.projects, "package.json")
+			case "manifest_partial":
+				q := limited.projects["package.json"]
+				q.partial = true
+				q.absencePartial = true
+				limited.projects["package.json"] = q
+			case "report_partial":
+				limited.partial = true
+				limited.absenceGaps = true
+			}
+			d := Compare(a, b, x, &limited, Limits{})
+			if len(d.Removed) != 0 || len(d.Added) != 0 || d.Coverage != "partial" || !slices.Contains(d.Reasons, "declaration_absence_unverified") {
+				t.Fatalf("false absence with %s: %+v", mode, d)
+			}
+			if mode != "missing" && len(d.Changed) != 1 {
+				t.Fatalf("known paired change lost: %+v", d)
+			}
+			reverse := Compare(b, a, &limited, x, Limits{})
+			if len(reverse.Added) != 0 || len(reverse.Removed) != 0 {
+				t.Fatalf("reverse false addition: %+v", reverse)
+			}
+		})
+	}
+}

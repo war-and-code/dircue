@@ -14,9 +14,10 @@ import (
 )
 
 type project struct {
-	records    []Declaration
-	partial    bool
-	structural map[string]string
+	records        []Declaration
+	partial        bool
+	absencePartial bool
+	structural     map[string]string
 }
 
 // Index builds manifest lookups once, independent of project/evidence order.
@@ -26,6 +27,7 @@ type Index struct {
 	files              map[string]manifestfacts.File
 	catalogs           map[string]map[string]manifestfacts.CatalogEntry
 	available, partial bool
+	absenceGaps        bool
 }
 
 func NewIndex(r *declarations.Report, facts *manifestfacts.Report) *Index {
@@ -64,16 +66,21 @@ func NewIndex(r *declarations.Report, facts *manifestfacts.Report) *Index {
 	if r == nil {
 		return x
 	}
+	x.absenceGaps = r.Coverage.OmittedDiagnostics > 0 || r.ProviderVersion != declarations.ProviderVersion
 	x.partial = x.partial || r.Coverage.OmittedFiles > 0 || r.Coverage.OmittedDiagnostics > 0 || r.ProviderVersion != declarations.ProviderVersion
 	diagnostics := map[string]bool{}
+	absenceDiagnostics := map[string]bool{}
 	for _, d := range r.Diagnostics {
 		diagnostics[d.Path] = true
+		if d.Code != "unsupported-package-manager-semantics" {
+			absenceDiagnostics[d.Path] = true
+		}
 		if d.Path == "." {
 			x.partial = true
 		}
 	}
 	for _, p := range r.Projects {
-		q := project{partial: diagnostics[p.ID], structural: map[string]string{}}
+		q := project{partial: diagnostics[p.ID], absencePartial: absenceDiagnostics[p.ID], structural: map[string]string{}}
 		structural := map[string][]string{}
 		for _, r := range p.Requirements {
 			code := ""
@@ -100,6 +107,7 @@ func NewIndex(r *declarations.Report, facts *manifestfacts.Report) *Index {
 					q.records = append(q.records, d)
 				}
 				q.partial = q.partial || !ok || conditional(req)
+				q.absencePartial = q.absencePartial || !ok || conditional(req)
 			}
 		}
 		for _, ref := range p.References {
@@ -109,10 +117,12 @@ func NewIndex(r *declarations.Report, facts *manifestfacts.Report) *Index {
 					q.records = append(q.records, d)
 				}
 				q.partial = q.partial || !ok || conditional(req)
+				q.absencePartial = q.absencePartial || !ok || conditional(req)
 			}
 		}
 		if _, exists := x.projects[p.ID]; exists {
 			q.partial = true
+			q.absencePartial = true
 			q.records = append(q.records, x.projects[p.ID].records...)
 		}
 		x.projects[p.ID] = q

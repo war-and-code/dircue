@@ -63,7 +63,7 @@ func TestSnapshotComparisonCLI(t *testing.T) {
 		if err != nil || strings.Contains(md, "SECRET_MARKER") {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"## Snapshot comparison", "Changed", "Added", "Removed", "Structural", "lib.jar", "build context unknown", "Generation contexts"} {
+		for _, want := range []string{"## Snapshot comparison", "3 targets retained, 0 omitted", "selection `" + strings.Repeat("f", 64) + "`", "Changed", "Added", "Removed", "Structural", "lib.jar", "build context unknown", "Generation contexts"} {
 			if !strings.Contains(md, want) {
 				t.Errorf("missing %q in %s", want, md)
 			}

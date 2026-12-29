@@ -32,8 +32,8 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 	if base != nil && (left == nil || !left.available) || head != nil && (right == nil || !right.available) {
 		return Unavailable("missing_declaration_observation")
 	}
-	a := collect(base, left, &d)
-	b := collect(head, right, &d)
+	a, baseCoverage := collect(base, left, &d)
+	b, headCoverage := collect(head, right, &d)
 	if identicalCompleteInputs(base, head) && !slices.EqualFunc(a, b, func(a, b Declaration) bool { return recordIdentityCompare(a, b) == 0 }) {
 		d.qualify("conflicting_declaration_evidence", "", "conflicting_declaration_evidence")
 	}
@@ -85,8 +85,20 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 		if pair {
 			d.Changed = append(d.Changed, Change{BaseValue: missing[0], HeadValue: added[0]})
 		} else {
-			d.Removed = append(d.Removed, missing...)
-			d.Added = append(d.Added, added...)
+			for _, v := range missing {
+				if headCoverage.absenceKnown(v.Manifest) {
+					d.Removed = append(d.Removed, v)
+				} else {
+					d.qualify("missing_or_truncated_input", v.Manifest, "declaration_absence_unverified")
+				}
+			}
+			for _, v := range added {
+				if baseCoverage.absenceKnown(v.Manifest) {
+					d.Added = append(d.Added, v)
+				} else {
+					d.qualify("missing_or_truncated_input", v.Manifest, "declaration_absence_unverified")
+				}
+			}
 			if len(missing) > 0 && len(added) > 0 {
 				d.qualify("ambiguous_declaration_match", "", "ambiguous_declaration_match")
 			}
@@ -280,10 +292,34 @@ func dropSized(d *Delta) (int, bool) {
 	return len(b), true
 }
 
-func collect(u *mapdoc.ResolutionUnit, x *Index, d *Delta) []Declaration {
+// A declaration proves its own presence. Absence requires complete direct
+// observations for its manifest or proof that the manifest is outside the unit.
+type declarationPopulation struct {
+	members            map[string]bool
+	membershipComplete bool
+}
+
+func (p declarationPopulation) absenceKnown(manifest string) bool {
+	complete, member := p.members[manifest]
+	if member {
+		return complete
+	}
+	return p.membershipComplete
+}
+
+func collect(u *mapdoc.ResolutionUnit, x *Index, d *Delta) ([]Declaration, declarationPopulation) {
 	var out []Declaration
 	if u == nil {
-		return out
+		return out, declarationPopulation{membershipComplete: true}
+	}
+	population := declarationPopulation{members: make(map[string]bool, len(u.Members)), membershipComplete: u.Coverage.LocalMembership == "complete" && !x.absenceGaps}
+	for _, p := range u.Members {
+		population.members[p] = false
+	}
+	for _, in := range u.Inputs {
+		if _, member := population.members[in.Path]; member && !x.absenceGaps {
+			population.members[in.Path] = in.Status == "complete"
+		}
 	}
 	if !slices.Contains([]string{"maven", "nuget", "npm", "pnpm", "yarn", "bun", "go", "python", "cargo", "gradle"}, u.Ecosystem) {
 		d.qualify("unmodeled_or_conditional_declaration", "", "unsupported_ecosystem")
@@ -299,6 +335,9 @@ func collect(u *mapdoc.ResolutionUnit, x *Index, d *Delta) []Declaration {
 	}
 	for _, p := range u.Members {
 		q, ok := x.projects[p]
+		if u.Ecosystem != "gradle" && (!ok || q.absencePartial) {
+			population.members[p] = false
+		}
 		if !ok && u.Ecosystem != "gradle" {
 			d.qualify("missing_or_truncated_input", p, "missing_manifest_declarations")
 			continue
@@ -309,6 +348,17 @@ func collect(u *mapdoc.ResolutionUnit, x *Index, d *Delta) []Declaration {
 		out = append(out, q.records...)
 	}
 	if u.Ecosystem == "gradle" {
+		for _, c := range u.Conditions {
+			if c.Path == u.Root || c.Path == "." {
+				for p := range population.members {
+					population.members[p] = false
+				}
+				break
+			}
+			if _, member := population.members[c.Path]; member {
+				population.members[c.Path] = false
+			}
+		}
 		catalogPath := path.Join(u.Root, "gradle/libs.versions.toml")
 		var catalogInput mapdoc.ResolutionInput
 		for _, in := range u.Inputs {
@@ -326,10 +376,12 @@ func collect(u *mapdoc.ResolutionUnit, x *Index, d *Delta) []Declaration {
 			if strings.HasPrefix(value, "libs.") {
 				entry, ok := x.catalogs[catalogPath][strings.TrimPrefix(value, "libs.")]
 				if !catalogBound || !ok || catalogFact.CatalogStatus == "" {
+					population.members[g.Evidence] = false
 					d.qualify("unmodeled_or_conditional_declaration", g.Evidence, "missing_default_catalog_evidence")
 					continue
 				}
 				if catalogFact.CatalogStatus != "complete" {
+					population.members[g.Evidence] = false
 					d.qualify("unmodeled_or_conditional_declaration", catalogPath, "partial_default_catalog_evidence")
 				}
 				value = entry.Module
@@ -339,6 +391,7 @@ func collect(u *mapdoc.ResolutionUnit, x *Index, d *Delta) []Declaration {
 			}
 			v := strings.Split(value, ":")
 			if g.State != "declared" || len(v) < 2 || len(v) > 3 || !atom(v[0]) || !atom(v[1]) || len(v) == 3 && !literalVersion(v[2]) || !atom(g.Configuration) {
+				population.members[g.Evidence] = false
 				d.qualify("unmodeled_or_conditional_declaration", g.Evidence, "incomplete_static_declarations")
 				continue
 			}
@@ -351,7 +404,7 @@ func collect(u *mapdoc.ResolutionUnit, x *Index, d *Delta) []Declaration {
 		d.qualify("unmodeled_or_conditional_declaration", "", "gradle_static_subset")
 	}
 	slices.SortFunc(out, recordCompare)
-	return slices.CompactFunc(out, func(a, b Declaration) bool { return recordIdentityCompare(a, b) == 0 })
+	return slices.CompactFunc(out, func(a, b Declaration) bool { return recordIdentityCompare(a, b) == 0 }), population
 }
 
 func structure(a, b *mapdoc.ResolutionUnit, left, right *Index, d *Delta) {

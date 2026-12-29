@@ -14,7 +14,7 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
-const Version = "1"
+const Version = "2"
 const MaxFiles = 16384
 const MaxOrderTokens = 65536
 
@@ -101,6 +101,15 @@ func (c *Collector) Observe(name, status string, data []byte) {
 	if old, ok := c.files[name]; ok {
 		if old.Status != f.Status || old.SHA256 != f.SHA256 {
 			c.files[name] = File{Path: name, Status: "changed"}
+			// The first observation's resource cost depends on read order.
+			// Discard the affected aggregate evidence on conflict so later
+			// budget decisions cannot depend on which bytes arrived first.
+			if path.Base(name) == "pom.xml" {
+				c.discardOrder()
+			}
+			if path.Base(name) == "libs.versions.toml" {
+				c.discardCatalog()
+			}
 		}
 		return
 	}
@@ -112,11 +121,7 @@ func (c *Collector) Observe(name, status string, data []byte) {
 	if c.orderLimited {
 		f.Order = nil
 	} else if c.orderTokens+len(f.Order) > MaxOrderTokens {
-		c.orderLimited = true
-		for key, old := range c.files {
-			old.Order = nil
-			c.files[key] = old
-		}
+		c.discardOrder()
 		f.Order = nil
 	} else {
 		c.orderTokens += len(f.Order)
@@ -128,14 +133,7 @@ func (c *Collector) Observe(name, status string, data []byte) {
 			f.CatalogStatus = "partial"
 		}
 	} else if c.catalogBytes+cost > MaxCatalogBytes {
-		c.catalogLimited = true
-		for key, old := range c.files {
-			if old.CatalogStatus != "" {
-				old.CatalogEntries = nil
-				old.CatalogStatus = "partial"
-				c.files[key] = old
-			}
-		}
+		c.discardCatalog()
 		f.CatalogEntries = nil
 		if f.CatalogStatus != "" {
 			f.CatalogStatus = "partial"
@@ -144,6 +142,33 @@ func (c *Collector) Observe(name, status string, data []byte) {
 		c.catalogBytes += cost
 	}
 	c.files[name] = f
+}
+
+// Caller holds c.mu.
+func (c *Collector) discardOrder() {
+	if c.orderLimited {
+		return
+	}
+	c.orderLimited = true
+	for key, f := range c.files {
+		f.Order = nil
+		c.files[key] = f
+	}
+}
+
+// Caller holds c.mu.
+func (c *Collector) discardCatalog() {
+	if c.catalogLimited {
+		return
+	}
+	c.catalogLimited = true
+	for key, f := range c.files {
+		if f.CatalogStatus != "" {
+			f.CatalogEntries = nil
+			f.CatalogStatus = "partial"
+			c.files[key] = f
+		}
+	}
 }
 func (c *Collector) Result() *Report {
 	if c == nil {
@@ -176,12 +201,14 @@ func mavenTree(root element) (string, string, []string) {
 	walk = func(e *element, depth int, parent string) bool {
 		if depth == 2 && parent == "dependencies" && e.XMLName.Local == "dependency" {
 			vals := map[string]string{}
+			seen := map[string]bool{}
 			for _, ch := range e.Children {
 				switch ch.XMLName.Local {
 				case "groupId", "artifactId", "version", "scope", "type", "classifier", "optional":
-					if len(ch.Children) > 0 || len(ch.Attr) > 0 || vals[ch.XMLName.Local] != "" {
+					if len(ch.Children) > 0 || len(ch.Attr) > 0 || seen[ch.XMLName.Local] {
 						return false
 					}
+					seen[ch.XMLName.Local] = true
 					v := strings.TrimSpace(string(ch.Content))
 					if strings.ContainsAny(v, "$@{}") && ch.XMLName.Local != "version" {
 						return false
@@ -197,7 +224,11 @@ func mavenTree(root element) (string, string, []string) {
 			if g == "" || a == "" || strings.ContainsAny(g+a, "$@{}") || len(e.Attr) > 0 {
 				return false
 			}
-			identity := g + ":" + a + ":" + vals["type"] + ":" + vals["classifier"]
+			typ := vals["type"]
+			if typ == "" {
+				typ = "jar"
+			}
+			identity := g + ":" + a + ":" + typ + ":" + vals["classifier"]
 			order = append(order, identity)
 			if len(tokens) < 128 && orderOK {
 				tokens = append(tokens, digest([]byte(identity)))

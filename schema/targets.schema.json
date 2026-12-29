@@ -184,6 +184,7 @@
             }
           },
           "then": {
+            "properties": {"bytes": {"const": 0}},
             "not": {
               "anyOf": [
                 {
@@ -462,7 +463,7 @@
           "const": "dircue-targets"
         },
         "version": {
-          "const": "1.0.0"
+          "enum": ["1.0.0", "1.1.0"]
         },
         "status": {
           "enum": [

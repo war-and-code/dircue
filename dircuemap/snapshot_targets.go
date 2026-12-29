@@ -159,8 +159,14 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 		}
 		out.Entries = append(out.Entries, row)
 	}
+	rank := func(v TargetChange) int {
+		if v.MetadataStatus == "changed" {
+			return 0
+		}
+		return priority(v.Status)
+	}
 	slices.SortFunc(out.Entries, func(x, y TargetChange) int {
-		return cmp.Or(cmp.Compare(priority(x.Status), priority(y.Status)), strings.Compare(x.Path, y.Path), strings.Compare(x.ParentArchive, y.ParentArchive))
+		return cmp.Or(cmp.Compare(rank(x), rank(y)), strings.Compare(x.Path, y.Path), strings.Compare(x.ParentArchive, y.ParentArchive))
 	})
 	out.Entries = slices.DeleteFunc(out.Entries, func(v TargetChange) bool {
 		if budget.take(v, 1) {
@@ -232,13 +238,18 @@ func manifestDigests(s *savedSnapshot) map[string]string {
 			}
 		}
 	}
+	if r := s.Map.ResolutionUnits; r != nil {
+		for _, u := range r.Units {
+			for _, in := range u.Inputs {
+				if in.Status == "complete" {
+					hashes[in.Path] = in.SHA256
+				}
+			}
+		}
+	}
 	if s.Targets != nil {
 		for _, e := range s.Targets.Entries {
 			if e.ParentArchive != "" || e.Identity.Status != "complete" {
-				continue
-			}
-			if prev, ok := hashes[e.Path]; ok && prev != e.Identity.SHA256 {
-				delete(hashes, e.Path)
 				continue
 			}
 			hashes[e.Path] = e.Identity.SHA256
@@ -250,9 +261,18 @@ func manifestDigests(s *savedSnapshot) map[string]string {
 func compareUnassigned(a, b *savedSnapshot, budget diffBudget) UnassignedChanges {
 	out := UnassignedChanges{ComparisonCoverage: unitCoverage(a, b), Entries: []UnassignedChange{}}
 	x, y := unassignedIndex(a.Map.ResolutionUnits), unassignedIndex(b.Map.ResolutionUnits)
+	if len(x)+len(y) == 0 {
+		return out
+	}
 	left, right := manifestDigests(a), manifestDigests(b)
 	for _, p := range unionIDs(x, y) {
 		row := UnassignedChange{Path: p, BaseReason: x[p], HeadReason: y[p], ObservedBytes: "unavailable", Status: "unverified"}
+		if out.Compatibility == "comparable" && left[p] != "" && right[p] != "" {
+			row.ObservedBytes = "equal"
+			if left[p] != right[p] {
+				row.ObservedBytes = "different"
+			}
+		}
 		switch {
 		case out.Compatibility != "comparable":
 			row.Reason = out.Reasons[0]
@@ -269,12 +289,6 @@ func compareUnassigned(a, b *savedSnapshot, budget diffBudget) UnassignedChanges
 				row.Reason = "head_absence_unverified"
 			}
 		default:
-			if left[p] != "" && right[p] != "" {
-				row.ObservedBytes = "equal"
-				if left[p] != right[p] {
-					row.ObservedBytes = "different"
-				}
-			}
 			switch {
 			case row.ObservedBytes == "different" || x[p] != y[p]:
 				row.Status = "changed"
@@ -287,12 +301,16 @@ func compareUnassigned(a, b *savedSnapshot, budget diffBudget) UnassignedChanges
 		if row.Status == "unverified" {
 			out.limit("unverified_manifest")
 		}
-		if len(p) > 2048 || !budget.take(row, 1) {
+		if x[p] != "" && y[p] != "" && row.ObservedBytes == "unavailable" {
+			out.limit("incomplete_manifest_identity")
+		}
+		if len(p) > 2048 {
 			out.Omitted++
 			out.limit("unassigned_limit_reached")
 			continue
 		}
 		out.Entries = append(out.Entries, row)
 	}
+	out.Entries = retainEvidence(out.Entries, func(v UnassignedChange) string { return v.Status }, budget, &out.ComparisonCoverage, "unassigned_limit_reached")
 	return out
 }

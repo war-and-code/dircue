@@ -12,6 +12,7 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/reportdiff"
 	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // SnapshotSelection records the selected population and limits that affect
@@ -108,28 +109,41 @@ func canonicalContexts(in []GenerationContext) ([]GenerationContext, error) {
 	return out, nil
 }
 
-func (s *SnapshotReport) validateContextIDs() error {
+type contextSubject struct{ kind, id string }
+
+// Resolve only the requested IDs. A target has its own identity, independent
+// of the units with which it may be associated.
+func (s *SnapshotReport) resolveContexts() (map[contextSubject]*mapdoc.ResolutionUnit, error) {
 	if len(s.Contexts) == 0 {
-		return nil
+		return nil, nil
 	}
-	known := map[string]map[string]bool{"unit": {}, "member": {}, "target": {}}
+	missing := make(map[contextSubject]bool, len(s.Contexts))
+	for _, c := range s.Contexts {
+		missing[contextSubject{c.Kind, c.ID}] = true
+	}
+	owners := make(map[contextSubject]*mapdoc.ResolutionUnit, len(missing))
+	resolve := func(k contextSubject, u *mapdoc.ResolutionUnit) {
+		if missing[k] {
+			owners[k] = u
+			delete(missing, k)
+		}
+	}
 	if r := s.Map.ResolutionUnits; r != nil {
-		for _, u := range r.Units {
-			known["unit"][u.ID] = true
+		for i := range r.Units {
+			u := &r.Units[i]
+			resolve(contextSubject{"unit", u.ID}, u)
 			for _, p := range u.Members {
-				known["member"][p] = true
+				resolve(contextSubject{"member", p}, u)
 			}
 		}
 	}
 	if s.Targets != nil {
-		for _, t := range s.Targets.Entries {
-			known["target"][t.ID] = true
+		for _, e := range s.Targets.Entries {
+			resolve(contextSubject{"target", e.ID}, nil)
 		}
 	}
-	for _, c := range s.Contexts {
-		if !known[c.Kind][c.ID] {
-			return errors.New("snapshot context references an unobserved ID")
-		}
+	if len(missing) > 0 {
+		return nil, errors.New("snapshot context references an unobserved ID")
 	}
-	return nil
+	return owners, nil
 }

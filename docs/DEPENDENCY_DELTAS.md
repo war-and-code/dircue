@@ -30,7 +30,9 @@ comparator binds the catalog to a complete unit input digest before resolving
 even when the build script is byte-identical. Missing, ambiguous, unsafe,
 rich-version, or capped catalog evidence stays partial. Capture retains at
 most 128 entries per file and one MiB across all catalog records, with
-deterministic omission when the aggregate bound is exceeded.
+deterministic omission when the aggregate bound is exceeded. Version strings
+with recognizable credential prefixes or assignments are withheld. As with
+other declared identifiers, arbitrary opaque secrets cannot be identified reliably.
 
 Matching first cancels identical records. A remaining old/new pair for one
 manifest and normalized package identity becomes a change only when the match
@@ -38,7 +40,8 @@ is unambiguous. Maven type/classifier changes can pair through their common
 group/artifact when exactly one old and new record remain. Ambiguous variants
 retain separate removals and additions and the `ambiguous_declaration_match`
 qualification. Variant identity changes also require complete declaration and
-bound structural evidence; limited coverage retains removals and additions.
+bound structural evidence. Limited coverage preserves only independently
+supported removals and additions.
 Input serialization order and worker scheduling do not choose
 the match.
 
@@ -84,7 +87,15 @@ retained static direct declarations and structural evidence for this unit;
 it does not establish effective, resolved or transitive graph coverage. A
 conditional observation or omitted declaration makes coverage partial.
 Missing declaration observations or incompatible comparison scope make it
-unavailable. Missing observations never establish an empty dependency set.
+unavailable. Missing observations never establish an empty dependency set. An unmatched record is
+reported as added or removed only when the opposite manifest retains complete
+direct-declaration evidence, or its absence from the unit has independently been
+established. Missing projects, affected-manifest diagnostics and lost diagnostic
+coverage suppress such absence claims with `declaration_absence_unverified`.
+Observed matched changes remain visible. Unrelated omitted manifests and partial
+resolved-graph evidence do not suppress a retained manifest's literal deltas.
+The supported Gradle literal/catalog population is checked separately from its
+overall static-subset qualification.
 Even a complete delta without structural changes cannot establish transitive
 equivalence, authenticate a report producer, or authorize reuse of a baseline
 SBOM. Those decisions require independent head evidence and caller policy.

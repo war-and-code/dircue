@@ -22,7 +22,8 @@ Use `map compare` for standalone maps. Mixed document families fail.
 
 The JSON result has kind `snapshot-comparison`. The `base` and `head` objects identify the exact
 input bytes by SHA-256 and carry source mode, available Git IDs or directory digest,
-selection settings, observer versions and target limits. Reformatting an input changes its
+selection settings, observer versions, registry scope, declaration limits and coverage.
+Each unit carries the available adapter versions on both sides. Reformatting an input changes its
 document digest. Local input fingerprints answer a separate question.
 
 | Section | What to check |
@@ -41,7 +42,10 @@ Each section reports `compatibility`, `coverage`, `reasons` and a count of omitt
 Different source modes or selection digests make scopes incompatible. A missing observer or older
 snapshot without selection evidence makes the relevant comparison unavailable. Different bounds
 can limit coverage while leaving individual observations comparable. Worker count and read sharing
-do not define scope. Inspect both saved inventories for their original omissions, counts and limits.
+do not define scope. Check each input's `target_coverage`, `target_omissions` and `target_limits`
+separately from `targets.omitted`, which counts rows dropped by the comparator.
+For example, an input with eight known omitted targets can produce a comparison with
+zero omitted rows. The comparison can describe every retained path while still missing candidates.
 A partial population can still contain verified differences. A missing row alone cannot prove absence.
 
 Target additions and removals require complete opposite enumeration. For members of an existing
@@ -83,7 +87,19 @@ out of this file. The caller owns digest derivation, authentication, freshness a
 
 Equal digests indicate agreement only for those supplied assertions. Coverage counts the union
 of supplied keys. A scope present on one side only is unavailable. Subjects with no assertions
-on either side have no equality evidence.
+on either side have no equality evidence. With no matching scopes the section is unavailable.
+A member that moved to a different unit or an unsupported unit adapter makes that context
+incompatible. A target rule change affects target assertions independently. Inspect each row's
+`reason` when compatible and incompatible assertions coexist.
+
+## Compare earlier snapshots
+
+Target inventories from the earlier draft (`1.0.0`) use narrower candidate rules.
+Comparing those against `1.1.0` yields `incompatible_target_rules`. Manifest facts
+version `2` records additional XML structure and normalizes Maven's default type.
+A version `1` observation makes direct deltas unavailable with `incompatible_manifest_facts`.
+The reader can still compare independent observations. To compare the affected sections,
+capture both revisions with the same current observer.
 
 ## Go and limits
 
@@ -100,14 +116,16 @@ snapshot, err := dircuemap.Snapshot(ctx, root, options)
 Use `dircuemap.ParseGenerationContexts(data)` to parse the optional array.
 Pass the original JSON byte slices to `dircuemap.CompareSnapshots(base, head)`.
 Use `dircuemap.ReadSnapshot(data)` to validate and decode one document.
-These APIs validate the bundled schemas and source consistency. They cannot authenticate the producer.
+These APIs check the bundled schemas, source consistency, retained counts and cross-section
+agreement on complete file digests. A conflicting complete read invalidates the saved document.
+These checks cannot authenticate the producer.
 
 Each input is limited to 32 MiB, one million JSON values, 64 nesting levels, 64 KiB strings
 and 128-byte numeric tokens. Duplicate keys and invalid Unicode fail. Large snapshots can exceed
 the comparison input limits. Select a narrower scope or omit unrelated observers on both sides.
 Comparison retains at most 4,096 rows across sections, counting unit, input, declaration and
 structural rows individually. Contexts and unassigned manifests each get up to 512 rows and
-512 KiB. Units get up to 3 MiB, targets just under 4 MiB. Each delta is capped at 2,048 rows
+512 KiB. Changes take priority over gaps and equal rows within those sections. Units get up to 3 MiB, targets just under 4 MiB. Each delta is capped at 2,048 rows
 and 1 MiB. Declaration values are limited to 2,048 bytes. Inspect `omitted_inputs` on units,
 `delta_limit_reached` and the section reasons when limits bind. The output ceiling is 8 MiB.
 

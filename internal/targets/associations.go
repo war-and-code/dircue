@@ -1,6 +1,7 @@
 package targets
 
 import (
+	"cmp"
 	"encoding/json"
 	"path"
 	"slices"
@@ -26,6 +27,17 @@ func CompareAssociation(a, b Association) int {
 		return n
 	}
 	return strings.Compare(a.Evidence, b.Evidence)
+}
+
+// Normalized reports already have canonical order in the common case.
+// Avoid copying those slices and never reorder the caller's document.
+func inOrder[T any](items []T, compare func(T, T) int) []T {
+	if slices.IsSortedFunc(items, compare) {
+		return items
+	}
+	out := slices.Clone(items)
+	slices.SortFunc(out, compare)
+	return out
 }
 
 // Associate joins saved identities without reopening the source. Both indexes
@@ -54,13 +66,17 @@ func (r *Report) Associate(d *mapdoc.Document) {
 	}
 	var units []mapdoc.ResolutionUnit
 	if d.ResolutionUnits != nil {
-		units = slices.Clone(d.ResolutionUnits.Units)
-		slices.SortFunc(units, func(a, b mapdoc.ResolutionUnit) int { return strings.Compare(a.ID, b.ID) })
+		units = inOrder(d.ResolutionUnits.Units, func(a, b mapdoc.ResolutionUnit) int { return strings.Compare(a.ID, b.ID) })
 		for _, u := range d.ResolutionUnits.Unassigned {
 			unassigned[u.Path] = true
 		}
 	}
 	for _, u := range units {
+		u.Members = inOrder(u.Members, strings.Compare)
+		u.Inputs = inOrder(u.Inputs, func(a, b mapdoc.ResolutionInput) int { return strings.Compare(a.Path, b.Path) })
+		u.Relationships = inOrder(u.Relationships, func(a, b mapdoc.ResolutionRelationship) int {
+			return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.To, b.To), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Evidence, b.Evidence))
+		})
 		if work > associationWorkLimit {
 			incomplete = true
 			break
@@ -114,7 +130,10 @@ func (r *Report) Associate(d *mapdoc.Document) {
 			incomplete = true
 			break
 		}
-		for _, fact := range node.Facts {
+		facts := inOrder(node.Facts, func(a, b mapdoc.Fact) int {
+			return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.Value, b.Value), strings.Compare(a.State, b.State))
+		})
+		for _, fact := range facts {
 			work++
 			if work > associationWorkLimit {
 				incomplete = true
@@ -123,7 +142,10 @@ func (r *Report) Associate(d *mapdoc.Document) {
 			if fact.Kind != "artifact_reference" || fact.State != "present" || !safePath(fact.Value) {
 				continue
 			}
-			for _, ev := range fact.Evidence {
+			evidence := inOrder(fact.Evidence, func(a, b mapdoc.Evidence) int {
+				return cmp.Or(strings.Compare(string(a.Basis), string(b.Basis)), strings.Compare(a.Path, b.Path))
+			})
+			for _, ev := range evidence {
 				if work > associationWorkLimit {
 					break
 				}

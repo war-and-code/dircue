@@ -39,6 +39,7 @@ func TestCatalogUnsafeAmbiguousAndBounds(t *testing.T) {
 	for _, body := range []string{
 		"foo-bar='g:a:1'\nfoo_bar='g:b:2'\n",
 		"foo={module='g:a',version='token=private-canary'}\n",
+		"foo={module='g:a',version='ghp_privatecanary'}\n",
 		"foo={module='g:a',version={strictly='1'}}\n",
 		"foo={module='g:a',version.ref='missing'}\n",
 		"foo='g:a:https://user:private-canary@example.org'\n",
@@ -75,5 +76,12 @@ func TestCatalogUnsafeAmbiguousAndBounds(t *testing.T) {
 		if len(f.CatalogEntries) != 0 || f.CatalogStatus != "partial" {
 			t.Fatal("limited catalog incorrectly retained")
 		}
+	}
+}
+
+func TestCatalogNamedVersionRetained(t *testing.T) {
+	entries, status := catalogRecords([]byte("[libraries]\nfoo='g:a:release'\n"))
+	if status != "complete" || len(entries) != 1 || entries[0].Version != "release" {
+		t.Fatal("valid named version rejected", status, entries)
 	}
 }

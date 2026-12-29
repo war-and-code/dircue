@@ -34,7 +34,32 @@ func declarationLabel(d dependencydelta.Declaration) string {
 }
 func writeSnapshotMarkdown(w io.Writer, r *dircuemap.SnapshotComparison) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Snapshot comparison\n\nBase %s  \nHead %s\n\nLocal observations do not establish transitive equivalence. Context digests are caller assertions.\n", evidenceLabel(r.Base.SHA256), evidenceLabel(r.Head.SHA256))
+	b.WriteString("## Snapshot comparison\n\n")
+	identity := func(label string, id dircuemap.SnapshotIdentity) {
+		fmt.Fprintf(&b, "%s %s · %s", label, evidenceLabel(id.SHA256), id.Mode)
+		if id.Commit != "" {
+			fmt.Fprintf(&b, " · commit %s", evidenceLabel(id.Commit))
+		}
+		if id.Tree != "" {
+			fmt.Fprintf(&b, " · tree %s", evidenceLabel(id.Tree))
+		}
+		if id.Digest != nil {
+			fmt.Fprintf(&b, " · %s %s", evidenceLabel(id.Digest.Scope), evidenceLabel(id.Digest.Value))
+		}
+		if id.Selection != nil && id.Selection.ScopeSHA256 != "" {
+			fmt.Fprintf(&b, " · selection %s", evidenceLabel(id.Selection.ScopeSHA256))
+		}
+		if n := id.DeclarationCoverage.OmittedFiles; n > 0 {
+			fmt.Fprintf(&b, " · %d declaration files omitted", n)
+		}
+		if id.TargetCoverage != nil {
+			fmt.Fprintf(&b, " · %d targets retained, %d omitted", id.TargetCoverage.Retained, id.TargetCoverage.Omitted)
+		}
+		b.WriteString("  \n")
+	}
+	identity("Base", r.Base)
+	identity("Head", r.Head)
+	b.WriteString("\nLocal observations do not establish transitive equivalence. Context digests are caller assertions.\n")
 	section := func(title string, c dircuemap.ComparisonCoverage) {
 		fmt.Fprintf(&b, "\n### %s\n\n%s · %s", title, c.Coverage, c.Compatibility)
 		if len(c.Reasons) > 0 {
@@ -107,7 +132,11 @@ func writeSnapshotMarkdown(w io.Writer, r *dircuemap.SnapshotComparison) error {
 	}
 	section("Generation contexts", r.Contexts.ComparisonCoverage)
 	for _, v := range r.Contexts.Entries {
-		fmt.Fprintf(&b, "- %s %s %s %s\n", v.Status, v.Kind, evidenceLabel(v.ID), evidenceLabel(v.Scope))
+		fmt.Fprintf(&b, "- %s %s %s %s", v.Status, v.Kind, evidenceLabel(v.ID), evidenceLabel(v.Scope))
+		if v.Reason != "" {
+			fmt.Fprintf(&b, " · %s", evidenceLabel(v.Reason))
+		}
+		b.WriteByte('\n')
 	}
 	if b.Len() > reportdiff.MaxOutputBytes {
 		return reportdiff.ErrLimit

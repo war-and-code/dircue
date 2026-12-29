@@ -26,7 +26,7 @@ func Validate(r *Report, d *mapdoc.Document) error {
 	if r == nil {
 		return fmt.Errorf("missing targets")
 	}
-	if r.Provider != "dircue-targets" || r.Version != Version {
+	if r.Provider != "dircue-targets" || r.Version != Version && r.Version != PreviousVersion {
 		return fmt.Errorf("unsupported target provider/version")
 	}
 	if normalized, err := NormalizeLimits(r.Limits); err != nil {
@@ -54,6 +54,7 @@ func Validate(r *Report, d *mapdoc.Document) error {
 	if len(r.Omissions) > 64 {
 		return fmt.Errorf("too many target omission codes")
 	}
+	remaining := r.Coverage.Omitted
 	for k, n := range r.Omissions {
 		if k == "" || !safeCode(k) {
 			return fmt.Errorf("invalid target omission code")
@@ -61,12 +62,18 @@ func Validate(r *Report, d *mapdoc.Document) error {
 		if n <= 0 {
 			return fmt.Errorf("invalid target omission count")
 		}
+		if countsCandidates(k) {
+			if n > remaining {
+				return fmt.Errorf("target omissions exceed observed count")
+			}
+			remaining -= n
+		}
 		if k != "association_limit" && r.Coverage.Enumeration == "complete" {
 			return fmt.Errorf("complete target enumeration has scope omissions")
 		}
 	}
-	if r.Coverage.Enumeration == "complete" && r.Coverage.Omitted > 0 {
-		return fmt.Errorf("complete target enumeration has omissions")
+	if remaining != 0 {
+		return fmt.Errorf("missing target omission reasons")
 	}
 	var hashBytes, inspectionBytes int64
 	inspectedFiles := 0
@@ -167,7 +174,7 @@ func Validate(r *Report, d *mapdoc.Document) error {
 				return fmt.Errorf("invalid prefix target digest")
 			}
 		case "unreadable", "uninspected":
-			if e.Identity.SHA256 != "" || e.Identity.PrefixSHA256 != "" {
+			if e.Identity.SHA256 != "" || e.Identity.PrefixSHA256 != "" || e.Identity.Bytes != 0 {
 				return fmt.Errorf("unobserved target has digest")
 			}
 		default:
@@ -190,7 +197,7 @@ func Validate(r *Report, d *mapdoc.Document) error {
 					return fmt.Errorf("invalid metadata diagnostic")
 				}
 			}
-			if o.Path != e.Path || o.Size != e.Size || o.BytesRead < 0 || o.BytesRead > e.Size || o.BytesRead > 16<<20 || len(o.Facts) > 1024 || o.Status != e.Inspection.Status || (o.ReadScope != "complete" && o.ReadScope != "prefix") || !validDigest(o.SHA256) || (o.ReadScope == "complete" && o.BytesRead != o.Size) {
+			if o.Path != e.Path || o.Size != e.Size || o.BytesRead < 0 || o.BytesRead > e.Size || o.BytesRead > 16<<20 || len(o.Facts) > 1024 || o.Status != e.Inspection.Status || (o.ReadScope != "complete" && o.ReadScope != "prefix") || !validDigest(o.SHA256) || (o.ReadScope == "complete" && o.BytesRead != o.Size) || (o.ReadScope == "prefix" && o.BytesRead >= o.Size) {
 				return fmt.Errorf("invalid target metadata extent")
 			}
 			inspectedFiles++

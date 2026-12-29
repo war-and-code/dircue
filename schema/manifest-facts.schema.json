@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["version", "files"],
   "properties": {
-    "version": {"const": "1"},
+    "version": {"enum": ["1", "2"]},
     "truncated": {"type": "boolean"},
     "files": {
       "type": "array", "maxItems": 16384,

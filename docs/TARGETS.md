@@ -5,6 +5,9 @@ resolution-unit proposals. A repository containing only loose JAR files needs no
 synthetic project. Enable `--targets` on snapshot profiling; the Go snapshot API
 accepts target limits. The resulting `targets` observation is validated against
 [`targets.schema.json`](../schema/targets.schema.json).
+The expanded candidate rules emit target inventory version `1.1.0`.
+Saved version `1.0.0` inventories remain readable but cover the older candidate
+population.
 
 Each retained physical path has one stable `target:` identity derived from its
 root-relative path. Its kind, selected size, role evidence and unit associations
@@ -12,6 +15,11 @@ are saved. Archives, compiled artifacts, executable files, container definitions
 OCI marker/index/blob candidates, manifests and unassigned resolution manifests
 are eligible. Vendor, tests, fixtures, examples and generated-output directories
 remain eligible. Roles describe evidence, not ownership or generator decisions.
+Manifest names include the existing project readers and declaration readers,
+including Makefile, Pipfile and pubspec.yaml. Container filename candidates
+include Dockerfile/Containerfile prefix and suffix forms, such as .Dockerfile,
+app.Containerfile and Dockerfile.debug. Extensionless ZIP/7z and fat Mach-O
+signature candidates remain independently addressable.
 OCI index and blob path candidates are filename evidence; these observations do
 not authenticate an OCI graph or imply that all image blobs were observed.
 
@@ -29,7 +37,10 @@ extent equal to the selected file size. A prefix digest appears in
 `identity.prefix_sha256`; matching prefixes never establish whole-file equality.
 The metadata observation also identifies its exact complete or prefix extent.
 Unsupported metadata and uninspected files remain retained and independently
-hashable. Read failures retain unreadable rows.
+hashable. Read failures retain unreadable rows. The omitted target count includes
+candidate members already observed when an entire parent row exceeds the output
+budget. Skipped subtrees have separate omission reasons because their candidate
+counts are unknown.
 
 ZIP central directories are inspected only when the complete container fits the
 inspection budget and passes the existing bounded index validator. Candidate

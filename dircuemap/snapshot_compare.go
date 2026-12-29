@@ -10,12 +10,12 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
 	"github.com/war-and-code/dircue/v2/internal/dependencydelta"
 	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
 	"github.com/war-and-code/dircue/v2/internal/mapdiff"
+	"github.com/war-and-code/dircue/v2/internal/registries"
 	"github.com/war-and-code/dircue/v2/internal/reportdiff"
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 	"github.com/war-and-code/dircue/v2/internal/targets"
@@ -36,23 +36,33 @@ type SnapshotComparison struct {
 	Contexts        ContextChanges    `json:"contexts"`
 }
 
+type DeclarationCoverage = declarations.Coverage
+type DeclarationLimits = declarations.Limits
+type RegistryScope = registries.Scope
+type RegistryCoverage = registries.Coverage
+
 type SnapshotIdentity struct {
-	SHA256                 string             `json:"snapshot_sha256"`
-	Mode                   string             `json:"mode"`
-	Tree                   string             `json:"tree,omitempty"`
-	Commit                 string             `json:"commit,omitempty"`
-	Digest                 *mapdoc.Digest     `json:"digest,omitempty"`
-	Selection              *SnapshotSelection `json:"selection,omitempty"`
-	ResolutionVersion      string             `json:"resolution_version,omitempty"`
-	ResolutionRules        string             `json:"resolution_rules,omitempty"`
-	RegistryVersion        string             `json:"registry_version"`
-	RegistryConfigurations int                `json:"registry_configurations"`
-	DeclarationDocuments   int                `json:"declaration_documents"`
-	DeclarationBytes       int64              `json:"declaration_bytes"`
-	DeclarationsVersion    string             `json:"declarations_version"`
-	ManifestFactsVersion   string             `json:"manifest_facts_version,omitempty"`
-	TargetVersion          string             `json:"target_version,omitempty"`
-	TargetLimits           *TargetLimits      `json:"target_limits,omitempty"`
+	SHA256                 string              `json:"snapshot_sha256"`
+	Mode                   string              `json:"mode"`
+	Tree                   string              `json:"tree,omitempty"`
+	Commit                 string              `json:"commit,omitempty"`
+	Digest                 *mapdoc.Digest      `json:"digest,omitempty"`
+	Selection              *SnapshotSelection  `json:"selection,omitempty"`
+	ResolutionVersion      string              `json:"resolution_version,omitempty"`
+	ResolutionRules        string              `json:"resolution_rules,omitempty"`
+	RegistryVersion        string              `json:"registry_version"`
+	RegistryScope          RegistryScope       `json:"registry_scope"`
+	RegistryCoverage       RegistryCoverage    `json:"registry_coverage"`
+	DeclarationLimits      DeclarationLimits   `json:"declaration_limits"`
+	DeclarationCoverage    DeclarationCoverage `json:"declaration_coverage"`
+	EcosystemBudgets       bool                `json:"ecosystem_budgets"`
+	ManifestFactsTruncated bool                `json:"manifest_facts_truncated,omitempty"`
+	TargetCoverage         *TargetCoverage     `json:"target_coverage,omitempty"`
+	TargetOmissions        map[string]int64    `json:"target_omissions,omitempty"`
+	DeclarationsVersion    string              `json:"declarations_version"`
+	ManifestFactsVersion   string              `json:"manifest_facts_version,omitempty"`
+	TargetVersion          string              `json:"target_version,omitempty"`
+	TargetLimits           *TargetLimits       `json:"target_limits,omitempty"`
 }
 
 type ComparisonCoverage struct {
@@ -76,6 +86,8 @@ type UnitChange struct {
 	Ecosystem       string          `json:"ecosystem"`
 	Status          string          `json:"status"`
 	Reason          string          `json:"reason,omitempty"`
+	BaseAdapter     string          `json:"base_adapter,omitempty"`
+	HeadAdapter     string          `json:"head_adapter,omitempty"`
 	BaseFingerprint string          `json:"base_fingerprint,omitempty"`
 	HeadFingerprint string          `json:"head_fingerprint,omitempty"`
 	OmittedInputs   int             `json:"omitted_inputs,omitempty"`
@@ -94,11 +106,13 @@ type ContextChange struct {
 	BaseSHA256 string `json:"base_sha256,omitempty"`
 	HeadSHA256 string `json:"head_sha256,omitempty"`
 	Status     string `json:"status"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type savedSnapshot struct {
 	SnapshotReport
 	identity SnapshotIdentity
+	owners   map[contextSubject]*mapdoc.ResolutionUnit
 }
 
 var errInvalidSnapshot = errors.New("invalid saved snapshot")
@@ -106,6 +120,14 @@ var errInvalidSnapshot = errors.New("invalid saved snapshot")
 // ReadSnapshot validates bounded, untrusted bytes without opening any paths in
 // the document. A valid report does not authenticate its producer.
 func ReadSnapshot(data []byte) (*SnapshotReport, error) {
+	s, err := readSnapshot(data)
+	if err != nil {
+		return nil, err
+	}
+	return &s.SnapshotReport, nil
+}
+
+func readSnapshot(data []byte) (*savedSnapshot, error) {
 	value, err := reportdiff.DecodeJSON(data)
 	if errors.Is(err, reportdiff.ErrLimit) {
 		return nil, err
@@ -125,17 +147,21 @@ func ReadSnapshot(data []byte) (*SnapshotReport, error) {
 		return nil, errInvalidSnapshot
 	}
 	s.Contexts, err = canonicalContexts(s.Contexts)
-	if err != nil || s.validateContextIDs() != nil {
+	if err != nil {
 		return nil, errInvalidSnapshot
 	}
-	if !s.ManifestFacts.Consistent() {
+	if !reportdiff.ValidProfileStates(*s.Profile) || !s.ManifestFacts.Consistent() || !s.consistentEvidence() {
 		return nil, errInvalidSnapshot
 	}
-	return &s, nil
+	owners, err := s.resolveContexts()
+	if err != nil {
+		return nil, errInvalidSnapshot
+	}
+	return &savedSnapshot{SnapshotReport: s, owners: owners}, nil
 }
 
 func loadSnapshot(data []byte, role string) (*savedSnapshot, error) {
-	s, err := ReadSnapshot(data)
+	s, err := readSnapshot(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", role, err)
 	}
@@ -143,11 +169,13 @@ func loadSnapshot(data []byte, role string) (*savedSnapshot, error) {
 	src := s.Map.Source
 	id := SnapshotIdentity{
 		SHA256: hex.EncodeToString(digest[:]), Mode: src.Mode, Tree: src.Tree, Commit: src.Commit, Digest: src.Digest, Selection: s.Selection,
-		DeclarationsVersion:    s.Profile.Declarations.ProviderVersion,
-		DeclarationDocuments:   s.Profile.Declarations.Limits.Documents,
-		DeclarationBytes:       s.Profile.Declarations.Limits.InputBytes,
-		RegistryVersion:        s.Profile.Registries.RuleVersion,
-		RegistryConfigurations: s.Profile.Registries.Scope.MaxConfigurationsPerEcosystem,
+		DeclarationCoverage: s.Profile.Declarations.Coverage,
+		DeclarationsVersion: s.Profile.Declarations.ProviderVersion,
+		DeclarationLimits:   s.Profile.Declarations.Limits,
+		EcosystemBudgets:    s.Profile.Declarations.EcosystemBudgets,
+		RegistryScope:       s.Profile.Registries.Scope,
+		RegistryCoverage:    s.Profile.Registries.Coverage,
+		RegistryVersion:     s.Profile.Registries.RuleVersion,
 	}
 	if r := s.Map.ResolutionUnits; r != nil {
 		id.ResolutionRules = r.RuleSet
@@ -155,12 +183,16 @@ func loadSnapshot(data []byte, role string) (*savedSnapshot, error) {
 	}
 	if s.Targets != nil {
 		id.TargetVersion = s.Targets.Version
+		id.TargetCoverage = &s.Targets.Coverage
+		id.TargetOmissions = s.Targets.Omissions
 		id.TargetLimits = &s.Targets.Limits
 	}
 	if s.ManifestFacts != nil {
 		id.ManifestFactsVersion = s.ManifestFacts.Version
+		id.ManifestFactsTruncated = s.ManifestFacts.Truncated
 	}
-	return &savedSnapshot{SnapshotReport: *s, identity: id}, nil
+	s.identity = id
+	return s, nil
 }
 
 func (c *ComparisonCoverage) limit(reason string) {
@@ -223,6 +255,8 @@ func declarationCoverage(a, b *savedSnapshot) ComparisonCoverage {
 	switch {
 	case x.Provider != "dircue" || x.Provider != y.Provider || x.ProviderVersion != y.ProviderVersion || x.ProviderVersion != declarations.ProviderVersion || x.Selection != y.Selection:
 		c.incompatible("incompatible_declarations")
+	case x.Status == "skipped" || y.Status == "skipped":
+		c.unavailable("missing_declaration_observation")
 	case a.ManifestFacts == nil || b.ManifestFacts == nil:
 		c.unavailable("missing_manifest_facts")
 	case a.ManifestFacts.Version != manifestfacts.Version || a.ManifestFacts.Version != b.ManifestFacts.Version:
@@ -230,7 +264,7 @@ func declarationCoverage(a, b *savedSnapshot) ComparisonCoverage {
 	case a.ManifestFacts.Truncated || b.ManifestFacts.Truncated:
 		c.limit("missing_or_truncated_input")
 	}
-	if a.identity.RegistryVersion != b.identity.RegistryVersion || a.identity.RegistryConfigurations != b.identity.RegistryConfigurations {
+	if a.identity.RegistryVersion != b.identity.RegistryVersion || !reflect.DeepEqual(a.identity.RegistryScope, b.identity.RegistryScope) {
 		c.limit("registry_observer_changed")
 	}
 	if x.EcosystemBudgets != y.EcosystemBudgets || !reflect.DeepEqual(x.Limits, y.Limits) {
@@ -303,10 +337,12 @@ func compareResolution(a, b *savedSnapshot, budget diffBudget) UnitChanges {
 		if old != nil {
 			row.Ecosystem = old.Ecosystem
 			row.BaseFingerprint = old.Fingerprint.Digest
+			row.BaseAdapter = old.AdapterVersion
 		}
 		if next != nil {
 			row.Ecosystem = next.Ecosystem
 			row.HeadFingerprint = next.Fingerprint.Digest
+			row.HeadAdapter = next.AdapterVersion
 		}
 		if out.Compatibility != "comparable" {
 			row.Status = "unmappable"
@@ -381,55 +417,97 @@ func retainUnit(row *UnitChange, budget *diffBudget, coverage *ComparisonCoverag
 
 func priority(status string) int {
 	switch status {
-	case "unchanged":
+	case "unchanged", "equal":
 		return 2
-	case "unverified", "unmappable":
+	case "unverified", "unmappable", "unavailable", "incompatible":
 		return 1
 	}
 	return 0
 }
 
-func contextKey(c GenerationContext) string {
-	return strings.Join([]string{c.Kind, c.ID, c.Scope}, "\x00")
-}
-func contextIndex(s *savedSnapshot) map[string]GenerationContext {
-	m := map[string]GenerationContext{}
-	for _, v := range s.Contexts {
-		m[contextKey(v)] = v
-	}
-	return m
-}
+// Compare caller assertions only within the same subject rules. A change
+// of owner or adapter cannot make a member's old context apply to a new unit.
 func compareContexts(a, b *savedSnapshot, budget diffBudget) ContextChanges {
 	out := ContextChanges{ComparisonCoverage: selectionCoverage(a, b), Entries: []ContextChange{}}
-	x, y := contextIndex(a), contextIndex(b)
-	if len(x) == 0 || len(y) == 0 {
-		out.unavailable("missing_context")
-	}
-	for _, key := range unionIDs(x, y) {
-		l, r := x[key], y[key]
+	x, y := a.Contexts, b.Contexts
+	paired, compatible := 0, 0
+	for len(x) > 0 || len(y) > 0 {
+		var l, r GenerationContext
+		switch {
+		case len(y) == 0 || len(x) > 0 && compareContext(x[0], y[0]) < 0:
+			l, x = x[0], x[1:]
+		case len(x) == 0 || compareContext(x[0], y[0]) > 0:
+			r, y = y[0], y[1:]
+		default:
+			l, r, x, y = x[0], y[0], x[1:], y[1:]
+		}
 		c := l
 		if c.ID == "" {
 			c = r
 		}
-		row := ContextChange{Kind: c.Kind, ID: c.ID, Scope: c.Scope, BaseSHA256: l.SHA256, HeadSHA256: r.SHA256, Status: "unavailable"}
+		subject := contextSubject{c.Kind, c.ID}
+		row := ContextChange{Kind: c.Kind, ID: c.ID, Scope: c.Scope, BaseSHA256: l.SHA256, HeadSHA256: r.SHA256}
+		if l.ID != "" && r.ID != "" {
+			paired++
+		}
 		switch {
 		case l.ID == "" || r.ID == "":
-			out.limit("missing_context")
+			row.Status, row.Reason = "unavailable", "missing_context"
 		case out.Compatibility != "comparable":
-			row.Status = out.Compatibility
-		case l.SHA256 != r.SHA256:
-			row.Status = "different"
+			row.Status, row.Reason = out.Compatibility, out.Reasons[0]
+		case c.Kind == "target" && a.Targets.Version != b.Targets.Version:
+			row.Status, row.Reason = "incompatible", "incompatible_target_rules"
+		case c.Kind != "target" && !sameContextUnit(a.Map.ResolutionUnits, b.Map.ResolutionUnits, a.owners[subject], b.owners[subject]):
+			row.Status, row.Reason = "incompatible", "incompatible_context_unit"
 		default:
+			compatible++
 			row.Status = "equal"
+			if l.SHA256 != r.SHA256 {
+				row.Status = "different"
+			}
 		}
-		if !budget.take(row, 1) {
-			out.Omitted++
-			out.limit("context_limit_reached")
-			continue
+		if row.Reason != "" {
+			out.limit(row.Reason)
 		}
 		out.Entries = append(out.Entries, row)
 	}
+	if paired == 0 {
+		out.unavailable("missing_context")
+	} else if compatible == 0 && out.Compatibility == "comparable" {
+		out.incompatible("incompatible_context_subjects")
+	}
+	out.Entries = retainEvidence(out.Entries, func(c ContextChange) string { return c.Status }, budget, &out.ComparisonCoverage, "context_limit_reached")
 	return out
+}
+
+func sameContextUnit(a, b *mapdoc.ResolutionReport, l, r *mapdoc.ResolutionUnit) bool {
+	return a.Version == b.Version && a.RuleSet == b.RuleSet && l.ID == r.ID && l.Ecosystem == r.Ecosystem && l.AdapterVersion == r.AdapterVersion && resolutionrules.Supported(a.Version, a.RuleSet, l.Ecosystem, l.AdapterVersion)
+}
+
+// Prefer observed changes under pressure, then gaps, then equal observations.
+// Keep the original canonical order among retained entries.
+func retainEvidence[T any](rows []T, status func(T) string, budget diffBudget, c *ComparisonCoverage, reason string) []T {
+	keep := make([]bool, len(rows))
+	for rank := 0; rank <= 2; rank++ {
+		for i, row := range rows {
+			if priority(status(row)) == rank {
+				keep[i] = budget.take(row, 1)
+			}
+		}
+	}
+	n := 0
+	for i, row := range rows {
+		if keep[i] {
+			rows[n] = row
+			n++
+		}
+	}
+	if n < len(rows) {
+		c.Omitted += len(rows) - n
+		c.limit(reason)
+		clear(rows[n:])
+	}
+	return rows[:n]
 }
 
 // CompareSnapshots compares two exact saved snapshot documents offline.

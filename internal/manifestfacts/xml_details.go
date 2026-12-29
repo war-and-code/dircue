@@ -29,8 +29,8 @@ func xmlSignals(root element, nuget bool) (exclusions, indirection, profiles, im
 		budget -= len(b)
 		*dst = append(*dst, digest(append(append([]byte(key), 0), b...)))
 	}
-	var walk func(element, string, string, bool)
-	walk = func(e element, parent, dependency string, managed bool) {
+	var walk func(element, string, string, bool, string)
+	walk = func(e element, parent, dependency string, managed bool, conditions string) {
 		if !complete {
 			return
 		}
@@ -60,7 +60,7 @@ func xmlSignals(root element, nuget bool) (exclusions, indirection, profiles, im
 		}
 		if nuget {
 			if strings.EqualFold(e.XMLName.Local, "Import") {
-				add(&imp, parent, e)
+				add(&imp, parent+":"+conditions, e)
 				for _, a := range e.Attr {
 					if strings.EqualFold(a.Name.Local, "Condition") {
 						unmodeled = true
@@ -85,13 +85,14 @@ func xmlSignals(root element, nuget bool) (exclusions, indirection, profiles, im
 		for _, a := range e.Attr {
 			if strings.EqualFold(a.Name.Local, "Condition") {
 				unmodeled = true
+				conditions = digest([]byte(conditions + "\x00" + a.Value))
 			}
 		}
 		for _, child := range e.Children {
-			walk(child, e.XMLName.Local, dependency, managed)
+			walk(child, e.XMLName.Local, dependency, managed, conditions)
 		}
 	}
-	walk(root, "", "", false)
+	walk(root, "", "", false, "")
 	if !complete {
 		return "", "", "", "", true
 	}
@@ -102,20 +103,28 @@ func xmlSignals(root element, nuget bool) (exclusions, indirection, profiles, im
 	return hash(ex), hash(ind), hash(pro), hash(imp), unmodeled
 }
 func mavenDetails(data []byte) File {
-	root, ok := parseXML(data, "project")
+	root, trivia, directive, ok := parseXML(data, "project")
 	if !ok {
 		return File{}
 	}
 	ex, ind, pro, imp, unmodeled := xmlSignals(root, false)
 	remainder, order, tokens := mavenTree(root)
+	if remainder != "" {
+		remainder = digest([]byte(remainder + trivia))
+	}
+	unmodeled = unmodeled || directive
 	return File{RemainderSHA256: remainder, OrderSHA256: order, Order: tokens, ExclusionsSHA256: ex, IndirectionSHA256: ind, ProfilesSHA256: pro, ImportsSHA256: imp, Unmodeled: unmodeled}
 }
 func nugetDetails(data []byte) File {
-	root, ok := parseXML(data, "Project")
+	root, trivia, directive, ok := parseXML(data, "Project")
 	if !ok {
 		return File{}
 	}
 	_, _, _, imports, unmodeled := xmlSignals(root, true)
 	remainder, order := nugetTree(root)
+	if remainder != "" {
+		remainder = digest([]byte(remainder + trivia))
+	}
+	unmodeled = unmodeled || directive
 	return File{RemainderSHA256: remainder, OrderSHA256: order, ImportsSHA256: imports, Unmodeled: unmodeled}
 }

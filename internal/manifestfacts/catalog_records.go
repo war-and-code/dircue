@@ -21,11 +21,16 @@ type CatalogEntry struct {
 
 var catalogAlias = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,255}$`)
 var catalogModule = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,255}:[A-Za-z0-9_.-]{1,255}$`)
+
 var catalogVersion = regexp.MustCompile(`^[A-Za-z0-9*\[\](][A-Za-z0-9._+*^~<>=!| (),\[\]-]{0,255}$`)
+
+// Recognizable credential prefixes are never retained as literal versions.
+// This does not purport to identify every possible opaque secret.
+var catalogCredential = regexp.MustCompile(`(?i)^(?:gh[opusr]_|github_pat_|glpat-|xox[baprs]-|npm_|sk-)`)
 var catalogAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
 
 func ValidCatalogEntry(e CatalogEntry) bool {
-	return catalogAlias.MatchString(e.Alias) && !strings.ContainsAny(e.Alias, "-_") && catalogModule.MatchString(e.Module) && (e.Version == "" || catalogVersion.MatchString(e.Version) && !catalogAssignment.MatchString(e.Version))
+	return catalogAlias.MatchString(e.Alias) && !strings.ContainsAny(e.Alias, "-_") && catalogModule.MatchString(e.Module) && (e.Version == "" || catalogVersion.MatchString(e.Version) && !catalogAssignment.MatchString(e.Version) && !catalogCredential.MatchString(e.Version))
 }
 func catalogCost(entries []CatalogEntry) int {
 	cost := 0
@@ -135,7 +140,7 @@ func catalogLiteral(value any, versions map[string]any) (string, string, bool) {
 			}
 		}
 	}
-	if !catalogModule.MatchString(module) || version != "" && (!catalogVersion.MatchString(version) || catalogAssignment.MatchString(version)) {
+	if !catalogModule.MatchString(module) || version != "" && (!catalogVersion.MatchString(version) || catalogAssignment.MatchString(version) || catalogCredential.MatchString(version)) {
 		return "", "", false
 	}
 	return module, version, true
