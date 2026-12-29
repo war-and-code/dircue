@@ -101,7 +101,7 @@ func New(source, tree string, maxFileBytes int64) *Collector {
 	if maxFileBytes > 0 {
 		limit = min(limit, maxFileBytes)
 	}
-	return &Collector{report: Report{Provider: "dircue", ProviderVersion: "1.0.0", Status: "complete", SupportedEcosystems: []string{
+	return &Collector{report: Report{Provider: "dircue", ProviderVersion: ProviderVersion, Status: "complete", SupportedEcosystems: []string{
 		"autoconf", "bazel-module", "bazel-workspace", "cargo", "clojure-deps", "clojure-leiningen", "cmake",
 		"dart-pub", "deno", "dotnet", "elixir-mix", "erlang-rebar", "go", "gradle", "haskell-cabal", "haskell-stack",
 		"julia-project", "kbuild-kconfig", "maven", "meson", "native-build", "npm", "perl-cpanfile", "perl-extutils",

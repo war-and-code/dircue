@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"github.com/war-and-code/dircue/internal/capabilities"
+	"github.com/war-and-code/dircue/internal/profile"
 	"github.com/war-and-code/dircue/schema"
 )
 
@@ -280,4 +282,32 @@ func TestGuideIncludesUnitRoutingFlags(t *testing.T) {
 			t.Errorf("guide lacks %s", flag)
 		}
 	}
+}
+
+func TestCapabilitiesFormatsVersionMatchesObserver(t *testing.T) {
+	var capabilityOutput, capabilityErr bytes.Buffer
+	if err := Execute(context.Background(), []string{"capabilities", "--json"}, &capabilityOutput, &capabilityErr); err != nil {
+		t.Fatal(err)
+	}
+	var descriptor capabilities.Descriptor
+	if err := json.Unmarshal(capabilityOutput.Bytes(), &descriptor); err != nil {
+		t.Fatal(err)
+	}
+	var observedOutput, observedErr bytes.Buffer
+	if err := Execute(context.Background(), []string{"analyze", "formats", "--json", t.TempDir()}, &observedOutput, &observedErr); err != nil {
+		t.Fatal(err)
+	}
+	var report profile.Report
+	if err := json.Unmarshal(observedOutput.Bytes(), &report); err != nil || report.Formats == nil {
+		t.Fatalf("invalid formats report: %v", err)
+	}
+	for _, module := range descriptor.Modules {
+		if module.ID == "formats" {
+			if module.ProviderVersion != report.Formats.ProviderVersion {
+				t.Fatalf("advertised %s; observed %s", module.ProviderVersion, report.Formats.ProviderVersion)
+			}
+			return
+		}
+	}
+	t.Fatal("formats capability missing")
 }
