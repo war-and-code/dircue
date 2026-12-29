@@ -217,7 +217,7 @@ func TestGitReadMetricsOptInPreservesReport(t *testing.T) {
 		t.Fatal("enabling Git read metrics changed the report")
 	}
 	snapshot := metrics.Snapshot()
-	if snapshot.PackBytesRead == 0 || snapshot.IndexBytesRead == 0 || snapshot.InflatersStarted == 0 {
+	if snapshot.ObjectReads != 1 || snapshot.PackBytesRead == 0 || snapshot.IndexBytesRead == 0 || snapshot.InflatersStarted == 0 {
 		t.Fatalf("missing packed read counters: %+v", snapshot)
 	}
 	if snapshot.ActiveDeltaReaders != 0 {

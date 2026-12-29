@@ -43,8 +43,16 @@ The zero snapshot options select automatic source detection and skip the optiona
 
 The language-only CLI, `analyze`, `map`, the Go `Build` API and their individual JSON formats remain available. Use `map` for provider attachments, forest mode, invocation settings, CLI run statistics and OS resource controls. Give saved-map readers the nested map and profile readers the nested profile when the selected modules are supported. Passing the whole snapshot to a 1.x reader is unsupported. Older strict schemas may reject newly added fields, so export schemas from the producing executable.
 
+## Working with a saved snapshot
+
+The graph, profile and optional content are separate fields of `dircuemap.SnapshotReport`. A saved snapshot keeps the original declarations and their coverage alongside graph identities and artifact observations. Retain these sections together. A map projection alone loses profile and content evidence. The existing `map compare` accepts saved maps only.
+
+For a decoded JSON object, `schema.ValidateSnapshot` checks the bundled schemas and agreement on source mode, tree and commit wherever those identifiers are reported. It loads no external resources. Before decoding untrusted bytes, bound the size, nesting and numeric inputs and reject duplicate keys. Use `mapdoc.Validate` for graph invariants. These checks cannot authenticate an input or prove that a directory stayed unchanged.
+
 ## Reading and consistency limits
 
 The graph and profile use one scanner selection. Worker observers [share eligible reads](SHARED_READS.md). Deferred observers can reopen files, especially for larger inputs, streaming readers and exhausted cache budgets. A directory can change between reads. A requested directory digest takes another walk and carries partial source binding with `live_directory_not_atomic`. Use immutable Git objects when consistency across sections matters.
+
+For directories, `--summarize-trees=false` selects individual files under recognized environment and build-output trees. The default summarizes those trees and records `summarized_tree` omissions in content. In Go set `Map.DisableTreeSummary` to expand them. For Git, `--git-shared-read-bytes` controls deferred read reuse from 0 (disabled) through 64 MiB. The default is 4 MiB. In Go use `Map.GitSharedReadBytes: -1` to disable sharing because zero selects the default.
 
 The snapshot content observer retains up to 100,000 selected jobs and 32 MiB of path bytes. Exceeding either limit omits that population with `snapshot_inventory_limit` rather than reporting a scheduling-dependent subset. Tree limits and summarized directories can reduce coverage earlier. For a streaming inventory above these bounds use `dircue analyze content --json` separately.

@@ -11,6 +11,14 @@ import (
 )
 
 func validateTargetedOptions(opts Options) error {
+	if opts.Content != nil {
+		if opts.Focus != nil || opts.ExplainPath != "" || opts.AvailabilityOnly || opts.DiscoveryOnly || opts.FormatsOnly || opts.DeclarationsOnly || opts.RegistriesOnly || opts.RulesOnly || opts.ResolutionOnly {
+			return errors.New("snapshot content requires a full inventory")
+		}
+		if opts.Content.SuppressNames && !opts.Content.Shapes {
+			return errors.New("suppressing field names requires shapes")
+		}
+	}
 	if opts.ResolutionOnly && (!opts.ResolutionUnits || !opts.Discovery || !opts.Registries ||
 		opts.Focus != nil || opts.ExplainPath != "" || opts.Projects || opts.Availability || opts.Environments ||
 		opts.Formats || opts.Rules != nil || opts.Lockfiles || opts.Assessment || opts.NPMWorkspaceLocks ||
@@ -73,11 +81,6 @@ func analyzeSelectedFile(ctx context.Context, root *os.Root, item job, opts Opti
 			return result{}, err
 		}
 		return result{path: item.path, skipped: true, selectedJob: &item}, nil
-	}
-	if opts.snapshotReads != nil {
-		directoryRead := item.read == nil
-		item.read = opts.snapshotReads.reader(root, item, opts.MaxFileBytes)
-		item.sharedDirectoryRead = directoryRead && item.read != nil
 	}
 	value, err := analyzeFile(ctx, root, item, opts)
 	if opts.Content != nil || opts.Availability || opts.Environments || opts.Lockfiles || opts.ResolutionUnits {

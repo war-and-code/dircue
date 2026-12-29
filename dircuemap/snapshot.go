@@ -12,6 +12,9 @@ import (
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
+// SnapshotSchemaVersion identifies the envelope independently of section versions.
+const SnapshotSchemaVersion = "2.0.0"
+
 // SnapshotOptions composes one selected inventory. Source and resolution
 // options live in Map. A zero digest scope skips the optional directory walk.
 type SnapshotOptions struct {
@@ -107,7 +110,7 @@ func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotR
 	if err != nil {
 		return SnapshotReport{}, err
 	}
-	r.report.SchemaVersion = "2.0.0"
+	r.report.SchemaVersion = SnapshotSchemaVersion
 	r.report.Kind = "snapshot"
 	r.report.Map = d
 	r.report.Profile.Root = "."

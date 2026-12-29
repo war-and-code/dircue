@@ -81,6 +81,7 @@ type gitObjectLanes struct {
 	// those phases never overlap leased worker reads.
 	primaryStorage *filesystem.Storage
 	available      chan *gitObjectLane
+	metrics        *GitReadMetrics
 }
 
 func newGitObjectLanes(repositoryFS billy.Filesystem, objectCache cache.Object, options filesystem.Options, count int) (*gitObjectLanes, []*filesystem.Storage, error) {
@@ -118,6 +119,9 @@ func (l *gitObjectLanes) read(ctx context.Context, hash plumbing.Hash, filename 
 		return nil, 0, err
 	}
 	defer release()
+	if l.metrics != nil {
+		l.metrics.objectReads.Add(1)
+	}
 	blob, err := object.GetBlob(lane.storage, hash)
 	if err != nil {
 		return nil, 0, recoverable(fmt.Errorf("read Git blob %s: %w", filename, err))
@@ -372,14 +376,15 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 	if opts.GitObjectCacheBytes > 0 {
 		objectCache = cache.NewObjectLRU(cache.FileSize(opts.GitObjectCacheBytes))
 	}
-	if opts.GitReadMetrics != nil {
-		objectCache = &metricsObjectCache{Object: objectCache, metrics: opts.GitReadMetrics}
-	}
-	lanes, retainedStorages, err := newGitObjectLanes(repositoryFS, objectCache, filesystem.Options{
+	storageOptions := filesystem.Options{
 		LargeObjectThreshold: ClassificationBytes,
 		MaxOpenDescriptors:   gitPackDescriptorLimit(laneCount),
-		ReadMetrics:          opts.GitReadMetrics,
-	}, laneCount)
+	}
+	if opts.GitReadMetrics != nil {
+		storageOptions.ReadMetrics = &opts.GitReadMetrics.storage
+		objectCache = &metricsObjectCache{Object: objectCache, metrics: storageOptions.ReadMetrics}
+	}
+	lanes, retainedStorages, err := newGitObjectLanes(repositoryFS, objectCache, storageOptions, laneCount)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open bounded Git storage: %w", err)
 	}
@@ -394,6 +399,7 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 			}
 		}
 	}()
+	lanes.metrics = opts.GitReadMetrics
 	storage := lanes.primaryStorage
 
 	// Detect SHA-256 object-format repositories.  go-git is compiled without

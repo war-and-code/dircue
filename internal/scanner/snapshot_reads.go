@@ -14,34 +14,34 @@ const snapshotSharedBudgetBytes int64 = 16 << 20
 const snapshotSharedReaders = 4096
 
 type snapshotReadBudget struct {
-	mu      sync.Mutex
 	bytes   int64
 	readers int
 }
 
-func (b *snapshotReadBudget) reader(root *os.Root, item job, maxFileBytes int64) func(int64) ([]byte, int64, error) {
-	if b == nil || item.size < 0 || item.size > snapshotSharedFileBytes || maxFileBytes > 0 && item.size > maxFileBytes {
-		return item.read
+// Only the directory walker admits readers, before dispatching jobs.
+func (b *snapshotReadBudget) reader(root *os.Root, name string, size, maxFileBytes int64) func(int64) ([]byte, int64, error) {
+	if size < 0 || size > snapshotSharedFileBytes || maxFileBytes > 0 && size > maxFileBytes {
+		return nil
 	}
-	cost := item.size + int64(len(item.path)) + 256
-	b.mu.Lock()
+	cost := size + int64(len(name)) + 256
 	if b.readers >= snapshotSharedReaders || cost > snapshotSharedBudgetBytes-b.bytes {
-		b.mu.Unlock()
-		return item.read
+		return nil
 	}
 	b.readers++
 	b.bytes += cost
-	b.mu.Unlock()
-	state := &snapshotSharedRead{root: root, item: item}
+	state := &snapshotSharedRead{path: name, size: size, source: func(limit int64) ([]byte, int64, error) {
+		data, _, size, err := readBoundedSize(root, name, limit-1)
+		return data, size, err
+	}}
 	return state.read
 }
 
 type snapshotSharedRead struct {
 	mu      sync.Mutex
-	root    *os.Root
-	item    job
-	data    []byte
+	path    string
 	size    int64
+	source  func(int64) ([]byte, int64, error)
+	data    []byte
 	loaded  bool
 	failure error
 }
@@ -55,28 +55,20 @@ func (s *snapshotSharedRead) read(limit int64) ([]byte, int64, error) {
 	if limit < 0 {
 		return nil, 0, fmt.Errorf("negative read limit")
 	}
-	if s.loaded && (int64(len(s.data)) >= limit || int64(len(s.data)) == s.size) {
-		return bytes.Clone(s.data[:min(int64(len(s.data)), limit)]), s.size, nil
+	want := min(limit, s.size)
+	if s.loaded && int64(len(s.data)) >= want {
+		return bytes.Clone(s.data[:want]), s.size, nil
 	}
-	var data []byte
-	var size int64
-	var err error
-	if s.item.read != nil {
-		data, size, err = s.item.read(limit)
-	} else {
-		data, _, size, err = readBoundedSize(s.root, s.item.path, limit-1)
+	// One lookahead byte is sufficient to detect growth even when a caller
+	// requests a much larger extent than the selected file.
+	data, size, err := s.source(min(limit, s.size+1))
+	if err == nil && (size != s.size || int64(len(data)) != want || !bytes.HasPrefix(data, s.data)) {
+		err = fmt.Errorf("%s changed during profiling", s.path)
 	}
 	if err != nil {
 		s.failure = err
 		return nil, 0, err
 	}
-	if s.loaded && (size != s.size || !bytes.HasPrefix(data, s.data)) {
-		s.failure = fmt.Errorf("%s changed during profiling", s.item.path)
-		return nil, 0, s.failure
-	}
-	// An input that grew beyond its selected size does not enter the bounded cache.
-	if size == s.item.size && size <= snapshotSharedFileBytes && int64(len(data)) <= size {
-		s.data, s.size, s.loaded = bytes.Clone(data), size, true
-	}
+	s.data, s.loaded = bytes.Clone(data), true
 	return data, size, nil
 }

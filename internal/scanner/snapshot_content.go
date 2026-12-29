@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/war-and-code/dircue/v2/internal/profile"
 )
@@ -17,10 +18,19 @@ type SnapshotContent struct {
 	Report                           *ContentReport
 	files                            []*job
 	pathBytes                        int
+	invalidPaths                     int64
 	overflow                         bool
 }
 
 func (s *SnapshotContent) add(j *job) {
+	// Like standalone Content, omit worktree pointers and unrepresentable paths.
+	if path.Base(j.path) == ".git" {
+		return
+	}
+	if !utf8.ValidString(j.path) {
+		s.invalidPaths++
+		return
+	}
 	if s.overflow {
 		return
 	}
@@ -47,6 +57,7 @@ func (s *SnapshotContent) finish(ctx context.Context, root *os.Root, snap *gitSn
 	if s.overflow {
 		c.omit("snapshot_inventory_limit", 1)
 	}
+	c.omit("invalid_path", s.invalidPaths)
 	c.omit("summarized_tree", int64(len(p.SummarizedTrees)))
 	for _, w := range p.Warnings {
 		switch w.Code {
@@ -60,6 +71,9 @@ func (s *SnapshotContent) finish(ctx context.Context, root *os.Root, snap *gitSn
 	}
 	roles := map[string]string{}
 	for _, j := range s.files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if manifestCandidate(j.path) {
 			dir := path.Dir(j.path)
 			roles[dir] = mergeManifestRole(roles[dir], j.path)
@@ -70,11 +84,19 @@ func (s *SnapshotContent) finish(ctx context.Context, root *os.Root, snap *gitSn
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		d := path.Dir(j.path)
-		for d != "." && roles[d] == "" {
-			d = path.Dir(d)
+		role := roles["."]
+		for name := j.path; len(roles) > 0; {
+			i := strings.LastIndexByte(name, '/')
+			if i < 0 {
+				break
+			}
+			name = name[:i]
+			if local := roles[name]; local != "" {
+				role = local
+				break
+			}
 		}
-		if err := c.observe(*j, roles[d], j.executable); err != nil {
+		if err := c.observe(*j, role, j.executable); err != nil {
 			return err
 		}
 	}

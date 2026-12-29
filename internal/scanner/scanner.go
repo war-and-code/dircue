@@ -48,7 +48,6 @@ type Options struct {
 	ResolutionOnly bool
 	// SharedReads enables bounded cross-observer reuse in a composed scan.
 	SharedReads                                 bool
-	snapshotReads                               *snapshotReadBudget
 	FactCache                                   *factcache.Store
 	Content                                     *SnapshotContent
 	LockfileLimits                              lockfiles.Limits
@@ -113,7 +112,7 @@ type Options struct {
 	DeclarationsOnly bool
 	Structure        *structure.Client
 	StructureFiles   bool
-	// RunCounters collects deterministic cost counters for external reporting.
+	// RunCounters collects logical costs and scheduling measurements.
 	// They are never written to a deterministic scan report.
 	RunCounters *RunCounters
 	// GitReadMetrics enables internal, opt-in Git work counters. Counters do
@@ -226,6 +225,9 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	if err := validateTargetedOptions(opts); err != nil {
 		return nil, err
 	}
+	if c := opts.Content; c != nil {
+		*c = SnapshotContent{Shapes: c.Shapes, Artifacts: c.Artifacts, SuppressNames: c.SuppressNames}
+	}
 	if opts.Assessment {
 		opts.Discovery, opts.Declarations, opts.Lockfiles = true, true, true
 	}
@@ -321,9 +323,6 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if opts.SharedReads {
-		opts.snapshotReads = &snapshotReadBudget{}
 	}
 	abs, err := filepath.Abs(directory)
 	if err != nil {
@@ -538,6 +537,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			}
 			return
 		}
+		var shared snapshotReadBudget
 		// Each stack element stores only one directory's local rules. Retaining a
 		// flattened ancestor copy per depth would grow quadratically on deep trees.
 		var stack [][]attributeRule
@@ -667,8 +667,15 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			if err != nil {
 				return err
 			}
+			item := job{path: filename, size: info.Size(), executable: info.Mode()&0111 != 0, attrs: attrs, traceOverrides: traceOverrides}
+			if opts.SharedReads {
+				// Admit in WalkDir order, independent of worker scheduling.
+				// Git has its own per-tree sharing budget.
+				item.read = shared.reader(root, filename, item.size, opts.MaxFileBytes)
+				item.sharedDirectoryRead = item.read != nil
+			}
 			select {
-			case jobs <- job{path: filename, size: info.Size(), executable: info.Mode()&0111 != 0, attrs: attrs, traceOverrides: traceOverrides}:
+			case jobs <- item:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()

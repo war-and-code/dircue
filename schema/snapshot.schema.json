@@ -8,7 +8,11 @@
   "properties": {
     "schema_version": {"const": "2.0.0"},
     "kind": {"const": "snapshot"},
-    "profile": {"$ref": "profile.schema.json"},
+    "profile": {
+      "$ref": "profile.schema.json",
+      "required": ["discovery", "declarations", "formats", "availability", "registries", "environments"],
+      "properties": {"root": {"const": "."}}
+    },
     "map": {"$ref": "map.schema.json"},
     "content": {"$ref": "content.schema.json"}
   }

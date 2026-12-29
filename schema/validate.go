@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/war-and-code/dircue/v2/internal/jsonschema"
@@ -42,30 +43,27 @@ var availabilityJSON []byte
 //go:embed explanation.schema.json
 var explanationJSON []byte
 
-var compileProfile = sync.OnceValues(func() (*jsonschema.Schema, error) {
+// Only load referenced, bundled resources. Profile-only callers do not pay
+// for parsing the snapshot, map or content schemas.
+func compileBundled(name string) (*jsonschema.Schema, error) {
 	compiler := jsonschema.NewCompiler()
-	// All references must resolve to bundled resources. Report validation never
-	// retrieves schemas from the network or the inspected directory.
-	compiler.LoadURL = func(string) (io.ReadCloser, error) {
-		return nil, fmt.Errorf("schema resource is not bundled")
-	}
-	for name, data := range map[string][]byte{
-		"profile.schema.json":      profileJSON,
-		"assessment.schema.json":   assessmentJSON,
-		"lockfiles.schema.json":    lockfilesJSON,
-		"environments.schema.json": environmentsJSON,
-		"focus.schema.json":        focusJSON,
-		"availability.schema.json": availabilityJSON,
-		"explanation.schema.json":  explanationJSON,
-		"declarations.schema.json": declarationsJSON,
-		"formats.schema.json":      formatsJSON,
-		"hotspots.schema.json":     hotspotsJSON,
-	} {
-		if err := compiler.AddResource("https://dircue.invalid/schema/"+name, bytes.NewReader(data)); err != nil {
-			return nil, err
+	compiler.LoadURL = func(location string) (io.ReadCloser, error) {
+		key := strings.TrimSuffix(strings.TrimPrefix(location, resourceBase), ".schema.json")
+		raw, ok := exportResources[key]
+		if !ok || location != resourceBase+key+".schema.json" {
+			return nil, fmt.Errorf("schema resource is not bundled")
 		}
+		return io.NopCloser(bytes.NewReader(raw)), nil
 	}
-	return compiler.Compile("https://dircue.invalid/schema/profile.schema.json")
+	return compiler.Compile(resourceBase + name + ".schema.json")
+}
+
+var compileProfile = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	return compileBundled("profile")
+})
+
+var compileSnapshot = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	return compileBundled("snapshot")
 })
 
 // ValidateProfile checks an already decoded JSON value. Callers handling
@@ -77,4 +75,31 @@ func ValidateProfile(value any) error {
 		return err
 	}
 	return compiled.Validate(value)
+}
+
+// ValidateSnapshot checks a decoded snapshot against its bundled schema and
+// verifies that the sections name the same source. As with ValidateProfile,
+// callers must bound and validate untrusted JSON before decoding. Matching
+// identifiers cannot establish that a live directory was immutable.
+func ValidateSnapshot(value any) error {
+	compiled, err := compileSnapshot()
+	if err != nil {
+		return err
+	}
+	if err := compiled.Validate(value); err != nil {
+		return err
+	}
+
+	// JSON Schema cannot compare two object IDs at different paths.
+	envelope := value.(map[string]any)
+	graph := envelope["map"].(map[string]any)["source"].(map[string]any)
+	profile := envelope["profile"].(map[string]any)
+	source := profile["discovery"].(map[string]any)["source"].(map[string]any)
+	if graph["mode"] != source["mode"] || graph["tree"] != source["tree"] || graph["commit"] != source["commit"] {
+		return fmt.Errorf("snapshot map and profile sources disagree")
+	}
+	if c, ok := envelope["content"].(map[string]any); ok && (c["source"] != graph["mode"] || c["tree"] != graph["tree"]) {
+		return fmt.Errorf("snapshot content source disagrees with map")
+	}
+	return nil
 }

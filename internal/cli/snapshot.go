@@ -11,6 +11,8 @@ import (
 func newSnapshotCommand(opts *options) *cobra.Command {
 	var q dircuemap.SnapshotOptions
 	var structural dircuemap.StructuralOptions
+	var summarize bool
+	var sharedBytes int64
 	c := &cobra.Command{Use: "snapshot [path]", Args: pathArgs, Short: "Produce a versioned repository profile and graph from a shared scan",
 		Long:    "Write one JSON snapshot. Languages, declarations, discovery, formats, registries, environments and the map share a selected source. Additional observers are opt-in. Inspect each section's coverage before treating missing evidence as absence.",
 		Example: "  " + opts.displayName + " snapshot --assessment --resolution-units --content .\n  " + opts.displayName + " snapshot --source git --rev HEAD --metrics --shapes --suppress-names .",
@@ -33,6 +35,14 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 			q.Map.Tree = opts.tree
 			if cmd.Flags().Changed("rev") {
 				q.Map.Revision = opts.revision
+			}
+			q.Map.DisableTreeSummary = !summarize
+			if sharedBytes < 0 {
+				return fmt.Errorf("--git-shared-read-bytes cannot be negative")
+			}
+			q.Map.GitSharedReadBytes = sharedBytes
+			if sharedBytes == 0 {
+				q.Map.GitSharedReadBytes = -1
 			}
 			q.Map.Workers = opts.workers
 			q.Map.MaxFiles = opts.maxTreeSize
@@ -62,6 +72,8 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 		}}
 	f := c.Flags()
+	f.BoolVar(&summarize, "summarize-trees", true, "Summarize recognized environment and build-output directories (use --summarize-trees=false for individual files)")
+	f.Int64Var(&sharedBytes, "git-shared-read-bytes", dircuemap.DefaultOptions().GitSharedReadBytes, "Maximum Git bytes shared with deferred observers (0 disables sharing)")
 	f.BoolVar(&q.Projects, "projects", false, "Include project declarations and relationships")
 	f.BoolVar(&q.Metrics, "metrics", false, "Count source lines and code metrics")
 	f.BoolVar(&q.Lockfiles, "lockfiles", false, "Inspect selected lockfiles")

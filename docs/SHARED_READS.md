@@ -8,7 +8,7 @@ The opt-in `--stats-json` counters `deterministic_costs.worker_source_reads` and
 
 A Git map can reuse complete immutable files across the worker and later consumers, including format, declaration and registry readers. Scoped Git inventories can reuse manifest reads. Admission follows stored tree order with at most 4,096 slots and 1 MiB per file. The additional retained payload budget is 4 MiB by default and 1 MiB with `low-memory`. Set `--set git.shared_read_bytes=0` to disable this sharing or choose a ceiling up to 64 MiB. The Go library uses `GitSharedReadBytes: -1` to disable it because zero selects defaults.
 
-Each consumer gets a private slice within its original byte limit. A short read, an error or a size mismatch cannot populate a slot. Collectors still apply their own admission rules and budgets. Live directories retain independent reads so a changed file can still be detected. The worker counters exclude deferred reads, including hits on these slots.
+Each consumer gets a private slice within its original byte limit. A short read, an error or a size mismatch cannot populate a slot. Collectors still apply their own admission rules and budgets. The worker counters exclude deferred reads, including hits on these slots.
 
 ## Verification
 
@@ -23,6 +23,6 @@ The 100-file worker fixture checks report parity across worker counts and one wo
 
 ## Snapshot sharing across observers
 
-The v2 snapshot also shares selected file reads with deferred observers that use the same bounded reader, including declarations, format checks and content inspection. It admits files of at most 64 KiB and stops after 4,096 readers or 16 MiB of accounted bytes, including a charge per reader and path. This is an internal reuse budget. The limits do not cap the Go heap or modify observer selection. A larger request can extend a prefix after checking size and the previously observed bytes. A failed read stays failed for that reader. Consumers get isolated byte slices.
+For Git, snapshots use the same budget and opt-out described above. For live directories, the v2 snapshot shares selected file reads with deferred observers that use the same bounded reader, including declarations, format checks and content inspection. It admits files in directory walk order, up to 64 KiB each, and stops after 4,096 readers or 16 MiB of accounted bytes, including a charge per reader and path. This is an internal reuse budget. The limits do not cap the Go heap or modify observer selection. A larger request can extend a prefix after checking the selected size, requested extent and previously observed bytes. A failed read stays failed for that reader. Consumers get isolated byte slices.
 
 Outside that budget, observers can reopen selected files. Streaming reads and optional digest walks are separate. These optimizations do not freeze a live directory or guarantee a single physical read per file.

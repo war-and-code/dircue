@@ -1,16 +1,10 @@
-// Package scanner includes RunCounters, a lightweight opt-in harness for
-// deterministic cost counters. Counters are updated atomically and produce
-// identical values for the same input and settings regardless of worker count.
-// They must never enter a deterministic report payload.
 package scanner
 
 import "sync/atomic"
 
-// RunCounters accumulates deterministic cost counters during a scan.
-// All fields are updated atomically; they are safe to read after Scan returns.
-// Physical metrics (cache hits, delta resolutions, bytes inflated from pack
-// data) depend on worker scheduling and object-cache state, so they are NOT
-// included here; use GitReadMetrics for those observations.
+// RunCounters collects logical costs and scheduling measurements. Fields are
+// updated atomically. Worker idle time and sampled queue depth vary by run.
+// GitReadMetrics tracks physical Git work separately.
 //
 // Additional deterministic counts (files_enumerated, limit_hits.*) are
 // derived from profile.Report.Summary and Report.Warnings after the scan.
