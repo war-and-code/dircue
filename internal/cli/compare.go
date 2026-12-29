@@ -23,7 +23,7 @@ func newCompareCommand(opts *options) *cobra.Command {
 		Example: "  " + n + " compare base.json head.json --json\n  " + n + " compare base.snapshot.json head.snapshot.json --markdown",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 2 {
-				return fmt.Errorf("compare requires two saved aggregate reports or two snapshots; use: %s compare base.json head.json --json", n)
+				return fmt.Errorf("compare requires two saved aggregate reports; use: %s compare base.json head.json --json", n)
 			}
 			return nil
 		},
