@@ -2,10 +2,12 @@
 
 ## 1.12.0 (candidate)
 
+**Git selection change.** When scanning a linked worktree or submodule directly, `--source auto` now fails if Git metadata lives outside the scan root. For a trusted checkout use `dircue map --source git <path>` to retain the committed view. See [migration guidance](docs/GIT_SOURCE_LAYOUTS.md).
+
 - Select ancestor-aware subtrees, solutions and changed Git resolution inputs.
 - Expose map settings provenance, optional language caching, bounded history and forest details.
 - Reuse eligible Git reads across observers and expose the memory budget as `git.shared_read_bytes`.
-- Support explicit Git subtrees, exact tree replay and bare repositories.
+- Support explicit Git subtrees, exact tree replay and bare repositories. Qualify subtree language coverage and warn when automatic selection scans a bare store as directory files.
 
 ## 1.11.0 (2026-12-28)
 

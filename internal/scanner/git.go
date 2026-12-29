@@ -285,8 +285,8 @@ func (s *gitSnapshot) exceedsTreeLimit(ctx context.Context) (bool, error) {
 }
 
 // openGitSnapshot opens the git snapshot for the given directory.
-// It returns a non-nil fallbackWarning when --source auto silently switched to
-// directory mode because a .git directory was found but could not be used.
+// It returns a warning when automatic selection finds Git metadata but
+// uses directory mode.
 // The warning message is safe for display (no absolute host paths).
 func openGitSnapshot(ctx context.Context, directory string, opts Options, discover bool, laneCount int) (snap *gitSnapshot, fallbackWarning *profile.Warning, err error) {
 	return openGitSnapshotWithAttributeRoot(ctx, directory, opts, discover, laneCount, os.OpenRoot)
@@ -309,7 +309,10 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 		if opts.Revision != "" || opts.Tree != "" {
 			return nil, nil, errors.New("select a bare repository with --source git")
 		}
-		return nil, nil, nil
+		return nil, &profile.Warning{Path: ".", Code: "git_bare_directory", Message: "possible bare Git repository scanned as directory files; use --source git for committed content"}, nil
+	}
+	if errors.Is(err, errGitMetadataOutsideRoot) && opts.Source == "auto" && !opts.ResolutionOnly && opts.GitBoundary == "" {
+		return nil, nil, fmt.Errorf("open Git repository: %w; use --source git if you trust the external metadata", err)
 	}
 	subtree := ""
 	if !discover && boundary == "" && opts.Source == "git" && errors.Is(err, errGitRepositoryNotFound) {
@@ -532,7 +535,10 @@ func openGitSnapshotWithAttributeRoot(ctx context.Context, directory string, opt
 	return snapshot, nil, nil
 }
 
-var errGitRepositoryNotFound = errors.New("repository does not exist")
+var (
+	errGitRepositoryNotFound  = errors.New("repository does not exist")
+	errGitMetadataOutsideRoot = errors.New("Git metadata outside scan root")
+)
 
 func openLocalGitFilesystem(directory string, discover bool, boundary string) (billy.Filesystem, string, string, error) {
 	root, err := filepath.Abs(directory)
@@ -879,15 +885,16 @@ func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(resul
 	if err != nil {
 		return fmt.Errorf("walk Git tree: %w", err)
 	}
+	warnings := slices.Clone(s.infoWarnings)
 	if exceeded {
-		if !send(result{warnings: []profile.Warning{{Path: ".", Code: "tree_size_limit", Message: fmt.Sprintf("Git tree has at least %d entries; language analysis omitted", s.maxTreeSize)}}}) {
+		warnings = append(warnings, profile.Warning{Path: ".", Code: "tree_size_limit", Message: fmt.Sprintf("Git tree has at least %d entries; language analysis omitted", s.maxTreeSize)})
+		if !send(result{warnings: warnings}) {
 			return ctx.Err()
 		}
 		return nil
 	}
 	var entries []job
 	var rules []attributeRule
-	warnings := slices.Clone(s.infoWarnings)
 	walker := newGitTreeIterator(s.storage, s.tree)
 	sharedBytes := opts.GitSharedReadBytes
 	sharedFiles := formats.MaxFiles
@@ -1023,10 +1030,11 @@ func checkGitBoundary(directory, metadata string) error {
 		return err
 	}
 	resolved, err := filepath.EvalSymlinks(metadata)
-	if err == nil {
-		if rel, err := filepath.Rel(root, resolved); err == nil && filepath.IsLocal(rel) {
-			return nil
-		}
+	if err != nil {
+		return errors.New("Git metadata missing or outside scan root")
 	}
-	return errors.New("Git metadata missing or outside scan root")
+	if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) {
+		return errGitMetadataOutsideRoot
+	}
+	return nil
 }

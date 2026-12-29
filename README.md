@@ -223,7 +223,9 @@ In the recorded 0.1 release candidate run (Linux arm64, Docker, 11 pinned public
 - `--source directory` inspects current files even when Git metadata exists.
 - `--source git` requires a Git repository and committed tree, and fails otherwise.
 
-For directory scans, `auto` looks for a checkout at the requested root. It treats a bare store or a subdirectory without its own `.git` as a directory. Use [`--source git`](docs/GIT_SOURCE_LAYOUTS.md) to select committed content in either layout. An unborn checkout falls back to live files. A missing HEAD in an existing object store is an error. For source attribution, inspect `analyze all` and its `discovery.source` field.
+Starting in 1.12, `auto` requires checkout metadata to stay inside the scan root. For a trusted linked worktree or submodule with external metadata, use `dircue map --source git <path>`.
+
+For directory scans, `auto` looks for a checkout at the requested root. It treats a bare store or a subdirectory without its own `.git` as a directory and warns on bare stores. Use [`--source git`](docs/GIT_SOURCE_LAYOUTS.md) to select committed content in either layout. An unborn checkout falls back to live files. A missing HEAD in an existing object store is an error. For source attribution, inspect `analyze all` and its `discovery.source` field.
 
 ```sh
 dircue /checkout --json

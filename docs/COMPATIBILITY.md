@@ -26,6 +26,12 @@ The surfaces below retain their documented meanings across 1.x releases. Compati
 - **stdout/stderr discipline.** Machine-readable output goes to stdout only; process diagnostics go to stderr. Module diagnostics may also be represented in reports. Legacy language JSON has no warning field, so its warnings are available only on stderr.
 - **Boundary guarantees.** Built-in profiling is offline and does not execute inspected content. Directory containment, explicit caller inputs, Git object storage, and the trusted optional worker have distinct boundaries; see [SECURITY.md](../SECURITY.md). Documented resource controls retain their meanings. They are not hard operating-system memory or CPU limits.
 
+### Git source selection in 1.12
+
+Automatic selection now confines Git metadata to the requested scan root. Earlier versions could follow an external `.git` or `commondir` pointer. A direct scan of such a linked worktree or submodule now fails instead of opening that storage implicitly. To keep using committed content in a trusted checkout, pass `--source git` or set `Options.Source` to `"git"` in `dircuemap.Build`. This does not override the confinement of scope, history or forest scans. See [Git source layouts](GIT_SOURCE_LAYOUTS.md).
+
+A bare store still selects directory mode under `auto`. The new `git_bare_directory` warning and map content reason distinguish this case. Explicit Git subtree maps mark content and language coverage partial with `git_subtree_ancestor_attributes_uninspected`. This qualification leaves the selected tree identity intact.
+
 ### SIGPIPE caveat
 
 When stdout is closed by a downstream reader (`dircue --json . | head`), dircue may exit with the standard Unix SIGPIPE status (`141`) rather than `0`. Consumers that must treat that case as success should read all of stdout before closing. This matches Go's default runtime behavior and is not classified as an error.

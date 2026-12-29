@@ -382,6 +382,10 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	if err != nil {
 		return nil, err
 	}
+	report := newReport(abs)
+	if gitFallbackWarning != nil {
+		report.Warnings = append(report.Warnings, *gitFallbackWarning)
+	}
 	if snapshot == nil {
 		exceeded, err := directoryTreeLimit(ctx, root, opts)
 		if err != nil {
@@ -391,7 +395,6 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			if opts.Focus != nil {
 				return nil, errors.New("focus inventory omitted: tree size limit reached")
 			}
-			report := newReport(abs)
 			if opts.Lockfiles {
 				report.Lockfiles = lockfiles.Skip("directory", "", "tree_size_limit", lockfileCollector.limits)
 				report.SchemaVersion = profile.LockfilesSchemaVersion
@@ -690,13 +693,6 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		}()
 	}
 	go func() { wg.Wait(); close(results) }()
-	report := newReport(abs)
-	// If git source fell back to directory mode under --source auto, record the
-	// reason as a report warning so that the CLI can surface it on stderr and
-	// it appears in the JSON warnings array for programmatic consumers.
-	if gitFallbackWarning != nil {
-		report.Warnings = append(report.Warnings, *gitFallbackWarning)
-	}
 	var formatCollector *formats.Collector
 	if opts.Formats {
 		source, tree := "directory", ""

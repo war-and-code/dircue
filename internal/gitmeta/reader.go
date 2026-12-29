@@ -3,6 +3,7 @@
 package gitmeta
 
 import (
+	"bytes"
 	"encoding/hex"
 	"io/fs"
 	"os"
@@ -66,14 +67,18 @@ func metadataDirectory(root *os.Root, base, target string) (string, bool) {
 
 // ResolveHEAD resolves the selected HEAD using loose and packed refs.
 func (r Reader) ResolveHEAD(gitDir, common, head string, hexLen int, packedLimit int64) (string, error) {
+	if hexLen != 40 && hexLen != 64 {
+		return "", fs.ErrInvalid
+	}
 	validID := func(s string) bool {
-		if len(s) != hexLen {
+		// Git reserves the all-zero object ID to indicate absence.
+		if len(s) != hexLen || strings.Trim(s, "0") == "" {
 			return false
 		}
 		_, err := hex.DecodeString(s)
 		return err == nil
 	}
-	for depth := 0; depth < 8; depth++ {
+	for depth := 0; ; depth++ {
 		ref, symbolic := strings.CutPrefix(head, "ref:")
 		if !symbolic {
 			if validID(head) {
@@ -82,7 +87,7 @@ func (r Reader) ResolveHEAD(gitDir, common, head string, hexLen int, packedLimit
 			return "", fs.ErrInvalid
 		}
 		ref = strings.TrimSpace(ref)
-		if !strings.HasPrefix(ref, "refs/") || plumbing.ReferenceName(ref).Validate() != nil {
+		if depth == 8 || !strings.HasPrefix(ref, "refs/") || plumbing.ReferenceName(ref).Validate() != nil {
 			return "", fs.ErrInvalid
 		}
 		// Shared refs belong to the common directory. Worktree-private
@@ -104,15 +109,22 @@ func (r Reader) ResolveHEAD(gitDir, common, head string, hexLen int, packedLimit
 		if err != nil {
 			return "", err
 		}
-		for line := range strings.SplitSeq(string(packed), "\n") {
-			id, name, ok := strings.Cut(strings.TrimSpace(line), " ")
-			if ok && name == ref && validID(id) {
-				return strings.ToLower(id), nil
+		var found string
+		for line := range bytes.Lines(packed) {
+			id, name, ok := bytes.Cut(bytes.TrimSpace(line), []byte(" "))
+			if !ok || string(name) != ref {
+				continue
 			}
+			if found != "" || !validID(string(id)) {
+				return "", fs.ErrInvalid
+			}
+			found = strings.ToLower(string(id))
 		}
-		return "", fs.ErrInvalid
+		if found == "" {
+			return "", fs.ErrInvalid
+		}
+		return found, nil
 	}
-	return "", fs.ErrInvalid
 }
 
 // CommonDir follows a linked worktree pointer. Only a missing marker
