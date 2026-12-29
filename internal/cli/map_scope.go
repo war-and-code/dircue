@@ -28,7 +28,7 @@ func newMapScopeCommand(opts *options) *cobra.Command {
 			if len(args) > 0 {
 				root = args[0]
 			}
-			for _, name := range scopeRejectedFlags {
+			for _, name := range languageOutputFlags {
 				if cmd.Flags().Changed(name) {
 					return fmt.Errorf("--%s does not apply to scoped inputs", name)
 				}
@@ -80,6 +80,6 @@ func newMapScopeCommand(opts *options) *cobra.Command {
 	cmd.Flags().StringArrayVar(&namespaces, "namespace", nil, "Match a declared package namespace (repeatable)")
 	cmd.Flags().IntVar(&budgetFiles, "budget-files", scanner.DefaultMaxTreeSize, "Inventory entry limit per source, equivalent to --tree-size")
 	addMapSettingsFlags(cmd, &flags, opts.displayName)
-	cmd.SetUsageFunc(scopeUsage)
+	cmd.SetUsageFunc(inventoryUsage)
 	return cmd
 }

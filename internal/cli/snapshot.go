@@ -21,12 +21,12 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 			if len(args) > 0 {
 				root = args[0]
 			}
-			for _, name := range []string{"breakdown", "strategies"} {
+			for _, name := range languageOutputFlags {
 				if cmd.Flags().Changed(name) {
 					return fmt.Errorf("--%s does not apply to snapshot", name)
 				}
 			}
-			for _, name := range []string{"tree", "rev", "structural-worker", "digest"} {
+			for _, name := range []string{"tree", "rev", "source", "on-error", "structural-worker", "digest", "metrics-scope"} {
 				if cmd.Flags().Changed(name) && cmd.Flags().Lookup(name).Value.String() == "" {
 					return fmt.Errorf("--%s requires a value", name)
 				}
@@ -56,14 +56,14 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--%s requires --structural-worker", name)
 				}
 			}
+			if cmd.Flags().Changed("metrics-max-file-bytes") && !q.Metrics {
+				return fmt.Errorf("--metrics-max-file-bytes requires --metrics")
+			}
 			if cmd.Flags().Changed("tree-size") && q.Map.MaxFiles < 1 {
 				return fmt.Errorf("--tree-size must be positive")
 			}
 			if cmd.Flags().Changed("structural-timeout") && structural.Timeout <= 0 {
 				return fmt.Errorf("--structural-timeout must be positive")
-			}
-			if cmd.Flags().Changed("metrics-scope") && q.MetricsScope == "" {
-				return fmt.Errorf("--metrics-scope requires source or text")
 			}
 			r, err := dircuemap.Snapshot(cmd.Context(), root, q)
 			if err != nil {
@@ -71,6 +71,7 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 		}}
+	c.SetUsageFunc(inventoryUsage)
 	f := c.Flags()
 	f.BoolVar(&summarize, "summarize-trees", true, "Summarize recognized environment and build-output directories (use --summarize-trees=false for individual files)")
 	f.Int64Var(&sharedBytes, "git-shared-read-bytes", dircuemap.DefaultOptions().GitSharedReadBytes, "Maximum Git bytes shared with deferred observers (0 disables sharing)")
@@ -94,7 +95,7 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 	f.Int64Var(&q.LockfileInputBytes, "lockfile-input-bytes", 0, "Maximum lockfile bytes per ecosystem")
 	f.IntVar(&q.Map.DeclarationMaxDocuments, "declarations-per-ecosystem", 0, "Maximum manifest documents per ecosystem")
 	f.Int64Var(&q.Map.DeclarationMaxInputBytes, "declaration-input-bytes", 0, "Maximum manifest bytes per ecosystem")
-	f.IntVar(&q.Map.RegistryMaxConfigurations, "registry-configurations", 0, "Maximum registry configurations per ecosystem")
+	f.IntVar(&q.Map.RegistryMaxConfigurations, "registry-configurations-per-ecosystem", 0, "Maximum registry configurations per ecosystem")
 	f.BoolVar(&structural.Functions, "functions", false, "Include function evidence from the selected worker")
 	f.BoolVar(&structural.Hotspots, "hotspots", false, "Include structural hotspots")
 	f.Int64Var(&structural.MaxFileBytes, "structural-max-file-bytes", 0, "Maximum structural input bytes per file")

@@ -220,11 +220,11 @@ func flagErrorWithHint(cmd *cobra.Command, err error) error {
 
 var analysisFlagNames = []string{"breakdown", "strategies", "workers", "max-file-bytes", "source", "rev", "tree", "tree-size", "on-error"}
 
-var scopeRejectedFlags = []string{"breakdown", "strategies"}
+var languageOutputFlags = []string{"breakdown", "strategies"}
 
 func inheritedFlagRejected(cmd *cobra.Command, name string) bool {
-	if cmd.Name() == "scope" {
-		return slices.Contains(scopeRejectedFlags, name)
+	if cmd.Name() == "scope" || cmd.Name() == "snapshot" {
+		return slices.Contains(languageOutputFlags, name)
 	}
 	return slices.Contains([]string{"capabilities", "plan", "compare", "locate", "route", "settings", "history", "cache", "stats", "prune"}, cmd.Name()) && slices.Contains(analysisFlagNames, name)
 }

@@ -4,6 +4,12 @@ Performance evidence needs a known input, explicit builds and a correctness chec
 
 All workflows are event-driven. Hosted-runner timings are descriptive; CI does not enforce wall-time thresholds or accept new baselines automatically.
 
+## Shared-read performance targets
+
+For the [pinned kernel fixture](../tests/performance/kernel_git/README.md), the goals are a directory snapshot within 1.5 times the elapsed time of scc, a committed Git snapshot within twice that scc time, and Git peak RSS within twice directory peak RSS. Use `snapshot --metrics --projects --content` with the same file population and worker count on one reference host. Record the commit, tool versions, settings, cold or warm cache state, repeated paired timings and peak RSS for each source. Compare the same checkout with the pinned scc and Linguist oracles and check output parity before interpreting speed. scc counts lines and Linguist classifies languages. Neither produces the full snapshot.
+
+These are targets. The [bounded read-sharing tests](SHARED_READS.md) measure eligible reads and the compact CLI fixtures measure a different workload. Neither establishes the kernel ratios. Do not infer one physical read per file from logical counters.
+
 ## Whole-CLI comparisons
 
 `tests/bench/run.py` compares two explicit binaries against the same declared inputs. It checks exit status and exact stdout and stderr before collecting timings, then checks every warmup and timed sample against that initial output. A changed answer, timeout, failed command or changed input makes the run fail and withholds all timing ratios.

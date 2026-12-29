@@ -120,6 +120,7 @@ def check(identifier, binary):
                 ('dircue', 'map', 'scope'),
                 ('dircue', 'map', 'settings'),
                 ('dircue', 'plan'),
+                ('dircue', 'snapshot'),
             }
             actual_paths = {tuple(x['path']) for x in out['commands']}
             assert ('dircue', 'analyze', 'lockfiles') in actual_paths, (
@@ -133,6 +134,13 @@ def check(identifier, binary):
                     sorted(EXPECTED_PATHS - actual_paths),
                 )
             )
+            snapshot = next(x for x in out['commands'] if x['path'] == ['dircue','snapshot'])
+            assert snapshot['output_contracts'] == ['snapshot']
+            assert snapshot['rejected_inherited_flags'] == ['--breakdown', '--strategies']
+            help_text = run('snapshot', '--help')
+            for flag in snapshot['rejected_inherited_flags']:
+                assert flag not in help_text
+                assert flag[2:] not in [x['name'] for x in snapshot['flags']]
             plan = next(x for x in out['commands'] if x['path'] == ['dircue','plan'])
             assert '--source' in plan['rejected_inherited_flags']
             assert 'source' not in [x['name'] for x in plan['flags']]
@@ -147,7 +155,7 @@ def check(identifier, binary):
             guide = json.loads(run('capabilities','--guide','--json'))
             assert guide['kind'] == 'dircue-automation-guide'
             sections = guide['sections']
-            for title in ('dircue map scope', 'dircue history', 'dircue cache stats', 'dircue cache prune'):
+            for title in ('dircue snapshot', 'dircue map scope', 'dircue history', 'dircue cache stats', 'dircue cache prune'):
                 assert any(x['title'] == title for x in sections), title
             assert sum(x['title'].startswith('dircue analyze ') for x in sections) == 21
             assert any(x['title'] == 'dircue analyze content' for x in sections), (

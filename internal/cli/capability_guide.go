@@ -44,7 +44,7 @@ func automationGuide(root *cobra.Command) cliGuide {
 		switch group.Name() {
 		case "map", "analyze", "cache":
 			commands = group.Commands()
-		case "history":
+		case "history", "snapshot":
 			commands = []*cobra.Command{group}
 		}
 		for _, command := range commands {

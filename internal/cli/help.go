@@ -29,10 +29,10 @@ Global Flags:
 `)
 }
 
-// Scope accepts inherited source and resource controls. Render the applicable
+// Scope and snapshot accept source and resource controls. Render applicable
 // inherited flags separately without changing the root command's flag objects.
-func scopeUsage(cmd *cobra.Command) error {
-	global := pflag.NewFlagSet("scope", pflag.ContinueOnError)
+func inventoryUsage(cmd *cobra.Command) error {
+	global := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
 	cmd.InheritedFlags().VisitAll(func(flag *pflag.Flag) {
 		if !inheritedFlagRejected(cmd, flag.Name) {
 			global.AddFlag(flag)
