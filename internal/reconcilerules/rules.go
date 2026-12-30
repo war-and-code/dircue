@@ -519,7 +519,7 @@ const UnseenDeclarations = "incomplete_static_declarations"
 // These units include an input or script whose declarations were not read.
 func unreadDeclarations(reason string) bool {
 	switch reason {
-	case "input_missing", "input_uninspected", "gradle_build_logic_unresolved", "gradle_buildsrc_uninspected", "gradle_build_syntax_unsupported", "gradle_dependency_unresolved":
+	case "input_missing", "input_uninspected", "gradle_build_logic_unresolved", "gradle_buildsrc_uninspected", "gradle_build_syntax_unsupported", "gradle_declaration_unread":
 		return true
 	}
 	return false

@@ -1,6 +1,7 @@
 package resolution
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +85,7 @@ func TestGradleChangesResolution(t *testing.T) {
 }
 
 func TestGradleChangesResolutionIsBounded(t *testing.T) {
-	const n = 20000
+	const n = 4000 // Close to the lexer's own token limit.
 	for name, script := range map[string]string{
 		"nested":     strings.Repeat("configurations { a ", n) + strings.Repeat("}", n),
 		"chained":    "configurations" + strings.Repeat(".findAll { configurations }", n),
@@ -95,6 +96,9 @@ func TestGradleChangesResolutionIsBounded(t *testing.T) {
 		"stray":      strings.Repeat("}", n),
 	} {
 		for _, tokens := range gradleTokens(script) {
+			if len(tokens) < n && name != "stray" {
+				t.Fatalf("%s: script was rejected before the scan", name)
+			}
 			start := time.Now()
 			gradleChangesResolution(tokens)
 			// Quadratic work on this input takes minutes.
@@ -117,4 +121,57 @@ func FuzzGradleChangesResolution(f *testing.F) {
 			gradleChangesResolution(tokens)
 		}
 	})
+}
+
+// Only a block without an observation of its own can hide a declaration.
+func TestGradleUnreadDeclarations(t *testing.T) {
+	for script, want := range map[string]bool{
+		"implementation \"o:a:1\"":                                              false,
+		"implementation(project(\":lib\"))":                                     false,
+		"implementation(\"o:a:1\") { isTransitive = false }":                    false,
+		"implementation(\"o:a\") { version { strictly(\"1\") } }":               false,
+		"implementation(project(\":lib\")) {\n  exclude(\"x\", \"y\")\n}":       false,
+		"implementation(\n  files(\"a.jar\"),\n) { because(\"x\") }":            false,
+		"constraints { implementation(\"o:a:1\") { because(\"x\") } }":          false,
+		"modules { module(\"o:a\") { replacedBy(\"o:b\") } }":                   false,
+		"listOf(\"a\").forEach { implementation(\"o:$it:1\") }":                 true,
+		"[\"a\"].each { implementation \"o:$it:1\" }":                           true,
+		"if (x) { implementation(\"o:a:1\") }":                                  true,
+		"constraints { listOf(\"a\").forEach { implementation(\"o:$it:1\") } }": true,
+		"implementation(\"o:a:1\")\nlistOf(\"a\").forEach { runtimeOnly(it) }":  true,
+		"\"implementation-${variant}\"(\"o:a:1\")":                              true,
+	} {
+		for _, kotlin := range []bool{false, true} {
+			if !kotlin && strings.HasPrefix(script, "\"") || kotlin && strings.HasPrefix(script, "[") {
+				continue // Not valid in the other dialect.
+			}
+			budget := 1 << 20
+			name := "build.gradle"
+			if kotlin {
+				name += ".kts"
+			}
+			_, reasons := gradleDependencies(name, []byte("dependencies {\n"+script+"\n}\n"), nil, &budget)
+			if got := slices.Contains(reasons, "gradle_declaration_unread"); got != want {
+				t.Errorf("got %v, want %v (Kotlin %v) for %s: %v", got, want, kotlin, script, reasons)
+			}
+		}
+	}
+}
+
+func TestGradleDependencyScanIsBounded(t *testing.T) {
+	const n = 2000
+	for name, script := range map[string]string{
+		"nested":   strings.Repeat("a(\n", n) + strings.Repeat(")", n),
+		"unclosed": strings.Repeat("a(\n", n),
+		"closures": strings.Repeat("a(b) {\n", n) + strings.Repeat("}\n", n),
+	} {
+		if _, ok := gradlelexer.Script([]byte("dependencies {\n"+script+"\n}\n"), false); ok == (name == "unclosed") {
+			t.Fatalf("%s: unexpected syntax result", name)
+		}
+		budget, start := 1<<20, time.Now()
+		gradleDependencies("build.gradle", []byte("dependencies {\n"+script+"\n}\n"), nil, &budget)
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%s took %v", name, d)
+		}
+	}
 }

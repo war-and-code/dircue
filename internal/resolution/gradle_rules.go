@@ -13,8 +13,8 @@ func gradleNames(names ...string) map[string]bool {
 var (
 	// Any use of these names can replace, add, lock or reject a module after
 	// it has been declared.
-	gradleResolutionRules = gradleNames("capabilitiesResolution", "componentSelection", "defaultDependencies",
-		"dependencyLocking", "dependencySubstitution", "eachDependency", "useTarget", "useVersion", "withDependencies")
+	gradleResolutionRules = gradleNames("belongsTo", "capabilitiesResolution", "componentSelection", "defaultDependencies",
+		"dependencyLocking", "dependencySubstitution", "eachDependency", "replacedBy", "useTarget", "useVersion", "withDependencies", "withModule")
 	// These strategy settings control caching and failure, not selection.
 	gradleStrategySettings = gradleNames("cacheChangingModulesFor", "cacheDynamicVersionsFor", "failOnChangingVersions",
 		"failOnDynamicVersions", "failOnNonReproducibleResolution", "failOnVersionConflict")
