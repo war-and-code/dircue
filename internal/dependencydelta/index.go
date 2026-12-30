@@ -177,6 +177,11 @@ func atom(s string) bool {
 }
 func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool) {
 	d := Declaration{Manifest: manifest}
+	// A supplied snapshot can contain arbitrary condition text. Expose only
+	// the same presence marker as the source declaration observer.
+	if r.Condition != "" && conditional(r) {
+		d.Condition = "condition-present; expression-withheld"
+	}
 	v := strings.TrimSpace(r.Value)
 	switch r.Kind {
 	case "maven-dependency":
@@ -266,6 +271,9 @@ func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool
 		d.Coordinate = m[1]
 		d.Key = manifestfacts.PythonKey(m[1])
 		d.Version = strings.TrimSpace(m[2])
+		if strings.HasPrefix(d.Version, "==") && !strings.HasPrefix(d.Version, "===") {
+			d.Version = "==" + strings.TrimSpace(d.Version[2:])
+		}
 		if strings.HasPrefix(d.Version, "[") {
 			return d, true, false
 		}
@@ -298,6 +306,9 @@ func parse(manifest string, r declarations.Requirement) (Declaration, bool, bool
 			return r
 		}, d.Coordinate)
 		d.Version = rest
+		if strings.HasPrefix(rest, "=") {
+			d.Version = "=" + strings.TrimSpace(rest[1:])
+		}
 		d.Scope, _, _ = strings.Cut(r.Condition, ";")
 		if strings.Contains(r.Condition, "optional=true") {
 			d.Optional = "true"

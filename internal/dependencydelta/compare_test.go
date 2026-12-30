@@ -433,3 +433,46 @@ func TestPythonExtrasAreNotVersions(t *testing.T) {
 		t.Fatalf("plain requirement: %+v", d)
 	}
 }
+
+func TestVersionWhitespaceIsNotAChange(t *testing.T) {
+	for _, tc := range []struct{ ecosystem, manifest, spaced, compact string }{
+		{"python", "requirements.txt", "Flask == 3.0.0\n", "Flask==3.0.0\n"},
+		{"cargo", "Cargo.toml", "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nfoo='= 1.2.3'\n", "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nfoo='=1.2.3'\n"},
+	} {
+		t.Run(tc.ecosystem, func(t *testing.T) {
+			a, x := saved(t, tc.ecosystem, tc.manifest, tc.spaced)
+			b, y := saved(t, tc.ecosystem, tc.manifest, tc.compact)
+			d := Compare(a, b, x, y, Limits{})
+			if len(x.projects[tc.manifest].records) != 1 || len(y.projects[tc.manifest].records) != 1 || len(d.Added)+len(d.Removed)+len(d.Changed) != 0 {
+				t.Fatalf("equivalent pins: %+v", d)
+			}
+		})
+	}
+}
+
+func TestProfileOnlyDependencyCarriesCondition(t *testing.T) {
+	a, x := saved(t, "maven", "pom.xml", "<project/>")
+	b, y := saved(t, "maven", "pom.xml", `<project><profiles><profile><id>special</id><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version></dependency></dependencies></profile></profiles></project>`)
+	d := Compare(a, b, x, y, Limits{})
+	if len(d.Added) != 1 || d.Added[0].Condition != "condition-present; expression-withheld" || d.Coverage != "partial" {
+		t.Fatalf("lost profile marker: %+v", d)
+	}
+	if limited := Compare(a, b, x, y, Limits{ValueBytes: 16}); len(limited.Added) != 0 || !signal(limited, "delta_limit_reached") {
+		t.Fatalf("unbounded marker: %+v", limited)
+	}
+}
+
+func TestWholeUnitAbsenceNeedsOnlyObservedSideEvidence(t *testing.T) {
+	u, x := saved(t, "maven", "pom.xml", `<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version></dependency></dependencies></project>`)
+	removed := Compare(u, nil, x, nil, Limits{})
+	added := Compare(nil, u, nil, x, Limits{})
+	if removed.Coverage != "complete" || added.Coverage != "complete" || len(removed.Removed) != 1 || len(added.Added) != 1 {
+		t.Fatalf("whole unit: %+v / %+v", removed, added)
+	}
+	f := x.files["pom.xml"]
+	f.RemainderSHA256 = ""
+	x.files["pom.xml"] = f
+	if partial := Compare(u, nil, x, nil, Limits{}); partial.Coverage != "partial" || !slices.Contains(partial.Reasons, "missing_structural_evidence") {
+		t.Fatalf("missing observed evidence: %+v", partial)
+	}
+}

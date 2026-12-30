@@ -13,6 +13,7 @@ type Declaration struct {
 	Coordinate string `json:"coordinate"`
 	Version    string `json:"version,omitempty"`
 	Scope      string `json:"scope,omitempty"`
+	Condition  string `json:"condition,omitempty"`
 	Optional   string `json:"optional,omitempty"`
 	Type       string `json:"type,omitempty"`
 	Classifier string `json:"classifier,omitempty"`

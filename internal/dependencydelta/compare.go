@@ -122,7 +122,7 @@ func Compare(base, head *mapdoc.ResolutionUnit, left, right *Index, limits Limit
 	d.Reasons = slices.Compact(d.Reasons)
 	// Discard whole observations instead of truncating coordinates into false identities.
 	valid := func(v Declaration) bool {
-		for _, s := range []string{v.Manifest, v.Ecosystem, v.Key, v.Coordinate, v.Version, v.Scope, v.Optional, v.Type, v.Classifier} {
+		for _, s := range []string{v.Manifest, v.Ecosystem, v.Key, v.Coordinate, v.Version, v.Scope, v.Condition, v.Optional, v.Type, v.Classifier} {
 			if len(s) > limits.ValueBytes {
 				return false
 			}
@@ -216,7 +216,7 @@ func recordCompare(a, b Declaration) int {
 	return cmp.Or(recordIdentityCompare(a, b), strings.Compare(a.Coordinate, b.Coordinate))
 }
 func recordIdentityCompare(a, b Declaration) int {
-	return cmp.Or(strings.Compare(a.Manifest, b.Manifest), strings.Compare(a.Ecosystem, b.Ecosystem), strings.Compare(a.Key, b.Key), strings.Compare(a.Version, b.Version), strings.Compare(a.Scope, b.Scope), strings.Compare(a.Optional, b.Optional), strings.Compare(a.Type, b.Type), strings.Compare(a.Classifier, b.Classifier))
+	return cmp.Or(strings.Compare(a.Manifest, b.Manifest), strings.Compare(a.Ecosystem, b.Ecosystem), strings.Compare(a.Key, b.Key), strings.Compare(a.Version, b.Version), strings.Compare(a.Scope, b.Scope), strings.Compare(a.Condition, b.Condition), strings.Compare(a.Optional, b.Optional), strings.Compare(a.Type, b.Type), strings.Compare(a.Classifier, b.Classifier))
 }
 func (d *Delta) qualify(code, p, reason string) {
 	d.Coverage = "partial"
@@ -469,7 +469,10 @@ func structure(a, b *mapdoc.ResolutionUnit, left, right *Index, d *Delta) {
 			d.StructuralChanges = append(d.StructuralChanges, Signal{Code: role, Path: p})
 		}
 		if !had || !has {
-			if role == "" {
+			// A nil unit means the caller independently established absence.
+			// Its member manifests have no counterpart to compare. Require
+			// ordinary bound structural evidence on the observed side above.
+			if role == "" && (!members[p] || a != nil && b != nil) {
 				d.qualify("unexplained_input_change", p, "missing_structural_evidence")
 			}
 			continue

@@ -43,6 +43,7 @@
         "key": {"type": "string", "minLength": 1, "maxLength": 4096},
         "coordinate": {"type": "string", "minLength": 1, "maxLength": 4096},
         "version": {"type": "string", "maxLength": 4096},
+        "condition": {"const": "condition-present; expression-withheld"},
         "scope": {"type": "string", "maxLength": 4096},
         "optional": {"type": "string", "maxLength": 4096},
         "type": {"type": "string", "maxLength": 4096},
