@@ -5,14 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
+	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
 type nativeComponent struct {
 	Ref        string                          `json:"bom-ref"`
 	Type       string                          `json:"type"`
+	Scope      *string                         `json:"scope"`
 	Name       string                          `json:"name"`
 	Group      string                          `json:"group"`
 	Version    string                          `json:"version"`
@@ -38,7 +40,8 @@ type cycloneDocument struct {
 		Component *nativeComponent `json:"component"`
 		Tools     generatorSummary `json:"tools"`
 	} `json:"metadata"`
-	Dependencies []dependency `json:"dependencies"`
+	Compositions []struct{ Aggregate string } `json:"compositions"`
+	Dependencies []dependency                 `json:"dependencies"`
 }
 
 type syftDocument struct {
@@ -52,6 +55,8 @@ type syftDocument struct {
 	Relationships []struct{ Parent, Child, Type string } `json:"artifactRelationships"`
 }
 
+var syft16 = regexp.MustCompile(`^16\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
 // Decode accepts only bytes explicitly supplied by its caller. Unknown JSON
 // fields are permitted but still checked for depth, duplicate keys and nodes.
 // Diagnostics contain fixed codes, never raw producer identifiers or paths.
@@ -60,7 +65,7 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 		return nil, ErrLimit
 	}
 	if kind != "cyclonedx-json" && kind != "syft-json" {
-		return nil, ErrUnsupported
+		return nil, ErrInvalid
 	}
 	if budget == nil {
 		return nil, ErrLimit
@@ -77,7 +82,10 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 		if json.Unmarshal(data, &doc) != nil {
 			return nil, ErrInvalid
 		}
-		if doc.Format != "CycloneDX" || doc.Spec != "1.5" && doc.Spec != "1.6" {
+		if doc.Format != "CycloneDX" || doc.Spec == "" {
+			return nil, ErrInvalid
+		}
+		if doc.Spec != "1.5" && doc.Spec != "1.6" && doc.Spec != "1.7" {
 			return nil, ErrUnsupported
 		}
 		if doc.Version != "" {
@@ -93,13 +101,39 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 			r.reason("inventory_missing")
 			r.graphIncomplete = true
 		}
+		// Composition claims can overlap. Keep the distinct values, and never
+		// allow a complete claim to override an incomplete one.
+		aggregates := map[string]bool{}
+		for _, entry := range doc.Compositions {
+			switch entry.Aggregate {
+			case "complete", "not_specified":
+			case "unknown", "incomplete",
+				"incomplete_first_party_only", "incomplete_third_party_only",
+				"incomplete_first_party_proprietary_only", "incomplete_third_party_proprietary_only",
+				"incomplete_first_party_opensource_only", "incomplete_third_party_opensource_only":
+				r.reason("composition_incomplete")
+			default:
+				return nil, ErrInvalid
+			}
+			aggregates[entry.Aggregate] = true
+		}
+		r.CompositionAggregates = slices.Sorted(maps.Keys(aggregates))
 		r.SpecVersion = doc.Spec
 		r.Generator, r.GeneratorVersion = doc.Metadata.Tools.name, doc.Metadata.Tools.version
 		var add func(nativeComponent, bool) error
 		add = func(c nativeComponent, root bool) error {
 			// The mandatory component fields cannot be missing or wrong-shaped.
-			if c.Name == "" || !validCycloneType(c.Type, doc.Spec) {
+			if c.Name == "" || strings.TrimSpace(c.Type) == "" {
 				return ErrInvalid
+			}
+			if c.Scope != nil && *c.Scope != "required" && *c.Scope != "optional" && *c.Scope != "excluded" {
+				return ErrInvalid
+			}
+			if !validCycloneType(c.Type, doc.Spec) {
+				// Retain the reference, locations and nested components without
+				// interpreting a future type as a comparable package.
+				c.Type, c.PURL = "opaque", ""
+				r.reason("unsupported_component_type")
 			}
 			for _, occ := range c.Evidence.Occurrences {
 				if occ.Location == "" {
@@ -153,11 +187,17 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 		if json.Unmarshal(data, &doc) != nil || doc.Descriptor.Name != "syft" || doc.Artifacts == nil {
 			return nil, ErrInvalid
 		}
-		if doc.Schema != nil && doc.Schema.Version != "16.1.10" {
-			return nil, ErrUnsupported
-		}
 		if doc.Schema != nil {
+			if doc.Schema.Version == "" {
+				return nil, ErrInvalid
+			}
+			if len(doc.Schema.Version) > 128 || !syft16.MatchString(doc.Schema.Version) {
+				return nil, ErrUnsupported
+			}
 			r.SpecVersion = doc.Schema.Version
+			if r.SpecVersion != "16.1.10" {
+				r.reason("report_schema_untested")
+			}
 		} else {
 			r.SpecVersion = "unknown"
 			r.reason("report_schema_unavailable")
@@ -231,7 +271,7 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 	r.buildGraph(refs, deps, budget)
 	for i := range r.Components {
 		c := &r.Components[i]
-		sort.Strings(c.Locations)
+		slices.Sort(c.Locations)
 		c.Locations = slices.Compact(c.Locations)
 		if c.InvalidLocation {
 			r.reason("component_location_withheld_or_unconfined")
@@ -244,7 +284,7 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 			r.reason("package_url_withheld_or_invalid")
 		}
 	}
-	sort.Strings(r.Reasons)
+	slices.Sort(r.Reasons)
 	return r, nil
 }
 
@@ -253,6 +293,9 @@ var hashLengths = map[string]int{"MD5": 32, "SHA-1": 40, "SHA-256": 64, "SHA-384
 
 func makeComponent(c nativeComponent, root bool) Component {
 	x := Component{RefSHA256: digest(c.Ref), Root: root, Kind: safeText(c.Type), Hashes: map[string]string{}, Locations: []string{}, Adjacency: "missing"}
+	if c.Scope != nil {
+		x.Scope = *c.Scope
+	}
 	p, ecosystem, key, version, valid := NormalizePURL(c.PURL)
 	if valid {
 		if c.Version != "" {
@@ -360,10 +403,10 @@ func (g *generatorSummary) UnmarshalJSON(raw []byte) error {
 
 func validCycloneType(kind, spec string) bool {
 	switch kind {
-	case "application", "framework", "library", "container", "operating-system", "device", "device-driver", "firmware", "file", "machine-learning-model", "data":
+	case "application", "framework", "library", "container", "platform", "operating-system", "device", "device-driver", "firmware", "file", "machine-learning-model", "data":
 		return true
 	case "cryptographic-asset":
-		return spec == "1.6"
+		return spec != "1.5"
 	}
 	return false
 }

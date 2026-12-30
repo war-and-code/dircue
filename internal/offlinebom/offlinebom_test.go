@@ -83,12 +83,12 @@ func TestGraphCyclesSharedChildrenAndShortestPaths(t *testing.T) {
 	}
 }
 
-func TestMissingAndExplicitEmptyAreDistinct(t *testing.T) {
+func TestMissingEntryAndRecordedLeavesAreDistinct(t *testing.T) {
 	for _, tc := range []struct {
 		deps, state string
 		complete    bool
 	}{
-		{"", "missing", false}, {`[{"ref":"a","dependsOn":[]}]`, "empty", true}, {`[{"ref":"a"}]`, "missing", false}, {`[{"ref":"a","provides":["other"]}]`, "missing", false},
+		{"", "missing", false}, {`[{"ref":"a","dependsOn":[]}]`, "empty", true}, {`[{"ref":"a"}]`, "empty", true}, {`[{"ref":"a","provides":["other"]}]`, "empty", true},
 	} {
 		r := decode(t, cdx("["+component("a", "a")+"]", "", tc.deps))
 		got, complete := r.Reach(0, generous())
@@ -375,10 +375,24 @@ func TestIdentityConflictsQualifyGraphBeforeAdjacency(t *testing.T) {
 	}
 }
 
+func TestMalformedEnvelopeIsNotUnsupportedVersion(t *testing.T) {
+	for _, tc := range []struct{ kind, body string }{
+		{"unknown", "{}"},
+		{"cyclonedx-json", `{"specVersion":"1.7","components":[]}`},
+		{"cyclonedx-json", `{"bomFormat":"CycloneDX","components":[]}`},
+		{"cyclonedx-json", `{"bomFormat":"other","specVersion":"1.7","components":[]}`},
+		{"syft-json", `{"descriptor":{"name":"syft"},"schema":{},"artifacts":[]}`},
+	} {
+		if _, err := Decode(tc.kind, []byte(tc.body), generous()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("expected invalid format for %s: %v", tc.body, err)
+		}
+	}
+}
+
 func TestMalformedProducerFields(t *testing.T) {
 	for _, tc := range []struct{ kind, body string }{
-		{"cyclonedx-json", cdx(`[{"type":"not-a-component-type","name":"a"}]`, "", "")},
-		{"cyclonedx-json", strings.Replace(cdx(`[{"type":"cryptographic-asset","name":"key"}]`, "", ""), `"1.6"`, `"1.5"`, 1)},
+		{"cyclonedx-json", cdx(`[{"type":" ","name":"a"}]`, "", "")},
+		{"cyclonedx-json", cdx(`[{"type":null,"name":"a"}]`, "", "")},
 		{"syft-json", `{"descriptor":{"name":"syft"},"artifacts":[{"id":"a","name":"a","type":42}]}`},
 		{"syft-json", `{"descriptor":{"name":"syft"},"artifacts":[],"artifactRelationships":[{"parent":"a","child":"b","type":null}]}`},
 		{"syft-json", `{"descriptor":{"name":"syft"},"artifacts":[],"source":{"id":"source","ID":"other"}}`},
@@ -496,5 +510,103 @@ func TestGeneratorInputBoundaries(t *testing.T) {
 		if r.Generator != "" || r.GeneratorVersion != "" {
 			t.Errorf("unsafe producer retained: %q %q", r.Generator, r.GeneratorVersion)
 		}
+	}
+}
+
+func TestCycloneDX17AndOpaqueComponents(t *testing.T) {
+	const components = `[{"type":"platform","name":"a","purl":"pkg:npm/a@1","scope":"optional"},
+	{"type":"cryptographic-asset","name":"b","purl":"pkg:npm/b@1","scope":"required"},
+	{"type":"password=SECRET","name":"new","bom-ref":"n","purl":"pkg:npm/new@1","scope":"excluded",
+	"components":[{"type":"library","name":"child","purl":"pkg:npm/child@1"}]}]`
+	doc := cdx(components, "", "")
+	old := decode(t, doc)
+	r := decode(t, strings.Replace(doc, "1.6", "1.7", 1))
+	if r.SpecVersion != "1.7" || !reflect.DeepEqual(r.Components, old.Components) {
+		t.Fatal("1.7 facts differ from 1.6")
+	}
+	if len(r.Components) != 4 || r.Components[0].Kind != "platform" || r.Components[0].Scope != "optional" ||
+		r.Components[1].Kind != "cryptographic-asset" || r.Components[1].Scope != "required" ||
+		r.Components[3].Key != "child" || r.OpaqueNodes != 1 {
+		t.Fatalf("lost component facts: %+v", r)
+	}
+	unknown := r.Components[2]
+	if unknown.Kind != "opaque" || unknown.Key != "" || unknown.PURL != "" || unknown.Scope != "excluded" || unknown.RefSHA256 != digest("n") {
+		t.Fatalf("unknown type gained a comparable identity or lost reference: %+v", unknown)
+	}
+}
+
+func TestStrictCompositionAndScope(t *testing.T) {
+	for _, value := range []string{`null`, `{}`, `[null]`, `[{}]`, `[{"Aggregate":"complete"}]`,
+		`[{"aggregate":"complete","Aggregate":"incomplete"}]`, `[{"aggregate":true}]`,
+		`[{"aggregate":"unknown","dependencies":[{}]}]`, `[{"aggregate":"password=SECRET"}]`} {
+		body := strings.TrimSuffix(cdx("[]", "", ""), "}") + `,"compositions":` + value + "}"
+		if _, err := Decode("cyclonedx-json", []byte(body), generous()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("invalid compositions accepted: %s", value)
+		}
+	}
+	for _, value := range []string{`null`, `""`, `[]`, `"unknown"`, `"excluded","Scope":"required"`} {
+		body := cdx(`[{"type":"library","name":"lib","scope":`+value+`}]`, "", "")
+		if _, err := Decode("cyclonedx-json", []byte(body), generous()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("invalid scope accepted: %s", value)
+		}
+	}
+}
+
+func TestSyft16SchemaCompatibility(t *testing.T) {
+	const report = `{"descriptor":{"name":"syft"},"schema":{"version":"VERSION"},"artifacts":[{"id":"1","name":"a","type":"npm","purl":"pkg:npm/a@1"}]}`
+	for _, version := range []string{"16.0.0", "16.1.9", "16.1.10", "16.1.11", "16.2.0", "16.10.10"} {
+		r, err := Decode("syft-json", []byte(strings.Replace(report, "VERSION", version, 1)), generous())
+		if err != nil || r.SpecVersion != version || len(r.Components) != 1 || r.Components[0].Key != "a" {
+			t.Fatalf("schema %s: %v %+v", version, err, r)
+		}
+		reasons := []string{"report_schema_untested"}
+		if version == "16.1.10" {
+			reasons = []string{}
+		}
+		if !reflect.DeepEqual(r.Reasons, reasons) {
+			t.Errorf("schema %s: reasons %v", version, r.Reasons)
+		}
+	}
+	for _, version := range []string{"15.1.10", "17.0.0", "16.", "16.1", "16.1.0-rc", "16.2.00", "16.1.2.3", "16.1." + strings.Repeat("2", 130)} {
+		if _, err := Decode("syft-json", []byte(strings.Replace(report, "VERSION", version, 1)), generous()); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("unsupported schema %s: %v", version, err)
+		}
+	}
+	bad := strings.Replace(strings.Replace(report, "VERSION", "16.2.0", 1), `"id":"1"`, `"id":1`, 1)
+	if _, err := Decode("syft-json", []byte(bad), generous()); !errors.Is(err, ErrInvalid) {
+		t.Errorf("schema compatibility relaxed shape checks: %v", err)
+	}
+}
+
+func TestGoModulePURLQualifiers(t *testing.T) {
+	const base = "pkg:golang/example.org/lib@v1.2.3"
+	for _, tc := range []struct{ query, canonical string }{
+		{"goarch=386", "goarch=386"},
+		{"goos=windows", "goos=windows"},
+		{"goos=linux&type=module&goarch=amd64", "goarch=amd64&goos=linux"},
+	} {
+		purl, eco, key, version, ok := NormalizePURL(base + "?" + tc.query)
+		if !ok || purl != base+"?"+tc.canonical || eco != "golang" || key != "example.org/lib" || version != "v1.2.3" {
+			t.Errorf("lost module identity for %s: %s", tc.query, purl)
+		}
+	}
+	for _, query := range []string{"goos=", "goarch", "goarch=amd64&goarch=arm64", "goos=linux&goos=linux", "type=package",
+		"type=module&type=module", "type=module&token=SECRET", "goos=ghp_secret", "goarch=abc%2Fsecret",
+		"goarch=abc=token", "goos=linux&arch=arm64", "goarch=https://example.org"} {
+		if _, _, _, _, ok := NormalizePURL(base + "?" + query); ok {
+			t.Errorf("unexpected qualifier accepted: %s", query)
+		}
+	}
+}
+
+func TestGraphEcosystemsIncludeBothEndpoints(t *testing.T) {
+	body := cdx(`[{"type":"library","name":"a","bom-ref":"a","purl":"pkg:npm/a@1"},
+	{"type":"library","name":"b","bom-ref":"b","purl":"pkg:golang/b@v1.0.0"},
+	{"type":"library","name":"c","bom-ref":"c","purl":"pkg:pypi/c@1"}]`, "", `[{"ref":"a","dependsOn":["absent","b"]}]`)
+	b := generous()
+	b.Edges = 1
+	r, err := Decode("cyclonedx-json", []byte(body), b)
+	if err != nil || !reflect.DeepEqual(r.GraphEcosystems, map[string]bool{"npm": true, "golang": true}) {
+		t.Fatalf("lost endpoints or included an unrelated ecosystem: %+v %v", r, err)
 	}
 }

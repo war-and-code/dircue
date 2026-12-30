@@ -6,7 +6,7 @@ import "errors"
 
 var (
 	ErrInvalid     = errors.New("invalid offline report")
-	ErrUnsupported = errors.New("unsupported offline report format or version")
+	ErrUnsupported = errors.New("unsupported offline report version")
 	ErrLimit       = errors.New("offline report input limit reached")
 )
 
@@ -21,16 +21,20 @@ type Budget struct {
 type Component struct {
 	RefSHA256                     string
 	Root                          bool
-	Kind                          string
+	Kind, Scope                   string
 	PURL, Ecosystem, Key, Version string
 	Hashes                        map[string]string
 	Locations                     []string
 	InvalidLocation, Conflict     bool
-	// Adjacency distinguishes an explicit empty list from absent graph evidence.
+	// Adjacency distinguishes a recorded leaf from absent graph evidence.
 	Adjacency string
 }
 
 type Report struct {
+	// GraphEcosystems records endpoints even when an edge cannot be retained.
+	GraphEcosystems       map[string]bool
+	CompositionAggregates []string
+
 	SpecVersion, Generator, GeneratorVersion                                           string
 	Components                                                                         []Component
 	HasGraph, HasOccurrences                                                           bool

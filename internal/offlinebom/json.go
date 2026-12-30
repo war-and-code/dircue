@@ -10,8 +10,9 @@ import (
 )
 
 var fields = map[string]map[string]string{
-	"cyclonedx-json": {"bomFormat": "string", "specVersion": "string", "version": "number", "components": "[]component", "metadata": "metadata", "dependencies": "[]dependency"},
-	"component":      {"bom-ref": "string", "type": "string", "name": "string", "group": "string", "version": "string", "purl": "string", "components": "[]component", "evidence": "evidence", "hashes": "[]hash"},
+	"cyclonedx-json": {"bomFormat": "string", "specVersion": "string", "version": "number", "components": "[]component", "metadata": "metadata", "dependencies": "[]dependency", "compositions": "[]composition"},
+	"component":      {"bom-ref": "string", "type": "string", "name": "string", "group": "string", "version": "string", "purl": "string", "components": "[]component", "scope": "string", "evidence": "evidence", "hashes": "[]hash"},
+	"composition":    {"aggregate": "string", "bom-ref": "string", "assemblies": "[]string", "dependencies": "[]string", "vulnerabilities": "[]string"},
 	"metadata":       {"component": "component", "tools": "tools"},
 	"tools":          {"components": "[]component", "services": "[]service"},
 	"tool":           {"group": "string", "name": "string", "version": "string", "vendor": "string"},
@@ -106,6 +107,10 @@ func validateJSON(data []byte, kind string, budget *Budget) error {
 				}
 			case "service":
 				if !seen["name"] {
+					return ErrInvalid
+				}
+			case "composition":
+				if !seen["aggregate"] {
 					return ErrInvalid
 				}
 			case "dependency":

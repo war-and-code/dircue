@@ -3,7 +3,7 @@ package offlinebom
 import (
 	"net/url"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -80,38 +80,33 @@ func NormalizePURL(value string) (normalized, ecosystem, key, version string, ok
 		}
 		key = strings.Join(parts, "/")
 	}
-	if typ == "golang" && query == "type=module" {
-		hasQuery = false
-	}
 	if hasQuery {
-		for _, pair := range strings.Split(query, "&") {
+		pairs := strings.Split(query, "&")
+		for _, pair := range pairs {
 			_, value, _ := strings.Cut(pair, "=")
 			if manifestfacts.WithholdVersion(value) {
 				return "", "", "", "", false
 			}
 		}
-		if typ == "maven" {
+		switch typ {
+		case "maven":
 			if _, _, good := packageevidence.MavenQualifiers(query); !good {
 				return "", "", "", "", false
 			}
-			kept := []string{}
-			for _, pair := range strings.Split(query, "&") {
-				if pair != "type=jar" {
-					kept = append(kept, pair)
-				}
-			}
-			query = strings.Join(kept, "&")
-		} else {
-			switch typ {
-			case "nuget", "npm", "golang", "pypi", "cargo":
+			pairs = slices.DeleteFunc(pairs, func(pair string) bool { return pair == "type=jar" })
+		case "golang":
+			if !safeGoQualifiers(pairs) {
 				return "", "", "", "", false
 			}
-			if !safeGenericQualifiers(query) {
+			pairs = slices.DeleteFunc(pairs, func(pair string) bool { return pair == "type=module" })
+		case "nuget", "npm", "pypi", "cargo":
+			return "", "", "", "", false
+		default:
+			if !safeGenericQualifiers(pairs) {
 				return "", "", "", "", false
 			}
 		}
-		pairs := strings.Split(query, "&")
-		sort.Strings(pairs)
+		slices.Sort(pairs)
 		query = strings.Join(pairs, "&")
 		hasQuery = query != ""
 	}
@@ -189,9 +184,33 @@ func safeVersion(s, typ string) bool {
 	return found && size > 0 && len(value) == size && strings.Trim(value, "0123456789abcdefABCDEF") == ""
 }
 
-func safeGenericQualifiers(query string) bool {
+func safeGoQualifiers(pairs []string) bool {
 	seen := map[string]bool{}
-	for _, pair := range strings.Split(query, "&") {
+	for _, pair := range pairs {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok || seen[key] {
+			return false
+		}
+		switch key {
+		case "type":
+			if value != "module" {
+				return false
+			}
+		case "goarch", "goos":
+			if len(value) == 0 || len(value) > 32 || strings.Trim(value, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+				return false
+			}
+		default:
+			return false
+		}
+		seen[key] = true
+	}
+	return true
+}
+
+func safeGenericQualifiers(pairs []string) bool {
+	seen := map[string]bool{}
+	for _, pair := range pairs {
 		key, value, ok := strings.Cut(pair, "=")
 		if !ok || seen[key] || len(value) > 128 || !simpleName(value, "._+-") {
 			return false

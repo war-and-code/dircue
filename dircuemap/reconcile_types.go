@@ -1,5 +1,8 @@
 package dircuemap
 
+// ReconciliationSchemaVersion identifies the JSON contract emitted by Reconcile.
+const ReconciliationSchemaVersion = "1.0.0"
+
 const (
 	MaxReportAttachments = 32
 	MaxAttachmentBytes   = 16 << 20
@@ -60,6 +63,7 @@ type Reconciliation struct {
 	Summary       ReconciliationSummary `json:"summary"`
 }
 
+// ReconciliationSummary combines attribution counts and comparison outcomes across distinct reports.
 type ReconciliationSummary struct {
 	AttributionFacts
 	UniqueMatches int `json:"unique_matches"`
@@ -97,23 +101,27 @@ type AttributionFacts struct {
 	RootedUnits           []RootEvidence    `json:"rooted_units"`
 }
 
+// ReconciledReport preserves one report’s inventory, caller assertions and comparison evidence.
 type ReconciledReport struct {
 	AttributionFacts
-	SHA256           string              `json:"sha256"`
-	Kind             string              `json:"kind"`
-	SourceStatus     string              `json:"source_status"`
-	Copies           int                 `json:"copies"`
-	SpecVersion      string              `json:"spec_version,omitempty"`
-	Generator        string              `json:"generator,omitempty"`
-	GeneratorVersion string              `json:"generator_version,omitempty"`
-	Coverage         string              `json:"coverage"`
-	Reasons          []string            `json:"reasons"`
-	OmittedRows      int                 `json:"omitted_rows"`
-	Bindings         []BindingEvidence   `json:"bindings"`
-	Components       []ComponentEvidence `json:"components"`
-	Attributions     []Attribution       `json:"attributions"`
-	Comparisons      []PackageComparison `json:"comparisons"`
+	SHA256                string              `json:"sha256"`
+	Kind                  string              `json:"kind"`
+	SourceStatus          string              `json:"source_status"`
+	Copies                int                 `json:"copies"`
+	CompositionAggregates []string            `json:"composition_aggregates,omitempty"`
+	SpecVersion           string              `json:"spec_version,omitempty"`
+	Generator             string              `json:"generator,omitempty"`
+	GeneratorVersion      string              `json:"generator_version,omitempty"`
+	Coverage              string              `json:"coverage"`
+	Reasons               []string            `json:"reasons"`
+	OmittedRows           int                 `json:"omitted_rows"`
+	Bindings              []BindingEvidence   `json:"bindings"`
+	Components            []ComponentEvidence `json:"components"`
+	Attributions          []Attribution       `json:"attributions"`
+	Comparisons           []PackageComparison `json:"comparisons"`
 }
+
+// BindingEvidence records how a caller assertion aligns with saved source, context and root evidence.
 type BindingEvidence struct {
 	Assertion          ReportBinding `json:"assertion"`
 	ID                 string        `json:"id"`
@@ -122,11 +130,15 @@ type BindingEvidence struct {
 	SavedContextSHA256 string        `json:"saved_context_sha256,omitempty"`
 	RootStatus         string        `json:"root_status"`
 }
+
+// UnitAttribution counts components and reports linked to one resolution unit.
 type UnitAttribution struct {
 	UnitID     string `json:"unit_id"`
 	Components int    `json:"components"`
 	Reports    int    `json:"reports"`
 }
+
+// RootEvidence describes a candidate dependency root and the completeness of its traversal.
 type RootEvidence struct {
 	ReportSHA256 string `json:"report_sha256"`
 	UnitID       string `json:"unit_id,omitempty"`
@@ -138,7 +150,10 @@ type RootEvidence struct {
 	Adjacency    string `json:"adjacency"`
 	Complete     bool   `json:"complete"`
 }
+
+// ComponentEvidence describes one report-local component, indexed in inventory order from zero.
 type ComponentEvidence struct {
+	Scope        string `json:"scope,omitempty"`
 	HashConflict bool   `json:"hash_conflict"`
 	Index        int    `json:"index"`
 	RefSHA256    string `json:"ref_sha256,omitempty"`
@@ -149,6 +164,8 @@ type ComponentEvidence struct {
 	Reachability string `json:"reachability"`
 	Attribution  string `json:"attribution"`
 }
+
+// Attribution links a component to a subject through an occurrence, caller assertion or graph path.
 type Attribution struct {
 	Component int    `json:"component"`
 	UnitID    string `json:"unit_id,omitempty"`
@@ -159,6 +176,8 @@ type Attribution struct {
 	Root      *int   `json:"root,omitempty"`
 	Depth     int    `json:"depth,omitempty"`
 }
+
+// PackageComparison separates package presence, attribution and directness for a saved declaration.
 type PackageComparison struct {
 	UnitID             string   `json:"unit_id"`
 	MemberID           string   `json:"member_id"`

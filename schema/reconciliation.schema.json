@@ -486,6 +486,13 @@
           "minLength": 1,
           "maxLength": 2048
         },
+        "scope": {
+          "enum": [
+            "required",
+            "optional",
+            "excluded"
+          ]
+        },
         "conflict": {
           "type": "boolean"
         },
@@ -969,6 +976,26 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 32
+        },
+        "composition_aggregates": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "complete",
+              "incomplete",
+              "incomplete_first_party_only",
+              "incomplete_first_party_proprietary_only",
+              "incomplete_first_party_opensource_only",
+              "incomplete_third_party_only",
+              "incomplete_third_party_proprietary_only",
+              "incomplete_third_party_opensource_only",
+              "unknown",
+              "not_specified"
+            ]
+          }
         },
         "spec_version": {
           "type": "string",

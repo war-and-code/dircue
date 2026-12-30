@@ -25,8 +25,21 @@ func (r *Report) buildGraph(refs []string, deps []dependency, budget *Budget) {
 	seenEntries := map[string]int{}
 	for _, entry := range deps {
 		seenEntries[entry.Ref]++
+		// A child can participate without having an entry of its own. Mark
+		// known endpoints once even for ambiguous or budget-truncated edges.
+		for _, ref := range entry.DependsOn {
+			if _, seen := seenEntries[ref]; !seen && len(indexes[ref]) != 0 {
+				seenEntries[ref] = 0
+			}
+		}
 	}
+	r.GraphEcosystems = map[string]bool{}
 	for ref, count := range seenEntries {
+		for _, i := range indexes[ref] {
+			if eco := r.Components[i].Ecosystem; eco != "" {
+				r.GraphEcosystems[eco] = true
+			}
+		}
 		if count > 1 {
 			r.graphIncomplete = true
 			r.reason("graph_entry_ambiguous")
@@ -45,11 +58,10 @@ func (r *Report) buildGraph(refs []string, deps []dependency, budget *Budget) {
 		parent := -1
 		if len(parents) == 1 && seenEntries[entry.Ref] == 1 && !r.Components[parents[0]].Conflict {
 			parent = parents[0]
-			if entry.DependsOn != nil {
-				r.Components[parent].Adjacency = "empty"
-				if len(entry.DependsOn) > 0 {
-					r.Components[parent].Adjacency = "present"
-				}
+			// In CycloneDX a ref without dependsOn is also a recorded leaf.
+			r.Components[parent].Adjacency = "empty"
+			if len(entry.DependsOn) > 0 {
+				r.Components[parent].Adjacency = "present"
 			}
 		}
 		for _, ref := range entry.DependsOn {

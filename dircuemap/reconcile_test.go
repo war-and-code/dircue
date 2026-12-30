@@ -116,7 +116,7 @@ func TestReconcileGraphUncertainty(t *testing.T) {
 		complete                           bool
 	}{
 		{"empty", "", `,"dependencies":[{"ref":"r","dependsOn":[]}]`, "empty", true},
-		{"not-an-empty-list", "", `,"dependencies":[{"ref":"r"}]`, "missing", false},
+		{"implicit-leaf", "", `,"dependencies":[{"ref":"r"}]`, "empty", true},
 		{"missing", "", `,"dependencies":[{"ref":"other","dependsOn":[]}]`, "missing", false},
 		{"dangling", "", `,"dependencies":[{"ref":"r","dependsOn":["lost"]}]`, "present", false},
 		{"opaque", `{"type":"library","name":"unknown","bom-ref":"q"}`, `,"dependencies":[{"ref":"r","dependsOn":["q"]}]`, "present", false},
@@ -289,5 +289,56 @@ func TestReconcileSharedWorkspace(t *testing.T) {
 	r := reconcile(t, s, []dircuemap.ReportAttachment{a}, opts).Reports[0]
 	if len(r.Comparisons) != 2 || r.Comparisons[0].UnitID != r.Comparisons[1].UnitID || r.Comparisons[0].Status != "supported_match" || r.Comparisons[1].Status != "indeterminate" || r.Comparisons[1].Attribution != "unattributed" {
 		t.Fatalf("workspace member mismatch: %+v", r)
+	}
+}
+
+func TestReconcileCompositionCoverage(t *testing.T) {
+	s := saveFixture(t, map[string]string{"pom.xml": fixturePOM}, snapshotOptions())
+	for _, aggregate := range []string{
+		"complete", "not_specified", "unknown", "incomplete",
+		"incomplete_first_party_only", "incomplete_third_party_only",
+		"incomplete_first_party_proprietary_only", "incomplete_third_party_proprietary_only",
+		"incomplete_first_party_opensource_only", "incomplete_third_party_opensource_only",
+	} {
+		t.Run(aggregate, func(t *testing.T) {
+			a := cyclone("", `,"compositions":[{"aggregate":"`+aggregate+`"},{"aggregate":"complete","assemblies":["app"]}]`)
+			out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{bind(s, a, "pom.xml")}})
+			r := out.Reports[0]
+			if !slices.Equal(r.CompositionAggregates, slices.Compact([]string{"complete", aggregate})) {
+				t.Fatalf("aggregates: %v", r.CompositionAggregates)
+			}
+			partial := aggregate != "complete" && aggregate != "not_specified"
+			if (r.Coverage == "partial") != partial || (out.Coverage == "partial") != partial ||
+				slices.Contains(r.Reasons, "composition_incomplete") != partial ||
+				(r.Comparisons[0].Status == "missing_from_report") == partial {
+				t.Fatalf("composition coverage: %+v", r)
+			}
+		})
+	}
+}
+
+func TestReconcileDecoderFacts(t *testing.T) {
+	s := saveFixture(t, map[string]string{"pom.xml": fixturePOM}, snapshotOptions())
+	a := dircuemap.ReportAttachment{Kind: "cyclonedx-json", Data: []byte(`{
+		"bomFormat":"CycloneDX","specVersion":"1.7","components":[
+		  {"type":"future","name":"lib","purl":"pkg:maven/org.example/lib@1","scope":"excluded"},
+		  {"type":"platform","name":"lib","purl":"pkg:maven/org.example/lib@1","scope":"required"}]}`)}
+	out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{bind(s, a, "pom.xml")}})
+	r := out.Reports[0]
+	if out.SchemaVersion != dircuemap.ReconciliationSchemaVersion || r.SpecVersion != "1.7" ||
+		!slices.Contains(r.Reasons, "unsupported_component_type") || r.OpaqueNodes != 1 ||
+		len(r.Components) != 2 || r.Components[0].Scope != "excluded" || r.Components[0].PURL != "" ||
+		r.Components[1].Scope != "required" || !slices.Equal(r.Comparisons[0].Components, []int{1}) {
+		t.Fatalf("unexpected public facts: %+v", r)
+	}
+}
+
+func TestReconcileGoModulePlatformQualifiers(t *testing.T) {
+	s := saveFixture(t, map[string]string{"go.mod": "module example.org/app\n\ngo 1.23\n\nrequire example.org/lib v1.2.3\n"}, snapshotOptions())
+	a := cyclone(`{"type":"library","group":"example.org","name":"lib","purl":"pkg:golang/example.org/lib@v1.2.3?goos=linux&type=module&goarch=amd64"}`, "")
+	out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{bind(s, a, "go.mod")}})
+	r := out.Reports[0]
+	if len(r.Comparisons) != 1 || r.Comparisons[0].Status != "supported_match" || r.Comparisons[0].Key != "example.org/lib" {
+		t.Fatalf("qualified Go module: %+v", r)
 	}
 }
