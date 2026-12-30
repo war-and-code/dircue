@@ -7,6 +7,7 @@
 - [Reconcile](docs/RECONCILE.md) CycloneDX and Syft reports with a saved snapshot. A result stays `indeterminate` when build logic, configuration or an incomplete report could explain it, and coverage is partial when a declaration has no row.
 - Carry the 1.12.1 and 1.12.2 map fixes into snapshots. Screen credential-like prerelease and build identifiers, including Cargo package and workspace versions. Preserve pinned Helm image digests.
 - Record in a snapshot when files above the scan root were not inspected, and say so in comparisons.
+- Raise the default registry configuration limit from 64 to 512 files per ecosystem. Repositories above the old limit can report more declarations and more complete coverage. See the [compatibility policy](docs/COMPATIBILITY.md) to keep the 1.x default.
 - Use the [Go API](docs/GO_API.md) through `dircuemap`, `pkg/mapdoc` and `schema` under `github.com/war-and-code/dircue/v2`.
 - Call the bundled executable through the typed [Python API](docs/PYTHON_API.md) with no extra runtime dependencies.
 - Verify installed wheel behavior and retry fresh `uvx` checks when a partial catalog omits the verified host wheel.

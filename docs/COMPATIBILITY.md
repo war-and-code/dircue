@@ -22,6 +22,14 @@ Some map values changed from 1.12.0 in two maintenance releases.
 
 The 2.0.0 candidate carries these fixes into snapshots and extends version screening to credential-like prerelease and build identifiers, including Cargo package and workspace versions. A resolution condition can name one `package`. Gradle settings and build logic that can change dependency resolution qualify the unit fingerprint and version comparisons. Regenerate saved snapshots to capture the new conditions and use the same version for both sides of a comparison.
 
+Version 2.0.0 raises the default registry configuration limit from 64 to 512 files per ecosystem. The maximum stays 4,096. A repository with more than 64 of these files in one ecosystem can report more declarations, and its registry coverage can change from `partial` to `complete`. For other repositories only the recorded limit changes, so saved registry reports and maps can still differ from 1.12.2 in that value. To keep the 1.x default:
+
+- Pass `--registry-configurations-per-ecosystem 64` to `analyze registries`, `analyze all --registries` or `snapshot`.
+- Pass `--set registries.max_configurations=64` to `map`.
+- Set `RegistryMaxConfigurations` to 64 on `dircuemap.Options` in Go.
+
+See [ecosystem budgets](ECOSYSTEM_BUDGETS.md) for the other limits.
+
 The candidate retains the documented legacy commands. The new `snapshot` command emits a JSON envelope with its own schema version. Read each nested section according to its own version and coverage. See the [staged release notes](releases/2.0.0.md).
 
 ## 1.x compatibility surfaces
