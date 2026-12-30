@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/war-and-code/dircue/internal/versiontext"
 	"github.com/war-and-code/dircue/internal/xmlencoding"
 	yaml "go.yaml.in/yaml/v2"
 )
@@ -26,6 +27,8 @@ var (
 	dockerArg      = regexp.MustCompile(`(?i)^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 	dockerEnv      = regexp.MustCompile(`(?i)^\s*ENV\s+(.+)$`)
 	dockerVarRef   = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+	// Build tools treat these forms as remote sources, not directories.
+	remoteSource   = regexp.MustCompile(`^(?i:[a-z][a-z0-9+.-]*://|github\.com/|[^/\\:@\s]+(?::[^/\\@\s]*)?@[^/\\:@\s]+:)`)
 	dockerShellAmp = regexp.MustCompile(`(^|\s)&(\s|$)`)
 	// Only a two-operand cp can establish a source-to-destination transfer.
 	// A third path makes the final operand a directory; matching the first two
@@ -40,6 +43,12 @@ type yamlDocLimitError struct{}
 func (e *yamlDocLimitError) Error() string { return "yaml_document_limit" }
 
 func parse(name string, content []byte) ([]Definition, bool, error) {
+	defs, recognized, err := parseDefinitions(name, content)
+	withholdCredentials(defs)
+	return defs, recognized, err
+}
+
+func parseDefinitions(name string, content []byte) ([]Definition, bool, error) {
 	base := strings.ToLower(path.Base(name))
 	switch {
 	case name == "Procfile":
@@ -55,7 +64,7 @@ func parse(name string, content []byte) ([]Definition, bool, error) {
 	case base == "program.cs" && isAppHostDir(path.Dir(name)):
 		return parseAspireAppHost(name, content)
 	case base == "pom.xml":
-		return parsePomXML(name, content)
+		return parsePomXML(content)
 	default:
 		return parseYAML(name, content)
 	}
@@ -619,7 +628,7 @@ var mavenPropertyRef = regexp.MustCompile(`\$\{([^}]+)\}`)
 // from <parent> when the project omits it. Properties are substituted from the
 // same file only; a name that still holds a ${...} expression (for example one
 // defined in a parent POM or supplied on the command line) is qualified.
-func parsePomXML(name string, content []byte) ([]Definition, bool, error) {
+func parsePomXML(content []byte) ([]Definition, bool, error) {
 	content, err := xmlencoding.Decode(content)
 	if err != nil {
 		return nil, false, nil
@@ -672,33 +681,25 @@ func parsePomXML(name string, content []byte) ([]Definition, bool, error) {
 	if parentVersion := strings.TrimSpace(pom.Parent.Version); parentVersion != "" {
 		props["project.parent.version"] = parentVersion
 	}
-	resolve := func(value string) string {
-		// Bounded substitution: properties may refer to other properties, but
-		// never more than a few levels deep in practice.
-		for i := 0; i < 4 && strings.Contains(value, "${"); i++ {
-			value = mavenPropertyRef.ReplaceAllStringFunc(value, func(ref string) string {
-				if v, ok := props[ref[2:len(ref)-1]]; ok {
-					return v
-				}
-				return ref
-			})
-		}
-		return value
-	}
-
+	// Screen values before concatenation. A prefix like "app-" would
+	// otherwise hide a token at the beginning of a version or property.
 	finalName := strings.TrimSpace(pom.Build.FinalName)
-	var base string
+	base := finalName
 	switch {
 	case finalName != "":
-		base = resolve(finalName)
+		if versiontext.Withhold(finalName) {
+			base = withheldText
+		}
+	case versiontext.Withhold(version):
+		base = withheldText
 	case version != "":
-		base = resolve(artifactID + "-" + version)
+		base = artifactID + "-" + version
 	default:
-		// The version comes from a parent POM that is not declared here.
-		base = resolve(artifactID)
+		base = artifactID
 	}
+	base = expandArchiveName(base, props)
 	coverage := "complete"
-	if (finalName == "" && version == "") || strings.Contains(base, "${") {
+	if base == withheldText || (finalName == "" && version == "") || strings.Contains(base, "${") {
 		coverage = "qualified"
 	}
 
@@ -720,6 +721,41 @@ func parsePomXML(name string, content []byte) ([]Definition, bool, error) {
 		References: []Reference{},
 	}
 	return []Definition{d}, true, nil
+}
+
+// Bound each expansion before copying a property. A short name can
+// reference the same large value many times, including through other keys.
+func expandArchiveName(value string, props map[string]string) string {
+	if len(value) > DefaultStringBytes {
+		return withheldText
+	}
+	for i := 0; i < 4 && strings.Contains(value, "${"); i++ {
+		matches := mavenPropertyRef.FindAllStringSubmatchIndex(value, -1)
+		if len(matches) == 0 {
+			break
+		}
+		var out strings.Builder
+		pos := 0
+		for _, m := range matches {
+			key := value[m[2]:m[3]]
+			part, ok := props[key]
+			if !ok {
+				part = value[m[0]:m[1]]
+			}
+			if out.Len()+m[0]-pos+len(part) > DefaultStringBytes || versiontext.Withhold(part) {
+				return withheldText
+			}
+			out.WriteString(value[pos:m[0]])
+			out.WriteString(part)
+			pos = m[1]
+		}
+		if out.Len()+len(value)-pos > DefaultStringBytes {
+			return withheldText
+		}
+		out.WriteString(value[pos:])
+		value = out.String()
+	}
+	return value
 }
 
 func parseYAML(name string, content []byte) ([]Definition, bool, error) {
@@ -830,12 +866,12 @@ func skaffoldDefinitions(doc map[interface{}]interface{}, content []byte) ([]Def
 		contextEvidence := Evidence{Field: "context", Value: bounded(contextDir), Line: contextLine, Basis: contextBasis}
 		coverage := "complete"
 		imageQualification := "declared"
-		contextQualification := "local"
+		contextQualification := sourceQualification(contextDir)
 		if dynamic(image) {
 			coverage, imageQualification = "qualified", "unresolved"
 		}
-		if dynamic(contextDir) || !safeRelative(contextDir) {
-			coverage, contextQualification = "qualified", "unresolved"
+		if contextQualification != "local" {
+			coverage = "qualified"
 		}
 		d := Definition{Kind: "container_build", Provider: "skaffold", Name: bounded(image), Coverage: coverage,
 			Evidence: []Evidence{imageEvidence, contextEvidence}, References: []Reference{
@@ -994,11 +1030,7 @@ func githubDefinitions(doc map[interface{}]interface{}, content []byte) ([]Defin
 					if strings.HasPrefix(strings.ToLower(uses), "docker/build-push-action@") {
 						if inputs, ok := object(step, "with"); ok {
 							if context, ok := stringValue(inputs, "context"); ok {
-								q := "local"
-								if dynamic(context) || !safeRelative(context) {
-									q = "unresolved"
-								}
-								ref := withCheckout(Reference{Kind: "build_context", Value: bounded(context), Qualification: q, Evidence: Evidence{Field: "with.context", Value: bounded(context), Line: lineOf(content, "context:"), Basis: "github-build-push-action"}}, context, earlier)
+								ref := withCheckout(Reference{Kind: "build_context", Value: bounded(context), Qualification: sourceQualification(context), Evidence: Evidence{Field: "with.context", Value: bounded(context), Line: lineOf(content, "context:"), Basis: "github-build-push-action"}}, context, earlier)
 								if ref.CheckoutUnknown && ref.Qualification == "local" {
 									ref.Qualification = "unresolved"
 								} else if ref.CheckoutNamed && ref.Qualification == "local" {
@@ -1143,9 +1175,9 @@ func helmChartDefinition(doc map[interface{}]interface{}, content []byte) ([]Def
 // sections are skipped. The extracted reference uses "repository:tag" as the
 // image name (e.g. "myrepo/myimage:1.2.3"). When tag is absent or a template
 // placeholder ("latest" or a string containing "{{"), only the repository is
-// recorded. Qualification is always "external" because Helm values are not
-// evaluated against a component at parse time.
-func parseHelmValuesRefs(valuesPath string, content []byte) []Reference {
+// recorded. Screen these references here because collection attaches
+// them to the chart after the ordinary definition pass.
+func parseHelmValuesRefs(content []byte) []Reference {
 	if bytes.IndexByte(content, 0) >= 0 {
 		return nil
 	}
@@ -1168,14 +1200,17 @@ func parseHelmValuesRefs(valuesPath string, content []byte) []Reference {
 			continue
 		}
 		tag, _ := stringValue(sub, "tag")
-		image := bounded(repo)
-		if tag != "" && !strings.Contains(tag, "{{") && tag != "latest" {
+		repo, safe := cleanSource(repo, "")
+		image, state := bounded(repo), "external"
+		if !safe || versiontext.Withhold(tag) {
+			image, state = withheldText, withheldState
+		} else if tag != "" && !strings.Contains(tag, "{{") && tag != "latest" {
 			image = bounded(repo + ":" + tag)
 		}
 		refs = append(refs, Reference{
 			Kind:          "image",
 			Value:         image,
-			Qualification: "external",
+			Qualification: state,
 			Evidence: Evidence{
 				Field: "image.repository",
 				Value: bounded(repo),
@@ -1342,11 +1377,7 @@ func kubernetesImages(value interface{}, depth int) []string {
 }
 
 func localBuildRef(kind, value string, content []byte, basis string) Reference {
-	qualification := "local"
-	if dynamic(value) || !safeRelative(value) {
-		qualification = "unresolved"
-	}
-	return Reference{Kind: kind, Value: bounded(value), Qualification: qualification, Evidence: Evidence{Field: kind, Value: bounded(value), Line: lineOf(content, kind+":"), Basis: basis}}
+	return Reference{Kind: kind, Value: bounded(value), Qualification: sourceQualification(value), Evidence: Evidence{Field: kind, Value: bounded(value), Line: lineOf(content, kind+":"), Basis: basis}}
 }
 func cloudFormationDefinitions(doc map[interface{}]interface{}, content []byte) ([]Definition, bool, error) {
 	resources, ok := object(doc, "Resources")
@@ -1398,10 +1429,25 @@ func workflowRef(kind, value string, content []byte) Reference {
 }
 func composeRef(filename, kind, value string, content []byte) Reference {
 	q := "local"
-	if dynamic(value) || !safeComposePath(filename, kind, value) {
+	if kind == "build_context" && remoteSource.MatchString(value) && !dynamic(value) {
+		q = "external"
+	} else if dynamic(value) || !safeComposePath(filename, kind, value) {
 		q = "unresolved"
 	}
 	return Reference{Kind: kind, Value: bounded(value), Qualification: q, Evidence: Evidence{Field: kind, Value: bounded(value), Line: lineOf(content, strings.ReplaceAll(kind, "_", "-")+":"), Basis: "compose-build-field"}}
+}
+
+// sourceQualification separates a directory in the scan from a remote source.
+func sourceQualification(value string) string {
+	switch {
+	case dynamic(value):
+		return "unresolved"
+	case remoteSource.MatchString(value):
+		return "external"
+	case !safeRelative(value):
+		return "unresolved"
+	}
+	return "local"
 }
 
 func safeComposePath(filename, kind, value string) bool {
@@ -1537,6 +1583,10 @@ func safeRelative(s string) bool {
 }
 func bounded(s string) string {
 	if len(s) > DefaultStringBytes {
+		// A truncated credential can lose the @ that marks its end.
+		if strings.Contains(s, "@") {
+			return withheldText
+		}
 		return s[:DefaultStringBytes]
 	}
 	return s

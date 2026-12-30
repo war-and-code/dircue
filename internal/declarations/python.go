@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/internal/versiontext"
 )
 
 const pythonMatchBudget = 1 << 20
@@ -19,7 +21,9 @@ var pythonNameSeparators = regexp.MustCompile(`[-_.]+`)
 var pythonDependencyName = regexp.MustCompile(`^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(.*)$`)
 var pythonVersion = regexp.MustCompile(`^[A-Za-z0-9.!+_-]+$`)
 var pythonRequires = regexp.MustCompile(`^[0-9<>=!~*., ()]+$`)
-var pythonMarkerText = regexp.MustCompile(`^[A-Za-z0-9_ .'"<>=!~()*+-]+$`)
+
+// Keep comparison operators but reject bare assignments in marker text.
+var pythonMarkerText = regexp.MustCompile(`^(?:[A-Za-z0-9_ .'"<>!~()*+-]|[=<>!~]=|===)+$`)
 var pythonScriptName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 var pythonEntrypoint = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?::[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)?$`)
 
@@ -128,7 +132,7 @@ func ParsePython(name string, content []byte) *Document {
 			}
 			if present {
 				s, ok := value.(string)
-				if !ok || !pythonText(s) || (key == "name" && !pythonNamePattern.MatchString(s)) || (key == "version" && !pythonVersion.MatchString(s)) || (key == "requires-python" && !pythonRequires.MatchString(s)) {
+				if !ok || !pythonText(s) || (key == "name" && !pythonNamePattern.MatchString(s)) || (key == "version" && (!pythonVersion.MatchString(s) || versiontext.Withhold(s))) || (key == "requires-python" && !pythonRequires.MatchString(s)) {
 					state = "unsupported"
 					AddDiagnostic(d, "invalid-python-metadata", "A project identity or Python requirement has an unsupported value.")
 				} else {
@@ -484,7 +488,11 @@ func ParsePipfile(name string, content []byte) *Document {
 	}
 	if requires, ok := raw["requires"].(map[string]any); ok {
 		if pv, ok := requires["python_version"].(string); ok && pythonVersion.MatchString(pv) {
-			AddRequirement(d, Requirement{Kind: "python-requires-python", Value: pv, State: "declared", Evidence: name})
+			if versiontext.Withhold(pv) {
+				AddDiagnostic(d, "version-withheld", "A Python version contains credential-like text and was withheld.")
+			} else {
+				AddRequirement(d, Requirement{Kind: "python-requires-python", Value: pv, State: "declared", Evidence: name})
+			}
 		}
 	}
 	return d
@@ -529,7 +537,7 @@ func parsePythonSetup(name string, content []byte) *Document {
 		switch key {
 		case "name", "version":
 			literal, ok := pythonLiteralString(value)
-			if !ok || (key == "name" && !pythonNamePattern.MatchString(literal)) || (key == "version" && !pythonVersion.MatchString(literal)) {
+			if !ok || (key == "name" && !pythonNamePattern.MatchString(literal)) || (key == "version" && (!pythonVersion.MatchString(literal) || versiontext.Withhold(literal))) {
 				AddDiagnostic(d, "dynamic-python-setup-metadata", "setup.py has a non-literal or unsupported project identity; the expression was not evaluated.")
 				continue
 			}
@@ -793,15 +801,22 @@ func pythonRequirement(d *Document, data *pythonData, raw, scope, kind string) {
 		return
 	}
 	condition := scope
-	if strings.TrimSpace(marker) != "" {
-		condition = pythonCondition(condition, "marker:"+strings.TrimSpace(marker))
+	if marker = strings.TrimSpace(marker); marker != "" {
+		if versiontext.Credential(marker) {
+			marker = "[value-withheld]"
+			AddDiagnostic(d, "version-withheld", "A dependency marker contains credential-like text and was withheld.")
+		}
+		condition = pythonCondition(condition, "marker:"+marker)
 	}
 	state := "declared"
 	if condition != "" {
 		state = "conditional"
 	}
 	display := strings.TrimSpace(value)
-	if strings.Contains(rest, "@") || strings.ContainsAny(display, "/\\:") {
+	if versiontext.Withhold(rest) {
+		display, state = name, "unresolved"
+		AddDiagnostic(d, "version-withheld", "A dependency version contains an assignment or credential-like text and was withheld.")
+	} else if strings.Contains(rest, "@") || strings.ContainsAny(display, "/\\:") {
 		display = name
 		AddDiagnostic(d, "python-requirement-source-withheld", "A direct dependency source is omitted; its distribution name is retained.")
 	}
@@ -860,7 +875,7 @@ func pythonParseSource(d *Document, raw any) pythonSource {
 		switch key {
 		case "marker", "extra", "group":
 			value, ok := source[key].(string)
-			if !ok || !pythonText(value) || !pythonMarkerText.MatchString(value) || (key != "marker" && !pythonNamePattern.MatchString(value)) {
+			if !ok || !pythonText(value) || !pythonMarkerText.MatchString(value) || versiontext.Credential(value) || (key != "marker" && !pythonNamePattern.MatchString(value)) {
 				s.invalid = true
 				continue
 			}

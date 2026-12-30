@@ -164,7 +164,7 @@ func parseMakefile(name string, content []byte) ([]Definition, bool, error) {
 			continue
 		}
 		context := positionals[0]
-		if !safeRelative(file) || !safeRelative(context) || strings.HasPrefix(context, "-") || strings.ContainsAny(file+context, "$%{}*?[]'\"") {
+		if sourceQualification(file) != "local" || sourceQualification(context) != "local" || strings.HasPrefix(context, "-") || strings.ContainsAny(file+context, "$%{}*?[]'\"") {
 			continue
 		}
 		evidence := Evidence{Field: "docker build", Value: "declared Docker build", Line: lineNo, Basis: "makefile-docker-build"}

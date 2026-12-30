@@ -84,7 +84,7 @@ func Observe(ctx context.Context, files []Candidate, options Options) (*Report, 
 		// While processing each candidate, also check for Helm values files so
 		// we can enrich Chart.yaml definitions without a second read pass.
 		if strings.ToLower(path.Base(candidate.Path)) == "values.yaml" {
-			refs := parseHelmValuesRefs(candidate.Path, content)
+			refs := parseHelmValuesRefs(content)
 			if len(refs) > 0 {
 				dir := path.Dir(candidate.Path)
 				helmValuesRefs[dir] = append(helmValuesRefs[dir], refs...)

@@ -234,12 +234,12 @@ func TestCronJobFacetsAreTypedBoundedAndUnresolvedWhenUnsafe(t *testing.T) {
 
 func TestMavenArchiveParserAcceptsSingleByteXML(t *testing.T) {
 	body := []byte("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><project><artifactId>caf\xe9</artifactId><version>1</version><packaging>war</packaging></project>")
-	definitions, matched, err := parsePomXML("pom.xml", body)
+	definitions, matched, err := parsePomXML(body)
 	if err != nil || !matched || len(definitions) != 1 || definitions[0].Name != "café-1.war" {
 		t.Fatalf("ISO-8859-1 WAR omitted: matched=%t defs=%+v err=%v", matched, definitions, err)
 	}
 	ascii := []byte(`<?xml version="1.0" encoding="US-ASCII"?><project><artifactId>web</artifactId><version>1</version><packaging>ear</packaging></project>`)
-	definitions, matched, err = parsePomXML("pom.xml", ascii)
+	definitions, matched, err = parsePomXML(ascii)
 	if err != nil || !matched || len(definitions) != 1 || definitions[0].Name != "web-1.ear" {
 		t.Fatalf("US-ASCII EAR omitted: matched=%t defs=%+v err=%v", matched, definitions, err)
 	}
@@ -249,7 +249,7 @@ func TestMavenArchiveParserAcceptsSingleByteXML(t *testing.T) {
 	for i, r := range text {
 		binary.LittleEndian.PutUint16(utf16Body[2+i*2:], uint16(r))
 	}
-	definitions, matched, err = parsePomXML("pom.xml", utf16Body)
+	definitions, matched, err = parsePomXML(utf16Body)
 	if err != nil || !matched || len(definitions) != 1 || definitions[0].Name != "web-1.war" {
 		t.Fatalf("UTF-16 WAR omitted: matched=%t defs=%+v err=%v", matched, definitions, err)
 	}

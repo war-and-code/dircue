@@ -66,7 +66,7 @@ type Evidence struct {
 type Reference struct {
 	Kind          string   `json:"kind"`
 	Value         string   `json:"value"`
-	Qualification string   `json:"qualification"` // local, external, unresolved, or declared
+	Qualification string   `json:"qualification"` // local, external, unresolved, declared, withheld_arguments, or withheld_value
 	Evidence      Evidence `json:"evidence"`
 	// Stage is parser-only Dockerfile context used to bind COPY observations to
 	// the build stage in which they occur. It is intentionally not public output.

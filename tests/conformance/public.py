@@ -95,7 +95,7 @@ def read_git_blob(git_directory, revision, file_spec):
     ).stdout
 
 
-def download_blob(url, size):
+def download_blob(url, size, blob_url=None):
     """Retry short upstream throttles without relaxing the pinned byte or digest checks."""
     for attempt in range(3):
         try:
@@ -113,6 +113,11 @@ def download_blob(url, size):
                 # A later or unparseable retry window is not permission to
                 # send another request immediately.
                 raise
+            # Raw file downloads can be throttled on shared runners. Use the
+            # pinned Git object for the next attempt within the same budget.
+            if error.code == 429 and blob_url:
+                url = urllib.request.Request(blob_url, headers={'Accept': 'application/vnd.github.raw+json'})
+                blob_url = None
             error.close()
             print(f"HTTP {error.code}, retrying fixture in {seconds}s", flush=True)
             time.sleep(seconds)
@@ -134,7 +139,9 @@ def materialize_blobs(spec, target, git_directory):
         else:
             url = spec['raw_url_template'].format(revision=spec['revision'], path=file_spec['path'])
             print(f"Downloading {spec['id']}:{file_spec['path']}", flush=True)
-            data = download_blob(url, file_spec['bytes'])
+            template = spec.get('blob_url_template')
+            blob_url = template.format(git_oid=file_spec['git_oid']) if template else None
+            data = download_blob(url, file_spec['bytes'], blob_url)
         write_verified(target / file_spec['path'], data, file_spec['sha256'], file_spec['bytes'])
 
     license_spec = spec['repository_license']
