@@ -11,6 +11,12 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/reportdiff"
 )
 
+const ancestorNote = "Files above the scan root were not inspected. Configuration inherited from there is not visible here."
+
+func ancestorsUninspected(id dircuemap.SnapshotIdentity) bool {
+	return id.Selection != nil && id.Selection.AncestorInputsUninspected
+}
+
 // Keep untrusted paths and values inside a single inline code span.
 func evidenceLabel(s string) string {
 	return "`" + strings.Map(func(r rune) rune {
@@ -60,6 +66,9 @@ func writeSnapshotMarkdown(w io.Writer, r *dircuemap.SnapshotComparison) error {
 	identity("Base", r.Base)
 	identity("Head", r.Head)
 	b.WriteString("\nLocal observations do not establish transitive equivalence. Context digests are caller assertions.\n")
+	if ancestorsUninspected(r.Base) || ancestorsUninspected(r.Head) {
+		b.WriteString(ancestorNote + "\n")
+	}
 	section := func(title string, c dircuemap.ComparisonCoverage) {
 		fmt.Fprintf(&b, "\n### %s\n\n%s · %s", title, c.Coverage, c.Compatibility)
 		if len(c.Reasons) > 0 {

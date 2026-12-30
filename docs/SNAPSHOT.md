@@ -23,7 +23,7 @@ Check for `kind: "snapshot"` and `schema_version: "2.0.0"`. Each nested document
 | --- | --- | --- |
 | `map` | Source, entities, relationships, deployables, interfaces and capabilities | `--resolution-units`, repeatable `--namespace`, directory `--digest git` or `--digest raw` |
 | `profile` | Languages, discovery, declarations, formats, availability, registries and environments | `--projects`, `--metrics`, `--lockfiles`, `--npm-workspace-locks`, `--assessment`, `--structural-worker PATH` |
-| `selection` | Effective source limits and selection version | `--selection-sha256` for caller-defined source scope |
+| `selection` | Effective source limits, selection version and whether files above the scan root were left [uninspected](SNAPSHOT_COMPARE.md) | `--selection-sha256` for caller-defined source scope |
 | `manifest_facts` | Off | `--resolution-units` captures structural hashes and bounded order evidence alongside unit fingerprints |
 | `targets` | Off | `--targets` enables the [target inventory](TARGETS.md) and resolution units |
 | `contexts` | Off | `--context-file` binds scoped caller digests to observed IDs |

@@ -22,6 +22,9 @@ func writeReconcileMarkdown(w io.Writer, r *dircuemap.Reconciliation) error {
 		fmt.Fprintf(&b, " · %s", evidenceLabel(strings.Join(r.Reasons, ", ")))
 	}
 	fmt.Fprintf(&b, " · %d omitted rows\n\nCaller bindings are assertions; they do not authenticate report producers or establish complete coverage.\n", r.OmittedRows)
+	if ancestorsUninspected(r.Snapshot) {
+		b.WriteString("\n" + ancestorNote + "\n")
+	}
 	s := r.Summary
 	fmt.Fprintf(&b, "\n### Summary\n\n%d components · %d unattributed · %d unique matches · %d missing · %d conflicts · %d indeterminate · %d disagreements\n", s.ComponentCount, s.Unattributed, s.UniqueMatches, s.Missing, s.Conflicts, s.Indeterminate, s.Disagreements)
 	for _, report := range r.Reports {

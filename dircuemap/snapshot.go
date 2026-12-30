@@ -204,13 +204,16 @@ const (
 	msbuildVersionExpression = "msbuild_version_expression_unevaluated"
 )
 
-// A directory scan cannot infer a repository boundary. Require evidence in
-// the selected inputs before qualifying an otherwise complete local unit.
+// Both a Git subtree and a directory scan disclose that ancestors were not
+// inspected. Only the subtree is known to have a repository above it, so a
+// directory scan needs evidence in the selected inputs before this qualifies
+// an otherwise complete local unit.
 func (s *SnapshotReport) qualifyAncestorInputs() {
 	subtree := s.gitSubtree()
 	if s.Selection != nil {
-		subtree = subtree || s.Selection.AncestorInputsUninspected
-		s.Selection.AncestorInputsUninspected = subtree
+		directory := s.Map.Source.Mode == "directory"
+		subtree = subtree || s.Selection.AncestorInputsUninspected && !directory
+		s.Selection.AncestorInputsUninspected = subtree || directory
 	}
 	if r := s.Map.ResolutionUnits; r != nil {
 		for i := range r.Units {

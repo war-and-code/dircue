@@ -231,7 +231,6 @@ func TestReadSnapshotStrictOfflineContract(t *testing.T) {
 			s.ManifestFacts.Files = append(s.ManifestFacts.Files, s.ManifestFacts.Files[0])
 		},
 		func(s *dircuemap.SnapshotReport) { s.Profile.Declarations.Source = "git" },
-		func(s *dircuemap.SnapshotReport) { s.Selection.AncestorInputsUninspected = true },
 		func(s *dircuemap.SnapshotReport) {
 			s.Contexts = []dircuemap.GenerationContext{{Kind: "target", ID: "secret", Scope: "all", SHA256: strings.Repeat("0", 64)}}
 		},

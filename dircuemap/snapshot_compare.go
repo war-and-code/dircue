@@ -153,11 +153,8 @@ func readSnapshot(data []byte) (*savedSnapshot, error) {
 	if !reportdiff.ValidProfileStates(*s.Profile) || !s.ManifestFacts.Consistent() || !s.consistentEvidence() {
 		return nil, errInvalidSnapshot
 	}
-	if s.Selection != nil && s.Selection.AncestorInputsUninspected && s.Map.Source.Mode != "git" {
-		return nil, errInvalidSnapshot
-	}
-	// Early v2 snapshots predate the explicit subtree flag. The original Git
-	// warning and the saved unit evidence still establish the same boundary.
+	// Early v2 snapshots predate the ancestor flag. The source mode, the
+	// original Git warning and the saved unit evidence still establish it.
 	s.qualifyAncestorInputs()
 	owners, err := s.resolveContexts()
 	if err != nil {

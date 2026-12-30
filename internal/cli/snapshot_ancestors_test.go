@@ -49,6 +49,7 @@ func TestSnapshotAncestorCoverage(t *testing.T) {
 				}
 				writeCLILockfileFixture(t, root, files)
 				subtree := source == "git" && scope == "m"
+				disclosed := subtree || source == "directory"
 				save := func(version string) string {
 					t.Helper()
 					if scope == "m" {
@@ -70,7 +71,7 @@ func TestSnapshotAncestorCoverage(t *testing.T) {
 					if err := json.Unmarshal([]byte(raw), &snap); err != nil {
 						t.Fatal(err)
 					}
-					if snap.Selection.AncestorInputsUninspected != subtree {
+					if snap.Selection.AncestorInputsUninspected != disclosed {
 						t.Errorf("selection: %+v", snap.Selection)
 					}
 					if subtree {
@@ -105,6 +106,10 @@ func TestSnapshotAncestorCoverage(t *testing.T) {
 				md, stderr, err := invoke("compare", "--markdown", base, head)
 				if err != nil {
 					t.Fatalf("compare: %v %s", err, stderr)
+				}
+				if report.Base.Selection.AncestorInputsUninspected != disclosed || report.Head.Selection.AncestorInputsUninspected != disclosed ||
+					strings.Contains(md, "Files above the scan root were not inspected.") != disclosed {
+					t.Errorf("ancestor disclosure, want %v: %+v\n%s", disclosed, report.Base.Selection, md)
 				}
 				units := report.ResolutionUnits
 				if scope == "." {

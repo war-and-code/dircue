@@ -18,8 +18,10 @@ import (
 // SnapshotSelection records the selected population and limits that affect
 // local comparisons. Scheduling and cache settings do not define a population.
 type SnapshotSelection struct {
-	Version                   string `json:"version"`
-	ScopeSHA256               string `json:"scope_sha256,omitempty"`
+	Version     string `json:"version"`
+	ScopeSHA256 string `json:"scope_sha256,omitempty"`
+	// AncestorInputsUninspected is set for a Git subtree and for every
+	// directory scan. A file above the scan root could affect the result.
 	AncestorInputsUninspected bool   `json:"ancestor_inputs_uninspected,omitempty"`
 	TreeSize                  int    `json:"tree_size"`
 	FileBytes                 int64  `json:"file_bytes"`

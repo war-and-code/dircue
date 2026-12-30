@@ -143,16 +143,11 @@ and 128-byte numeric tokens. Duplicate keys and invalid Unicode fail. Large snap
 the comparison input limits. Select a narrower scope or omit unrelated observers on both sides.
 
 **Narrowing scope can hide inherited inputs.** Prefer retaining the repository root
-and omitting unrelated observers. A Git subtree records
-`selection.ancestor_inputs_uninspected`. Unit fingerprints and deltas become
-partial with `git_subtree_ancestor_inputs_uninspected`, and the unit comparison
-can be `unmappable` even when every selected file is identical.
+and omitting unrelated observers. A Git subtree and every directory scan set `selection.ancestor_inputs_uninspected`. The Markdown output adds a note when either side has it.
 
-Directory scans never inspect ancestors. Local evidence can qualify units with
-`parent_outside_inventory`, `missing_central_package_input`,
-`msbuild_version_expression_unevaluated` or `outside_selected_inventory`.
-A directory alone cannot reveal a root npm override or Go workspace that leaves
-no reference inside it. Scan from the common root to include those files.
+For a Git subtree, unit fingerprints and deltas become partial with `git_subtree_ancestor_inputs_uninspected`, and the unit comparison can be `unmappable` even when every selected file is identical.
+
+A directory scan does not know whether it covers a whole repository, so the flag alone does not lower unit coverage. Local evidence can qualify units with `parent_outside_inventory`, `missing_central_package_input`, `msbuild_version_expression_unevaluated` or `outside_selected_inventory`. Some files above the scan root leave no reference inside it, including npm `overrides`, Yarn `resolutions`, a Go workspace and `Directory.Build.props`. A change to one of them can leave every unit `unchanged`. Scan from the common root to include those files.
 
 Comparison retains at most 4,096 rows across sections, counting unit, input, declaration and
 structural rows individually. Contexts and unassigned manifests each get up to 512 rows and
