@@ -9,14 +9,16 @@ import (
 )
 
 const (
-	withheldText  = "[value-withheld]"
-	withheldState = "withheld_value"
+	withheldText     = "[value-withheld]"
+	withheldState    = "withheld_value"
+	dockerTagPattern = `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`
 )
 
 var (
 	embeddedURL  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"<>]+`)
 	dockerDigest = regexp.MustCompile(`@(?:sha256:[0-9a-fA-F]{64}|sha384:[0-9a-fA-F]{96}|sha512:[0-9a-fA-F]{128})$`)
-	dockerTag    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	dockerTag    = regexp.MustCompile(`^` + dockerTagPattern + `$`)
+	taggedImage  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*:` + dockerTagPattern + `$`)
 	pathVersion  = regexp.MustCompile(`^(?:v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][A-Za-z0-9.-]+)?|sha(?:256|384|512):[0-9a-fA-F]+)$`)
 	getterPrefix = regexp.MustCompile(`^(?:[A-Za-z0-9]+::)+`)
 	schemeText   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
@@ -83,6 +85,16 @@ func scrubURLs(s string) string {
 		return withheldText
 	}
 	return cleaned
+}
+
+// Helm usually supplies a bare Docker repository. Use Docker's digest
+// rules so nginx@sha256:... cannot be mistaken for an SCP address.
+func cleanImageRepository(value string) (string, bool) {
+	if scheme, _, found := strings.Cut(value, "://"); value == withheldText || found && schemeText.MatchString(scheme) {
+		return cleanSource(value, "")
+	}
+	repo, ok := cleanSource("docker://"+value, "")
+	return strings.TrimPrefix(repo, "docker://"), ok
 }
 
 // cleanField handles the "name:value" text that a list of maps produces.
@@ -171,7 +183,7 @@ func cleanSource(value, revision string) (string, bool) {
 		image := authority
 		if path != "" {
 			image = path[strings.LastIndexAny(path, "/\\")+1:]
-		} else if dockerTag.MatchString(authority) {
+		} else if taggedImage.MatchString(authority) {
 			valid = true
 		}
 		if _, tag, ok := strings.Cut(image, ":"); ok && versiontext.Credential(tag) {

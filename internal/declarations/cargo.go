@@ -271,7 +271,7 @@ func cargoPackageValue(key string, value any) (string, bool) {
 	case "edition":
 		return text, slices.Contains([]string{"2015", "2018", "2021", "2024"}, text)
 	case "version":
-		return text, cargoVersionPattern.MatchString(text)
+		return text, cargoVersionPattern.MatchString(text) && !versiontext.Withhold(text)
 	case "rust-version":
 		return text, cargoRustVersionPattern.MatchString(text)
 	}

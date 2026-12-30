@@ -8,7 +8,7 @@ import (
 func TestWithhold(t *testing.T) {
 	for _, s := range []string{
 		"", "1.0.0", "v1.2.3-rc.1+build.5", "^1.2.0", ">=1.0,<2.0", "==1.4.*", "~=2.1", "===1.0", "[1.0,2.0)", "1.x || >=2.5.0 <3", "latest", "workspace:*",
-		"${revision}", "$(LibVersion)", "0.0.0-20240102030405-abcdef123456", "1.0.0-SNAPSHOT", "npm", "skip-1", "1.0-sk-lang", "2.0_npm_1", "AKIA", "sha256:" + strings.Repeat("a", 64),
+		"${revision}", "$(LibVersion)", "0.0.0-20240102030405-abcdef123456", "1.0.0-SNAPSHOT", "npm", "skip-1", "1.0-sk-lang", "1.2.3+sk-lang", "1.0.0-rc.sk-lang", "2.0_npm_1", "AKIA", "sha256:" + strings.Repeat("a", 64),
 	} {
 		if Withhold(s) || Credential(s) {
 			t.Errorf("withheld ordinary version %q", s)
@@ -16,6 +16,8 @@ func TestWithhold(t *testing.T) {
 	}
 	for _, s := range []string{
 		"ghp_x", "gho_x", "ghu_x", "ghs_x", "ghr_x", "github_pat_x", "glpat-x", "xoxb-1", "xoxp-1", "npm_x", "sk-x", "AIza" + strings.Repeat("a", 20), "AKIA" + strings.Repeat("A", 16), "ASIA" + strings.Repeat("7", 16),
+		"1.0.0-ghp_x", "1.0.0+github_pat_x", "1.0.0-glpat-x", "1.0.0+rc.xoxb-x",
+		"1.0.0+AIza" + strings.Repeat("a", 20), "1.0.0+AKIA" + strings.Repeat("A", 16), "1.0.0-ASIA" + strings.Repeat("7", 16),
 		"GHP_x", "==ghp_x", ">=1, ghp_x", "[ghp_x,2)", "1 || npm_x", "!ghp_x", "'ghp_x'", "\"ghp_x\"",
 	} {
 		if !Withhold(s) || !Credential(s) {

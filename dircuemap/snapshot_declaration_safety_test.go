@@ -178,3 +178,63 @@ func TestSnapshotDeploymentURLPrivacy(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotCargoVersionMetadata(t *testing.T) {
+	opts := snapshotOptions()
+	opts.Projects = true
+	data := saveFixture(t, map[string]string{
+		"Cargo.toml":       "[workspace]\nmembers=['app','other']\n[workspace.package]\nversion='1.0.0+AKIA1234567890ABCDEF'\n",
+		"app/Cargo.toml":   "[package]\nname='app'\nversion.workspace=true\n",
+		"other/Cargo.toml": "[package]\nname='other'\nversion='1.0.0-glpat-CANARY'\n[dependencies]\nlib='=1.0.0-rc.xoxb-CANARY'\n",
+		"safe/Cargo.toml":  "[package]\nname='safe'\nversion='1.2.3-sk-lang+build.7'\n",
+	}, opts)
+	if bytes.Contains(data, []byte("CANARY")) || bytes.Contains(data, []byte("AKIA1234567890ABCDEF")) {
+		t.Fatal("sensitive Cargo metadata retained")
+	}
+	if !bytes.Contains(data, []byte("1.2.3-sk-lang+build.7")) || !bytes.Contains(data, []byte("invalid-cargo-declaration")) {
+		t.Fatal("ordinary version or diagnostic missing")
+	}
+}
+
+func TestSnapshotWithheldImagesCannotLinkDeployables(t *testing.T) {
+	for _, tc := range []struct {
+		name, producer, consumer string
+		wantRuns                 int
+	}{
+		{"withheld", "https://token.dot/a@reg.test/one", "https://token.dot/b@reg.test/two", 0},
+		{"visible", "reg.test/a:v1", "reg.test/a:v1", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := saveFixture(t, map[string]string{
+				"go.mod":       "module example.org/demo\n\ngo 1.23\n",
+				"compose.yaml": "services:\n  app:\n    build: .\n    image: " + tc.producer + "\n",
+				"pod.yaml":     "apiVersion: v1\nkind: Pod\nmetadata:\n  name: app\nspec:\n  containers:\n    - name: demo\n      image: " + tc.consumer + "\n",
+			}, snapshotOptions())
+			s, err := dircuemap.ReadSnapshot(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			providers := map[string]string{}
+			images, runs := 0, 0
+			for _, n := range s.Map.Nodes {
+				providers[n.ID] = n.Properties["provider"]
+				for _, f := range n.Facts {
+					if f.Kind == "deployable_reference" && f.Name == "image" {
+						images++
+						if tc.name == "withheld" && f.State != "withheld_value" {
+							t.Errorf("image state %q", f.State)
+						}
+					}
+				}
+			}
+			for _, e := range s.Map.Edges {
+				if e.Type == "runs" && providers[e.From] == "kubernetes" {
+					runs++
+				}
+			}
+			if images != 2 || runs != tc.wantRuns {
+				t.Fatalf("got %d images and %d Kubernetes runs edges", images, runs)
+			}
+		})
+	}
+}

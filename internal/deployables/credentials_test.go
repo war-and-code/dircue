@@ -290,3 +290,32 @@ func TestDockerActionTagsAndDigests(t *testing.T) {
 		}
 	}
 }
+
+func TestHelmRepositoryDigest(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	refs := parseHelmValuesRefs([]byte("image:\n  repository: nginx\n  tag: stable" + digest + "\n"))
+	if len(refs) != 1 || refs[0].Value != "nginx:stable"+digest || refs[0].Evidence.Value != "nginx" {
+		t.Fatalf("tag with digest: %+v", refs)
+	}
+	for _, tc := range []struct{ repo, want string }{
+		{"nginx" + digest, "nginx" + digest},
+		{"registry.test:5000/team/nginx:v1" + digest, "registry.test:5000/team/nginx:v1" + digest},
+		{"nginx" + digest + "?redirect=https://example.test", "nginx" + digest},
+		{"nginx@sha256:abcd", withheldText},
+		{"token.dot/CANARY@registry.test/nginx" + digest, withheldText},
+	} {
+		refs := parseHelmValuesRefs([]byte("image:\n  repository: " + tc.repo + "\n  tag: stable\n"))
+		if len(refs) != 1 || refs[0].Value != tc.want || refs[0].Evidence.Value != tc.want || (refs[0].Qualification == withheldState) != (tc.want == withheldText) {
+			t.Errorf("repository %q: %+v", tc.repo, refs)
+		}
+	}
+}
+
+func TestHelmInvalidImageTagsWithheld(t *testing.T) {
+	for _, tag := range []string{"https://user:CANARY@example.org/token", strings.Repeat("x", DefaultStringBytes) + "@host", "bad tag"} {
+		refs := parseHelmValuesRefs([]byte("image:\n  repository: team/nginx\n  tag: " + tag + "\n"))
+		if len(refs) != 1 || refs[0].Value != withheldText || refs[0].Qualification != withheldState || refs[0].Evidence.Value != "team/nginx" {
+			t.Error("invalid Helm tag was retained or lost its qualification")
+		}
+	}
+}

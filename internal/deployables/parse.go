@@ -1200,12 +1200,17 @@ func parseHelmValuesRefs(content []byte) []Reference {
 			continue
 		}
 		tag, _ := stringValue(sub, "tag")
-		repo, safe := cleanSource(repo, "")
-		image, state := bounded(repo), "external"
-		if !safe || versiontext.Withhold(tag) {
+		repo, safe := cleanImageRepository(repo)
+		image, state := repo, "external"
+		if tag != "" && tag != "latest" && !strings.Contains(tag, "{{") && !dockerDigest.MatchString(repo) {
+			if !dockerTag.MatchString(strings.TrimSuffix(tag, dockerDigest.FindString(tag))) || versiontext.Credential(tag) {
+				safe = false
+			} else {
+				image += ":" + tag
+			}
+		}
+		if !safe || len(image) > DefaultStringBytes {
 			image, state = withheldText, withheldState
-		} else if tag != "" && !strings.Contains(tag, "{{") && tag != "latest" {
-			image = bounded(repo + ":" + tag)
 		}
 		refs = append(refs, Reference{
 			Kind:          "image",
