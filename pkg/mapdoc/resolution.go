@@ -151,7 +151,7 @@ func normalizeResolution(r *ResolutionReport) {
 		})
 		u.GradleDependencies = slices.Compact(u.GradleDependencies)
 		slices.SortFunc(u.Conditions, func(a, b ResolutionCondition) int {
-			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State))
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State), strings.Compare(a.Package, b.Package))
 		})
 		u.Conditions = slices.Compact(u.Conditions)
 		slices.SortFunc(u.PackageSources, func(a, b PackageSource) int {
@@ -288,7 +288,7 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		var settings map[string]bool
 		for _, c := range u.Conditions {
-			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) {
+			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) || len(c.Package) > 214 {
 				return fmt.Errorf("invalid resolution condition")
 			}
 			if u.Ecosystem == "maven" && c.Code == "maven_settings" && c.State == "observed" && path.Base(c.Path) == "settings.xml" {
