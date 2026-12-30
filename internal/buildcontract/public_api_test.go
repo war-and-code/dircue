@@ -74,23 +74,28 @@ var consumer []byte
 func TestExternalConsumer(t *testing.T) {
 	root := moduleRoot(t)
 	dir := t.TempDir()
-	// A separate module path makes the compiler enforce Go's internal boundary.
-	mod := fmt.Sprintf(`module example.com/consumer
-
-go 1.26
-
-require %s v2.0.0
-replace %s => %q
-`, modulePath, modulePath, filepath.ToSlash(root))
+	rootMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	sum, err := os.ReadFile(filepath.Join(root, "go.sum"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A separate module path makes the compiler enforce Go's internal boundary.
+	// Listing dircue's own requirements keeps Go from loading go.mod files that
+	// building dircue never downloads, so this also passes on a fresh cache.
+	requirements, ok := strings.CutPrefix(string(rootMod), "module "+modulePath+"\n")
+	if !ok {
+		t.Fatal("go.mod does not start with the expected module path")
+	}
+	mod := fmt.Sprintf("module example.com/consumer\n%s\nrequire %s v2.0.0\nreplace %s => %q\n",
+		requirements, modulePath, modulePath, filepath.ToSlash(root))
 	for name, data := range map[string][]byte{"go.mod": []byte(mod), "go.sum": sum, "consumer_test.go": consumer} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Only the temporary consumer module may acquire indirect requirements.
+	// Only the temporary consumer's go.mod may change.
 	runGo(t, dir, "test", "-mod=mod", "-count=1", ".")
 }
