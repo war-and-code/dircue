@@ -1,0 +1,120 @@
+package resolution
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
+)
+
+// Single quotes are characters in Kotlin, so those scripts are Groovy only.
+func gradleTokens(script string) [][]gradlelexer.ScriptToken {
+	groovy, _ := gradlelexer.Script([]byte(script), false)
+	out := [][]gradlelexer.ScriptToken{groovy}
+	if !strings.Contains(script, "'") {
+		kotlin, _ := gradlelexer.Script([]byte(script), true)
+		out = append(out, kotlin)
+	}
+	return out
+}
+
+// Both lists name whole statements, so each one is also checked in a script
+// that has ordinary code around it.
+func TestGradleChangesResolution(t *testing.T) {
+	for script, want := range map[string]bool{
+		"configurations.all { resolutionStrategy { force 'o:a:2' } }":                                                         true,
+		"configurations.all { resolutionStrategy.force 'o:a:2' }":                                                             true,
+		"configurations.all { resolutionStrategy.force('o:a:2') }":                                                            true,
+		"configurations.all {\n resolutionStrategy {\n  cacheChangingModulesFor 0, 'seconds'\n  force 'o:a:2'\n }\n}":         true,
+		"configurations.all { resolutionStrategy { failOnVersionConflict(); force('o:a:2') } }":                               true,
+		"configurations.all { resolutionStrategy.eachDependency { d -> d.useVersion '2' } }":                                  true,
+		"configurations.all { resolutionStrategy.dependencySubstitution { substitute module('o:a') using module('o:b:1') } }": true,
+		"configurations.all { exclude group: 'o', module: 'a' }":                                                              true,
+		"configurations.all { exclude(group = \"o\", module = \"a\") }":                                                       true,
+		"configurations.all { exclude(\"o\", \"a\") }":                                                                        true,
+		"configurations.configureEach { exclude(mapOf(\"group\" to \"o\")) }":                                                 true,
+		"configurations*.exclude(group: 'o')":                                                                                 true,
+		"configurations { runtimeClasspath { exclude group: 'o', module: 'a' } }":                                             true,
+		"configurations { runtimeClasspath.exclude group: 'o', module: 'a' }":                                                 true,
+		"configurations.implementation.exclude(group: 'o', module: 'a')":                                                      true,
+		"configurations['implementation'].exclude(group: 'o', module: 'a')":                                                   true,
+		"configurations.named('implementation') { exclude group: 'o' }":                                                       true,
+		"configurations.getByName(\"implementation\").exclude(group = \"o\")":                                                 true,
+		"getConfigurations().getByName('implementation').dependencies.clear()":                                                true,
+		"project.getConfigurations().all { exclude group: 'o' }":                                                              true,
+		"configurations.implementation.dependencies.clear()":                                                                  true,
+		"configurations.implementation.withDependencies { it.clear() }":                                                       true,
+		"configurations.runtimeClasspath.incoming.beforeResolve { }":                                                          true,
+		"configurations.all { attributes { attribute(A, B) } }":                                                               true,
+		"configurations.all { applyPolicy() }":                                                                                true,
+		"configurations.removeIf { it.name == 'x' }":                                                                          true,
+		"dependencyLocking { lockAllConfigurations() }":                                                                       true,
+		"def all = configurations\nall.each { it.resolutionStrategy { force 'o:a:2' } }":                                      true,
+
+		"configurations { extra }":                                                                            false,
+		"configurations { extra; implementation.extendsFrom extra }":                                          false,
+		"configurations { compileOnly { extendsFrom annotationProcessor } }":                                  false,
+		"configurations { extra { canBeResolved = true; canBeConsumed = false; description = 'x' } }":         false,
+		"val extra by configurations.creating":                                                                false,
+		"val extra: Configuration by configurations.creating { isCanBeConsumed = false }":                     false,
+		"configurations.create('extra')":                                                                      false,
+		"configurations.implementation.get().extendsFrom(extra)":                                              false,
+		"configurations.all { resolutionStrategy.cacheChangingModulesFor 0, 'seconds' }":                      false,
+		"configurations.all { resolutionStrategy { failOnVersionConflict() } }":                               false,
+		"jar { from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } } }":    false,
+		"jar { from(configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) }) }": false,
+		"task copy(type: Copy) { from configurations.runtimeClasspath\ninto 'lib' }":                          false,
+		"task run(type: JavaExec) { classpath = configurations.runtimeClasspath + files('x') }":               false,
+		"test { exclude '**/Slow*' }":                                                                         false,
+		"processResources { exclude('secret.txt') }":                                                          false,
+		"dependencies { implementation('o:a:1') { exclude group: 'x', module: 'y' } }":                        false,
+		"dependencies { implementation(\"o:a:1\") { exclude(group = \"x\") } }":                               false,
+		"println \"configurations.all { exclude group: 'o' }\"":                                               false,
+		"// configurations.all { exclude group: 'o' }":                                                        false,
+	} {
+		for _, body := range []string{script, "plugins { java }\nrepositories { mavenCentral() }\n" + script + "\ndependencies { implementation(\"o:a:1\") }\n"} {
+			for i, tokens := range gradleTokens(body) {
+				if got := gradleChangesResolution(tokens); got != want {
+					t.Errorf("got %v, want %v for (Kotlin %v):\n%s", got, want, i == 1, body)
+				}
+			}
+		}
+	}
+}
+
+func TestGradleChangesResolutionIsBounded(t *testing.T) {
+	const n = 20000
+	for name, script := range map[string]string{
+		"nested":     strings.Repeat("configurations { a ", n) + strings.Repeat("}", n),
+		"chained":    "configurations" + strings.Repeat(".findAll { configurations }", n),
+		"siblings":   strings.Repeat("configurations.a\n", n),
+		"strategies": "configurations.all { " + strings.Repeat("resolutionStrategy { failOnVersionConflict() }\n", n) + "}",
+		"unclosed":   strings.Repeat("configurations { ", n),
+		"brackets":   strings.Repeat("configurations[", n),
+		"stray":      strings.Repeat("}", n),
+	} {
+		for _, tokens := range gradleTokens(script) {
+			start := time.Now()
+			gradleChangesResolution(tokens)
+			// Quadratic work on this input takes minutes.
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("%s: %d tokens took %v", name, len(tokens), d)
+			}
+		}
+	}
+}
+
+func FuzzGradleChangesResolution(f *testing.F) {
+	for _, seed := range []string{"configurations.all { exclude group: 'o' }", "configurations*.a?.b!!['c'](", "resolutionStrategy { failOnVersionConflict()", "exclude((([group:", "configurations.", "getConfigurations(", "}{)("} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, script string) {
+		if len(script) > 1<<16 {
+			return
+		}
+		for _, tokens := range gradleTokens(script) {
+			gradleChangesResolution(tokens)
+		}
+	})
+}
