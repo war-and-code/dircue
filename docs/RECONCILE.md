@@ -64,15 +64,23 @@ Reports are ordered by the SHA-256 of the exact bytes. Repeated identical bytes 
 
 - `components` includes metadata roots when present. `components_missing_purl` counts missing or withheld identities. `opaque_nodes` excludes document roots. `duplicate_purl_count` counts additional normalized occurrences, including across distinct documents in the summary. `hash_conflict` flags incompatible known hashes for a normalized identity anywhere in the set. This does not rewrite the local version evidence.
 - `attributions` separates occurrences at exact normalized inputs, explicit caller mappings and graph traversal. A single target can claim unlocated components in a flat inventory. When occurrence locations and graph roots point to disjoint sets of members, attribution remains ambiguous. The result retains both observations. Several targets can share a descendant. Each `unattributed_sample` contains at most eight distinct normalized PURLs. Repeated occurrences still contribute to counts.
-- `has_dependencies_graph` indicates a nonempty CycloneDX dependencies array or Syft dependency relationships. An identifiable root needs a caller reference, an attributable document root or an application with a unique observed location. Participation in an edge alone is insufficient. `rooted_units` distinguishes a missing entry from an explicit empty adjacency. `depth` records shortest observed distance from a root, including through cycles. `unreachable` counts disconnected components only when traversal from every identified root is complete. Check `graph_coverage`, unresolved references and traversal omissions separately from inventory and attribution coverage.
-- Each comparison separates report-wide `presence`, member/target `attribution` and `direct_edge`. A flat inventory can support a literal package match with an unknown edge. A root cannot satisfy its own dependency. When a graph is present, a match or version conflict requires an observed direct edge from a root identified for that member and target. An unknown root, a transitive-only path, an unreachable component or missing relationship evidence leaves the comparison indeterminate, even with an exact manifest occurrence. An explicit root takes precedence over any inferred root. The optional field `observed_version` records an attributable version even when the declaration cannot be resolved. `version_conflict` describes different observed and declared literal versions, without claiming which version a build would restore.
+- `has_dependencies_graph` indicates a nonempty CycloneDX dependencies array or Syft dependency relationships. An identifiable root needs a caller reference, an attributable document root or an application with a unique observed location. Participation in an edge alone is insufficient. `rooted_units` distinguishes an absent entry from a recorded leaf. A CycloneDX entry without `dependsOn` is a leaf, as is an empty list. `depth` records shortest observed distance from a root, including through cycles. `unreachable` counts disconnected components only when traversal from every identified root is complete. Check `graph_coverage`, unresolved references and traversal omissions separately from inventory and attribution coverage.
+- Each comparison separates report-wide `presence`, member/target `attribution` and `direct_edge`. A flat inventory can support a literal package match with an unknown edge. A root cannot satisfy its own dependency. When a graph covers that package ecosystem, a match or version conflict requires an observed direct edge from a root identified for that member and target. An unknown root, a transitive-only path, an unreachable component or missing relationship evidence leaves the comparison indeterminate, even with an exact manifest occurrence. An explicit root takes precedence over any inferred root. The optional field `observed_version` records an attributable version even when the declaration cannot be resolved. `version_conflict` describes different observed and declared literal versions, without claiming which version a build would restore.
 - `missing_from_report` requires a matching source assertion, explicit member, compatible target and scope, complete caller coverage, a supported resolution adapter, a complete unit fingerprint, usable saved observations and a sufficiently comparable inventory. A misplaced, ambiguous, partial or unsupported observation stays `indeterminate`. An undeclared transitive package produces no unexpected-package finding.
+
+A package range or managed version can establish presence, directness and absence independently of version equality. Among multiple versions, a depth-one candidate takes precedence over deeper candidates. Conflicting direct versions remain ambiguous. All candidate indices are retained. A graph confined to another ecosystem leaves flat evidence usable. When no participating ecosystem can be identified, graph checks remain conservative.
+
+CycloneDX `composition_aggregates` records distinct aggregate claims. Unknown or incomplete compositions block absence. Complete and unspecified compositions still require independent coverage evidence. Component `scope` is retained when present and excluded components cannot support runtime matches. Unknown component types remain opaque. Non-package records such as files still contribute to counts. Their missing PURLs alone do not block absence.
 
 ## Literal rules
 
 Each rule ID ends in `-direct-package-comparison-v1`. Comparisons use exact strings after safe PURL decoding unless a rule below specifies otherwise. No ranges, environment markers, build scripts, conditions, substitutions, restore graphs or package feeds are evaluated. `all` means all dependency scopes for the selected target. Exact supported declaration scope names can also be used.
 
-For Go modules a CycloneDX group and name must reconstruct the exact module path when joined with a slash. For example, `example.org` and `lib/v2` identify `example.org/lib/v2`. Without a group the full path or its final segment can corroborate the PURL. PyPI, NuGet and Cargo package IDs have no group in these rules. A nonempty group makes the identity uncertain.
+Only NuGet lock contents participate in direct version comparison. Other lockfiles can affect unit coverage or identity. A stale NuGet request or conflicting resolution blocks a match. Shared MSBuild declarations require evaluation and qualify coverage. In-scope Maven parents contribute inherited declarations and managed scope. An unresolved parent leaves omitted scope unknown. A child's explicit scope remains usable when that parent is the only input gap.
+
+Literal Gradle plugin blocks and plugin applications are accepted only for `java`, `java-library`, `application`, `war`, `groovy` and `scala`. Kotlin, Spring Boot, convention and third-party plugins remain qualified. Python uv overrides and source selections qualify the named packages. Unit-wide version-affecting inputs qualify all relevant rows.
+
+For Go modules `goarch`, `goos` and `type=module` may qualify a PURL without changing the module key. A CycloneDX group and name must reconstruct the exact module path when joined with a slash. For example, `example.org` and `lib/v2` identify `example.org/lib/v2`. Without a group the full path or its final segment can corroborate the PURL. PyPI, NuGet and Cargo package IDs have no group in these rules. A nonempty group makes the identity uncertain.
 
 | Rule prefix | Identity and supported source forms | Limits and narrower scopes |
 | --- | --- | --- |
@@ -81,7 +89,7 @@ For Go modules a CycloneDX group and name must reconstruct the exact module path
 | `nuget` | `pkg:nuget`, case-insensitive IDs, literal `PackageReference` or unambiguous centrally supplied version | Use `all` and identify observed framework and runtime. A plain version is a minimum request. A different resolved version is indeterminate. The [direct link observer](NUGET_LINKS.md) supports `packages.lock.json` versions 1 and 2. Contradictory reference metadata prevents a definitive match. Conditions, private assets, floating versions, ambiguous metadata and legacy `packages.config` directness remain qualified. |
 | `npm`, `pnpm`, `yarn` | `pkg:npm`, exact package or scoped name and pinned three-part version | Runtime covers dependencies. Test or development covers dev dependencies. Peer, optional, workspace ranges and aliases that require evaluation remain uncertain. |
 | `go` | `pkg:golang`, case-sensitive full module path and direct semantic version | Use `all`. Ignore indirect requirements and check module path and major version compatibility. A different selected version or a replacement leaves the comparison indeterminate. |
-| `python` | `pkg:pypi`, lower-case name with runs of dots, underscores and hyphens normalized to a hyphen, literal `==` pin | Runtime dependencies only. Numeric release tuples ignore leading zeros in each part and trailing zero parts. Other differing versions remain indeterminate. Conditional markers, extras and nonliteral versions cannot establish absence. |
+| `python` | `pkg:pypi`, lower-case name with runs of dots, underscores and hyphens normalized to a hyphen, literal `==` pin | Runtime dependencies only. Numeric release tuples ignore leading zeros in each part and trailing zero parts. Other differing versions remain indeterminate. Conditional markers and extras remain qualified. |
 | `cargo` | `pkg:cargo`, lower-case package name with underscores mapped to hyphens, including renamed registry dependencies with `=x.y.z` | Runtime, test and build correspond to normal, dev and build dependencies. Bare versions are ranges. Target-specific, optional and nonregistry declarations stay qualified. |
 
 ## Go API and resource bounds
@@ -103,7 +111,7 @@ if err != nil {
 return json.NewEncoder(w).Encode(result)
 ```
 
-The decoder checks the supported CycloneDX 1.5/1.6 or Syft JSON envelope and consumed field shapes, including duplicate keys throughout. CycloneDX generator summaries accept legacy tool arrays, components and services, including scoped names such as `@cyclonedx/cdxgen`. Distinct retained producers or versions yield `multiple`. Unknown producer fields are bounded and ignored. Full upstream conformance validation remains outside the importer. Syft schema 16.1.10 is supported. An absent Syft schema limits coverage. Unsafe text, unmodeled qualifiers and inconsistent identities can withhold evidence.
+The decoder checks the supported CycloneDX 1.5/1.6/1.7 or Syft JSON envelope and consumed field shapes, including duplicate keys throughout. CycloneDX generator summaries accept legacy tool arrays, components and services, including scoped names such as `@cyclonedx/cdxgen`. Distinct retained producers or versions yield `multiple`. Unknown producer fields are bounded and ignored. Full upstream conformance validation remains outside the importer. Syft schema 16.1.10 is tested. Other 16.x.y schemas must pass the same shape checks and carry a partial-coverage warning. An absent Syft schema limits coverage. Unsafe text, unmodeled qualifiers and inconsistent identities can withhold evidence.
 
 A snapshot is bounded at 32 MiB. Supply at most 32 reports of up to 16 MiB each and 64 MiB total. Report JSON is limited to depth 64 and two million values in aggregate. Up to 1,024 assertions fit in a 1 MiB bindings file. Declaration and attribution joins share a one-million-step limit, including repeated target framework and runtime entries.
 
@@ -116,3 +124,122 @@ A snapshot is bounded at 32 MiB. Supply at most 32 reports of up to 16 MiB each 
 | `OutputBytes` | `--max-output-bytes` | 8,388,608 | 8,388,608 |
 
 Zero selects defaults. Go callers can check the ranges before collecting evidence with `ReconcileLimits.Validate()`. Limits apply across the entire set in digest order. Comparisons and unit totals take priority over detailed component and attribution lists. Evidence limits qualify coverage and expose omissions, including when detail rows no longer fit. Counts can include processed observations whose detail rows were omitted. The summary tracks up to 65,536 distinct comparison keys. Malformed inputs, hard input limits or an output budget too small for the result envelope return an error.
+
+Use `errors.Is` with `dircuemap.ErrReportTooLarge`, `ErrUnsupportedReportVersion`, `ErrInvalidReportFormat` or `ErrInvalidReportBinding`. Attachment diagnostics use the original zero-based input index and SHA-256 of the exact bytes when available. Oversized and unreadable inputs can fail before hashing. `ReconciliationSchemaVersion` identifies the result contract.
+
+## Reason catalog
+
+Reasons can appear on the result, individual reports or comparison rows. New codes may be added. Preserve unknown codes and use the accompanying coverage and status when interpreting them.
+
+| Code | Meaning | Suggested check |
+| --- | --- | --- |
+| `ambiguous_manifest_declarations` | Several observations describe one manifest. | Remove duplicate project IDs or regenerate the snapshot. |
+| `ambiguous_subject_roots` | Multiple roots describe the same subject. | Bind one unique root per target. |
+| `ambiguous_unit_inputs` | Input paths repeat within a unit. | Rebuild the inventory with unique paths. |
+| `attribution_incomplete` | Some components lack a unique owner. | Supply member bindings or exact manifest occurrences. |
+| `cargo_configuration_unevaluated` | Cargo configuration can redirect packages. | Check patch and source tables. |
+| `component_excluded_from_runtime` | Only excluded components support the candidate. | Inspect the producer's runtime selection. |
+| `component_limit_reached` | The shared component budget ran out. | Raise --max-components or split reports. |
+| `component_location_withheld_or_unconfined` | A location is unsafe or conflicts with its access path. | Regenerate source-relative occurrences. |
+| `composition_incomplete` | The producer describes an incomplete or unknown composition. | Supply an inventory covering the requested population. |
+| `conditional_or_nonregistry_cargo_dependency` | Cargo uses target, optional or nonregistry semantics. | Inspect features, targets and source selection. |
+| `conditional_or_unresolved_declaration` | A declaration needs evaluation. | Check active conditions in the generating build. |
+| `conflicting_component_identity` | Component identity fields or hashes conflict. | Check producer metadata and duplicate references. |
+| `conflicting_package_hashes` | One package has incompatible hashes in the report set. | Verify artifact provenance across reports. |
+| `context_unverified_or_mismatched` | A generation digest or scope lacks a matching assertion. | Bind the same scoped context on both sides. |
+| `declaration_limits_changed` | Declaration observer budgets differ. | Use the same budgets for both observations. |
+| `declaration_member_unobserved` | Evidence is outside the retained member list. | Capture the owning build. |
+| `declaration_retention_incomplete` | Files, facts or diagnostics were omitted. | Inspect snapshot limits and regenerate. |
+| `declaration_value_limit` | A declaration field exceeds the retained size. | Inspect long paths or values at source. |
+| `declaration_work_limit` | The static declaration work budget ran out. | Reduce the number of inputs per snapshot. |
+| `dependency_scope_incompatible_or_unmodeled` | The requested scope does not establish this dependency. | Select a compatible report population. |
+| `dependency_scope_not_attested` | The assertion lacks a known scope. | Provide the actual scope in the binding. |
+| `different_literal_version` | Comparable literal versions differ. | Review the observed artifact and manifest. |
+| `direct_relationship_not_observed` | Only a deeper path or a disconnected component was observed. | Inspect the root and direct edges. |
+| `duplicate_component_reference` | A reference identifies several nodes. | Generate unique document-local references. |
+| `duplicate_or_colliding_declarations` | Several declarations normalize to the same key and scope. | Disambiguate declarations at source. |
+| `edge_limit_reached` | The report set exceeded the edge budget. | Raise --max-edges or supply smaller graphs. |
+| `go_replacement_unevaluated` | A module replacement can alter the selected package. | Check go.mod and go.work replacements. |
+| `gradle_platform_or_constraint_not_direct` | The evidence describes a platform or constraint. | Check direct Gradle dependencies separately. |
+| `graph_entry_ambiguous` | A dependency adjacency is specified more than once. | Consolidate entries by reference. |
+| `graph_incomplete` | Some graph relationships remain unknown. | Check missing nodes, adjacency entries and limits. |
+| `graph_root_unknown` | The dependency graph lacks an attributable root. | Identify the report root in a binding. |
+| `incompatible_declaration_ecosystem` | The declaration and resolution adapter disagree. | Regenerate matching project and unit evidence. |
+| `incompatible_declarations` | Declaration providers or selections differ. | Use a supported declaration provider. |
+| `incompatible_manifest_facts` | Manifest fact formats differ or are unsupported. | Regenerate facts with a compatible version. |
+| `incompatible_resolution_adapter` | The unit adapter version is unsupported. | Use a matching snapshot producer. |
+| `incompatible_rules` | Resolution rule sets are incompatible. | Use the same supported resolution rules. |
+| `incomplete_inventory` | The resolution inventory is partial. | Inspect file selection and inventory limits. |
+| `incomplete_manifest_input` | The member lacks a complete observed input. | Include its readable manifest in the snapshot. |
+| `incomplete_member_coverage` | A complete member population is unproven. | Check unit inputs, fingerprint and coverage assertion. |
+| `incomplete_package_evidence` | Identity, graph or composition gaps prevent absence. | Inspect report reasons and supply complete evidence. |
+| `incomplete_report_evidence` | Inventory or traversal was limited. | Inspect report schema, omissions and visit limits. |
+| `incomplete_static_declarations` | Static parsing produced diagnostics. | Inspect the member's declaration diagnostics. |
+| `inherited_declarations_unreconciled` | Shared declarations require build evaluation. | Check imports and effective dependencies for the member. |
+| `inventory_missing` | Only metadata identifies the inventory. | Include an explicit components array. |
+| `join_work_limit` | Attribution and comparison work exhausted the shared budget. | Reduce fan-out or split the report set. |
+| `legacy_member_unobserved` | A legacy packages file lacks a confirmed project. | Capture its project and association. |
+| `legacy_packages_config_directness_unknown` | A legacy package may be transitive. | Check project references or migrate to PackageReference. |
+| `legacy_packages_directness_unknown` | The snapshot contains packages.config evidence. | Inspect legacy directness separately. |
+| `manager_hook_unevaluated` | A package manager hook can affect resolution. | Inspect the hook outside dircue. |
+| `manager_plugins_unevaluated` | Package manager plugins can affect resolution. | Inspect plugin behavior. |
+| `maven_config_uninspected` | Project Maven configuration may change the result. | Review effective Maven arguments and settings. |
+| `maven_extension_uninspected` | A Maven extension can change the model. | Inspect the extension and effective POM. |
+| `maven_inherited_scope_unknown` | Parent management may supply an unknown scope. | Capture the parent chain or state the scope explicitly. |
+| `member_coverage_unverified` | No matching member was asserted. | Bind the exact observed member. |
+| `missing_declaration_observation` | Declarations are absent or unsupported. | Capture declarations with the current producer. |
+| `missing_inventory` | Resolution inventory was not captured. | Include resolution units in the snapshot. |
+| `missing_legacy_packages_declarations` | The legacy package file has no retained declarations. | Check selection and declaration limits. |
+| `missing_manifest_declarations` | The member lacks saved declarations. | Inspect manifest support and omissions. |
+| `missing_manifest_facts` | Static manifest evidence is unavailable. | Capture a new snapshot with resolution units. |
+| `missing_or_ambiguous_default_catalog` | A Gradle alias cannot be identified uniquely. | Check the default version catalog. |
+| `missing_or_truncated_input` | Manifest facts were truncated. | Review observer limits and reduce input size. |
+| `missing_selection` | Snapshot selection details are absent. | Regenerate with the current snapshot command. |
+| `missing_unit_observation` | Unit details are unavailable. | Include the relevant unit in the scan. |
+| `node_overrides_unevaluated` | Node workspace overrides may change direct versions. | Inspect overrides in the workspace. |
+| `nuget_dependency_scope_unobserved` | PackageReference alone cannot identify the requested asset population. | Use all only for a complete all-scope report. |
+| `nuget_lock_request_differs` | The lock request differs from the declaration. | Refresh the lock for the bound target. |
+| `nuget_lock_resolution_differs` | The reported version contradicts a lock resolution. | Verify target groups and the reported restore. |
+| `nuget_metadata_or_static_semantics_unavailable` | Reference metadata or lock semantics are uncertain. | Inspect conditions, central inputs and lock diagnostics. |
+| `occurrence_graph_disagreement` | Graph ownership conflicts with occurrence paths. | Verify root bindings and producer locations. |
+| `optional_or_peer_dependency` | Optional or peer installation is uncertain. | Inspect the selected installation. |
+| `optional_or_unresolved_dependency` | Maven optionality precludes a definitive result. | Check the effective POM. |
+| `output_limit_reached` | Detail rows did not fit. | Increase row or byte budgets within bounds. |
+| `package_attribution_or_identity_uncertain` | Ownership, directness or version identity is ambiguous. | Inspect component indices, occurrences and root edges. |
+| `package_url_withheld_or_invalid` | An identity is missing or unsafe to retain. | Inspect the original report and supply safe PURLs. |
+| `partial_report` | One or more reports have limited coverage. | Inspect each report's reasons. |
+| `registry_observer_changed` | Registry evidence uses different scopes or versions. | Regenerate with consistent registry settings. |
+| `report_schema_unavailable` | The Syft report omits its schema. | Use a schema-stamped report. |
+| `report_schema_untested` | A shape-compatible Syft 16.x version differs from the tested version. | Verify producer compatibility or use 16.1.10. |
+| `resolution_inventory_incomplete` | The unit inventory omitted manifests or has incomplete selection. | Review unassigned evidence and scan budgets. |
+| `resolution_limits_changed` | Resolution observer limits differ. | Use consistent scan settings. |
+| `resolution_units_unavailable` | The snapshot has no resolution units. | Capture with --resolution-units or --targets. |
+| `root_binding_unresolved` | The asserted root is missing, conflicting or ambiguous. | Check the reference digest and local ownership. |
+| `runtime_identifier_incompatible` | The asserted runtime is outside the observed list. | Bind an observed runtime. |
+| `runtime_identifier_not_attested` | The project names runtimes but none was asserted. | Specify the generating runtime. |
+| `selection_limits_changed` | Selection controls differ. | Align scan limits and error policies. |
+| `selection_scope_changed` | Source mode or caller selection digest differs. | Reproduce the requested selection. |
+| `source_unverified_or_mismatched` | No matching source assertion exists. | Check the snapshot digest or source tree. |
+| `summary_limit_reached` | Distinct observations exceeded the summary limit. | Split the inputs and inspect rows. |
+| `target_context_limit` | Framework or runtime evidence exceeded its limit. | Narrow the target population. |
+| `target_framework_incompatible` | The asserted framework was not observed. | Bind the generating framework. |
+| `target_framework_not_attested` | A framework assertion is required. | Specify the observed target framework. |
+| `unevaluated_resolution_conditions` | Build logic or configuration can affect resolution. | Inspect conditions, plugins and configuration inputs. |
+| `unreachable_components` | Some components are disconnected from known roots. | Check root coverage and graph structure. |
+| `unresolved_declaration_identity` | A package key is not safely comparable. | Check literal names and withheld values. |
+| `unresolved_declaration_version` | The version is missing, managed, ranged or otherwise nonliteral. | Inspect presence and directness independently. |
+| `unresolved_dependency_scope` | The dependency population is unclear. | Inspect explicit or inherited scope. |
+| `unresolved_graph_reference` | An edge endpoint cannot be resolved uniquely. | Correct dangling or duplicate references. |
+| `unresolved_target_context` | Framework or runtime expressions are unresolved. | Check effective build properties. |
+| `unsupported_cargo_dependency_scope` | The Cargo section is unsupported. | Check the manifest section and targets. |
+| `unsupported_component_type` | An unknown component kind was retained as opaque. | Inspect the original component type. |
+| `unsupported_dependency_classifier` | The Maven classifier needs separate artifact selection. | Verify the classified artifact. |
+| `unsupported_dependency_type` | The declaration requires a non-default Maven artifact. | Inspect packaging and type. |
+| `unsupported_ecosystem` | No comparison rule covers the unit. | Inspect declarations and report evidence directly. |
+| `unsupported_gradle_configuration` | A configuration has no supported scope mapping. | Check the build's dependency configuration. |
+| `unsupported_python_environment_syntax` | Python environment configuration is not fully modeled. | Inspect uv.toml and environment options. |
+| `unsupported_python_extras` | Python extras change the requested dependency set. | Inspect selected extras. |
+| `uv_override_dependencies_unevaluated` | uv overrides this package's requirement. | Check the normalized package in override-dependencies. |
+| `uv_sources_unevaluated` | uv redirects this package's source. | Inspect its tool.uv.sources entry. |
+| `version_comparison_unresolved` | The version rule cannot establish equivalence or conflict. | Check the selected version and constraint. |
+| `visit_limit_reached` | Traversal exhausted the visit budget. | Raise --max-visits or reduce roots. |
