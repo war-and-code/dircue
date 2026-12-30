@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -16,6 +17,25 @@ import pypi_uvx_ready as ready
 
 VERSION = '1.3.0'
 EXPECTED = {name: 'a' * 64 for name in pypi_release.expected_wheels(VERSION)}
+
+# Captured resolver messages from issue #257, including terminal wrapping.
+EXPECTED_110 = {name: 'b' * 64 for name in pypi_release.expected_wheels('1.10.0')}
+WRAPPED = """  × No solution found when resolving tool dependencies:
+  ╰─▶ Because there is no version of dircue==1.10.0 and you require
+      dircue==1.10.0, we can conclude that your requirements are
+      unsatisfiable.
+""".encode()
+PARTIAL = """  × No solution found when resolving tool dependencies:
+  ╰─▶ Because dircue==1.10.0 has no wheels with a matching platform tag (e.g.,
+      `macosx_15_0_x86_64`) and you require dircue==1.10.0, we can conclude
+      that your requirements are unsatisfiable.
+
+      hint: Wheels are available for `dircue` (v1.10.0) on the following
+      platforms: `manylinux_2_17_x86_64`, `musllinux_1_2_aarch64`,
+      `musllinux_1_2_x86_64`, `win_amd64`
+""".encode()
+MAC_RUNNER = {'GITHUB_ACTIONS': 'true', 'RUNNER_OS': 'macOS', 'RUNNER_ARCH': 'X64'}
+MAC_PLATFORMS = ('macosx_15_0_x86_64', 'macosx_15_0_universal2', 'macosx_12_0_x86_64', 'macosx_11_0_x86_64')
 
 
 def catalog(simple=False, missing=0, mutation=None):
@@ -106,6 +126,122 @@ class PyPIUvxReadinessTests(unittest.TestCase):
                         run=run, sleep=sleeps.append)
         self.assertEqual(len(calls), 2)
         self.assertEqual(sleeps, [ready.RETRY_DELAY])
+
+    def test_issue_257_diagnostics_retry_with_fresh_catalogs_and_receipts(self):
+        for name, diagnostic, note in (
+                ('wrapped', WRAPPED, 'pinned dircue tool version'),
+                ('platform', PARTIAL, 'macosx_12_0_x86_64')):
+            calls, sleeps, fetched = [], [], []
+            error = diagnostic.replace(b'1.10.0', VERSION.encode())
+
+            def run(command, **options):
+                calls.append(command)
+                self.assertIn('--no-cache', command)
+                self.assertIn('--no-config', command)
+                self.assertTrue(options['capture_output'])
+                self.assertEqual(command[-4:], ['--from', f'dircue=={VERSION}', 'dircue', '--version'])
+                self.assertEqual(len(fetched), len(calls) * 2)
+                if len(calls) == 1:
+                    return subprocess.CompletedProcess(command, 1, b'', error)
+                return success(command)
+
+            def fetch(url):
+                fetched.append(url)
+                return catalog(url.endswith('/simple/dircue/'))
+
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.dict(ready.os.environ, MAC_RUNNER), \
+                    mock.patch.object(ready, 'host_platforms', return_value=MAC_PLATFORMS):
+                with self.assertRaisesRegex(ready.RetryableUvFailure, note):
+                    ready.classify_uv_failure('1.10.0', 1, b'', diagnostic, expected=EXPECTED_110)
+                output = Path(tmp) / 'receipts'
+                ready.smoke(VERSION, EXPECTED, output, fetch=fetch, run=run, sleep=sleeps.append)
+                self.assertEqual(fetched, [f'https://pypi.org/pypi/dircue/{VERSION}/json',
+                                           'https://pypi.org/simple/dircue/'] * 2)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(sleeps, [ready.RETRY_DELAY])
+                self.assertEqual((output / 'attempt-1/stdout.txt').read_bytes(), b'')
+                self.assertEqual((output / 'attempt-1/stderr.txt').read_bytes(), error)
+                self.assertIn(note, (output / 'attempt-1/result.txt').read_text())
+                self.assertEqual((output / 'attempt-2/result.txt').read_text(), 'success\n')
+                self.assertEqual((output / 'attempt-2/stdout.txt').read_bytes(), f'dircue {VERSION}\n'.encode())
+
+    def test_supported_platforms_and_flexible_wrapping(self):
+        for runner, arch, target, example in (
+                ('macOS', 'X64', 'macosx_12_0_x86_64', 'macosx_15_0_x86_64'),
+                ('macOS', 'ARM64', 'macosx_12_0_arm64', 'macosx_15_0_arm64'),
+                ('Linux', 'X64', 'manylinux_2_17_x86_64', 'manylinux_2_39_x86_64'),
+                ('Linux', 'ARM64', 'manylinux_2_17_aarch64', 'manylinux_2_39_aarch64'),
+                ('Linux', 'X64', 'musllinux_1_2_x86_64', 'musllinux_1_2_x86_64'),
+                ('Linux', 'ARM64', 'musllinux_1_2_aarch64', 'musllinux_1_2_aarch64'),
+                ('Windows', 'X64', 'win_amd64', 'win_amd64')):
+            env = {'GITHUB_ACTIONS': 'true', 'RUNNER_OS': runner, 'RUNNER_ARCH': arch}
+            error = PARTIAL.split(b'platforms:')[0] + b'platforms: `win_amd64`'
+            if runner == 'Windows':
+                error = error.replace(b'win_amd64', b'manylinux_2_17_x86_64')
+            error = error.replace(b'macosx_15_0_x86_64', example.encode())
+            with self.subTest(target=target), mock.patch.dict(ready.os.environ, env), \
+                    mock.patch.object(ready, 'host_platforms', return_value=(example, target)), \
+                    self.assertRaisesRegex(ready.RetryableUvFailure, target):
+                ready.classify_uv_failure('1.10.0', 1, b'', b'\r\n  '.join(error.split()), expected=EXPECTED_110)
+
+    def test_partial_diagnostic_must_be_exact_and_unmixed(self):
+        with mock.patch.dict(ready.os.environ, MAC_RUNNER), \
+                mock.patch.object(ready, 'host_platforms', return_value=MAC_PLATFORMS):
+            for error in (
+                    PARTIAL.replace(b'1.10.0', b'1.10.1', 1),
+                    PARTIAL.replace(b'1.10.0,', b'1.10.1,'),
+                    PARTIAL.replace(b'v1.10.0', b'v1.10.1'),
+                    PARTIAL.replace(b'`dircue`', b'`other`'),
+                    PARTIAL.replace(b'win_amd64', b'macosx_12_0_x86_64'),
+                    PARTIAL.replace(b'win_amd64', b'musllinux_1_2_x86_64'),
+                    PARTIAL.replace(b'win_amd64', b'win32'),
+                    PARTIAL.rstrip() + b', `macosx_12_0_arm64`, `macosx_12_0_x86_64`, `manylinux_2_17_aarch64`',
+                    PARTIAL.replace(b'`win_amd64`', b'win_amd64'),
+                    PARTIAL.split(b'hint:')[0], PARTIAL.split(b'platforms:')[0] + b'platforms:',
+                    PARTIAL.replace(b'macosx_15_0_x86_64', b'macosx_15_0_universal2'),
+                    PARTIAL.replace(b'macosx_15_0_x86_64', b'macosx_11_0_x86_64'),
+                    PARTIAL.replace(b'macosx_15_0_x86_64', b'macosx_16_0_x86_64'),
+                    b'hash mismatch\n' + PARTIAL, PARTIAL + b'\ndircue crashed', PARTIAL + WRAPPED,
+                    PARTIAL + b' ' * ready.MAX_DIAGNOSTIC_BYTES):
+                with self.subTest(error=error[:160]):
+                    self.assertIsNone(ready.classify_uv_failure('1.10.0', 1, b'', error, expected=EXPECTED_110))
+            for status, stdout in ((1, b'\n'), (2, b''), (126, b''), (-9, b'')):
+                self.assertIsNone(ready.classify_uv_failure('1.10.0', status, stdout, PARTIAL, expected=EXPECTED_110))
+            for inventory in (None, {}, EXPECTED, dict(EXPECTED_110, extra='a' * 64)):
+                self.assertIsNone(ready.classify_uv_failure('1.10.0', 1, b'', PARTIAL, expected=inventory))
+
+    def test_partial_diagnostic_needs_proven_runner_compatibility(self):
+        with mock.patch.dict(sys.modules, {'packaging.tags': None, 'pip._vendor.packaging.tags': None}):
+            self.assertEqual(ready.host_platforms(), ())
+        vendored_tags = mock.Mock(platform_tags=lambda: MAC_PLATFORMS)
+        with mock.patch.dict(sys.modules, {'packaging.tags': None, 'pip._vendor.packaging.tags': vendored_tags}):
+            self.assertEqual(ready.host_platforms(), MAC_PLATFORMS)
+        for platforms, env in (
+                ((), MAC_RUNNER),
+                (('macosx_15_0_x86_64',), MAC_RUNNER),
+                (('macosx_15_0_arm64', 'macosx_12_0_arm64'), MAC_RUNNER),
+                (MAC_PLATFORMS + ('macosx_12_0_arm64',), MAC_RUNNER),
+                (MAC_PLATFORMS, dict(MAC_RUNNER, RUNNER_ARCH='ARM64')),
+                (MAC_PLATFORMS, dict(MAC_RUNNER, RUNNER_OS='Linux')),
+                (MAC_PLATFORMS, dict(MAC_RUNNER, RUNNER_ARCH=''))):
+            with self.subTest(platforms=platforms, env=env), mock.patch.dict(ready.os.environ, env), \
+                    mock.patch.object(ready, 'host_platforms', return_value=platforms):
+                self.assertIsNone(ready.classify_uv_failure('1.10.0', 1, b'', PARTIAL, expected=EXPECTED_110))
+
+    def test_partial_retry_fails_on_changed_catalog_hash(self):
+        replies = [catalog(), catalog(True), catalog(), catalog(True, mutation='hash')]
+        run = mock.Mock(return_value=subprocess.CompletedProcess(
+            ['uvx'], 1, b'', PARTIAL.replace(b'1.10.0', VERSION.encode())))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(ready.os.environ, MAC_RUNNER), \
+                mock.patch.object(ready, 'host_platforms', return_value=MAC_PLATFORMS):
+            output = Path(tmp) / 'receipts'
+            with self.assertRaisesRegex(ValueError, 'hash differs'):
+                ready.smoke(VERSION, EXPECTED, output, fetch=lambda url: replies.pop(0),
+                            run=run, sleep=lambda duration: None)
+            self.assertIn('hash differs', (output / 'attempt-2/result.txt').read_text())
+        run.assert_called_once()
+        self.assertEqual(replies, [])
 
     def test_tool_resolver_wraps_at_terminal_width(self):
         error = ('  × No solution found when resolving tool dependencies:\n'
