@@ -138,21 +138,28 @@ func (v versionConditions) reason(member, key, root string) string {
 
 // literalMaven finds declarations whose identity and version contain no
 // property. The management facts keep the text that was written in the POM.
-func literalMaven(u *mapdoc.ResolutionUnit, remaining *int) (map[string]bool, bool) {
+// Every unit is read, because a child inherits what its parent's unit records.
+func literalMaven(units []mapdoc.ResolutionUnit, remaining *int) (map[string]bool, bool) {
 	literal := map[string]bool{}
-	if u.MavenManagement == nil {
-		return literal, true
-	}
-	for _, m := range u.MavenManagement.Declarations {
+	for _, u := range units {
 		if !charge(remaining) {
 			return literal, false
 		}
-		key := m.Path + "\x00" + m.Group + ":" + m.Artifact
-		plain := !strings.Contains(m.Version, "$") && m.Version != "[value-withheld]" && !slices.Contains(m.Reasons, "property_identity")
-		if previous, ok := literal[key]; ok {
-			plain = plain && previous
+		// A shortened list can omit a property-based duplicate.
+		if u.MavenManagement == nil || slices.Contains(u.MavenManagement.Reasons, "management_limit") {
+			continue
 		}
-		literal[key] = plain
+		for _, m := range u.MavenManagement.Declarations {
+			if !charge(remaining) {
+				return literal, false
+			}
+			key := m.Path + "\x00" + m.Group + ":" + m.Artifact
+			plain := !strings.Contains(m.Version, "$") && m.Version != "[value-withheld]" && !slices.Contains(m.Reasons, "property_identity")
+			if previous, ok := literal[key]; ok {
+				plain = plain && previous
+			}
+			literal[key] = plain
+		}
 	}
 	return literal, true
 }

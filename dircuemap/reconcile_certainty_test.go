@@ -73,6 +73,7 @@ func TestReconcileGradleResolutionRules(t *testing.T) {
 		{"clear", gradlePlugins + gradleLib + "configurations.implementation.dependencies.clear()\n", false},
 		{"locking", gradlePlugins + "dependencyLocking { lockAllConfigurations() }\n" + gradleLib, false},
 		{"replaced_module", gradlePlugins + "dependencies {\n implementation 'org.example:lib:1.0'\n modules { module('org.example:lib') { replacedBy 'org.example:other' } }\n}\n", false},
+		{"detached", gradlePlugins + "configurations.runtimeClasspath.extendsFrom = []\n" + gradleLib, false},
 		{"no_plugins", "configurations.all { exclude group: 'org.example', module: 'lib' }\n" + gradleLib, false},
 		{"kotlin_force", kotlinPlugins + "configurations.all { resolutionStrategy { force(\"org.example:lib:2.0\") } }\n" + kotlinLib, true},
 		{"kotlin_exclude", kotlinPlugins + "configurations.all { exclude(group = \"org.example\", module = \"lib\") }\n" + kotlinLib, true},
@@ -194,6 +195,13 @@ func TestReconcileMavenConfiguration(t *testing.T) {
 		expect(t, config+" property absent", run(property, absent), changed)
 		expect(t, config+" property identity", run(identity, present), changed)
 	}
+	const child = `<project><modelVersion>4.0.0</modelVersion><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version></parent><artifactId>c</artifactId></project>`
+	inherited := func(from, to string) *dircuemap.Reconciliation {
+		parent := strings.Replace(`<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>p</artifactId><version>1</version><packaging>pom</packaging><properties><v>1</v></properties><dependencies><dependency><groupId>org.example</groupId><artifactId>lib</artifactId><version>1</version></dependency></dependencies></project>`, from, to, 1)
+		return certainty(t, map[string]string{"pom.xml": parent, "c/pom.xml": child, ".mvn/maven.config": "-Dv=2"}, "c/pom.xml", "runtime", present)
+	}
+	expect(t, "inherited literal", inherited("", ""), matched, "org.example:lib indeterminate dependency_scope_not_attested")
+	expect(t, "inherited property", inherited("lib</artifactId><version>1", "lib</artifactId><version>${v}"), changed, changed)
 	expect(t, "property without configuration", certainty(t, map[string]string{"pom.xml": property}, "pom.xml", "runtime", present), matched)
 	// Extensions run code, so they still qualify a literal.
 	expect(t, "extensions", certainty(t, map[string]string{"pom.xml": fixturePOM, ".mvn/extensions.xml": "<extensions/>", ".mvn/maven.config": "-q"}, "pom.xml", "runtime", present), changed)
