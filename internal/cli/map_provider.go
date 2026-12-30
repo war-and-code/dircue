@@ -192,7 +192,7 @@ func newMapLocateCommand(opts *options) *cobra.Command {
 			if err := rejectMapSavedInputFlags(cmd); err != nil {
 				return err
 			}
-			doc, err := loadMapDocument(args[0], "map document", n)
+			doc, err := loadMapDocument(cmd.Context(), args[0], "map document", n)
 			if err != nil {
 				return err
 			}
@@ -245,7 +245,7 @@ func rejectMapSavedInputFlags(cmd *cobra.Command) error {
 func readRegularFileBounded(ctx context.Context, filename string, limit int, role string) ([]byte, error) {
 	file, err := openInputFile(filename, role)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", role, err)
+		return nil, &diagnosticError{message: "cannot open " + role + "; supply a readable regular file", cause: err}
 	}
 	defer file.Close()
 	info, err := file.Stat()
@@ -255,28 +255,24 @@ func readRegularFileBounded(ctx context.Context, filename string, limit int, rol
 	if info.Size() > int64(limit) {
 		return nil, fmt.Errorf("%s exceeds %d-byte limit", role, limit)
 	}
-	var data []byte
+	data := make([]byte, 0, info.Size())
 	buf := make([]byte, 32*1024)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		n, readErr := file.Read(buf[:min(len(buf), limit+1-len(data))])
+		data = append(data, buf[:n]...)
 		if len(data) > limit {
 			return nil, fmt.Errorf("%s exceeds %d-byte limit", role, limit)
 		}
-		n, readErr := file.Read(buf[:min(len(buf), limit+1-len(data))])
-		data = append(data, buf[:n]...)
 		if readErr == io.EOF {
-			break
+			return data, nil
 		}
 		if readErr != nil {
-			return nil, readErr
+			return nil, &diagnosticError{message: "cannot read " + role, cause: readErr}
 		}
 	}
-	if len(data) > limit {
-		return nil, fmt.Errorf("%s exceeds %d-byte limit", role, limit)
-	}
-	return data, nil
 }
 
 func parseMapDigest(spec string) (*mapdoc.Digest, error) {

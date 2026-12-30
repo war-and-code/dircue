@@ -194,3 +194,29 @@ func TestMapRouteSnapshotBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestMapRouteRedactedDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	descriptor := filepath.Join(dir, "descriptor.json")
+	if err := os.WriteFile(descriptor, []byte(routeDescriptor), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "SECRET_MARKER.json")
+	for _, body := range []string{"", `{"kind":"SECRET_MARKER"}`, `{"kind":"map","SECRET_MARKER":true}`} {
+		if body != "" {
+			if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, args := range [][]string{
+			{"map", "route", "--json", name},
+			{"map", "route", "--json", "--descriptor", descriptor, name},
+			{"map", "compare", "--json", name, name},
+		} {
+			out, stderr, err := invoke(args...)
+			if err == nil || out != "" || strings.Contains(stderr+err.Error(), "SECRET_MARKER") {
+				t.Errorf("%s: expected a redacted diagnostic, got %v %q", args[1], err, stderr)
+			}
+		}
+	}
+}
