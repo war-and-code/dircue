@@ -150,6 +150,8 @@ func TestReconcileUnseenDeclarations(t *testing.T) {
 		{"cargo_value", "Cargo.toml", map[string]string{"Cargo.toml": "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nlib=5\n"}, true},
 		{"go_version", "go.mod", map[string]string{"go.mod": "module example.test/app\n\ngo 1.22\n\nrequire example.test/lib BAD\n"}, true},
 		{"go_empty", "go.mod", map[string]string{"go.mod": "module example.test/app\n\ngo 1.22\n"}, false},
+		{"nuget_list", "app.csproj", map[string]string{"app.csproj": `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="A;B" Version="1.0.0" /></ItemGroup></Project>`}, true},
+		{"nuget_empty", "app.csproj", map[string]string{"app.csproj": `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`}, false},
 		{"maven_parent", "pom.xml", map[string]string{"pom.xml": "<project><parent>" + parentGAV + "<relativePath/></parent><artifactId>app</artifactId></project>"}, true},
 		{"gradle_if", "build.gradle", gradle("dependencies {\n if (x) {\n  implementation 'org.example:lib:1'\n }\n}\n"), true},
 		{"gradle_each", "build.gradle", gradle("dependencies {\n ['a'].each { implementation \"org.example:$it:1\" }\n}\n"), true},
