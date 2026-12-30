@@ -457,7 +457,7 @@ The following directories are recognized and summarized rather than scanned entr
 
 Remote URLs are stripped of credentials before they appear in any output. HTTPS user-info (`user:token@host` → `host`) and SCP-style user prefixes (`git@host:path` → `host:path`) are removed. Query strings and fragments are dropped. A canary embedded in a remote URL will not appear in the forest document.
 
-Deployable declarations follow the same rule. Terraform module sources, Helm chart repositories, GitLab CI includes, SAM code locations and remote build contexts lose their user-info, query strings and fragments. A plain Git revision in `ref=` or after `#` is kept. If the value does not show where a credential ends, dircue records `[value-withheld]` with the qualification `withheld_value`. GitLab include inputs and credential-like Helm versions are withheld the same way. Local paths, registry names and URLs without credentials are unchanged. A remote build context is `external`, not `local`.
+Deployable declarations follow the same rule. Terraform module sources, Helm chart repositories, GitLab CI includes, SAM code locations and remote build contexts lose their user-info, query strings and fragments. A Terraform `ref=` value and the `#` part of a build context are kept when they look like a Git revision. If the value does not show where a credential ends, dircue records `[value-withheld]` with the qualification `withheld_value`. GitLab include inputs and credential-like Helm versions are withheld the same way. Local paths, registry names and URLs without credentials are unchanged. A remote build context is `external`, not `local`.
 
 ### Identity resolution
 

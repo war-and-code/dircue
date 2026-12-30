@@ -16,7 +16,7 @@ func TestCleanSource(t *testing.T) {
 		"https://github.com/org/repo.git#main:docker", "https://${var.host}/x.zip", "https://{{ host }}/x", "${var.source}",
 		"C:\\work\\app", "github.com:org/repo.git",
 	} {
-		if got, ok := cleanSource(value); got != value || !ok {
+		if got, ok := cleanSource(value, revisionMark(value)); got != value || !ok {
 			t.Errorf("changed %q to %q (%v)", value, got, ok)
 		}
 	}
@@ -31,6 +31,7 @@ func TestCleanSource(t *testing.T) {
 		"//user:SECRET@example.test/x":                                             "//example.test/x",
 		"https://example.test/x.tgz?token=SECRET":                                  "https://example.test/x.tgz",
 		"https://example.test/x.tgz?ref=v1&token=SECRET#access_token=SECRET":       "https://example.test/x.tgz?ref=v1",
+		"https://example.test/x.git#SECRET":                                        "https://example.test/x.git", // Terraform has no revision here.
 		"https://example.test/x.tgz?ref=ghp_SECRET":                                "https://example.test/x.tgz",
 		"git::https://oauth2:SECRET@example.test/x.git//sub?ref=v1":                "git::https://example.test/x.git//sub?ref=v1",
 		"git::ssh://git:SECRET@example.test/x.git":                                 "git::ssh://example.test/x.git",
@@ -44,7 +45,7 @@ func TestCleanSource(t *testing.T) {
 		"https://${var.user}:${var.token}@example.test/x":                          "https://example.test/x",
 		"https://user:SECRET@${var.host}/x":                                        "https://${var.host}/x",
 	} {
-		if got, ok := cleanSource(value); got != want || !ok {
+		if got, ok := cleanSource(value, "?ref="); got != want || !ok {
 			t.Errorf("%q: got %q (%v), want %q", value, got, ok, want)
 		}
 	}
@@ -55,7 +56,7 @@ func TestCleanSource(t *testing.T) {
 		"https://example.test/https://user:SECRET@other.test/x", "user:SECRET@example.test/x", "https:///x", "x y://user:SECRET@example.test/x",
 		"ht\ntps:/\n/user:SECRET@example.test/x", "https://" + strings.Repeat("a", 300) + "/x",
 	} {
-		if got, ok := cleanSource(value); got != withheldText || ok {
+		if got, ok := cleanSource(value, "?ref="); got != withheldText || ok {
 			t.Errorf("%q: got %q (%v)", value, got, ok)
 		}
 	}
@@ -115,6 +116,22 @@ func TestDefinitionsWithholdCredentials(t *testing.T) {
 	}
 }
 
+func revisionMark(value string) string {
+	if strings.Contains(value, "#") {
+		return "#"
+	}
+	return "?ref="
+}
+
+func TestRevisionBelongsToItsSource(t *testing.T) {
+	const value = "https://example.test/x.git?ref=v1#main"
+	for mark, want := range map[string]string{"": "https://example.test/x.git", "?ref=": "https://example.test/x.git?ref=v1", "#": "https://example.test/x.git#main"} {
+		if got, ok := cleanSource(value, mark); got != want || !ok {
+			t.Errorf("%q: got %q (%v)", mark, got, ok)
+		}
+	}
+}
+
 func FuzzCleanSource(f *testing.F) {
 	for _, seed := range []string{"x", "git::", "#f", "?ref=v1", ":8443", "\\", "//", "%40", "${v}"} {
 		f.Add(seed, seed)
@@ -122,12 +139,13 @@ func FuzzCleanSource(f *testing.F) {
 	f.Fuzz(func(t *testing.T, before, after string) {
 		// Text next to a complete userinfo must not bring it back.
 		value := before + "https://user:SECRET@example.test/" + after
-		if got, _ := cleanSource(value); strings.Contains(got, "SECRET") && !strings.Contains(before+after, "SECRET") {
-			t.Fatalf("%q kept %q", value, got)
-		}
-		if again, ok := cleanSource(value); ok {
-			if twice, _ := cleanSource(again); twice != again {
-				t.Fatalf("%q is not stable: %q then %q", value, again, twice)
+		for _, mark := range []string{"", "?ref=", "#"} {
+			got, ok := cleanSource(value, mark)
+			if strings.Contains(got, "SECRET") && !strings.Contains(before+after, "SECRET") {
+				t.Fatalf("%q kept %q", value, got)
+			}
+			if again, _ := cleanSource(got, mark); ok && again != got {
+				t.Fatalf("%q is not stable: %q then %q", value, got, again)
 			}
 		}
 	})

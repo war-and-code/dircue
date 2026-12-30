@@ -15,7 +15,7 @@ go install github.com/war-and-code/dircue/v2@v2.0.0
 go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0
 ```
 
-Some map values change from 1.12. Remote sources in deployable references lose user-info, query strings and fragments, except for a plain Git revision, and a remote build context is `external` instead of `local`. Credential-like versions, Maven qualifiers and Python markers become `[value-withheld]`. A resolution condition can name one `package`. Gradle builds whose scripts can change dependency resolution no longer have a complete fingerprint. Rebuild both sides of a comparison with 2.0.0.
+Some map values change from 1.12. Remote sources in deployable references lose user-info, query strings and fragments, except for text that looks like a Git revision in a Terraform `ref=` or a build context fragment, and a remote build context is `external` instead of `local`. Credential-like versions, Maven qualifiers and Python markers become `[value-withheld]`. A resolution condition can name one `package`. Gradle builds whose scripts can change dependency resolution no longer have a complete fingerprint. Rebuild both sides of a comparison with 2.0.0.
 
 The candidate retains the documented legacy commands. The new `snapshot` command emits a JSON envelope with its own schema version. Read each nested section according to its own version and coverage. See the [staged release notes](releases/2.0.0.md).
 

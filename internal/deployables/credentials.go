@@ -41,8 +41,12 @@ func withholdCredentials(defs []Definition) {
 			r := &d.References[j]
 			original, ok := r.Value, true
 			switch r.Kind {
-			case "module_source", "build_context", "code_uri":
-				r.Value, ok = cleanSource(r.Value)
+			case "module_source":
+				r.Value, ok = cleanSource(r.Value, "?ref=")
+			case "build_context":
+				r.Value, ok = cleanSource(r.Value, "#")
+			case "code_uri":
+				r.Value, ok = cleanSource(r.Value, "")
 			case "chart_dependency", "include":
 				r.Value, ok = cleanField(r.Value)
 			default:
@@ -66,11 +70,11 @@ func scrubURLs(s string) string { return embeddedUserinfo.ReplaceAllString(s, "$
 func cleanField(s string) (string, bool) {
 	name, value, ok := strings.Cut(s, ":")
 	if !ok || !fieldName.MatchString(name) || strings.HasPrefix(value, "//") {
-		return cleanSource(s)
+		return cleanSource(s, "")
 	}
 	switch name {
 	case "repository", "remote", "component":
-		value, ok = cleanSource(value)
+		value, ok = cleanSource(value, "")
 	case "version":
 		if versiontext.Withhold(value) {
 			value, ok = withheldText, false
@@ -84,10 +88,11 @@ func cleanField(s string) (string, bool) {
 	return name + ":" + value, ok
 }
 
-// cleanSource removes userinfo, query and fragment from a remote source, and
-// keeps a plain Git revision. Other text is unchanged. It withholds a value
-// when it cannot tell which part is a credential.
-func cleanSource(value string) (string, bool) {
+// cleanSource removes userinfo, query and fragment from a remote source. The
+// revision mark names the one place where that kind of source can hold a Git
+// revision, which is kept. Other text is unchanged. It withholds a value when
+// it cannot tell which part is a credential.
+func cleanSource(value, revision string) (string, bool) {
 	if value == "." || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") {
 		return scrubURLs(value), true
 	}
@@ -95,7 +100,7 @@ func cleanSource(value string) (string, bool) {
 	head, suffix, tail := value[len(prefix):], "", ""
 	if i := strings.IndexAny(head, "?#"); i >= 0 {
 		head, tail = head[:i], head[i:]
-		suffix = revisionSuffix(tail)
+		suffix = revisionSuffix(tail, revision)
 	}
 	start := 0
 	if i := strings.Index(head, "://"); i >= 0 {
@@ -133,19 +138,22 @@ func cleanSource(value string) (string, bool) {
 	return prefix + head[:start] + authority + path + suffix, true
 }
 
-func revisionSuffix(tail string) string {
-	query, fragment, _ := strings.Cut(tail, "#")
-	keep := func(mark, revision string) string {
-		if gitRevision.MatchString(revision) && !versiontext.Withhold(revision) {
-			return mark + revision
+func revisionSuffix(tail, mark string) string {
+	query, revision, _ := strings.Cut(tail, "#")
+	switch mark {
+	case "":
+		return ""
+	case "?ref=":
+		values, err := url.ParseQuery(strings.TrimPrefix(query, "?"))
+		if err != nil {
+			return ""
 		}
+		revision = values.Get("ref")
+	}
+	if !gitRevision.MatchString(revision) || versiontext.Withhold(revision) {
 		return ""
 	}
-	suffix := ""
-	if values, err := url.ParseQuery(strings.TrimPrefix(query, "?")); err == nil {
-		suffix = keep("?ref=", values.Get("ref"))
-	}
-	return suffix + keep("#", fragment)
+	return mark + revision
 }
 
 // passwordText finds "user:password@" at the start of any path segment.
