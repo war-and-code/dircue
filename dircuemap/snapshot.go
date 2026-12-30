@@ -3,11 +3,13 @@ package dircuemap
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/war-and-code/dircue/v2/internal/lockfiles"
 	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
 	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
 	"github.com/war-and-code/dircue/v2/internal/scanner"
 	"github.com/war-and-code/dircue/v2/internal/structure"
 	"github.com/war-and-code/dircue/v2/internal/targets"
@@ -167,7 +169,7 @@ func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotR
 	r.report.Kind = "snapshot"
 	r.report.Map = d
 	r.report.Profile.Root = "."
-	r.report.Selection.AncestorInputsUninspected = r.report.gitSubtree()
+	r.report.qualifyAncestorInputs()
 	if r.content != nil {
 		r.report.Content = r.content.Report
 	}
@@ -193,4 +195,56 @@ func (s *SnapshotReport) gitSubtree() bool {
 		}
 	}
 	return false
+}
+
+const (
+	uninspectedAncestors     = "git_subtree_ancestor_inputs_uninspected"
+	outsideParent            = "parent_outside_inventory"
+	missingCentralInput      = "missing_central_package_input"
+	msbuildVersionExpression = "msbuild_version_expression_unevaluated"
+)
+
+// A directory scan cannot infer a repository boundary. Require evidence in
+// the selected inputs before qualifying an otherwise complete local unit.
+func (s *SnapshotReport) qualifyAncestorInputs() {
+	subtree := s.gitSubtree()
+	if s.Selection != nil {
+		subtree = subtree || s.Selection.AncestorInputsUninspected
+		s.Selection.AncestorInputsUninspected = subtree
+	}
+	if r := s.Map.ResolutionUnits; r != nil {
+		for i := range r.Units {
+			u := &r.Units[i]
+			if subtree {
+				resolution.QualifyInputs(u, uninspectedAncestors)
+			} else if reason := inheritedInputGap(u); reason != "" {
+				resolution.QualifyInputs(u, reason)
+			}
+		}
+	}
+}
+
+func inheritedInputGap(u *mapdoc.ResolutionUnit) string {
+	switch u.Ecosystem {
+	case "maven":
+		for _, ref := range u.ExternalReferences {
+			if ref.Kind == "parent" && ref.Reason == outsideParent {
+				return outsideParent
+			}
+		}
+	case "nuget":
+		links := u.NuGetLinks
+		if links == nil {
+			return ""
+		}
+		for _, link := range links.Links {
+			if strings.TrimSpace(link.ReferenceVersion) == "" && link.CentralPath == "" {
+				return missingCentralInput
+			}
+			if strings.Contains(link.ReferenceVersion, "$(") {
+				return msbuildVersionExpression
+			}
+		}
+	}
+	return ""
 }

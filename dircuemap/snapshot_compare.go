@@ -153,6 +153,12 @@ func readSnapshot(data []byte) (*savedSnapshot, error) {
 	if !reportdiff.ValidProfileStates(*s.Profile) || !s.ManifestFacts.Consistent() || !s.consistentEvidence() {
 		return nil, errInvalidSnapshot
 	}
+	if s.Selection != nil && s.Selection.AncestorInputsUninspected && s.Map.Source.Mode != "git" {
+		return nil, errInvalidSnapshot
+	}
+	// Early v2 snapshots predate the explicit subtree flag. The original Git
+	// warning and the saved unit evidence still establish the same boundary.
+	s.qualifyAncestorInputs()
 	owners, err := s.resolveContexts()
 	if err != nil {
 		return nil, errInvalidSnapshot
@@ -312,6 +318,15 @@ func unitIndex(r *mapdoc.ResolutionReport) map[string]*mapdoc.ResolutionUnit {
 	return m
 }
 
+func ancestorGap(old, next *mapdoc.ResolutionUnit) string {
+	for _, reason := range []string{uninspectedAncestors, outsideParent, missingCentralInput, msbuildVersionExpression, "outside_selected_inventory"} {
+		if old != nil && slices.Contains(old.ReasonCodes, reason) || next != nil && slices.Contains(next.ReasonCodes, reason) {
+			return reason
+		}
+	}
+	return ""
+}
+
 func compareResolution(a, b *savedSnapshot, budget diffBudget) UnitChanges {
 	out := UnitChanges{ComparisonCoverage: unitCoverage(a, b), Units: []UnitChange{}}
 	r := mapdiff.CompareUnits(a.Map.ResolutionUnits, b.Map.ResolutionUnits)
@@ -344,10 +359,17 @@ func compareResolution(a, b *savedSnapshot, budget diffBudget) UnitChanges {
 			row.HeadFingerprint = next.Fingerprint.Digest
 			row.HeadAdapter = next.AdapterVersion
 		}
+		reasons := dscope.Reasons
 		if out.Compatibility != "comparable" {
 			row.Status = "unmappable"
 			row.Reason = out.Reasons[0]
 			row.Inputs = []InputChange{}
+		} else if row.Reason == "incomplete_inputs" {
+			if gap := ancestorGap(old, next); gap != "" {
+				row.Reason = gap
+				out.limit(gap)
+				reasons = append(reasons, gap)
+			}
 		}
 		if row.Status == "unmappable" {
 			out.limit("unmappable_unit")
@@ -362,7 +384,7 @@ func compareResolution(a, b *savedSnapshot, budget diffBudget) UnitChanges {
 				Rows:        max(1, budget.rows-1),
 				OutputBytes: max(256, budget.bytes-512),
 				ValueBytes:  reportdiff.MaxFieldValueBytes,
-			}, dscope.Reasons...)
+			}, reasons...)
 		}
 		d := &row.DependencyDelta
 		if d.Coverage != "complete" {
