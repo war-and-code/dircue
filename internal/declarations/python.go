@@ -266,6 +266,11 @@ func ParsePython(name string, content []byte) *Document {
 			}
 		}
 	}
+	for _, name := range pythonKeys(tool) {
+		if toolDeclaresDependencies(name, tool[name]) {
+			AddRequirement(d, Requirement{Kind: "python-tool-dependencies", Value: name, State: "unresolved", Evidence: d.Project.ID})
+		}
+	}
 	uv, ok := pythonTable(d, tool, "uv")
 	if !ok {
 		return d
@@ -1006,6 +1011,50 @@ func pythonArchiveSource(raw string) bool {
 	for _, suffix := range []string{".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".egg"} {
 		if strings.HasSuffix(lower, suffix) {
 			return true
+		}
+	}
+	return false
+}
+
+// toolDeclaresDependencies reports a dependency table that this reader leaves
+// unread. Only the tool's name is retained, so a consumer can qualify coverage.
+func toolDeclaresDependencies(tool string, value any) bool {
+	table, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	filled := func(table map[string]any, keys ...string) bool {
+		for _, key := range keys {
+			switch v := table[key].(type) {
+			case map[string]any:
+				// Poetry lists its interpreter constraint as a dependency.
+				if _, python := v["python"]; len(v) > 1 || len(v) == 1 && !python {
+					return true
+				}
+			case []any:
+				if len(v) != 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	switch tool {
+	case "poetry":
+		return filled(table, "dependencies", "dev-dependencies", "group")
+	case "pdm", "rye":
+		return filled(table, "dev-dependencies")
+	case "pixi":
+		return filled(table, "dependencies", "pypi-dependencies", "feature")
+	case "flit":
+		metadata, _ := table["metadata"].(map[string]any)
+		return filled(metadata, "requires", "dev-requires", "requires-extra")
+	case "hatch":
+		envs, _ := table["envs"].(map[string]any)
+		for _, env := range envs {
+			if settings, ok := env.(map[string]any); ok && filled(settings, "dependencies", "extra-dependencies") {
+				return true
+			}
 		}
 	}
 	return false

@@ -70,24 +70,28 @@ Reports are ordered by the SHA-256 of the exact bytes. Repeated identical bytes 
 
 A package range or managed version can establish presence, directness and absence independently of version equality. Among multiple versions, a depth-one candidate takes precedence over deeper candidates. Conflicting direct versions remain ambiguous. A missing version preserves known attribution and directness. If the root lost outgoing edges, another direct version could be hidden. In either case the comparison stays indeterminate. All candidate indices are retained. A graph confined to another ecosystem leaves flat evidence usable. When no participating ecosystem can be identified, graph checks remain conservative.
 
-CycloneDX `composition_aggregates` records distinct aggregate claims. Unknown or incomplete compositions block absence. Complete and unspecified compositions still require independent coverage evidence. Component `scope` is retained when present and excluded components cannot support runtime matches. Unknown component types remain opaque. Non-package records such as files still contribute to counts. Their missing PURLs alone do not block absence.
+CycloneDX `composition_aggregates` records distinct aggregate claims. Unknown or incomplete compositions make `inventory_coverage` partial and block absence. Components they list can still match. An aggregate this version does not recognize counts as incomplete, and its text is not retained. Complete and unspecified compositions still require independent coverage evidence. Component `scope` is retained when present and excluded components cannot support runtime matches. Unknown component types remain opaque. Non-package records such as files, containers and operating systems still contribute to counts. They do not block absence when they have no PURL or no dependency entry. A package without a dependency entry makes `graph_coverage` partial, but it cannot hide another package from the inventory.
 
 ## Literal rules
 
 Each rule ID ends in `-direct-package-comparison-v1`. Comparisons use exact strings after safe PURL decoding unless a rule below specifies otherwise. No ranges, environment markers, build scripts, conditions, substitutions, restore graphs or package feeds are evaluated. `all` means all dependency scopes for the selected target. Exact supported declaration scope names can also be used.
 
-Only NuGet lock contents participate in direct version comparison. Other lockfiles can affect unit coverage or identity. A stale NuGet request or conflicting resolution blocks a match. Shared MSBuild declarations require evaluation and qualify coverage. In-scope Maven parents contribute inherited declarations and managed scope. A parent with unmodeled dependency expressions cannot establish an inherited version match. Local BOM imports contribute managed scopes only. Conflicting imported scopes, an unavailable BOM that could supply the scope, an unresolved parent, or a child redeclaration that omits a parent’s explicit scope leave the scope unknown. A child's explicit scope remains usable when the parent is the only input gap.
+Only NuGet lock contents participate in direct version comparison. Other lockfiles can affect unit coverage or identity. A stale NuGet request or conflicting resolution blocks a match. Shared MSBuild declarations require evaluation and qualify coverage. In-scope Maven parents contribute inherited declarations and managed scope. A parent with unmodeled dependency expressions cannot establish an inherited version match. Local BOM imports contribute managed scopes only. Conflicting imported scopes, an unavailable BOM that could supply the scope, an unresolved parent, or a child redeclaration that omits a parent’s explicit scope leave the scope unknown. An unknown scope prevents `missing_from_report`, because a test or provided dependency can be absent for good reason. It does not prevent a match or a version conflict. A child's explicit scope remains usable when the parent is the only input gap.
 
-Literal Gradle plugin blocks and plugin applications are accepted only for `java`, `java-library`, `application`, `war`, `groovy` and `scala`. Kotlin, Spring Boot, convention and third-party plugins remain qualified. Gradle settings plugins and applied scripts qualify the entire build, including members with only core JVM plugins. Python uv overrides, constraints, exclusions and sources qualify the named packages. Unit-wide version-affecting inputs qualify all relevant rows.
+Maven arguments, JVM options and settings can change a property. They cannot change a version or identity that a POM states literally, so `maven_config_uninspected` qualifies only declarations that use a property. Maven extensions can run code and still qualify the whole unit.
+
+Literal Gradle plugin blocks and plugin applications are accepted only for `java`, `java-library`, `application`, `war`, `groovy` and `scala`. Kotlin, Spring Boot, convention and third-party plugins remain qualified. Gradle settings plugins and applied scripts qualify the entire build, including members with only core JVM plugins. Rules in a build script can also change what a declaration resolves to. A forced version, substitution, exclusion, dependency lock, change to a configuration's dependencies or unrecognized call on a configuration qualifies the whole build. Reading a configuration, caching settings and an exclusion inside one dependency do not.
+
+Python uv overrides, constraints, exclusions and sources qualify the named packages. So do npm `overrides`, Yarn `resolutions`, pnpm overrides and patched dependencies. A selector that names no single package, such as a glob, qualifies every declaration in the unit. Unit-wide version-affecting inputs qualify all relevant rows.
 
 For Go modules `goarch`, `goos` and `type=module` may qualify a PURL without changing the module key. A CycloneDX group and name must reconstruct the exact module path when joined with a slash. For example, `example.org` and `lib/v2` identify `example.org/lib/v2`. Without a group the full path or its final segment can corroborate the PURL. PyPI, NuGet and Cargo package IDs have no group in these rules. A nonempty group makes the identity uncertain.
 
 | Rule prefix | Identity and supported source forms | Limits and narrower scopes |
 | --- | --- | --- |
 | `maven` | `pkg:maven` group and artifact, literal direct version, default JAR | Runtime includes compile and runtime. Optional, classified, non-JAR and unresolved declarations remain qualified. The existing `map` attachment contract is unchanged. |
-| `gradle` | `pkg:maven`, literal dependency or unambiguous default `libs.*` catalog entry | Runtime includes API, implementation and runtime configurations. Test configurations remain separate. Dynamic, platform, constraint and unsupported configuration evidence cannot establish a literal match. |
+| `gradle` | `pkg:maven`, literal dependency or unambiguous default `libs.*` catalog entry | Runtime includes API, implementation and runtime configurations. Test configurations remain separate. A plain version is a minimum request, so a different reported version is indeterminate. Dynamic, platform, constraint and unsupported configuration evidence cannot establish a literal match. |
 | `nuget` | `pkg:nuget`, case-insensitive IDs, literal `PackageReference` or unambiguous centrally supplied version | Use `all` and identify observed framework and runtime. A plain version is a minimum request. A different resolved version is indeterminate. The [direct link observer](NUGET_LINKS.md) supports `packages.lock.json` versions 1 and 2. Contradictory reference metadata prevents a definitive match. Conditions, private assets, floating versions, ambiguous metadata and legacy `packages.config` directness remain qualified. |
-| `npm`, `pnpm`, `yarn` | `pkg:npm`, exact package or scoped name and pinned three-part version | Runtime covers dependencies. Test or development covers dev dependencies. Peer, optional, workspace ranges and aliases that require evaluation remain uncertain. |
+| `npm`, `pnpm`, `yarn` | `pkg:npm`, exact package or scoped name and pinned three-part version | Runtime covers dependencies. Test or development covers dev dependencies. Peer, optional, workspace ranges and aliases that require evaluation remain uncertain. An optional entry can replace a regular entry with the same name, so it also prevents absence for that entry. |
 | `go` | `pkg:golang`, case-sensitive full module path and direct semantic version | Use `all`. Ignore indirect requirements and check module path and major version compatibility. A different selected version or a replacement leaves the comparison indeterminate. |
 | `python` | `pkg:pypi`, lower-case name with runs of dots, underscores and hyphens normalized to a hyphen, literal `==` pin | Runtime dependencies only. Numeric release tuples ignore leading zeros in each part and trailing zero parts. Other differing versions remain indeterminate. Conditional markers and extras remain qualified. |
 | `cargo` | `pkg:cargo`, lower-case package name with underscores mapped to hyphens, including renamed registry dependencies with `=x.y.z` | Runtime, test and build correspond to normal, dev and build dependencies. Bare versions are ranges. Target-specific, optional and nonregistry declarations stay qualified. |
@@ -111,7 +115,7 @@ if err != nil {
 return json.NewEncoder(w).Encode(result)
 ```
 
-The decoder checks the supported CycloneDX 1.5/1.6/1.7 or Syft JSON envelope and consumed field shapes, including duplicate keys throughout. CycloneDX generator summaries accept legacy tool arrays, components and services, including scoped names such as `@cyclonedx/cdxgen`. Distinct retained producers or versions yield `multiple`. Unknown producer fields are bounded and ignored. Full upstream conformance validation remains outside the importer. Syft schema 16.1.10 is tested. Other 16.x.y schemas must pass the same shape checks and carry a partial-coverage warning. An absent Syft schema limits coverage. Unsafe text, unmodeled qualifiers and inconsistent identities can withhold evidence.
+The decoder checks the supported CycloneDX 1.5/1.6/1.7 or Syft JSON envelope and consumed field shapes, including duplicate keys throughout. CycloneDX generator summaries accept legacy tool arrays, components and services, including scoped names such as `@cyclonedx/cdxgen`. Distinct retained producers or versions yield `multiple`. Unknown producer fields are bounded and ignored. Full upstream conformance validation remains outside the importer. Syft schema 16.1.10 is tested. Other 16.x.y schemas must pass the same shape checks and carry a partial-coverage warning. A 16.1.x report can still establish absence. Another revision can support a match but not absence, because it could describe packages in a way this reader does not see. An absent Syft schema limits coverage. Unsafe text, unmodeled qualifiers and inconsistent identities can withhold evidence.
 
 A snapshot is bounded at 32 MiB and 1,000,000 JSON values. See [joining direct deltas](DEPENDENCY_DELTAS.md#joining-comparison-and-reconciliation) for the member and package keys. Supply at most 32 reports of up to 16 MiB each and 64 MiB total. Report JSON is limited to depth 64 and two million values in aggregate. Up to 1,024 assertions fit in a 1 MiB bindings file. Declaration and attribution joins share a one-million-step limit, including repeated target framework and runtime entries.
 
@@ -174,8 +178,8 @@ Reasons can appear on the result, individual reports or comparison rows. New cod
 | `incomplete_member_coverage` | A complete member population is unproven. | Check unit inputs, fingerprint and coverage assertion. |
 | `incomplete_package_evidence` | Identity, graph or composition gaps prevent absence. | Inspect report reasons and supply complete evidence. |
 | `incomplete_report_evidence` | Inventory, root edges or traversal were incomplete. | Inspect report schema, omissions and visit limits. |
-| `incomplete_static_declarations` | Static parsing produced diagnostics. | Inspect the member's declaration diagnostics. |
-| `inherited_declarations_unreconciled` | Shared declarations require build evaluation. | Check imports and effective dependencies for the member. |
+| `incomplete_static_declarations` | The unit can declare packages that have no row, or static parsing produced diagnostics for this member. | Inspect declaration diagnostics, build logic, dynamic fields and parents outside the scan. |
+| `inherited_declarations_unreconciled` | Shared or imported declarations require build evaluation. | Check imports and effective dependencies for the member. |
 | `inventory_missing` | Only metadata identifies the inventory. | Include an explicit components array. |
 | `join_work_limit` | Attribution and comparison work exhausted the shared budget. | Reduce fan-out or split the report set. |
 | `legacy_member_unobserved` | A legacy packages file lacks a confirmed project. | Capture its project and association. |
@@ -183,9 +187,9 @@ Reasons can appear on the result, individual reports or comparison rows. New cod
 | `legacy_packages_directness_unknown` | The snapshot contains packages.config evidence. | Inspect legacy directness separately. |
 | `manager_hook_unevaluated` | A package manager hook can affect resolution. | Inspect the hook outside dircue. |
 | `manager_plugins_unevaluated` | Package manager plugins can affect resolution. | Inspect plugin behavior. |
-| `maven_config_uninspected` | Project Maven configuration may change the result. | Review effective Maven arguments and settings. |
+| `maven_config_uninspected` | Project Maven configuration may change a property that this declaration uses, or an extension may change the build. | Review effective Maven arguments and settings. |
 | `maven_extension_uninspected` | A Maven extension can change the model. | Inspect the extension and effective POM. |
-| `maven_inherited_scope_unknown` | Inheritance or BOM management leaves the scope uncertain. | Capture the parent and BOM chains or state the scope explicitly. |
+| `maven_inherited_scope_unknown` | The package is absent, but inheritance or BOM management leaves its scope uncertain. | Capture the parent and BOM chains or state the scope explicitly. |
 | `member_coverage_unverified` | No matching member was asserted. | Bind the exact observed member. |
 | `missing_declaration_observation` | Declarations are absent or unsupported. | Capture declarations with the current producer. |
 | `missing_inventory` | Resolution inventory was not captured. | Include resolution units in the snapshot. |
@@ -196,13 +200,13 @@ Reasons can appear on the result, individual reports or comparison rows. New cod
 | `missing_or_truncated_input` | Manifest facts were truncated. | Review observer limits and reduce input size. |
 | `missing_selection` | Snapshot selection details are absent. | Regenerate with the current snapshot command. |
 | `missing_unit_observation` | Unit details are unavailable. | Include the relevant unit in the scan. |
-| `node_overrides_unevaluated` | Node workspace overrides may change direct versions. | Inspect overrides in the workspace. |
+| `node_overrides_unevaluated` | A Node override names this package, or its selectors cannot be limited to named packages. | Inspect overrides in the workspace. |
 | `nuget_dependency_scope_unobserved` | PackageReference alone cannot identify the requested asset population. | Use all only for a complete all-scope report. |
 | `nuget_lock_request_differs` | The lock request differs from the declaration. | Refresh the lock for the bound target. |
 | `nuget_lock_resolution_differs` | The reported version contradicts a lock resolution. | Verify target groups and the reported restore. |
 | `nuget_metadata_or_static_semantics_unavailable` | Reference metadata or lock semantics are uncertain. | Inspect conditions, central inputs and lock diagnostics. |
 | `occurrence_graph_disagreement` | Graph ownership conflicts with occurrence paths. | Verify root bindings and producer locations. |
-| `optional_or_peer_dependency` | Optional or peer installation is uncertain. | Inspect the selected installation. |
+| `optional_or_peer_dependency` | Optional or peer installation is uncertain, including an optional entry that repeats a regular one. | Inspect the selected installation. |
 | `optional_or_unresolved_dependency` | Maven optionality precludes a definitive result. | Check the effective POM. |
 | `output_limit_reached` | Detail rows did not fit. | Increase row or byte budgets within bounds. |
 | `package_attribution_or_identity_uncertain` | Ownership, directness or version identity is ambiguous. | Inspect component indices, occurrences and root edges. |
@@ -210,7 +214,7 @@ Reasons can appear on the result, individual reports or comparison rows. New cod
 | `partial_report` | One or more reports have limited coverage. | Inspect each report's reasons. |
 | `registry_observer_changed` | Registry evidence uses different scopes or versions. | Regenerate with consistent registry settings. |
 | `report_schema_unavailable` | The Syft report omits its schema. | Use a schema-stamped report. |
-| `report_schema_untested` | A shape-compatible Syft 16.x version differs from the tested version. | Verify producer compatibility or use 16.1.10. |
+| `report_schema_untested` | A shape-compatible Syft 16.x version differs from the tested version. Outside 16.1.x it also prevents absence. | Verify producer compatibility or use 16.1.10. |
 | `resolution_inventory_incomplete` | The unit inventory omitted manifests or has incomplete selection. | Review unassigned evidence and scan budgets. |
 | `resolution_limits_changed` | Resolution observer limits differ. | Use consistent scan settings. |
 | `resolution_units_unavailable` | The snapshot has no resolution units. | Capture with --resolution-units or --targets. |
@@ -233,6 +237,7 @@ Reasons can appear on the result, individual reports or comparison rows. New cod
 | `unresolved_target_context` | Framework or runtime expressions are unresolved. | Check effective build properties. |
 | `unsupported_cargo_dependency_scope` | The Cargo section is unsupported. | Check the manifest section and targets. |
 | `unsupported_component_type` | An unknown component kind was retained as opaque. | Inspect the original component type. |
+| `unsupported_composition_aggregate` | A composition uses an aggregate value that this version does not recognize. | Treat the inventory as incomplete, or check the producer. |
 | `unsupported_dependency_classifier` | The Maven classifier needs separate artifact selection. | Verify the classified artifact. |
 | `unsupported_dependency_type` | The declaration requires a non-default Maven artifact. | Inspect packaging and type. |
 | `unsupported_ecosystem` | No comparison rule covers the unit. | Inspect declarations and report evidence directly. |

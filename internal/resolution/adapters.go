@@ -405,6 +405,24 @@ func (a *adapterInventory) versionCondition(p *adapterPlan, name, code string) {
 		p.unit.Conditions = append(p.unit.Conditions, mapdoc.ResolutionCondition{Path: name, Code: code, State: "unevaluated"})
 	}
 }
+
+// packageConditions names each affected package. If the output budget cannot
+// hold them all, one unnamed condition qualifies every declaration.
+func (a *adapterInventory) packageConditions(p *adapterPlan, name, code string, packages []string) {
+	a.partial(p, code)
+	size := 0
+	for _, pkg := range packages {
+		size += len(name) + len(code) + len(pkg) + 112
+	}
+	if !a.retain(size) {
+		p.unit.Conditions = append(p.unit.Conditions, mapdoc.ResolutionCondition{Path: name, Code: code, State: "unevaluated"})
+		return
+	}
+	for _, pkg := range packages {
+		p.unit.Conditions = append(p.unit.Conditions, mapdoc.ResolutionCondition{Path: name, Code: code, State: "unevaluated", Package: pkg})
+	}
+}
+
 func (a *adapterInventory) add(p *adapterPlan, target, role string) bool {
 	cost := len(role)
 	if p.inputs[target] == nil {

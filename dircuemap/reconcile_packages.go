@@ -237,14 +237,17 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	if c.RootStatus != "unspecified" && c.RootStatus != "matched" {
 		return "root_binding_unresolved"
 	}
-	if r.InventoryCoverage != "complete" || r.OmittedTraversals > 0 {
+	if a.inventoryGap || r.OmittedTraversals > 0 {
 		return "incomplete_report_evidence"
 	}
 	if len(candidates) == 0 {
+		if d.AbsenceReason != "" {
+			return d.AbsenceReason
+		}
 		if b.Coverage != "complete" || run.incomplete[row.UnitID] {
 			return "incomplete_member_coverage"
 		}
-		if a.absenceBlocked || r.Ambiguous+r.ConflictingIdentities+r.UnresolvedRefs+r.OmittedEdges > 0 || r.GraphCoverage == "partial" {
+		if a.absenceBlocked || r.Ambiguous+r.ConflictingIdentities+r.UnresolvedRefs+r.OmittedEdges > 0 || a.graphGap {
 			return "incomplete_package_evidence"
 		}
 		row.Presence = "absent"

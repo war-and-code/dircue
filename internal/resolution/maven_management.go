@@ -93,6 +93,9 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 			if !ok || r.State != "declared" || r.Condition != "" {
 				d.Reasons = append(d.Reasons, "unresolved_or_conditional_declaration")
 			}
+			if r.MavenIdentityProperty {
+				d.Reasons = append(d.Reasons, "property_identity")
+			}
 			if v != "" || r.MavenVersionPresent {
 				if v == "" || v == "[value-withheld]" {
 					d.Reasons = append(d.Reasons, "unresolved_or_conditional_declaration")

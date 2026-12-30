@@ -218,7 +218,8 @@ func (d Direct) Qualify(scope, framework, runtime string) string {
 	if scope == "" || scope == "unknown" {
 		return "dependency_scope_not_attested"
 	}
-	if d.Scope == scope {
+	// An unknown scope cannot contradict a package that was observed.
+	if d.Scope == scope || d.Scope == "" && d.AbsenceReason != "" {
 		return d.Reason
 	}
 	switch d.RuleSet {
@@ -268,6 +269,10 @@ func (d Direct) CompareVersion(observed string) string {
 	}
 	if observed == d.Version {
 		return "equal"
+	}
+	if d.RuleSet == ruleSet("gradle") {
+		// Gradle selects the highest version requested across the graph.
+		return "indeterminate"
 	}
 	switch d.Ecosystem {
 	case "nuget", "golang":

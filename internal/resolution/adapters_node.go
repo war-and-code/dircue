@@ -19,6 +19,19 @@ type nodePackage struct {
 	patterns                   []string
 	workspace, valid, partial  bool
 	workspacePartial           bool
+	overridden                 []string // Packages named by override fields.
+	overridesUnscoped          bool
+}
+
+// override merges settings from the root manifest and a workspace file.
+func (n *nodePackage) override(settings map[string]any, evidence string) bool {
+	names, present, unscoped := nodeOverrides(settings)
+	if present {
+		n.overrides = evidence
+		n.overridden = unique(append(n.overridden, names...))
+		n.overridesUnscoped = n.overridesUnscoped || unscoped || len(n.overridden) == 0 || len(n.overridden) > maxNodeOverridePackages
+	}
+	return present
 }
 
 func parseNodePackage(f AdapterFile) nodePackage {
@@ -73,8 +86,7 @@ func parseNodePackage(f AdapterFile) nodePackage {
 	}
 	pnpm, _ := raw["pnpm"].(map[string]any)
 	for _, settings := range []map[string]any{raw, pnpm} {
-		if nodeOverrides(settings) {
-			n.overrides = f.Path
+		if n.override(settings, f.Path) {
 			n.partial = true
 		}
 	}
@@ -105,15 +117,6 @@ func parseNodePackage(f AdapterFile) nodePackage {
 	n.local = unique(n.local)
 	n.workspaceRefs = unique(n.workspaceRefs)
 	return n
-}
-
-func nodeOverrides(settings map[string]any) bool {
-	for _, key := range []string{"overrides", "resolutions", "patchedDependencies"} {
-		if _, ok := settings[key]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 func (a *adapterInventory) nodePlans() []*adapterPlan {
@@ -158,9 +161,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			if err != nil {
 				patterns = nil
 			}
-			if nodeOverrides(config) {
-				n.overrides = path.Join(dir, "pnpm-workspace.yaml")
-			}
+			n.override(config, path.Join(dir, "pnpm-workspace.yaml"))
 			n.patterns = patterns
 			n.workspacePartial = n.workspacePartial || err != nil || invalid
 			n.partial = n.partial || n.workspacePartial || len(config) > 1
@@ -562,7 +563,11 @@ func (a *adapterInventory) nodeLocalInputs(p *adapterPlan, name string, packages
 		a.partial(p, "qualified_package_manager_semantics")
 	}
 	if n.overrides != "" {
-		a.versionCondition(p, n.overrides, "node_overrides_unevaluated")
+		if n.overridesUnscoped {
+			a.versionCondition(p, n.overrides, "node_overrides_unevaluated")
+		} else {
+			a.packageConditions(p, n.overrides, "node_overrides_unevaluated", n.overridden)
+		}
 	}
 	if n.lifecycle && a.retain(len(name)+len("npm_lifecycle_script")+96) {
 		p.unit.Conditions = append(p.unit.Conditions, condition(name, "npm_lifecycle_script"))

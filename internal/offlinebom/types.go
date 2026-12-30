@@ -40,6 +40,7 @@ type Report struct {
 	SpecVersion, Generator, GeneratorVersion                                           string
 	Components                                                                         []Component
 	HasGraph, HasOccurrences                                                           bool
+	UntestedRevision                                                                   bool
 	Edges, UnresolvedRefs, DuplicateRefs, OpaqueNodes, OmittedComponents, OmittedEdges int
 	Reasons                                                                            []string
 	adj                                                                                [][]int

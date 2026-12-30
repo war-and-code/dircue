@@ -58,3 +58,29 @@ func TestReconcileNuGetLockFormats(t *testing.T) {
 		})
 	}
 }
+
+// NuGet writes a runtime group only for packages that differ by runtime. The
+// framework's shared group still answers for the others.
+func TestReconcileNuGetRuntimeGroups(t *testing.T) {
+	const project = `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net8.0;net9.0</TargetFrameworks><RuntimeIdentifier>linux-x64</RuntimeIdentifier></PropertyGroup><ItemGroup><PackageReference Include="Example.Core" Version="2.0.0"/></ItemGroup></Project>`
+	entry := func(version string) string {
+		return `{"Example.Core":{"type":"Direct","requested":"[2.0.0, )","resolved":"` + version + `"}}`
+	}
+	report := cyclone(`{"type":"library","name":"example.core","purl":"pkg:nuget/example.core@2.0.0"}`, "")
+	for _, tc := range []struct{ name, groups, runtime, want string }{
+		{"shared_group", `"net8.0":` + entry("2.0.0") + `,"net8.0/linux-x64":{},"net9.0":` + entry("3.0.0"), "linux-x64", "supported_match"},
+		{"shared_group_conflict", `"net8.0":` + entry("3.0.0") + `,"net8.0/linux-x64":{},"net9.0":` + entry("2.0.0"), "linux-x64", "indeterminate"},
+		{"runtime_group", `"net8.0":` + entry("3.0.0") + `,"net8.0/linux-x64":` + entry("2.0.0") + `,"net9.0":` + entry("3.0.0"), "linux-x64", "supported_match"},
+		{"runtime_group_conflict", `"net8.0":` + entry("2.0.0") + `,"net8.0/linux-x64":` + entry("3.0.0") + `,"net9.0":` + entry("2.0.0"), "linux-x64", "indeterminate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := saveFixture(t, map[string]string{"App.csproj": project, "packages.lock.json": `{"version":1,"dependencies":{` + tc.groups + `}}`}, snapshotOptions())
+			b := bind(s, report, "App.csproj")
+			b.Framework, b.Runtime = "net8.0", tc.runtime
+			rows := reconcile(t, s, []dircuemap.ReportAttachment{report}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{b}}).Reports[0].Comparisons
+			if len(rows) != 1 || rows[0].Status != tc.want {
+				t.Fatalf("want %s, got %+v", tc.want, rows)
+			}
+		})
+	}
+}

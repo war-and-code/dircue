@@ -232,7 +232,10 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit
 			if a.Path != b.Path {
 				return strings.Compare(a.Path, b.Path)
 			}
-			return strings.Compare(a.Code, b.Code)
+			if a.Code != b.Code {
+				return strings.Compare(a.Code, b.Code)
+			}
+			return strings.Compare(a.Package, b.Package)
 		})
 		u.Conditions = slices.Compact(u.Conditions)
 	}

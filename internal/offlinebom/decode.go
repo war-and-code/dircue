@@ -112,8 +112,13 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 				"incomplete_first_party_proprietary_only", "incomplete_third_party_proprietary_only",
 				"incomplete_first_party_opensource_only", "incomplete_third_party_opensource_only":
 				r.reason("composition_incomplete")
-			default:
+			case "":
 				return nil, ErrInvalid
+			default:
+				// Keep the report, but never its unrecognized text.
+				r.reason("composition_incomplete")
+				r.reason("unsupported_composition_aggregate")
+				continue
 			}
 			aggregates[entry.Aggregate] = true
 		}
@@ -197,6 +202,10 @@ func Decode(kind string, data []byte, budget *Budget) (*Report, error) {
 			r.SpecVersion = doc.Schema.Version
 			if r.SpecVersion != "16.1.10" {
 				r.reason("report_schema_untested")
+				// Only an added field separates versions with the same
+				// revision. Another revision could describe packages in a
+				// way this reader does not see.
+				r.UntestedRevision = !strings.HasPrefix(r.SpecVersion, "16.1.")
 			}
 		} else {
 			r.SpecVersion = "unknown"

@@ -180,8 +180,9 @@ func (s mavenScopes) apply(d *Direct, req declarations.Requirement) {
 		scope, managed = s.imported[d.Key]
 	}
 	if s.unknown || s.shadowed[d.Key] || !managed && s.externalBOM || managed && scope == "" {
+		// The package can still be observed. Only its absence depends on scope.
 		d.Scope = ""
-		d.Reason = first(d.Reason, "maven_inherited_scope_unknown")
+		d.AbsenceReason = "maven_inherited_scope_unknown"
 	} else if managed {
 		d.Scope = scope
 	}

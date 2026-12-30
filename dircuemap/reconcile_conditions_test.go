@@ -14,14 +14,17 @@ func TestReconcileVersionAffectingUnitInputs(t *testing.T) {
 	const cargo = "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nlib='=1.0.0'\n"
 	const npm = `{"name":"app","dependencies":{"lib":"1.0.0"}}`
 	const maven = "maven/org.example/lib@1"
+	propertyPOM := strings.NewReplacer("<version>1</version></dependency>", "<version>${lib}</version></dependency>",
+		"<dependencies>", "<properties><lib>1</lib></properties><dependencies>").Replace(fixturePOM)
 	for _, tc := range []struct {
 		name, member, manifest, purl, extra, content, reason string
 	}{
 		{"root", "pom.xml", fixturePOM, maven, "", "", ""},
-		{"maven", "pom.xml", fixturePOM, maven, ".mvn/maven.config", "-Dversion=2", "maven_config_uninspected"},
+		{"maven", "pom.xml", propertyPOM, maven, ".mvn/maven.config", "-Dversion=2", "maven_config_uninspected"},
+		{"maven_literal", "pom.xml", fixturePOM, maven, ".mvn/maven.config", "-Dversion=2", ""},
 		{"extensions", "pom.xml", fixturePOM, maven, ".mvn/extensions.xml", "<extensions/>", "maven_config_uninspected"},
-		{"jvm", "pom.xml", fixturePOM, maven, ".mvn/jvm.config", "-Dversion=2", "maven_config_uninspected"},
-		{"settings", "pom.xml", fixturePOM, maven, "settings.xml", "<settings/>", "maven_config_uninspected"},
+		{"jvm", "pom.xml", propertyPOM, maven, ".mvn/jvm.config", "-Dversion=2", "maven_config_uninspected"},
+		{"settings", "pom.xml", propertyPOM, maven, "settings.xml", "<settings/>", "maven_config_uninspected"},
 		{"build_extension", "pom.xml", strings.Replace(fixturePOM, "</project>", "<build><extensions><extension><artifactId>x</artifactId></extension></extensions></build></project>", 1), maven, "", "", "maven_extension_uninspected"},
 		{"cargo", "Cargo.toml", cargo, "cargo/lib@1.0.0", ".cargo/config.toml", "[patch.crates-io]\nlib={path='patched'}", "cargo_configuration_unevaluated"},
 		{"uv", "pyproject.toml", py, "pypi/lib@1.0.0", "uv.toml", "override-dependencies=['lib==2']", "unsupported_python_environment_syntax"},

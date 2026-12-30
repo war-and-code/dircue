@@ -1067,6 +1067,10 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		out = append(out, d)
 		return true
 	}
+	// Rules in the script itself can override a literal declaration.
+	if gradleChangesResolution(tokens) {
+		reasons = append(reasons, "gradle_build_logic_unresolved")
+	}
 	depth := 0
 	for i, t := range tokens {
 		if t.Literal {
@@ -1102,6 +1106,10 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 			if name == "dependencies" && (len(stack) != 0 || !standaloneGradleBlock(tokens, i-1)) {
 				reasons = append(reasons, "gradle_build_logic_unresolved")
 				name = ""
+			}
+			if len(stack) == 1 && stack[0] == "dependencies" && name != "constraints" || len(stack) > 1 && stack[0] == "dependencies" {
+				// Declarations inside another closure are never read.
+				reasons = append(reasons, "gradle_dependency_unresolved")
 			}
 			stack = append(stack, name)
 			continue
