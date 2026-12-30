@@ -255,6 +255,12 @@ jobs:
           uv sync --locked --no-cache --no-config
           actual="$(uv run --locked --no-config dircue --version)"
           test "$actual" = "dircue ${RELEASE_VERSION}"
+          uv run --locked --no-config --offline python -I - <<'PY'
+          import os
+          import dircue
+          if dircue.version() != os.environ['RELEASE_VERSION']:
+              raise SystemExit('installed dircue.version() differs from the release version')
+          PY
       - name: Verify fresh uvx resolution with a bounded propagation window
         env:
           EXPECTED_WHEELS_JSON: ${{ needs.verify.outputs.wheel_hashes }}

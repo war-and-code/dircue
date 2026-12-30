@@ -75,7 +75,9 @@ publication, the workflow waits for both public PyPI catalogs to expose all seve
 
 For v2, verification compares all seven wheels with the tagged Python package, including `py.typed`, and rejects runtime dependencies, missing executable permissions and conflicting platform tags. The candidate workflow also installs a native wheel in a fresh environment on each release host and exercises the [Python API](PYTHON_API.md).
 
-Each post-publication host checks a fresh `uvx` install with a bounded deadline and saves attempt receipts. A wrapped, pinned resolver message can indicate delayed propagation. A partial tag list qualifies only when it is a strict subset of the signed inventory and omits the verified compatible wheel. Unknown compatibility, unexpected output or a hash mismatch stops the check. Each retry checks both catalogs again and uses a fresh cache. Publication itself is never retried by this check.
+Each host checks both `dircue --version` and the imported package’s `dircue.version()` against the release version in the locked environment. Isolated Python keeps local source files off the import path.
+
+Each post-publication host checks a fresh `uvx` install with a bounded deadline and saves attempt receipts. A wrapped, pinned resolver message can indicate delayed propagation. A partial tag list, even a single platform, qualifies only when it is a strict subset of the signed inventory and omits the verified compatible wheel. Unknown compatibility, unexpected output or a hash mismatch stops the check. Each retry checks both catalogs again and uses a fresh cache. Publication itself is never retried by this check.
 
 Investigate any post-publication failure before changing source or versions. The 1.2.0 upload succeeded while the index was still propagating; its first smoke-test lock contained five wheels. Regenerating the lock after all seven appeared made every host check pass. For an index or transient transport failure, rerun the `lock-smoke` job and its dependent install jobs, leaving the completed `publish` job untouched. For a defective wheel, prepare a new patch release. Published wheel files cannot be replaced.
 

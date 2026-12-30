@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 
@@ -45,6 +46,19 @@ class MeasurementWorkflowTests(unittest.TestCase):
         self.assertIn("--tier ci", text)
         manual = (WORKFLOWS / "map-corpus.yml").read_text()
         self.assertIn("--tier manual", manual)
+
+    def test_install_smoke_checks_the_locked_python_api_even_with_optimization(self):
+        workflow = (WORKFLOWS / "publish-pypi.yml").read_text()
+        job = workflow.split("  install-smoke:\n", 1)[1]
+        installed = job.split("uv sync --locked --no-cache --no-config", 1)[1].split("      - name:", 1)[0]
+        body = installed.split("uv run --locked --no-config --offline python -I - <<'PY'\n", 1)[1]
+        check = textwrap.dedent(body.split("          PY\n", 1)[0])
+        for version in ("2.0.0", "2.0.1"):
+            with self.subTest(version=version):
+                stub = f"import sys, types\nsys.modules['dircue'] = types.SimpleNamespace(version=lambda: {version!r})\n"
+                result = subprocess.run([sys.executable, "-I", "-O", "-c", stub + check],
+                                        env=dict(os.environ, RELEASE_VERSION="2.0.0"), capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, version == "2.0.0", result.stderr)
 
     def test_per_runner_uvx_smoke_uses_verified_hashes_and_retains_failures(self):
         text = (WORKFLOWS / "publish-pypi.yml").read_text()
