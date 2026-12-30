@@ -110,8 +110,14 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		scope.target = ""
 	}
 	root, rooted := a.rootStates[scope]
-	version := ""
-	uncertain := false
+	// Compare all direct candidates together. A version found only at greater
+	// depth is still evidence of presence but cannot contradict a direct edge.
+	type candidateSet struct {
+		version                       string
+		uncertain, excluded, eligible bool
+	}
+	var directSet, otherSet candidateSet
+	ownershipConflict := rooted && root.ambiguous
 	direct, transitive := false, false
 	attributed := false
 	for _, i := range candidates {
@@ -123,10 +129,10 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		pkg, l := a.input.bom.Components[i], a.links[i]
 		if rooted && i == root.index {
 			// A root cannot be its own dependency.
-			uncertain = true
+			ownershipConflict = true
 			continue
 		}
-		owned := false
+		owned, directCandidate := false, false
 		for _, o := range l.owners {
 			if !run.step(r) {
 				return "join_work_limit"
@@ -144,7 +150,7 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 			}
 			if o.Basis == "graph" {
 				if o.Depth == 1 {
-					direct = true
+					direct, directCandidate = true, true
 				} else {
 					transitive = true
 				}
@@ -155,32 +161,55 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 			continue
 		}
 		attributed = true
-		if l.ambiguous || pkg.Conflict || pkg.Version == "" || version != "" && !d.SameObservedVersion(version, pkg.Version) {
-			uncertain = true
+		set := &otherSet
+		if directCandidate {
+			set = &directSet
 		}
-		if d.Ecosystem == "maven" && !defaultMavenArtifact(pkg.PURL) {
-			uncertain = true
+		if b.Scope == "runtime" && pkg.Scope == "excluded" {
+			set.excluded = true
+			continue
 		}
-		version = pkg.Version
+		set.eligible = true
+		if l.ambiguous {
+			ownershipConflict = true
+		}
+		if pkg.Conflict || pkg.Version == "" ||
+			set.version != "" && !d.SameObservedVersion(set.version, pkg.Version) ||
+			d.Ecosystem == "maven" && !defaultMavenArtifact(pkg.PURL) {
+			set.uncertain = true
+		}
+		set.version = pkg.Version
 	}
 	if attributed {
 		row.Attribution = "attributed"
 	}
-	if uncertain || root.ambiguous {
+	set := otherSet
+	if direct {
+		set = directSet
+	}
+	if ownershipConflict {
 		row.Attribution = "ambiguous"
 		return "package_attribution_or_identity_uncertain"
-	}
-	row.ObservedVersion = version
-	if reason := d.Qualify(b.Scope, b.Framework, b.Runtime); reason != "" {
-		return reason
 	}
 	switch {
 	case direct:
 		row.DirectEdge = "direct"
 	case transitive:
 		row.DirectEdge = "transitive_only"
-	case len(candidates) > 0 && root.complete:
+	case len(candidates) > 0 && root.complete && a.requiresEdge(d.Ecosystem):
 		row.DirectEdge = "unreachable"
+	}
+	if set.uncertain {
+		row.Attribution = "ambiguous"
+		return "package_attribution_or_identity_uncertain"
+	}
+	if set.excluded && !set.eligible {
+		return "component_excluded_from_runtime"
+	}
+	row.ObservedVersion = set.version
+	qualification := d.Qualify(b.Scope, b.Framework, b.Runtime)
+	if qualification != "" && qualification != "unresolved_declaration_version" {
+		return qualification
 	}
 	if c.SourceStatus != "matched_assertion" {
 		return "source_unverified_or_mismatched"
@@ -201,20 +230,26 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		if b.Coverage != "complete" || run.incomplete[row.UnitID] {
 			return "incomplete_member_coverage"
 		}
-		if r.OpaqueNodes+r.Ambiguous+r.ConflictingIdentities+r.UnresolvedRefs+r.OmittedEdges > 0 || r.GraphCoverage == "partial" {
+		if a.absenceBlocked || r.Ambiguous+r.ConflictingIdentities+r.UnresolvedRefs+r.OmittedEdges > 0 || r.GraphCoverage == "partial" {
 			return "incomplete_package_evidence"
 		}
 		row.Presence = "absent"
 		row.Status = "missing_from_report"
 		return ""
 	}
-	if !attributed || r.HasDependenciesGraph && row.DirectEdge == "unknown" {
+	if !attributed || a.requiresEdge(d.Ecosystem) && row.DirectEdge == "unknown" {
 		return "package_attribution_or_identity_uncertain"
 	}
 	if row.DirectEdge == "transitive_only" || row.DirectEdge == "unreachable" {
 		return "direct_relationship_not_observed"
 	}
-	switch d.CompareVersion(version) {
+	if qualification != "" {
+		return qualification
+	}
+	if reason := d.LockReason(set.version, b.Framework, b.Runtime); reason != "" {
+		return reason
+	}
+	switch d.CompareVersion(set.version) {
 	case "equal":
 		row.Status = "supported_match"
 		return ""

@@ -260,7 +260,7 @@ func TestReconcileValidatesInputsBeforeLiveScan(t *testing.T) {
 			{"wrong binding schema", []string{"--bindings", bom}, "report binding"},
 			{"oversized bindings", []string{"--bindings", large}, "bindings file exceeds byte limit"},
 			{"unreadable attachment", []string{"--attach", "syft-json=" + missing}, "cannot open attachment"},
-			{"oversized attachment", []string{"--attach", "cyclonedx-json=" + large}, "attachment exceeds byte limit"},
+			{"oversized attachment", []string{"--attach", "cyclonedx-json=" + large}, "attachment[1] exceeds byte limit"},
 			{"incompatible kinds", []string{"--attach", "syft-json=" + bom}, "conflicting attachment kinds"},
 		} {
 			t.Run(source+"/"+tc.name, func(t *testing.T) {

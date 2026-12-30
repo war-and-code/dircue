@@ -18,7 +18,8 @@ import (
 	"github.com/war-and-code/dircue/v2/schema"
 )
 
-var errBinding = errors.New("invalid, conflicting or unobserved report binding")
+// ErrInvalidReportBinding identifies malformed or conflicting assertions and unknown subjects.
+var ErrInvalidReportBinding = errors.New("invalid, conflicting or unobserved report binding")
 
 func evidenceDigest(b []byte) string {
 	h := sha256.Sum256(b)
@@ -29,64 +30,64 @@ func evidenceDigest(b []byte) string {
 // assertions. Reconcile also checks the supplied report and subject identities.
 func ParseReportBindings(data []byte) ([]ReportBinding, error) {
 	if len(data) > MaxBindingsBytes {
-		return nil, errBinding
+		return nil, errors.Join(ErrInvalidReportBinding, ErrReportTooLarge)
 	}
 	raw, err := reportdiff.DecodeJSON(data)
 	if err != nil || schema.ValidateReportBindings(raw) != nil {
-		return nil, errBinding
+		return nil, ErrInvalidReportBinding
 	}
 	var bindings []ReportBinding
 	if json.Unmarshal(data, &bindings) != nil {
-		return nil, errBinding
+		return nil, ErrInvalidReportBinding
 	}
 	return canonicalBindings(bindings)
 }
 
 func canonicalBindings(rows []ReportBinding) ([]ReportBinding, error) {
 	if len(rows) > MaxReportBindings {
-		return nil, errBinding
+		return nil, ErrInvalidReportBinding
 	}
 	out := slices.Clone(rows)
 	seen := map[ReportBinding]bool{}
 	for _, b := range out {
 		if len(b.UnitID) > 4096 || len(b.MemberID) > 4096 || len(b.TargetID) > 2048 {
-			return nil, errBinding
+			return nil, ErrInvalidReportBinding
 		}
 		for _, s := range []string{b.UnitID, b.MemberID, b.TargetID} {
 			if !utf8.ValidString(s) || strings.IndexFunc(s, unicode.IsControl) >= 0 {
-				return nil, errBinding
+				return nil, ErrInvalidReportBinding
 			}
 		}
 		if len(b.ReportSHA256) != 64 || !hexDigest.MatchString(b.ReportSHA256) || b.SourceTree != "" && !gitTreeID(b.SourceTree) {
-			return nil, errBinding
+			return nil, ErrInvalidReportBinding
 		}
 		for _, d := range []string{b.SnapshotSHA256, b.ContextSHA256, b.RootRefSHA256} {
 			if d != "" && (len(d) != 64 || !hexDigest.MatchString(d)) {
-				return nil, errBinding
+				return nil, ErrInvalidReportBinding
 			}
 		}
 		for _, v := range []string{b.Scope, b.Framework, b.Runtime} {
 			if v != "" && (!contextScope.MatchString(v) || manifestfacts.WithholdVersion(v)) {
-				return nil, errBinding
+				return nil, ErrInvalidReportBinding
 			}
 		}
 		if b.Coverage != "" && b.Coverage != "complete" && b.Coverage != "partial" && b.Coverage != "unknown" {
-			return nil, errBinding
+			return nil, ErrInvalidReportBinding
 		}
 		if b.Scope == "" && (b.ContextSHA256 != "" || b.Coverage == "complete") {
-			return nil, errBinding
+			return nil, ErrInvalidReportBinding
 		}
 		if b.UnitID == "" && b.MemberID == "" && b.TargetID == "" && (b.RootRefSHA256 != "" || b.ContextSHA256 != "" || b.Framework != "" || b.Runtime != "") {
-			return nil, errBinding
+			return nil, ErrInvalidReportBinding
 		}
 		k := bindingKey(b)
 		if seen[k] {
-			return nil, errBinding
+			return nil, ErrInvalidReportBinding
 		}
 		seen[k] = true
 	}
 	if v, _ := json.Marshal(out); len(v) > MaxBindingsBytes {
-		return nil, errBinding
+		return nil, ErrInvalidReportBinding
 	}
 	slices.SortFunc(out, func(a, b ReportBinding) int {
 		for _, p := range [][2]string{{a.ReportSHA256, b.ReportSHA256}, {a.UnitID, b.UnitID}, {a.MemberID, b.MemberID}, {a.TargetID, b.TargetID}, {a.Scope, b.Scope}, {a.Framework, b.Framework}, {a.Runtime, b.Runtime}} {
@@ -211,23 +212,23 @@ func (x *subjectIndex) resolve(s *savedSnapshot, b ReportBinding) (claim, error)
 			SourceStatus: "unverified", ContextStatus: "absent", RootStatus: "unspecified"},
 	}
 	if b.UnitID != "" && x.units[b.UnitID] == nil {
-		return claim{}, errBinding
+		return claim{}, ErrInvalidReportBinding
 	}
 	if b.MemberID != "" {
 		// mapdoc.Validate guarantees unique manifest ownership.
 		owner := x.members[b.MemberID]
 		if owner == "" || c.unit != "" && c.unit != owner {
-			return claim{}, errBinding
+			return claim{}, ErrInvalidReportBinding
 		}
 		c.unit = owner
 	}
 	if b.TargetID != "" {
 		t := x.targets[b.TargetID]
 		if t == nil {
-			return claim{}, errBinding
+			return claim{}, ErrInvalidReportBinding
 		}
 		if c.unit != "" && !x.associated(s, t, c.subject) {
-			return claim{}, errBinding
+			return claim{}, ErrInvalidReportBinding
 		}
 		c.manifestTarget = t.ParentArchive == "" && t.Path == c.member
 	}

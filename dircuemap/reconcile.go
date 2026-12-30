@@ -11,11 +11,31 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/offlinebom"
 	"github.com/war-and-code/dircue/v2/internal/reconcilerules"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
-var errReconcileLimit = errors.New("reconciliation input or output exceeds limits")
+var (
+	// ErrReportTooLarge identifies a hard reconciliation input or output limit.
+	ErrReportTooLarge = errors.New("reconciliation input or output exceeds limits")
+	// ErrUnsupportedReportVersion identifies a report outside the supported schema versions.
+	ErrUnsupportedReportVersion = offlinebom.ErrUnsupported
+	// ErrInvalidReportFormat identifies malformed snapshots and attachments.
+	ErrInvalidReportFormat = offlinebom.ErrInvalid
+)
+
+// Index follows the caller's original attachment order, even though decoding
+// proceeds in digest order. Never echo paths, version strings or producer data.
+func attachmentError(index int, digest string, err error) error {
+	if errors.Is(err, offlinebom.ErrLimit) {
+		err = ErrReportTooLarge
+	}
+	if errors.Is(err, ErrUnsupportedReportVersion) {
+		err = fmt.Errorf("%w (supported: CycloneDX 1.5, 1.6, 1.7 and Syft 16.x)", err)
+	}
+	return fmt.Errorf("attachment[%d] sha256=%s: %w", index, digest, err)
+}
 
 // Validate checks configured limits without changing zero-valued defaults.
 // Whether the output envelope fits also depends on the supplied evidence.
@@ -48,32 +68,35 @@ func (l *ReconcileLimits) defaults() error {
 type reportInput struct {
 	attachment                     ReportAttachment
 	digest                         string
-	copies                         int
+	index, copies                  int
 	claims                         []claim
 	bom                            *offlinebom.Report
 	assertedTree, assertedSnapshot string
 }
 
 func prepareReports(attachments []ReportAttachment, bindings []ReportBinding, s *savedSnapshot, x *subjectIndex, budget *offlinebom.Budget) ([]*reportInput, error) {
-	if len(attachments) == 0 || len(attachments) > MaxReportAttachments {
-		return nil, errReconcileLimit
+	if len(attachments) == 0 {
+		return nil, fmt.Errorf("at least one attachment required: %w", ErrInvalidReportFormat)
+	}
+	if len(attachments) > MaxReportAttachments {
+		return nil, ErrReportTooLarge
 	}
 	byHash := map[string]*reportInput{}
 	total := 0
-	for _, a := range attachments {
+	for i, a := range attachments {
 		if len(a.Data) > MaxAttachmentBytes {
-			return nil, errReconcileLimit
+			return nil, fmt.Errorf("attachment[%d] exceeds %d bytes: %w", i, MaxAttachmentBytes, ErrReportTooLarge)
 		}
 		total += len(a.Data)
 		if total > MaxAttachmentsBytes {
-			return nil, errReconcileLimit
+			return nil, fmt.Errorf("attachment[%d] exceeds %d total bytes: %w", i, MaxAttachmentsBytes, ErrReportTooLarge)
 		}
 		h := evidenceDigest(a.Data)
 		if byHash[h] == nil {
-			byHash[h] = &reportInput{attachment: a, digest: h}
+			byHash[h] = &reportInput{attachment: a, digest: h, index: i}
 		}
-		if byHash[h].attachment.Kind != a.Kind {
-			return nil, offlinebom.ErrInvalid
+		if byHash[h].attachment.Kind != a.Kind || (a.Kind != "cyclonedx-json" && a.Kind != "syft-json") {
+			return nil, attachmentError(i, h, ErrInvalidReportFormat)
 		}
 		byHash[h].copies++
 	}
@@ -93,35 +116,35 @@ func prepareReports(attachments []ReportAttachment, bindings []ReportBinding, s 
 	for _, b := range rows {
 		in := byHash[b.ReportSHA256]
 		if in == nil {
-			return nil, errBinding
+			return nil, ErrInvalidReportBinding
 		}
 		c, err := x.resolve(s, b)
 		if err != nil {
-			return nil, err
+			return nil, attachmentError(in.index, in.digest, err)
 		}
 		k := bindingKey(b)
 		k.UnitID = c.unit
 		if seen[k] {
-			return nil, errBinding
+			return nil, attachmentError(in.index, in.digest, ErrInvalidReportBinding)
 		}
 		seen[k] = true
 		if b.RootRefSHA256 != "" {
 			ref := localRef{b.ReportSHA256, b.RootRefSHA256}
 			owner := rootSubject{c.subject, b.Framework, b.Runtime}
 			if prior, ok := roots[ref]; ok && prior != owner {
-				return nil, errBinding
+				return nil, attachmentError(in.index, in.digest, ErrInvalidReportBinding)
 			}
 			roots[ref] = owner
 		}
 		if b.SourceTree != "" {
 			if in.assertedTree != "" && in.assertedTree != b.SourceTree {
-				return nil, errBinding
+				return nil, attachmentError(in.index, in.digest, ErrInvalidReportBinding)
 			}
 			in.assertedTree = b.SourceTree
 		}
 		if b.SnapshotSHA256 != "" {
 			if in.assertedSnapshot != "" && in.assertedSnapshot != b.SnapshotSHA256 {
-				return nil, errBinding
+				return nil, attachmentError(in.index, in.digest, ErrInvalidReportBinding)
 			}
 			in.assertedSnapshot = b.SnapshotSHA256
 		}
@@ -132,7 +155,7 @@ func prepareReports(attachments []ReportAttachment, bindings []ReportBinding, s 
 		in := byHash[digest]
 		in.bom, err = offlinebom.Decode(in.attachment.Kind, in.attachment.Data, budget)
 		if err != nil {
-			return nil, err
+			return nil, attachmentError(in.index, in.digest, err)
 		}
 		inputs = append(inputs, in)
 	}
@@ -222,10 +245,13 @@ func Reconcile(snapshot []byte, attachments []ReportAttachment, options Reconcil
 	}
 	s, err := loadSnapshot(snapshot, "snapshot")
 	if err != nil {
-		return nil, err
+		if errors.Is(err, reportdiff.ErrLimit) {
+			return nil, fmt.Errorf("%w: %w", ErrReportTooLarge, err)
+		}
+		return nil, fmt.Errorf("%w: %w", ErrInvalidReportFormat, err)
 	}
 	out := &Reconciliation{
-		SchemaVersion: "1.0.0", Kind: "reconciliation", Snapshot: s.identity, Limits: l, Coverage: "complete",
+		SchemaVersion: ReconciliationSchemaVersion, Kind: "reconciliation", Snapshot: s.identity, Limits: l, Coverage: "complete",
 		Reasons: []string{}, Summary: ReconciliationSummary{AttributionFacts: newFacts()},
 	}
 	run := &reconciliationRun{
@@ -235,7 +261,7 @@ func Reconcile(snapshot []byte, attachments []ReportAttachment, options Reconcil
 		totals: map[string]UnitAttribution{}, observations: map[observationKey]observation{},
 	}
 	if run.subjects == nil {
-		return nil, errReconcileLimit
+		return nil, ErrReportTooLarge
 	}
 	inputs, err := prepareReports(attachments, options.Bindings, s, run.subjects, &run.graph)
 	if err != nil {
@@ -282,7 +308,7 @@ func Reconcile(snapshot []byte, attachments []ReportAttachment, options Reconcil
 	slices.Sort(out.Reasons)
 	data, err := json.Marshal(out)
 	if err != nil || len(data)+1 > l.OutputBytes {
-		return nil, errReconcileLimit
+		return nil, ErrReportTooLarge
 	}
 	return out, nil
 }
@@ -320,12 +346,42 @@ func (run *reconciliationRun) indexDeclarations(s *savedSnapshot) {
 		run.declarations[id] = rows
 		run.incomplete[id] = coverage.Coverage != "complete" || coverage.Compatibility != "comparable" ||
 			r.OmittedManifests > 0 || len(reasons) > 0 ||
-			u.Fingerprint.Status != "complete" || u.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet ||
-			u.Coverage.LocalMembership != "complete" || u.Coverage.LocalInputs != "complete"
+			u.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet || u.Coverage.LocalMembership != "complete" ||
+			(u.Fingerprint.Status != "complete" || u.Coverage.LocalInputs != "complete") && !onlyExternalParent(u)
 		for _, reason := range reasons {
 			run.result.limit(reason)
 		}
 	}
+}
+
+// An unavailable parent prevents fingerprint reuse, but does not erase a
+// child's explicitly scoped dependency. The Maven rule separately qualifies
+// dependencies that need inherited scope. No other input gap is waived.
+func onlyExternalParent(u *mapdoc.ResolutionUnit) bool {
+	if u.Ecosystem != "maven" || len(u.ReasonCodes) == 0 {
+		return false
+	}
+	for _, in := range u.Inputs {
+		if in.Status != "complete" {
+			return false
+		}
+	}
+	observed := map[string]bool{}
+	for _, ref := range u.ExternalReferences {
+		switch ref.Reason {
+		case "conditional_or_unresolved_reference", "local_target_uninspected", "parent_coordinates_unconfirmed", "parent_outside_inventory":
+			if ref.Kind != "parent" {
+				return false
+			}
+			observed[ref.Reason] = true
+		}
+	}
+	for _, code := range u.ReasonCodes {
+		if !observed[code] {
+			return false
+		}
+	}
+	return true
 }
 
 func (run *reconciliationRun) aggregate(a *analysis) {

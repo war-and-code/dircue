@@ -174,27 +174,27 @@ func readReconcileAttachments(ctx context.Context, paths []reportPath) ([]dircue
 	reports := make([]dircuemap.ReportAttachment, 0, len(paths))
 	read := make(map[string]dircuemap.ReportAttachment, len(paths))
 	remaining := dircuemap.MaxAttachmentsBytes
-	for _, a := range paths {
+	for i, a := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if remaining == 0 {
-			return nil, fmt.Errorf("attachments exceed total byte limit")
+			return nil, fmt.Errorf("attachment[%d] exceeds total byte limit", i)
 		}
 		report, present := read[a.path]
 		if !present {
-			data, err := readReconcileInput(a.path, "attachment", min(dircuemap.MaxAttachmentBytes, remaining))
+			data, err := readReconcileInput(a.path, fmt.Sprintf("attachment[%d]", i), min(dircuemap.MaxAttachmentBytes, remaining))
 			if err != nil {
 				return nil, err
 			}
 			report = dircuemap.ReportAttachment{Kind: a.kind, Data: data}
 			read[a.path] = report
 		} else if report.Kind != a.kind {
-			return nil, fmt.Errorf("conflicting attachment kinds for the same file")
+			return nil, fmt.Errorf("attachment[%d]: conflicting attachment kinds for the same file", i)
 		}
 		remaining -= len(report.Data)
 		if remaining < 0 {
-			return nil, fmt.Errorf("attachments exceed total byte limit")
+			return nil, fmt.Errorf("attachment[%d] exceeds total byte limit", i)
 		}
 		reports = append(reports, report)
 	}

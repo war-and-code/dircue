@@ -23,6 +23,7 @@ type rootState struct {
 
 type analysis struct {
 	input           *reportInput
+	absenceBlocked  bool
 	report          *ReconciledReport
 	links           []componentLinks
 	components      []ComponentEvidence
@@ -80,7 +81,7 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 	r := &ReconciledReport{
 		AttributionFacts: newFacts(), SHA256: in.digest, Kind: in.attachment.Kind, Copies: in.copies,
 		SourceStatus: "unverified", SpecVersion: b.SpecVersion, Generator: b.Generator,
-		GeneratorVersion: b.GeneratorVersion, Coverage: "complete", Reasons: []string{},
+		GeneratorVersion: b.GeneratorVersion, CompositionAggregates: b.CompositionAggregates, Coverage: "complete", Reasons: []string{},
 		Bindings: []BindingEvidence{}, Components: []ComponentEvidence{}, Attributions: []Attribution{},
 		Comparisons: []PackageComparison{},
 	}
@@ -96,7 +97,13 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 	if b.HasGraph {
 		r.GraphCoverage = "complete"
 	}
+	if slices.Contains(run.result.Reasons, "inherited_declarations_unreconciled") {
+		r.limit("inherited_declarations_unreconciled")
+	}
 	for _, reason := range b.Reasons {
+		if reason == "composition_incomplete" || reason == "unsupported_component_type" {
+			a.absenceBlocked = true
+		}
 		r.limit(reason)
 		if reason == "inventory_missing" || reason == "report_schema_unavailable" {
 			r.InventoryCoverage = "partial"
@@ -125,6 +132,9 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 		}
 		if c.PURL == "" {
 			r.ComponentsMissingPURL++
+			if !c.Root && !nonPackage(c.Kind) {
+				a.absenceBlocked = true
+			}
 		} else if purls[c.PURL] {
 			r.DuplicatePURLCount++
 		} else {
@@ -245,11 +255,26 @@ func (run *reconciliationRun) resolveRoots(a *analysis, refs map[string][]int, m
 				run.traverse(a, i, observed, "occurrence", "")
 			}
 		}
-		if sole != nil && !b.HasGraph && !l.ambiguous && !l.root && (sole.RootStatus == "matched" || sole.RootStatus == "unspecified") &&
+		if sole != nil && !a.requiresEdge(c.Ecosystem) && !l.ambiguous && !l.root && (sole.RootStatus == "matched" || sole.RootStatus == "unspecified") &&
 			(len(c.Locations) == 0 || len(l.owners) == 1 && sole.acceptsOccurrence(l.owners[0])) {
 			a.link(i, sole.subject, "caller", sole.ID, nil, 0)
 		}
 	}
+}
+
+// A graph with no identifiable package ecosystem cannot establish that a
+// candidate belongs to a separate flat inventory.
+func (a *analysis) requiresEdge(ecosystem string) bool {
+	b := a.input.bom
+	return b.HasGraph && (len(b.GraphEcosystems) == 0 || b.GraphEcosystems[ecosystem])
+}
+
+func nonPackage(kind string) bool {
+	switch kind {
+	case "file", "device", "device-driver", "data", "machine-learning-model", "cryptographic-asset":
+		return true
+	}
+	return false
 }
 
 func compatible(o Attribution, s subject) bool {
@@ -373,7 +398,7 @@ func (run *reconciliationRun) describe(a *analysis) {
 			r.limit("occurrence_graph_disagreement")
 		}
 		e := ComponentEvidence{
-			Index: i, RefSHA256: c.RefSHA256, PURL: c.PURL, Version: c.Version, Conflict: c.Conflict,
+			Index: i, Scope: c.Scope, RefSHA256: c.RefSHA256, PURL: c.PURL, Version: c.Version, Conflict: c.Conflict,
 			HashConflict: run.conflicts[c.PURL], Adjacency: c.Adjacency, Reachability: "unknown",
 			Attribution: "attributed",
 		}
@@ -384,7 +409,7 @@ func (run *reconciliationRun) describe(a *analysis) {
 			e.Reachability = "direct"
 		case l.depth > 1:
 			e.Reachability = "transitive"
-		case allRootsComplete:
+		case allRootsComplete && a.requiresEdge(c.Ecosystem):
 			e.Reachability = "unreachable"
 			r.Unreachable++
 		}
