@@ -88,8 +88,11 @@ func (r *Report) Associate(d *mapdoc.Document) {
 	}
 	add := func(index map[string][]Association, overflow map[string]bool, key string, a Association) {
 		work++
-		if reserve(overflow, key, len(index[key])) {
-			index[key] = append(index[key], a)
+		// Repeated evidence costs work, but must not displace another owner
+		// from the bounded index. Each bucket holds at most maxAssociations.
+		rows := index[key]
+		if i, exists := slices.BinarySearchFunc(rows, a, CompareAssociation); !exists && reserve(overflow, key, len(rows)) {
+			index[key] = slices.Insert(rows, i, a)
 		}
 	}
 	var units []mapdoc.ResolutionUnit
@@ -189,12 +192,6 @@ func (r *Report) Associate(d *mapdoc.Document) {
 			}
 		}
 	}
-	for _, index := range []map[string][]Association{byPath, byRoot} {
-		for key, rows := range index {
-			slices.SortFunc(rows, CompareAssociation)
-			index[key] = slices.Compact(rows)
-		}
-	}
 	// Remove previous derived joins so repeated association is idempotent.
 	available := r.Limits.OutputBytes - outputReserve
 	for i := range r.Entries {
@@ -210,7 +207,6 @@ func (r *Report) Associate(d *mapdoc.Document) {
 			continue
 		}
 		limited := overflowUnknown || pathOverflow[e.Path]
-		seen := map[Association]bool{}
 		owners := map[string]bool{}
 		take := func(rows []Association) {
 			for _, a := range rows {
@@ -223,10 +219,6 @@ func (r *Report) Associate(d *mapdoc.Document) {
 					limited = true
 					continue
 				}
-				if seen[a] {
-					continue
-				}
-				seen[a] = true
 				if a.UnitID != "" {
 					owners[a.UnitID] = true
 				}

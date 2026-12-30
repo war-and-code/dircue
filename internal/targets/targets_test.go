@@ -591,3 +591,29 @@ func TestAssociationOverflowLimitedToAffectedTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestAssociationLimitCountsDistinctReferences(t *testing.T) {
+	const library = "lib/shared.jar"
+	r := New(Limits{})
+	if err := r.Observe(t.Context(), *candidate(library, []byte("jar")), "archive"); err != nil {
+		t.Fatal(err)
+	}
+	d := &mapdoc.Document{}
+	for _, id := range []string{"a", "b"} {
+		f := mapdoc.Fact{Kind: "artifact_reference", State: "present", Value: library,
+			Evidence: []mapdoc.Evidence{{Path: id + "/pom.xml", Basis: mapdoc.BasisDeclaredConfig}}}
+		node := mapdoc.Node{ID: id, Kind: mapdoc.NodeComponent, Facts: []mapdoc.Fact{f}}
+		if id == "a" {
+			node.Facts = slices.Repeat(node.Facts, maxAssociations)
+		}
+		d.Nodes = append(d.Nodes, node)
+	}
+	r.Associate(d)
+	got := r.Entries[0].Associations
+	if r.Omissions["association_limit"] != 0 || len(got) != 2 || got[0].ComponentID != "a" || got[1].ComponentID != "b" {
+		t.Fatalf("repeated reference displaced a distinct owner: %+v, omissions %v", got, r.Omissions)
+	}
+	if err := Validate(r, d); err != nil {
+		t.Fatal(err)
+	}
+}
