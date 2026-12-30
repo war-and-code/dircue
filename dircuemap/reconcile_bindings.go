@@ -21,6 +21,8 @@ import (
 // ErrInvalidReportBinding identifies malformed or conflicting assertions and unknown subjects.
 var ErrInvalidReportBinding = errors.New("invalid, conflicting or unobserved report binding")
 
+var errBindingLimit = errors.Join(ErrInvalidReportBinding, ErrReportTooLarge)
+
 func evidenceDigest(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
@@ -30,9 +32,12 @@ func evidenceDigest(b []byte) string {
 // assertions. Reconcile also checks the supplied report and subject identities.
 func ParseReportBindings(data []byte) ([]ReportBinding, error) {
 	if len(data) > MaxBindingsBytes {
-		return nil, errors.Join(ErrInvalidReportBinding, ErrReportTooLarge)
+		return nil, errBindingLimit
 	}
 	raw, err := reportdiff.DecodeJSON(data)
+	if rows, ok := raw.([]any); errors.Is(err, reportdiff.ErrLimit) || ok && len(rows) > MaxReportBindings {
+		return nil, errBindingLimit
+	}
 	if err != nil || schema.ValidateReportBindings(raw) != nil {
 		return nil, ErrInvalidReportBinding
 	}
@@ -45,7 +50,7 @@ func ParseReportBindings(data []byte) ([]ReportBinding, error) {
 
 func canonicalBindings(rows []ReportBinding) ([]ReportBinding, error) {
 	if len(rows) > MaxReportBindings {
-		return nil, ErrInvalidReportBinding
+		return nil, errBindingLimit
 	}
 	out := slices.Clone(rows)
 	seen := map[ReportBinding]bool{}
@@ -87,7 +92,7 @@ func canonicalBindings(rows []ReportBinding) ([]ReportBinding, error) {
 		seen[k] = true
 	}
 	if v, _ := json.Marshal(out); len(v) > MaxBindingsBytes {
-		return nil, ErrInvalidReportBinding
+		return nil, errBindingLimit
 	}
 	slices.SortFunc(out, func(a, b ReportBinding) int {
 		for _, p := range [][2]string{{a.ReportSHA256, b.ReportSHA256}, {a.UnitID, b.UnitID}, {a.MemberID, b.MemberID}, {a.TargetID, b.TargetID}, {a.Scope, b.Scope}, {a.Framework, b.Framework}, {a.Runtime, b.Runtime}} {

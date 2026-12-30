@@ -113,8 +113,8 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	// Compare all direct candidates together. A version found only at greater
 	// depth is still evidence of presence but cannot contradict a direct edge.
 	type candidateSet struct {
-		version                       string
-		uncertain, excluded, eligible bool
+		version                                       string
+		uncertain, excluded, eligible, versionMissing bool
 	}
 	var directSet, otherSet candidateSet
 	ownershipConflict := rooted && root.ambiguous
@@ -173,12 +173,18 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		if l.ambiguous {
 			ownershipConflict = true
 		}
-		if pkg.Conflict || pkg.Version == "" ||
-			set.version != "" && !d.SameObservedVersion(set.version, pkg.Version) ||
+		if pkg.Conflict ||
 			d.Ecosystem == "maven" && !defaultMavenArtifact(pkg.PURL) {
 			set.uncertain = true
 		}
-		set.version = pkg.Version
+		switch {
+		case pkg.Version == "":
+			set.versionMissing = true
+		case set.version != "" && !d.SameObservedVersion(set.version, pkg.Version):
+			set.uncertain = true
+		default:
+			set.version = pkg.Version
+		}
 	}
 	if attributed {
 		row.Attribution = "attributed"
@@ -191,13 +197,19 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 		row.Attribution = "ambiguous"
 		return "package_attribution_or_identity_uncertain"
 	}
+	// A retained edge proves directness, but another edge dropped from
+	// this same root could point to a competing version.
+	incompleteDirect := rooted && a.input.bom.Components[root.index].IncompleteEdges && a.requiresEdge(d.Ecosystem)
 	switch {
 	case direct:
 		row.DirectEdge = "direct"
-	case transitive:
+	case transitive && !incompleteDirect:
 		row.DirectEdge = "transitive_only"
 	case len(candidates) > 0 && root.complete && a.requiresEdge(d.Ecosystem):
 		row.DirectEdge = "unreachable"
+	}
+	if incompleteDirect {
+		return "incomplete_report_evidence"
 	}
 	if set.uncertain {
 		row.Attribution = "ambiguous"
@@ -206,7 +218,9 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	if set.excluded && !set.eligible {
 		return "component_excluded_from_runtime"
 	}
-	row.ObservedVersion = set.version
+	if !set.versionMissing {
+		row.ObservedVersion = set.version
+	}
 	qualification := d.Qualify(b.Scope, b.Framework, b.Runtime)
 	if qualification != "" && qualification != "unresolved_declaration_version" {
 		return qualification
@@ -245,6 +259,9 @@ func (run *reconciliationRun) evaluate(a *analysis, row *PackageComparison, d re
 	}
 	if qualification != "" {
 		return qualification
+	}
+	if set.versionMissing {
+		return "version_comparison_unresolved"
 	}
 	if reason := d.LockReason(set.version, b.Framework, b.Runtime); reason != "" {
 		return reason

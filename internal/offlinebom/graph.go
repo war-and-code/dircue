@@ -66,6 +66,9 @@ func (r *Report) buildGraph(refs []string, deps []dependency, budget *Budget) {
 		}
 		for _, ref := range entry.DependsOn {
 			if budget.Edges <= 0 {
+				if parent >= 0 {
+					r.Components[parent].IncompleteEdges = true
+				}
 				r.OmittedEdges++
 				r.graphIncomplete = true
 				r.reason("edge_limit_reached")
@@ -74,6 +77,9 @@ func (r *Report) buildGraph(refs []string, deps []dependency, budget *Budget) {
 			budget.Edges--
 			children := indexes[ref]
 			if len(children) != 1 || r.Components[children[0]].Conflict {
+				if parent >= 0 {
+					r.Components[parent].IncompleteEdges = true
+				}
 				r.UnresolvedRefs++
 				r.graphIncomplete = true
 				r.reason("unresolved_graph_reference")

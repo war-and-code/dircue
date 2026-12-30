@@ -193,14 +193,16 @@ func TestReconcileMarkdownRespectsOutputBudget(t *testing.T) {
 func TestReconcileMarkdownDifferentiatesTargetsAndVersions(t *testing.T) {
 	var output strings.Builder
 	r := &dircuemap.Reconciliation{Limits: dircuemap.ReconcileLimits{OutputBytes: 1 << 20}, Reports: []dircuemap.ReconciledReport{{
-		SHA256: strings.Repeat("a", 64), SourceStatus: "matched_assertion", Generator: "fixture", GeneratorVersion: "1", SpecVersion: "1.6", OmittedRows: 2,
+		SHA256: strings.Repeat("b", 64), Generator: "fixture", GeneratorVersion: "1", SpecVersion: "1.6",
+	}, {
+		SHA256: strings.Repeat("a", 64), SourceStatus: "matched_assertion", CompositionAggregates: []string{"incomplete_third_party_only"}, SpecVersion: "1.7", OmittedRows: 2,
 		Bindings:    []dircuemap.BindingEvidence{{ID: "binding-one", SourceStatus: "matched_assertion", ContextStatus: "mismatch", RootStatus: "matched", SavedContextSHA256: "saved-context", Assertion: dircuemap.ReportBinding{MemberID: "App.csproj", TargetID: "artifact-one", Scope: "all", Framework: "net8.0", Runtime: "linux-x64", SourceTree: "asserted-tree", ContextSHA256: "asserted-context", Coverage: "complete"}}},
 		Comparisons: []dircuemap.PackageComparison{{MemberID: "App.csproj", TargetID: "artifact-one", Framework: "net8.0", Runtime: "linux-x64", BindingID: "binding-one", DeclaredVersion: "1.0.0", ObservedVersion: "2.0.0", VersionSource: "Directory.Packages.props", DeclaredScope: "runtime", Status: "version_conflict", Reason: "different_literal_version"}, {MemberID: "App.csproj", Framework: "net9.0", Runtime: "win-x64", TargetID: "artifact-two", Status: "indeterminate"}},
 	}}}
 	if err := writeReconcileMarkdown(&output, r); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"net8.0", "net9.0", "linux-x64", "win-x64", "artifact-one", "artifact-two", "binding-one", "declared version `1.0.0`", "observed version `2.0.0`", "Directory.Packages.props", "different_literal_version", "asserted-tree", "saved-context", "asserted-context", "2 omitted rows"} {
+	for _, want := range []string{"generator `fixture`", "Report specification `1.7`", "incomplete_third_party_only", "net8.0", "net9.0", "linux-x64", "win-x64", "artifact-one", "artifact-two", "binding-one", "declared version `1.0.0`", "observed version `2.0.0`", "Directory.Packages.props", "different_literal_version", "asserted-tree", "saved-context", "asserted-context", "2 omitted rows"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("Markdown omitted %q", want)
 		}
@@ -261,7 +263,8 @@ func TestReconcileValidatesInputsBeforeLiveScan(t *testing.T) {
 			{"oversized bindings", []string{"--bindings", large}, "bindings file exceeds byte limit"},
 			{"unreadable attachment", []string{"--attach", "syft-json=" + missing}, "cannot open attachment"},
 			{"oversized attachment", []string{"--attach", "cyclonedx-json=" + large}, "attachment[1] exceeds byte limit"},
-			{"incompatible kinds", []string{"--attach", "syft-json=" + bom}, "conflicting attachment kinds"},
+			{"incompatible kinds", []string{"--attach", "syft-json=" + bom}, "attachment[1] sha256="},
+			{"invalid kind", []string{"--attach", "SECRET_MARKER=" + bom}, "attachment[1]"},
 		} {
 			t.Run(source+"/"+tc.name, func(t *testing.T) {
 				args := []string{"reconcile", "--source", source, missing, "--attach", "cyclonedx-json=" + bom, "--json"}
