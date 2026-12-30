@@ -76,7 +76,7 @@ CycloneDX `composition_aggregates` records distinct aggregate claims. Unknown or
 
 Each rule ID ends in `-direct-package-comparison-v1`. Comparisons use exact strings after safe PURL decoding unless a rule below specifies otherwise. No ranges, environment markers, build scripts, conditions, substitutions, restore graphs or package feeds are evaluated. `all` means all dependency scopes for the selected target. Exact supported declaration scope names can also be used.
 
-Only NuGet lock contents participate in direct version comparison. Other lockfiles can affect unit coverage or identity. A stale NuGet request or conflicting resolution blocks a match. Shared MSBuild declarations require evaluation and qualify coverage. In-scope Maven parents contribute inherited declarations and managed scope. An unresolved parent leaves omitted scope unknown. A child's explicit scope remains usable when that parent is the only input gap.
+Only NuGet lock contents participate in direct version comparison. Other lockfiles can affect unit coverage or identity. A stale NuGet request or conflicting resolution blocks a match. Shared MSBuild declarations require evaluation and qualify coverage. In-scope Maven parents contribute inherited declarations and managed scope. A parent with unmodeled dependency expressions cannot establish an inherited version match. Local BOM imports contribute managed scopes only. Conflicting imported scopes, an unavailable BOM that could supply the scope, an unresolved parent, or a child redeclaration that omits a parent’s explicit scope leave the scope unknown. A child's explicit scope remains usable when the parent is the only input gap.
 
 Literal Gradle plugin blocks and plugin applications are accepted only for `java`, `java-library`, `application`, `war`, `groovy` and `scala`. Kotlin, Spring Boot, convention and third-party plugins remain qualified. Python uv overrides and source selections qualify the named packages. Unit-wide version-affecting inputs qualify all relevant rows.
 
@@ -185,7 +185,7 @@ Reasons can appear on the result, individual reports or comparison rows. New cod
 | `manager_plugins_unevaluated` | Package manager plugins can affect resolution. | Inspect plugin behavior. |
 | `maven_config_uninspected` | Project Maven configuration may change the result. | Review effective Maven arguments and settings. |
 | `maven_extension_uninspected` | A Maven extension can change the model. | Inspect the extension and effective POM. |
-| `maven_inherited_scope_unknown` | Parent management may supply an unknown scope. | Capture the parent chain or state the scope explicitly. |
+| `maven_inherited_scope_unknown` | Inheritance or BOM management leaves the scope uncertain. | Capture the parent and BOM chains or state the scope explicitly. |
 | `member_coverage_unverified` | No matching member was asserted. | Bind the exact observed member. |
 | `missing_declaration_observation` | Declarations are absent or unsupported. | Capture declarations with the current producer. |
 | `missing_inventory` | Resolution inventory was not captured. | Include resolution units in the snapshot. |
