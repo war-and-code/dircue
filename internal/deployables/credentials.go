@@ -149,6 +149,15 @@ func cleanSource(value, revision string) (string, bool) {
 	if docker {
 		digest := dockerDigest.FindString(head)
 		head = strings.TrimSuffix(head, digest)
+		// A malformed digest must not be reinterpreted as an image
+		// called "sha256" with the image name discarded as userinfo.
+		if at := strings.LastIndexByte(head, '@'); at >= 0 {
+			algorithm, _, _ := strings.Cut(head[at+1:], ":")
+			switch strings.ToLower(algorithm) {
+			case "sha256", "sha384", "sha512":
+				return withheldText, false
+			}
+		}
 		suffix = digest + suffix
 	}
 	end := len(head)

@@ -1412,3 +1412,35 @@ func TestMavenUnknownScopeRetainsPartialCapability(t *testing.T) {
 	}
 	t.Fatalf("capability missing: %+v", r.Observations)
 }
+
+func TestDirectoryOwnershipWithNativeBuilds(t *testing.T) {
+	makefile := declarations.Project{ID: "svc/Makefile", Kind: "native-build", Root: "svc"}
+	module := declarations.Project{ID: "svc/go.mod", Kind: "go", Root: "svc"}
+	python := declarations.Project{ID: "svc/pyproject.toml", Kind: "python", Root: "svc", Name: "demo", Interfaces: []declarations.Interface{{Kind: "binary", Name: "unresolved", Evidence: "svc/pyproject.toml", State: "unresolved"}}}
+	for _, tc := range []struct {
+		projects []declarations.Project
+		want     string
+	}{
+		{[]declarations.Project{makefile}, makefile.ID},
+		{[]declarations.Project{module, makefile}, module.ID},
+		{[]declarations.Project{makefile, module}, module.ID},
+		{[]declarations.Project{module, python, makefile}, ""},
+		{[]declarations.Project{makefile, python, module}, ""},
+	} {
+		d := New(Options{})
+		d.AddDeclarations([]declarations.Project{{ID: "go.mod", Root: ".", Kind: "go"}})
+		d.AddDeclarations(tc.projects)
+		if got := d.owningProject("svc/api/service.proto"); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+		if got := d.owningProject("svc2/main.go"); got != "go.mod" {
+			t.Errorf("sibling owner %q", got)
+		}
+		if tc.want == "" {
+			report, err := d.Finish(t.Context())
+			if err != nil || len(report.Observations) != 1 || report.Observations[0].Name != "unresolved" || report.Observations[0].ProjectID != python.ID {
+				t.Errorf("explicit owner lost: %+v, %v", report, err)
+			}
+		}
+	}
+}

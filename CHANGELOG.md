@@ -13,6 +13,18 @@
 - Add optional Linux cgroup v2 enforcement, fractional CPU limits, progress and Go runtime diagnostics.
 - Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
 
+## 1.12.2 (2026-12-30)
+
+- Preserve Docker action image tags and supported digests while screening credential-bearing references. Exclude withheld image values from relationship matching.
+- Restore project ownership of builds and interfaces alongside native build targets. Keep Cargo executable names distinct from Python distribution names and recognize matching implicit maturin binaries.
+- Correct two public corpus expectations and refresh the [labeled results](docs/GOLDEN.md). See the [release notes](docs/releases/1.12.2.md) for baseline guidance.
+
+## 1.12.1 (2026-12-30)
+
+- Remove URL credentials and request parameters from deployment observations, including image references, names and evidence. Withhold ambiguous remote sources and GitLab include inputs. Classify remote build contexts as external.
+- Screen sensitive Maven versions, archive names, registry labels and Python dependency markers before reporting them. Bound Maven archive name expansion.
+- Affected reports and derived identifiers can change. Regenerate baselines after upgrading and review earlier reports before sharing them. See the [release notes](docs/releases/1.12.1.md).
+
 ## 1.12.0 (2026-12-29)
 
 **Git selection change.** When scanning a linked worktree or submodule directly, `--source auto` now fails if Git metadata lives outside the scan root. For a trusted checkout use `dircue map --source git <path>` to retain the committed view. See [migration guidance](docs/GIT_SOURCE_LAYOUTS.md).

@@ -269,18 +269,12 @@ func addDeployables(d *mapdoc.Document, r *deployables.Report, intents ...*inten
 	}
 	setQuestion(d, "deployables", mapdoc.Coverage{Status: mapdoc.CoveragePartial, Reasons: deployableReasons})
 	componentsByRoot := map[string][]string{}
-	componentsByName := map[string][]string{}
 	mavenComponents := map[string]bool{}
-	for _, n := range d.Nodes {
-		if n.Kind == mapdoc.NodeComponent {
-			root := n.Properties["root"]
-			componentsByRoot[root] = append(componentsByRoot[root], n.ID)
-			if n.Properties["ecosystem"] == "maven" || n.Discriminator == "maven" {
-				mavenComponents[n.ID] = true
-			}
-			if n.Name != "" {
-				componentsByName[n.Name] = append(componentsByName[n.Name], n.ID)
-			}
+	for n := range rootComponents(d.Nodes) {
+		root := n.Properties["root"]
+		componentsByRoot[root] = append(componentsByRoot[root], n.ID)
+		if n.Properties["ecosystem"] == "maven" || n.Discriminator == "maven" {
+			mavenComponents[n.ID] = true
 		}
 	}
 
@@ -470,9 +464,7 @@ func addDeployables(d *mapdoc.Document, r *deployables.Report, intents ...*inten
 						addRelationship(mapdoc.EdgeBuilds, n.ID, owner, ref.Kind+":"+resolved, "declared_context_matches_component_root", localEvidence)
 					}
 					if def.Provider == "compose" && def.Kind == "service" {
-						if def.Provider == "compose" {
-							addRelationship(mapdoc.EdgeRuns, n.ID, owner, "compose-service:"+resolved, "service_declares_build_context", localEvidence)
-						}
+						addRelationship(mapdoc.EdgeRuns, n.ID, owner, "compose-service:"+resolved, "service_declares_build_context", localEvidence)
 						var dockerfile string
 						for _, candidate := range def.References {
 							if candidate.Kind == "dockerfile" && candidate.Qualification == "local" {
@@ -486,7 +478,7 @@ func addDeployables(d *mapdoc.Document, r *deployables.Report, intents ...*inten
 					}
 				}
 			}
-			if ref.Kind == "image" && ref.Qualification != "unresolved" {
+			if ref.Kind == "image" && ref.Qualification != "unresolved" && ref.Qualification != "withheld_value" {
 				declaredImages = append(declaredImages, struct {
 					name     string
 					evidence mapdoc.Evidence
@@ -1657,12 +1649,9 @@ func addIntent(d *mapdoc.Document, r *intentmap.Report) {
 	}
 	setQuestion(d, "capabilities", capabilityCoverage)
 	componentsByManifest := map[string]string{}
-	for _, n := range d.Nodes {
-		if n.Kind == mapdoc.NodeComponent {
-			for _, p := range n.Paths {
-				if p == n.Properties["root"] {
-					continue
-				}
+	for n := range rootComponents(d.Nodes) {
+		for _, p := range n.Paths {
+			if p != n.Properties["root"] {
 				componentsByManifest[p] = n.ID
 			}
 		}

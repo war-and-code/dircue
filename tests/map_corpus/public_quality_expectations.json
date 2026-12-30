@@ -3536,7 +3536,7 @@
           ],
           "properties": {
             "bytes": "75",
-            "format": "certificate_candidate",
+            "format": "pem_certificate",
             "role": "certificate"
           }
         },
@@ -3619,7 +3619,7 @@
     }
   ],
   "label_corrections": {
-    "reason": "Manual source review after evidence_path_count was corrected to count distinct source paths. Only the four audited capability values and their matching edge copies changed; no node or edge expectation was removed.",
+    "reason": "Manual source review corrected four capability path counts and one certificate format. All nodes and edges remain in scope.",
     "items": [
       {
         "repository": "microservices-demo",
@@ -3668,6 +3668,18 @@
         "source_sha256": "7e61df0a43d538a5404e8130a55b8085541ec8e841fcf39f81bb6d3d81dcd2f4",
         "source_url": "https://github.com/spring-projects/spring-petclinic/blob/818c4136ea971c21674525f9053de0d9c7ad8cfe/pom.xml#L76-L80",
         "reason": "The capability has one distinct contributing source path. This property counts unique paths, not repeated observations from multiple lines or parser paths; the capability and its edge remain in the expectation."
+      },
+      {
+        "repository": "non-source",
+        "kind": "content",
+        "name": "service.crt",
+        "property": "format",
+        "from": "certificate_candidate",
+        "to": "pem_certificate",
+        "source_file": "certs/service.crt",
+        "source_sha256": "7ddc38c50d1348753efb70dfb94f38b93dcd975ce03db104094708676a9efe73",
+        "source_url": "tests/map_corpus/fixtures/non-source/certs/service.crt",
+        "reason": "The first line is a PEM certificate header. The map gives this observed header priority over the .crt extension hint. This classification makes no claim about the validity of the certificate body."
       }
     ]
   }

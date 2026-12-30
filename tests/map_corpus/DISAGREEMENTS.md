@@ -1,15 +1,12 @@
-# Golden corpus: remaining disagreements
+# Golden corpus remaining disagreements
 
-The disagreements between dircue's map and the blind labels in `golden_expectations.json` that remain after the final run. Each has a class:
-- **(a) dircue gap:** the source declares the fact, and the map misses it;
-- **(c) modeling boundary:** a relationship the 1.0 map does not model.
+Four labeled relationships are still missing in 1.12.2. All four count against recall in the [results](../../docs/GOLDEN.md).
 
-Corrected label errors are recorded in `golden_expectations.json` (`corrections`), not here.
+| Repository | Missing relationship | Why the map omits it |
+|---|---|---|
+| loki | `cmd/loki/Dockerfile` builds the root Go component | The Makefile assembles the build command through variables including `$(OCI_BUILD)`. The observer does not expand recipes to infer a root build context. |
+| loki | `cmd/logcli/Dockerfile` builds the root Go component | The same variable-driven build rules leave the context unverified for this second image. |
+| ruff | `Dockerfile` builds the root Cargo component | The final stage copies `/ruff` from a build stage that uses `target/$(cat rust_target.txt)/release/ruff`. The map cannot trace that dynamic path to a unique owner among the root manifests. |
+| spring-petclinic | The `petclinic` Kubernetes Deployment uses PostgreSQL | The Deployment selects a profile through its environment. The map associates capabilities with components and does not resolve workload-specific profiles. |
 
-| Repository | Kind | Item | Class | Why |
-|---|---|---|---|---|
-| ruff | interface FN | `ruff` CLI binary declared by `pyproject.toml` (`[tool.maturin] bindings = "bin"`) | (a) | The Rust binary is found from `crates/ruff/Cargo.toml`; the maturin binary binding in `pyproject.toml` is not read. |
-| ruff | edge FN | `Dockerfile` builds the root Cargo component | (a) | The final stage copies `/ruff` from the build stage, but the build-stage `cp` uses a dynamic target path (`target/$(cat rust_target.txt)/release/ruff`). The artifact flow is not statically verified, so no build edge is emitted. |
-| spring-petclinic | edge FN | the `petclinic` Kubernetes Deployment uses PostgreSQL | (c) | The Deployment selects the PostgreSQL profile through its environment. The map attributes capabilities to components, not to individual workloads. |
-
-Follow-ups: the (a) items are tracked for a later release. The (c) item is a documented modeling boundary.
+Earlier label corrections are recorded in `golden_expectations.json` under `corrections`.

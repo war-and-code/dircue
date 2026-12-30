@@ -70,13 +70,18 @@ func (d *Detector) AddDeclarations(projects []declarations.Project) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, project := range projects {
-		d.projects[project.ID] = project.Root
-		// Store the module/package name base for Go binary naming. When
-		// main.go sits at the project root, the binary name comes from
-		// the module path rather than the directory name (which is not
-		// portable across different checkout paths).
-		if name := moduleBaseName(project.Name); project.Name != "" && name != "" && name != "." {
-			d.projectNames[project.ID] = name
+		root := path.Clean(strings.Trim(strings.ReplaceAll(project.Root, "\\", "/"), "/"))
+		native := project.Kind == "native-build"
+		owner, exists := d.owners[root]
+		switch {
+		case !exists || owner.native && !native:
+			owner = projectOwner{id: project.ID, native: native}
+			if project.Kind == "go" && project.Name != "" {
+				owner.goBinary = moduleBaseName(project.Name)
+			}
+			d.owners[root] = owner
+		case owner.native == native && owner.id != project.ID:
+			d.owners[root] = projectOwner{native: native}
 		}
 		for _, v := range project.Interfaces {
 			d.addLocked(Observation{Kind: KindInterface, Name: v.Name, ProjectID: project.ID, State: v.State, Basis: "declared_manifest", Path: v.Evidence, StartLine: v.StartLine, EndLine: v.EndLine, Properties: compact(map[string]string{"interface_kind": v.Kind, "target": v.Target, "condition": v.Condition})})

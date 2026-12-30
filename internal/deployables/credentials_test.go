@@ -279,6 +279,11 @@ func TestDockerActionTagsAndDigests(t *testing.T) {
 			}
 		}
 	}
+	for _, input := range []string{"docker://alpine@sha256:abc123", "docker://nginx:1.27@sha256:invalid", "docker://org/worker@sha384:00", "docker://host.test/image@sha512:abc"} {
+		if got := scrubURLs(input); got != withheldText {
+			t.Errorf("malformed digest became %q", got)
+		}
+	}
 	for _, input := range []string{"docker://token.dot/CANARY@host.test/image" + digest, "docker://alpine:ghp_CANARY", "docker://ghcr.io/acme/app:ghp_CANARY" + digest, "docker://acme/app:ghp_CANARY", "docker://user:CANARY?x=1@host/image"} {
 		if got := scrubURLs(input); strings.Contains(got, "CANARY") {
 			t.Error("Docker action retained credential marker")
