@@ -106,6 +106,36 @@ func (s settingsScope) composite(root string, tokens []gradlelexer.ScriptToken, 
 	return target
 }
 
+// Repository declarations alone do not override catalog entries. Check
+// the immediate directives of a top-level dependencyResolutionManagement
+// block. The settings scan still sees dynamic logic inside the closures.
+func gradleRepositoriesOnly(tokens []gradlelexer.ScriptToken, start int) bool {
+	g := gradleRules{tokens: tokens}
+	if !g.is(start+1, "{") || !standaloneGradleBlock(tokens, start) {
+		return false
+	}
+	depth := 0
+	for i := start + 2; i < len(tokens); i++ {
+		switch {
+		case g.is(i, "}"):
+			if depth == 0 {
+				return !g.is(i+1, ".")
+			}
+			depth--
+		case depth > 0:
+			if g.is(i, "{") {
+				depth++
+			}
+		case g.is(i, "repositories") && g.is(i+1, "{"):
+			i++
+			depth++
+		case !g.is(i, ";"):
+			return false
+		}
+	}
+	return false
+}
+
 var compositeFiles = []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties", "gradle/libs.versions.toml"}
 
 // buildGradle builds bounded source-only candidates without evaluating Gradle.
@@ -286,17 +316,17 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		}
 		f := byPath[s]
 		if f.Status != "complete" {
-			c.reasons = append(c.reasons, "settings_uninspected")
+			c.reasons = append(c.reasons, "settings_uninspected", "gradle_build_logic_unresolved")
 			continue
 		}
 		tokens, ok := gradlelexer.Script(f.Data, strings.HasSuffix(s, ".kts"))
 		if !ok {
-			c.reasons = append(c.reasons, "settings_unsupported")
+			c.reasons = append(c.reasons, "settings_unsupported", "gradle_build_syntax_unsupported")
 			continue
 		}
 		doc := projects.ParseGradleTokens(s, tokens)
 		if len(doc.Diagnostics) > 0 {
-			c.reasons = append(c.reasons, "settings_unsupported")
+			c.reasons = append(c.reasons, "settings_unsupported", "gradle_build_syntax_unsupported")
 		}
 
 		var scope settingsScope
@@ -344,6 +374,11 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 						flatTargets[dir] = true
 					}
 				}
+			case "dependencyResolutionManagement":
+				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
+				if scope.depth != 0 || !gradleRepositoriesOnly(tokens, i) {
+					c.reasons = append(c.reasons, "gradle_build_logic_unresolved")
+				}
 			case "includeBuild":
 				if target := scope.composite(c.root, tokens, i); target != "" {
 					c.composites = append(c.composites, target)
@@ -352,11 +387,10 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 				// Composite builds can apply substitutions and settings hooks.
 				fallthrough
 			case "apply", "plugins", "buildscript", "allprojects", "subprojects", "beforeProject", "afterProject",
-				"projectsLoaded", "projectsEvaluated", "settingsEvaluated":
+				"projectsLoaded", "projectsEvaluated", "settingsEvaluated", "versionCatalogs", "getVersionCatalogs",
+				"getDependencyResolutionManagement", "buildFileName", "setBuildFileName", "<dynamic>", "if", "when", "for", "while":
 				// Settings logic can change versions in any member build.
 				c.reasons = append(c.reasons, "settings_build_logic_unresolved", "gradle_build_logic_unresolved")
-			case "versionCatalogs", "dependencyResolutionManagement", "buildFileName", "setBuildFileName", "<dynamic>", "if", "when", "for", "while":
-				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
 			}
 		}
 		// Another valid call must not mask a declaration the project reader

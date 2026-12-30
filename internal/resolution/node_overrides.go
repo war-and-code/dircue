@@ -1,6 +1,7 @@
 package resolution
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -63,35 +64,35 @@ func overrideTargets(selector string) ([]string, bool) {
 	}
 	var out []string
 	for _, part := range overrideParents(selector) {
-		if part = strings.TrimSpace(part); part == "" {
+		if part == "" {
 			return nil, false
 		}
 		// Yarn separates parents with "/", and scoped names contain one.
 		for part != "" {
-			var name string
+			scope := ""
 			if strings.HasPrefix(part, "@") {
-				scope, rest, ok := strings.Cut(part, "/")
+				var ok bool
+				scope, part, ok = strings.Cut(part, "/")
 				if !ok {
 					return nil, false
 				}
-				name, part, _ = strings.Cut(rest, "/")
-				base, _, _ := strings.Cut(name, "@")
-				if strings.Contains(name, "@") && part != "" {
-					return nil, false
-				}
-				name = scope + "/" + base
-			} else {
-				name, part, _ = strings.Cut(part, "/")
-				if name == "**" && part != "" {
-					continue
-				}
-				base, _, versioned := strings.Cut(name, "@")
-				if versioned && part != "" {
-					// A descriptor can contain slashes of its own.
-					return nil, false
-				}
-				name = base
+				scope += "/"
 			}
+			component, rest, more := strings.Cut(part, "/")
+			if more && rest == "" {
+				return nil, false
+			}
+			part = rest
+			if scope == "" && component == "**" && more {
+				continue
+			}
+			base, version, versioned := strings.Cut(component, "@")
+			// A descriptor can contain slashes of its own. Only discard a
+			// recognized suffix at the end of a Yarn path.
+			if versioned && (more || !overrideVersion(version)) {
+				return nil, false
+			}
+			name := scope + base
 			if !nodePackageName(name) {
 				return nil, false
 			}
@@ -101,18 +102,54 @@ func overrideTargets(selector string) ([]string, bool) {
 	return out, len(out) > 0
 }
 
-// overrideParents splits a pnpm selector such as "a@>=1 <2>b". A ">" that
-// follows a space, "|" or "@" begins a version range, as in pnpm's own reader.
+// A pnpm parent separator can have whitespace on either side. Keep a
+// comparator at the start of a range or alternative, and keep >= intact.
 func overrideParents(selector string) []string {
 	var parts []string
 	start := 0
-	for i := 1; i < len(selector); i++ {
-		if selector[i] == '>' && !strings.ContainsRune(" |@", rune(selector[i-1])) {
-			parts = append(parts, selector[start:i])
-			start = i + 1
+	for i := range len(selector) {
+		if selector[i] != '>' || strings.HasPrefix(selector[i:], ">=") {
+			continue
+		}
+		left := strings.TrimSpace(selector[start:i])
+		if strings.HasSuffix(left, "@") || strings.HasSuffix(left, "@npm:") || strings.HasSuffix(left, "||") {
+			continue
+		}
+		parts = append(parts, left)
+		start = i + 1
+	}
+	return append(parts, strings.TrimSpace(selector[start:]))
+}
+
+// Recognize common tags, npm descriptors and ranges without evaluating
+// them. Unknown syntax could hide a second package and must stay unscoped.
+const (
+	overrideAtom = `v?(?:[0-9]+|[xX*])(?:\.(?:[0-9]+|[xX*])){0,2}(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?`
+	overrideTerm = `(?:[<>]=?|[=~^])?\s*` + overrideAtom
+)
+
+var overrideRange = regexp.MustCompile(`^(?:` +
+	`[a-zA-Z][a-zA-Z0-9._-]*|` +
+	overrideAtom + `\s+-\s+` + overrideAtom + `|` +
+	overrideTerm + `(?:\s+` + overrideTerm + `)*` +
+	`)$`)
+
+func overrideVersion(s string) bool {
+	if rest, ok := strings.CutPrefix(s, "npm:"); ok {
+		s = rest
+		if alias, version, found := strings.Cut(s, "@"); found {
+			if !nodePackageName(alias) {
+				return false
+			}
+			s = version
 		}
 	}
-	return append(parts, selector[start:])
+	for alternative := range strings.SplitSeq(s, "||") {
+		if !overrideRange.MatchString(strings.TrimSpace(alternative)) {
+			return false
+		}
+	}
+	return true
 }
 
 func nodePackageName(name string) bool {

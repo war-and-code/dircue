@@ -229,6 +229,9 @@ func TestReconcileNodeOverridesByPackage(t *testing.T) {
 		{"yarn", map[string]string{"yarn.lock": "", "package.json": `{"name":"app",` + both + `,"resolutions":{"other/**/b":"2.0.0"}}`}, " supported_match", reason},
 		{"yarn_glob", map[string]string{"yarn.lock": "", "package.json": `{"name":"app",` + both + `,"resolutions":{"**/*":"2.0.0"}}`}, reason, reason},
 		{"pnpm", map[string]string{"package.json": `{"name":"app",` + both + `}`, "pnpm-workspace.yaml": "packages: []\noverrides:\n  'other@>=1 <2>b@1': 2.0.0\n"}, " supported_match", reason},
+		{"pnpm_spaced", map[string]string{"package.json": `{"name":"app",` + both + `,"pnpm":{"overrides":{"foo@1.0.0 > b":"2.0.0"}}}`}, " supported_match", reason},
+		{"pnpm_scoped", map[string]string{"package.json": `{"name":"app",` + both + `}`, "pnpm-workspace.yaml": "packages: []\noverrides:\n  '@scope/foo@1.0.0 > a': 2.0.0\n"}, reason, " supported_match"},
+		{"pnpm_unknown", map[string]string{"package.json": `{"name":"app",` + both + `,"pnpm":{"overrides":{"foo@1 -> b":"2.0.0"}}}`}, reason, reason},
 		{"pnpm_field", map[string]string{"pnpm-lock.yaml": "lockfileVersion: '9.0'\n", "package.json": `{"name":"app",` + both + `,"pnpm":{"overrides":{"a":"2.0.0"}}}`}, reason, " supported_match"},
 		{"patched", map[string]string{"package.json": `{"name":"app",` + both + `}`, "pnpm-workspace.yaml": "packages: []\npatchedDependencies:\n  b@1.0.0: b.patch\n"}, " supported_match", reason},
 	} {

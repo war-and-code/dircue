@@ -37,13 +37,14 @@ func (x *Index) versionConditions(u *mapdoc.ResolutionUnit, remaining *int) (ver
 			limited = true
 		case "node_overrides_unevaluated":
 			overrides = true
-		case "maven_extension_uninspected",
+		case "git_subtree_ancestor_inputs_uninspected", "maven_extension_uninspected",
 			"manager_hook_unevaluated", "manager_plugins_unevaluated", "cargo_configuration_unevaluated":
 			v.unit = first(v.unit, reason)
 		case "gradle_build_logic_unresolved", "gradle_buildsrc_uninspected", "gradle_build_syntax_unsupported":
 			v.unit = first(v.unit, "unevaluated_resolution_conditions")
 		}
 	}
+	var profiles []string
 	for _, c := range u.Conditions {
 		if !charge(remaining) {
 			return v, false
@@ -68,6 +69,11 @@ func (x *Index) versionConditions(u *mapdoc.ResolutionUnit, remaining *int) (ver
 			// Package-specific conditions are indexed below.
 		default:
 			v.paths[c.Path] = true
+			// Other conditions, such as an unrelated plugin version range,
+			// qualify only declarations in the POM where they were observed.
+			if c.Code == "maven_profile" || strings.HasPrefix(c.Code, "maven_activation_") {
+				profiles = append(profiles, c.Path)
+			}
 		}
 	}
 	if overrides && len(v.packages) == 0 {
@@ -76,6 +82,16 @@ func (x *Index) versionConditions(u *mapdoc.ResolutionUnit, remaining *int) (ver
 	if v.mavenProperties && (extensions || limited) {
 		// An extension runs code, and a dropped marker could have named one.
 		v.unit = first(v.unit, "maven_config_uninspected")
+	} else if limited {
+		// Truncated context can also hide a POM profile or activation.
+		v.unit = first(v.unit, "unevaluated_resolution_conditions")
+	}
+	if packageEcosystem(u.Ecosystem) == "npm" && v.paths[path.Join(u.Root, "package.json")] {
+		// Lifecycle scripts in a workspace root can affect every member.
+		v.unit = first(v.unit, "unevaluated_resolution_conditions")
+	}
+	if u.Ecosystem == "maven" && v.unit == "" && len(profiles) > 0 {
+		return v, v.qualifyMavenConsumers(u, profiles, remaining)
 	}
 	if u.Ecosystem != "python" {
 		return v, true
@@ -118,7 +134,39 @@ func (x *Index) versionConditions(u *mapdoc.ResolutionUnit, remaining *int) (ver
 	return v, true
 }
 
-func (v versionConditions) reason(member, key, root string) string {
+// A profile can affect a reactor's modules as well as consumers of a
+// parent or imported BOM. Follow these relationships only in the direction
+// of influence, so a sibling's own profile does not qualify the reactor.
+func (v versionConditions) qualifyMavenConsumers(u *mapdoc.ResolutionUnit, queue []string, remaining *int) bool {
+	consumers := make(map[string][]string)
+	for _, e := range u.Relationships {
+		if !charge(remaining) {
+			return false
+		}
+		switch e.Kind {
+		case "module":
+			consumers[e.From] = append(consumers[e.From], e.To)
+		case "parent", "bom-import":
+			consumers[e.To] = append(consumers[e.To], e.From)
+		}
+	}
+	for i := 0; i < len(queue); i++ {
+		// Expand each input just once even if it has multiple activations
+		// or is reached through both the reactor and inheritance.
+		source := queue[i]
+		for _, p := range consumers[source] {
+			if !charge(remaining) {
+				return false
+			}
+			v.paths[p] = true
+			queue = append(queue, p)
+		}
+		delete(consumers, source)
+	}
+	return true
+}
+
+func (v versionConditions) reason(member, key string) string {
 	if v.unit != "" {
 		return v.unit
 	}
@@ -130,7 +178,7 @@ func (v versionConditions) reason(member, key, root string) string {
 			return reason
 		}
 	}
-	if v.paths[member] || v.paths[root] || v.paths["."] {
+	if v.paths[member] {
 		return "unevaluated_resolution_conditions"
 	}
 	return ""

@@ -199,7 +199,7 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		if in, ok := inputs[p.ID]; !ok || in.Status != "complete" {
 			d.Reason = "incomplete_manifest_input"
 		}
-		d.Reason = first(d.Reason, conditions.reason(p.ID, d.Key, u.Root))
+		d.Reason = first(d.Reason, conditions.reason(p.ID, d.Key))
 		if x.diagnostics[p.ID] || x.diagnostics["."] {
 			d.Reason = first(d.Reason, "incomplete_static_declarations")
 		}

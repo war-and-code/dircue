@@ -107,6 +107,9 @@ dependencies {
 	if len(units) != 1 || units[0].Fingerprint.Status != "partial" || len(unassigned) != 1 || unassigned[0].Path != "api/build.gradle" {
 		t.Fatalf("uninspected settings: %+v %+v", units, unassigned)
 	}
+	if !slices.Contains(units[0].ReasonCodes, "gradle_build_logic_unresolved") {
+		t.Fatalf("unread settings can still affect root versions: %v", units[0].ReasonCodes)
+	}
 }
 
 func TestGradleMalformedAndChecksumMismatch(t *testing.T) {
