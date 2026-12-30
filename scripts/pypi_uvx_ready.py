@@ -132,14 +132,14 @@ def missing_platform(version, expected, message):
         rf'\(e\.g\., (?P<example>{tag})\) and you require dircue=={pin}, '
         r'we can conclude that your requirements are unsatisfiable\. '
         rf'hint: Wheels are available for `dircue` \(v{pin}\) on the following '
-        rf'platforms: (?P<listed>{tag}(?:, {tag})*)', message)
+        rf'(?:platform: (?P<single>{tag})|platforms: (?P<multi>{tag}(?:, {tag})+))', message)
     if not match:
         return None
     inventory = pypi_release.expected_wheels(version)
     if inventory.keys() != expected.keys():
         return None
     targets = {platform: (system, arch) for system, arch, platform in inventory.values()}
-    entries = match['listed'].split(', ')
+    entries = (match['single'] or match['multi']).split(', ')
     listed = {entry[1:-1] for entry in entries}
     if len(listed) != len(entries) or not listed < targets.keys():
         return None

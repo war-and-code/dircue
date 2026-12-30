@@ -34,6 +34,7 @@ PARTIAL = """  × No solution found when resolving tool dependencies:
       platforms: `manylinux_2_17_x86_64`, `musllinux_1_2_aarch64`,
       `musllinux_1_2_x86_64`, `win_amd64`
 """.encode()
+SINGLE = PARTIAL.split(b'platforms:')[0] + b'platform: `win_amd64`\n'
 MAC_RUNNER = {'GITHUB_ACTIONS': 'true', 'RUNNER_OS': 'macOS', 'RUNNER_ARCH': 'X64'}
 MAC_PLATFORMS = ('macosx_15_0_x86_64', 'macosx_15_0_universal2', 'macosx_12_0_x86_64', 'macosx_11_0_x86_64')
 
@@ -130,7 +131,8 @@ class PyPIUvxReadinessTests(unittest.TestCase):
     def test_issue_257_diagnostics_retry_with_fresh_catalogs_and_receipts(self):
         for name, diagnostic, note in (
                 ('wrapped', WRAPPED, 'pinned dircue tool version'),
-                ('platform', PARTIAL, 'macosx_12_0_x86_64')):
+                ('one platform', SINGLE, 'macosx_12_0_x86_64'),
+                ('multiple platforms', PARTIAL, 'macosx_12_0_x86_64')):
             calls, sleeps, fetched = [], [], []
             error = diagnostic.replace(b'1.10.0', VERSION.encode())
 
@@ -176,7 +178,7 @@ class PyPIUvxReadinessTests(unittest.TestCase):
                 ('Linux', 'ARM64', 'musllinux_1_2_aarch64', 'musllinux_1_2_aarch64'),
                 ('Windows', 'X64', 'win_amd64', 'win_amd64')):
             env = {'GITHUB_ACTIONS': 'true', 'RUNNER_OS': runner, 'RUNNER_ARCH': arch}
-            error = PARTIAL.split(b'platforms:')[0] + b'platforms: `win_amd64`'
+            error = SINGLE
             if runner == 'Windows':
                 error = error.replace(b'win_amd64', b'manylinux_2_17_x86_64')
             error = error.replace(b'macosx_15_0_x86_64', example.encode())
@@ -189,6 +191,10 @@ class PyPIUvxReadinessTests(unittest.TestCase):
         with mock.patch.dict(ready.os.environ, MAC_RUNNER), \
                 mock.patch.object(ready, 'host_platforms', return_value=MAC_PLATFORMS):
             for error in (
+                    SINGLE.replace(b'platform:', b'platforms:'),
+                    SINGLE.replace(b'win_amd64', b'macosx_12_0_x86_64'),
+                    SINGLE.replace(b'win_amd64', b'win32'),
+                    PARTIAL.replace(b'platforms:', b'platform:'),
                     PARTIAL.replace(b'1.10.0', b'1.10.1', 1),
                     PARTIAL.replace(b'1.10.0,', b'1.10.1,'),
                     PARTIAL.replace(b'v1.10.0', b'v1.10.1'),
