@@ -56,8 +56,7 @@ func newMapScopeCommand(opts *options) *cobra.Command {
 			}
 			o := settings.buildOptions(opts, revision)
 			o.NamespacePatterns = namespaces
-			restore := applyMapRuntimeSettings(settings)
-			defer restore()
+			defer settings.runtimeLimits.apply()()
 			ctx := maphooks.With(cmd.Context(), &maphooks.Hooks{AfterScan: func(report *profile.Report) error {
 				for _, w := range report.Warnings {
 					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s (%s)\n", terminalValue(w.Path), terminalValue(w.Message), w.Code); err != nil {

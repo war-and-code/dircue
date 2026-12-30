@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/v2/dircuemap"
@@ -40,13 +39,11 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--%s requires a value", name)
 				}
 			}
-			memory, err := budgets.parse()
+			runtimeBudget, err := budgets.parse()
 			if err != nil {
 				return err
 			}
-			defer applyMapRuntimeSettings(resolvedMapSettings{
-				CPULimit: int(math.Ceil(budgets.CPULimit)), MemoryLimit: memory,
-			})()
+			defer runtimeBudget.apply()()
 			q.Map.Source = opts.source
 			q.Map.Tree = opts.tree
 			if cmd.Flags().Changed("rev") {

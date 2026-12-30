@@ -72,8 +72,7 @@ func newHistoryCommand(name string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			restore := applyMapRuntimeSettings(settings)
-			defer restore()
+			defer settings.runtimeLimits.apply()()
 			return opts.run(cmd, root, settings, scan)
 		},
 	}

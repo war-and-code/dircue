@@ -49,20 +49,18 @@ type mapSettingsReport struct {
 }
 
 type resolvedMapSettings struct {
-	RegistryLimitExplicit                       bool
-	RegistryMaxConfigurations                   int
-	DeclarationMaxDocuments                     int
-	DeclarationMaxInputBytes                    int64
-	Workers                                     int
-	MaxFiles                                    int
-	MaxFileBytes                                int64
-	GitCacheBytes, GitSharedReadBytes           int64
-	DigestScope                                 string // git, raw or off
-	DigestFormat                                string
-	DigestBytes                                 int64
-	CPULimit                                    int
-	CPUQuota                                    float64
-	MemoryLimit                                 int64
+	RegistryLimitExplicit             bool
+	RegistryMaxConfigurations         int
+	DeclarationMaxDocuments           int
+	DeclarationMaxInputBytes          int64
+	Workers                           int
+	MaxFiles                          int
+	MaxFileBytes                      int64
+	GitCacheBytes, GitSharedReadBytes int64
+	DigestScope                       string // git, raw or off
+	DigestFormat                      string
+	DigestBytes                       int64
+	runtimeLimits
 	SummarizeTrees                              bool
 	AttachmentRecordLimit                       int
 	IntentObservations                          int // intentmap MaxObservations; 0 uses the intentmap package default
@@ -78,6 +76,11 @@ func addMapSettingsFlags(command *cobra.Command, flags *mapSettingsFlags, name s
 	flags.addRuntimeFlags(command)
 }
 
+type runtimeLimits struct {
+	CPUQuota    float64
+	MemoryLimit int64
+}
+
 type runtimeFlags struct {
 	CPULimit    float64
 	MemoryLimit string
@@ -88,15 +91,15 @@ func (flags *runtimeFlags) addRuntimeFlags(command *cobra.Command) {
 	command.Flags().StringVar(&flags.MemoryLimit, "memory-limit", "0", "Cooperative Go memory limit in bytes or KiB/MiB/GiB; 0 inherits the process setting")
 }
 
-func (flags runtimeFlags) parse() (int64, error) {
+func (flags runtimeFlags) parse() (runtimeLimits, error) {
 	if !validCPUQuota(flags.CPULimit) {
-		return 0, fmt.Errorf("CPU limit must be between 0 and 1024")
+		return runtimeLimits{}, fmt.Errorf("CPU limit must be between 0 and 1024")
 	}
 	memory, err := parseMemoryLimit(flags.MemoryLimit)
 	if err != nil {
-		return 0, fmt.Errorf("--memory-limit: %w", err)
+		return runtimeLimits{}, fmt.Errorf("--memory-limit: %w", err)
 	}
-	return memory, nil
+	return runtimeLimits{CPUQuota: flags.CPULimit, MemoryLimit: memory}, nil
 }
 
 func validCPUQuota(n float64) bool { return !math.Signbit(n) && n <= 1024 }
@@ -281,15 +284,15 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	if cmd.Flags().Changed("max-file-bytes") {
 		maxFileBytes, origins["content.file_bytes"] = opts.maxFileBytes, "--max-file-bytes"
 	}
-	parsedMemory, err := flags.runtimeFlags.parse()
+	limits, err := flags.runtimeFlags.parse()
 	if err != nil {
 		return resolvedMapSettings{}, err
 	}
 	if cmd.Flags().Changed("cpu-limit") {
-		cpuQuota, origins["runtime.cpu"] = flags.CPULimit, "--cpu-limit"
+		cpuQuota, origins["runtime.cpu"] = limits.CPUQuota, "--cpu-limit"
 	}
 	if cmd.Flags().Changed("memory-limit") {
-		memoryLimit, origins["runtime.memory_bytes"] = parsedMemory, "--memory-limit"
+		memoryLimit, origins["runtime.memory_bytes"] = limits.MemoryLimit, "--memory-limit"
 	}
 	if workers < 0 || workers > 1024 {
 		return resolvedMapSettings{}, fmt.Errorf("workers must be between 0 and 1024")
@@ -351,9 +354,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		DigestScope:               digestMode,
 		DigestFormat:              digestFormat,
 		DigestBytes:               digestBytes,
-		CPULimit:                  int(math.Ceil(cpuQuota)),
-		CPUQuota:                  cpuQuota,
-		MemoryLimit:               memoryLimit,
+		runtimeLimits:             runtimeLimits{CPUQuota: cpuQuota, MemoryLimit: memoryLimit},
 		SummarizeTrees:            summarizeTrees,
 		AttachmentRecordLimit:     attachmentRecordLimit,
 		IntentObservations:        intentObservations,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"runtime"
@@ -229,8 +230,7 @@ func newMapCommand(opts *options) *cobra.Command {
 					runErr = errors.Join(runErr, stopProgress("failed"))
 				}
 			}()
-			restoreRuntime := applyMapRuntimeSettings(settings)
-			defer restoreRuntime()
+			defer settings.runtimeLimits.apply()()
 
 			if forestMode {
 				return runForest(cmd.Context(), cmd, root, summary, opts, settings, forestDetails)
@@ -397,20 +397,22 @@ func newMapCommand(opts *options) *cobra.Command {
 	return cmd
 }
 
-func applyMapRuntimeSettings(settings resolvedMapSettings) func() {
-	previousCPU := 0
-	if settings.CPULimit > 0 {
-		previousCPU = runtime.GOMAXPROCS(settings.CPULimit)
+// apply rounds fractional CPU budgets only for the Go scheduler. OS
+// enforcement and reports keep the requested quota.
+func (limits runtimeLimits) apply() func() {
+	var previousCPU int
+	if limits.CPUQuota > 0 {
+		previousCPU = runtime.GOMAXPROCS(int(math.Ceil(limits.CPUQuota)))
 	}
-	previousMemory := int64(0)
-	if settings.MemoryLimit > 0 {
-		previousMemory = debug.SetMemoryLimit(settings.MemoryLimit)
+	var previousMemory int64
+	if limits.MemoryLimit > 0 {
+		previousMemory = debug.SetMemoryLimit(limits.MemoryLimit)
 	}
 	return func() {
-		if settings.MemoryLimit > 0 {
+		if limits.MemoryLimit > 0 {
 			debug.SetMemoryLimit(previousMemory)
 		}
-		if settings.CPULimit > 0 {
+		if limits.CPUQuota > 0 {
 			runtime.GOMAXPROCS(previousCPU)
 		}
 	}

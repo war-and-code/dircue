@@ -2,7 +2,7 @@
 
 ## Cache
 
-By default, scans perform no cache writes. Forest scans ignore the cache environment variable and reject a nonempty `--cache` flag. Give `map` or `history` a dedicated directory with `--cache DIR` or `DIRCUE_CACHE_DIR`. An explicit flag takes precedence, including `--cache=` to opt out. Keep the cache separate from the selected source, its containing Git checkout and Git metadata. Neither directory may contain the other, including through existing symlink aliases. An invalid placement fails before any entry is written. `map --forest` does not support a cache.
+By default, scans perform no cache writes. Forest scans ignore the cache environment variable and reject a nonempty `--cache` flag. Use `snapshot --cache DIR` for an explicit snapshot cache. Snapshot ignores the cache environment variable. Give `map` or `history` a dedicated directory with `--cache DIR` or `DIRCUE_CACHE_DIR`. An explicit flag takes precedence, including `--cache=` to opt out. Keep the cache separate from the selected source, its containing Git checkout and Git metadata. Neither directory may contain the other, including through existing symlink aliases. An invalid placement fails before any entry is written. `map --forest` does not support a cache.
 
 ```sh
 dircue map --source git --cache "$HOME/.cache/dircue" /checkout
