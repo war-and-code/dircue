@@ -20,7 +20,15 @@ func IsAdapterLock(name string) bool {
 	case "package-lock.yml", ".terraform.lock.hcl", "Chart.lock", "Package.resolved", "mix.lock", "composer.lock", "Cargo.lock", "gradle.lockfile", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Pipfile.lock", "uv.lock", "poetry.lock", "pdm.lock", "pylock.toml", "Gemfile.lock", "pubspec.lock", "go.sum", "go.work.sum":
 		return true
 	}
-	return isLegacyGradleLock(name) || lockfiles.IsNuGetLockCandidateName(b)
+	return isLegacyGradleLock(name) || lockfiles.IsNuGetLockCandidateName(b) || unmodeledLock(b)
+}
+
+func unmodeledLock(base string) bool {
+	switch base {
+	case "deno.lock", "conda-lock.yml", "conda-lock.yaml", "maven_install.json", "paket.lock", "Podfile.lock", "conan.lock", "renv.lock", "flake.lock":
+		return true
+	}
+	return false
 }
 
 // ObserveLock consumes a complete selected read while it is available. The

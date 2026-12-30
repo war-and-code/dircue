@@ -744,6 +744,24 @@ composites:
 			unassigned = append(unassigned, Unassigned{Path: m, Reason: "resolution_limit"})
 		}
 	}
+	// A standalone catalog or lockfile has no Gradle root to carry its
+	// identity. Exclude every file already represented by a retained unit.
+	unowned := map[string]bool{}
+	for name := range byPath {
+		if IsAdapterLock(name) || strings.HasSuffix(name, ".versions.toml") {
+			unowned[name] = true
+		}
+	}
+	if len(unowned) > 0 {
+		for _, u := range units {
+			for _, in := range u.Inputs {
+				delete(unowned, in.Path)
+			}
+		}
+		for name := range unowned {
+			unassigned = append(unassigned, unownedInput(name, byPath[name]))
+		}
+	}
 	sort.Slice(unassigned, func(i, j int) bool {
 		if unassigned[i].Path != unassigned[j].Path {
 			return unassigned[i].Path < unassigned[j].Path
@@ -766,6 +784,9 @@ composites:
 	outputBudget += 1 << 20
 	for i, item := range unassigned {
 		cost := len(item.Path) + len(item.Reason) + 32
+		if item.SHA256 != "" {
+			cost += len(item.SHA256) + 12
+		}
 		if cost > outputBudget {
 			unassigned = unassigned[:i]
 			truncated = true

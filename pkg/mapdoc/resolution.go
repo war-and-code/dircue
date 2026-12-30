@@ -80,10 +80,12 @@ type ResolutionUnit struct {
 	Fingerprint        ResolutionFingerprint         `json:"fingerprint"`
 }
 
-// ResolutionUnassigned records a manifest that could not be assigned to a unit and the reason.
+// ResolutionUnassigned records a manifest or lockfile outside a known unit.
+// SHA256, when present, identifies the entire file.
 type ResolutionUnassigned struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // ResolutionReport groups the observed manifests for one versioned rule set.
@@ -387,6 +389,9 @@ func validateResolution(r *ResolutionReport) error {
 	for _, x := range r.Unassigned {
 		if !resolutionFilePath(x.Path) || owners[x.Path] || strings.TrimSpace(x.Reason) == "" {
 			return fmt.Errorf("invalid unassigned manifest")
+		}
+		if x.SHA256 != "" && (!decodeResolutionHex(x.SHA256, &digest) || digests[x.Path] != "" && digests[x.Path] != x.SHA256) {
+			return fmt.Errorf("invalid or conflicting unassigned digest")
 		}
 		owners[x.Path] = true
 	}

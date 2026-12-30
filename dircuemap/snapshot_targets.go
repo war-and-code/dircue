@@ -263,6 +263,11 @@ func manifestDigests(s *savedSnapshot) map[string]string {
 		}
 	}
 	if r := s.Map.ResolutionUnits; r != nil {
+		for _, m := range r.Unassigned {
+			if m.SHA256 != "" {
+				hashes[m.Path] = m.SHA256
+			}
+		}
 		for _, u := range r.Units {
 			for _, in := range u.Inputs {
 				if in.Status == "complete" {

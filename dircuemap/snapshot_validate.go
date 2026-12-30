@@ -58,6 +58,9 @@ func (s *SnapshotReport) consistentEvidence() bool {
 			if !observationCode.MatchString(m.Reason) {
 				return false
 			}
+			if m.SHA256 != "" {
+				digests[m.Path] = m.SHA256
+			}
 		}
 	}
 	if s.ManifestFacts != nil {

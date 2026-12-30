@@ -88,6 +88,9 @@ func AdapterGroup(p string) string {
 	if text, _ := resolutionrules.RequirementsPath(p); text {
 		return "python"
 	}
+	if unmodeledLock(b) || unmodeledManifest(b) {
+		return "unmodeled"
+	}
 	switch strings.ToLower(path.Ext(b)) {
 	case ".config":
 		if strings.EqualFold(b, "NuGet.Config") || strings.EqualFold(b, "packages.config") || isNuGetProjectConfig(b) {
@@ -301,17 +304,27 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 		units = append(units, p.unit)
 	}
 	for _, f := range files {
-		if !ValidPath(f.Path) || !AdapterManifest(f.Path) {
+		if !ValidPath(f.Path) {
 			continue
 		}
-		if claims[f.Path] > 1 {
-			unassigned = append(unassigned, mapdoc.ResolutionUnassigned{Path: f.Path, Reason: "competing_roots"})
-		} else if !assigned[f.Path] && !inputOwned[f.Path] {
+		switch {
+		case claims[f.Path] > 1 && AdapterManifest(f.Path):
+			unassigned = append(unassigned, Unassigned{Path: f.Path, Reason: "competing_roots"})
+		case assigned[f.Path] || inputOwned[f.Path]:
+			continue
+		case IsAdapterLock(f.Path) || unmodeledManifest(path.Base(f.Path)):
+			if len(f.Path)+160 > a.textRemaining {
+				truncated = true
+				continue
+			}
+			a.textRemaining -= len(f.Path) + 160
+			unassigned = append(unassigned, unownedInput(f.Path, a.files[f.Path]))
+		case AdapterManifest(f.Path):
 			reason := "adapter_manifest_uninspected"
 			if a.limited {
 				reason = "adapter_limit"
 			}
-			unassigned = append(unassigned, mapdoc.ResolutionUnassigned{Path: f.Path, Reason: reason})
+			unassigned = append(unassigned, Unassigned{Path: f.Path, Reason: reason})
 		}
 	}
 	out := unassigned[:0]
@@ -322,6 +335,28 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 	}
 	return units, out, a.limited || truncated
 }
+
+// The input was observed but no retained unit owns it. Preserve only
+// whole-file identities, independent of optional target inspection.
+func unownedInput(name string, f AdapterFile) Unassigned {
+	u := Unassigned{Path: name, Reason: "unmodeled_manifest"}
+	if IsAdapterLock(name) {
+		u.Reason = "unowned_lockfile"
+	}
+	if f.Status == "complete" {
+		u.SHA256 = f.SHA256
+	}
+	return u
+}
+
+func unmodeledManifest(base string) bool {
+	switch base {
+	case "environment.yml", "environment.yaml", "Podfile", "conanfile.txt", "conanfile.py", "vcpkg.json", "ivy.xml", "paket.dependencies", "bower.json":
+		return true
+	}
+	return false
+}
+
 func AdapterManifest(p string) bool {
 	b := path.Base(p)
 	switch b {
@@ -330,7 +365,7 @@ func AdapterManifest(p string) bool {
 	}
 	ext := strings.ToLower(path.Ext(p))
 	_, requirements := resolutionrules.RequirementsPath(p)
-	return MigrationAnchorKind(p) != "" || terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
+	return unmodeledManifest(b) || MigrationAnchorKind(p) != "" || terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
 }
 func (a *adapterInventory) charge() bool { return a.spend(1) }
 func (a *adapterInventory) spend(steps int) bool {

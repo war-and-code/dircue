@@ -52,14 +52,18 @@ func (h textHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *textHeap) Push(x any)        { *h = append(*h, x.(*job)) }
 func (h *textHeap) Pop() any          { v := (*h)[len(*h)-1]; *h = (*h)[:len(*h)-1]; return v }
 
-func (a *resolutionInventory) omitAdapter(group, name string) {
+func (a *resolutionInventory) limitAdapter(group, name string) {
 	if a.adapterLimits.Omitted == nil {
 		a.adapterLimits.Omitted = make(map[string]string)
 	}
 	if previous, ok := a.adapterLimits.Omitted[group]; !ok || name < previous {
 		a.adapterLimits.Omitted[group] = name
 	}
-	if resolution.AdapterManifest(name) {
+}
+
+func (a *resolutionInventory) omitAdapter(group, name string) {
+	a.limitAdapter(group, name)
+	if resolution.AdapterManifest(name) || resolution.IsAdapterLock(name) || strings.HasSuffix(name, ".versions.toml") {
 		a.adapterOmitted++
 	}
 }
@@ -122,7 +126,9 @@ func (a *resolutionInventory) observeAdapter(v result) {
 			root = false
 		}
 		a.hasRequirementsRoot = a.hasRequirementsRoot || root
-		if text && !root {
+		// conanfile.txt is independently observable, even when no Python
+		// requirements file references it.
+		if text && !root && !(group == "python" && resolution.AdapterManifest(v.path)) {
 			j := v.selectedJob
 			if j == nil || v.omission == "file_read_error" || v.omission == "missing_git_object" {
 				j = &job{path: v.path, size: -1}
@@ -408,7 +414,7 @@ func (a *resolutionInventory) extend(ctx context.Context, root *os.Root, opts Op
 				if group == "migration" && resolution.MigrationInputKind(f.Path) != "" {
 					a.omitMigration(f.Path)
 				} else {
-					a.omitAdapter(group, f.Path)
+					a.limitAdapter(group, f.Path)
 				}
 			}
 			if f.Status == "complete" {
