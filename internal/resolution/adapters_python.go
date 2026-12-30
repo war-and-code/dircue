@@ -210,6 +210,12 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 	if info.Overrides {
 		a.versionCondition(p, name, "uv_override_dependencies_unevaluated")
 	}
+	if info.Constraints {
+		a.versionCondition(p, name, "uv_constraint_dependencies_unevaluated")
+	}
+	if info.ExcludesDependencies {
+		a.versionCondition(p, name, "uv_exclude_dependencies_unevaluated")
+	}
 	if info.Sources {
 		a.versionCondition(p, name, "uv_sources_unevaluated")
 	}

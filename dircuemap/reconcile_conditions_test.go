@@ -65,6 +65,8 @@ func TestReconcileUVPackageConditions(t *testing.T) {
 	const project = "[project]\nname='app'\nversion='1.0'\ndependencies=['My.pkg==1.0.0','Other==1.0.0']\n"
 	for _, tc := range []struct{ name, config, code string }{
 		{"override", "[tool.uv]\noverride-dependencies=['MY_pkg==2']", "uv_override_dependencies_unevaluated"},
+		{"constraint", "[tool.uv]\nconstraint-dependencies=['MY_pkg<2']", "uv_constraint_dependencies_unevaluated"},
+		{"exclude", "[tool.uv]\nexclude-dependencies=['MY_pkg']", "uv_exclude_dependencies_unevaluated"},
 		{"override_url", "[tool.uv]\noverride-dependencies=['MY_PKG @ https://user:SECRET@example.test/lib.tar.gz']", "uv_override_dependencies_unevaluated"},
 		{"sources", "[tool.uv.sources]\nmy-pkg={git='https://user:SECRET@example.test/lib.git'}", "uv_sources_unevaluated"},
 		{"conditional", "[tool.uv.sources]\nmy-pkg=[{index='private', marker=\"sys_platform == 'linux'\"}]", "uv_sources_unevaluated"},

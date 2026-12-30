@@ -30,11 +30,11 @@ type pythonSource struct {
 	invalid              bool
 }
 type pythonData struct {
-	project   bool
-	managed   bool
-	workspace bool
-	overrides bool
-	auxiliary bool
+	project                                      bool
+	managed                                      bool
+	workspace                                    bool
+	overrides, constraints, excludesDependencies bool
+	auxiliary                                    bool
 	// buildSystemPresent preserves the table/key signal used to distinguish
 	// package pyprojects from tool-only files, even when the table is empty and
 	// therefore emits no backend or build-requirement observations.
@@ -309,12 +309,21 @@ func ParsePython(name string, content []byte) *Document {
 		}
 	}
 	pythonDependencies(d, data, uv, "dev-dependencies", "legacy-dev")
-	for _, override := range pythonStrings(d, uv, "override-dependencies") {
-		if d.limited {
-			break
+	for _, rule := range []struct {
+		name, kind string
+		present    *bool
+	}{
+		{"override-dependencies", "uv-override-dependency", &data.overrides},
+		{"constraint-dependencies", "uv-constraint-dependency", &data.constraints},
+		{"exclude-dependencies", "uv-exclude-dependency", &data.excludesDependencies},
+	} {
+		for _, value := range pythonStrings(d, uv, rule.name) {
+			if d.limited {
+				break
+			}
+			*rule.present = true
+			pythonRequirement(d, nil, value, "", rule.kind)
 		}
-		data.overrides = true
-		pythonRequirement(d, nil, override, "", "uv-override-dependency")
 	}
 	if sources, ok := pythonTable(d, uv, "sources"); ok {
 		for _, sourceName := range pythonKeys(sources) {
@@ -796,8 +805,8 @@ func pythonRequirement(d *Document, data *pythonData, raw, scope, kind string) {
 		AddDiagnostic(d, "unsupported-python-requirement", "A dependency uses an unsupported requirement form.")
 		return
 	}
-	if kind == "uv-override-dependency" {
-		// An override is a resolution rule, not a direct dependency. Retain
+	if kind == "uv-override-dependency" || kind == "uv-constraint-dependency" || kind == "uv-exclude-dependency" {
+		// Resolution rules do not add direct dependencies. Retain
 		// only the affected distribution name, never a URL or marker body.
 		AddRequirement(d, Requirement{Kind: kind, Value: name, State: "declared", Evidence: d.Project.ID})
 		return
