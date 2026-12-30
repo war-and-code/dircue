@@ -25,7 +25,7 @@ import (
 // as well as the net/http and crypto/tls standard-library packages, and the
 // x/crypto/ssh family.
 //
-// The fix (removing the transport/client import from third_party/go-git/remote.go)
+// The fix (removing the transport/client import from internal/third_party/go-git/remote.go)
 // reduced the binary from ~30.4 MB to ~24.9 MB.  A regression would
 // immediately be visible here.
 func TestNoNetworkDeps(t *testing.T) {
@@ -72,7 +72,7 @@ func TestNoNetworkDeps(t *testing.T) {
 		}
 	}
 	if len(violations) > 0 {
-		t.Errorf("dircue main binary transitively imports forbidden network packages:\n  %s\n\nFix: ensure third_party/go-git/remote.go does not import transport/client.", strings.Join(violations, "\n  "))
+		t.Errorf("dircue main binary transitively imports forbidden network packages:\n  %s\n\nFix: ensure internal/third_party/go-git/remote.go does not import transport/client.", strings.Join(violations, "\n  "))
 	}
 }
 

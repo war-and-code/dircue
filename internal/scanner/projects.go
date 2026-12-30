@@ -11,7 +11,7 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/registries"
 	"github.com/war-and-code/dircue/v2/internal/resolution"
 	"github.com/war-and-code/dircue/v2/internal/rules"
-	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
+	enry "github.com/war-and-code/dircue/v2/internal/third_party/go-enry"
 	"os"
 	"path"
 	"strings"

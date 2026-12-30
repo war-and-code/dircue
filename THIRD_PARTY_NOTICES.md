@@ -3250,7 +3250,7 @@ limitations under the License.
 
 ```
 
-## github.com/go-enry/go-enry/v2 v2.9.6 (embedded source; see `third_party/go-enry/PROVENANCE.json`)
+## github.com/go-enry/go-enry/v2 v2.9.6 (embedded source; see `internal/third_party/go-enry/PROVENANCE.json`)
 
 ### LICENSE
 
@@ -3487,7 +3487,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 ```
 
-## github.com/go-git/go-git/v5 v5.19.2 (embedded source; see `third_party/go-git/PROVENANCE.json`)
+## github.com/go-git/go-git/v5 v5.19.2 (embedded source; see `internal/third_party/go-git/PROVENANCE.json`)
 
 ### LICENSE
 

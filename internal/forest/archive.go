@@ -16,7 +16,7 @@ import (
 	"strings"
 	"unicode"
 
-	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
+	enry "github.com/war-and-code/dircue/v2/internal/third_party/go-enry"
 )
 
 const archiveFileBytes = 16 << 20

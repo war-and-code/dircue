@@ -126,7 +126,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          unformatted="$(git ls-files -z --cached --others --exclude-standard -- '*.go' ':(exclude)third_party/**' ':(exclude)**/testdata/**' ':(exclude)**/fixtures/**' | xargs -0 gofmt -l)"
+          unformatted="$(git ls-files -z --cached --others --exclude-standard -- '*.go' ':(exclude)internal/third_party/**' ':(exclude)**/testdata/**' ':(exclude)**/fixtures/**' | xargs -0 gofmt -l)"
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
       - name: staticcheck (Linux only)
         if: runner.os == 'Linux'

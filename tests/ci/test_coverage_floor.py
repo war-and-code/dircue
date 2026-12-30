@@ -19,7 +19,7 @@ class CoverageFloorTests(unittest.TestCase):
             "mode: set\n"
             "github.com/war-and-code/dircue/v2/internal/x/a.go:1.1,2.2 3 1\n"
             "github.com/war-and-code/dircue/v2/internal/x/a.go:2.2,3.2 2 0\n"
-            "github.com/war-and-code/dircue/v2/third_party/a.go:1.1,2.2 50 0\n"
+            "github.com/war-and-code/dircue/v2/internal/third_party/a.go:1.1,2.2 50 0\n"
         )
         self.assertEqual(module.measure(data), (3, 5))
 

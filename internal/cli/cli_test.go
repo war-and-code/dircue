@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/v2/internal/profile"
-	git "github.com/war-and-code/dircue/v2/third_party/go-git"
+	git "github.com/war-and-code/dircue/v2/internal/third_party/go-git"
 )
 
 const goSource = "package sample\n\nfunc Hello() string { return \"hello\" }\n"

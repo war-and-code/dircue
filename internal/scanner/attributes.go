@@ -12,7 +12,7 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/explain"
 	"github.com/war-and-code/dircue/v2/internal/profile"
-	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
+	enry "github.com/war-and-code/dircue/v2/internal/third_party/go-enry"
 )
 
 const maxAttributesBytes int64 = 1 << 20

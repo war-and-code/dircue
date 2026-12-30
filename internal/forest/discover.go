@@ -13,10 +13,10 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/gitmeta"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
-	gogitcache "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/cache"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
-	gogitfs "github.com/war-and-code/dircue/v2/third_party/go-git/storage/filesystem"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing"
+	gogitcache "github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/cache"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/object"
+	gogitfs "github.com/war-and-code/dircue/v2/internal/third_party/go-git/storage/filesystem"
 )
 
 // RootKind describes the kind of a discovered root.

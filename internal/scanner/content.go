@@ -20,8 +20,8 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/pathrole"
 	"github.com/war-and-code/dircue/v2/internal/projects"
 	"github.com/war-and-code/dircue/v2/internal/shapes"
-	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/filemode"
+	enry "github.com/war-and-code/dircue/v2/internal/third_party/go-enry"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/filemode"
 )
 
 // ContentOptions selects optional readers independently of the metadata inventory.

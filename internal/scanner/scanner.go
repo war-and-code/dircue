@@ -36,8 +36,8 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/rules"
 	"github.com/war-and-code/dircue/v2/internal/structure"
 	"github.com/war-and-code/dircue/v2/internal/targets"
-	enry "github.com/war-and-code/dircue/v2/third_party/go-enry"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	enry "github.com/war-and-code/dircue/v2/internal/third_party/go-enry"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/object"
 )
 
 const DefaultMaxFileBytes int64 = 0

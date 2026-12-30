@@ -8,7 +8,7 @@ from pathlib import Path
 
 MODULE = "github.com/war-and-code/dircue/v2/"
 EXCLUDED = (
-    "third_party/",
+    "internal/third_party/",
     "internal/jsonschema/",
     "internal/codemetrics/internal/sccprocessor/",
 )

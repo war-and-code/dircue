@@ -14,7 +14,7 @@ import (
 
 func TestMaintainedEnrySourceMatchesProvenance(t *testing.T) {
 	root := filepath.Join("..", "..", "third_party")
-	fork := filepath.Join(root, "go-enry")
+	fork := filepath.Join(root, "..", "internal", "third_party", "go-enry")
 	data, err := os.ReadFile(filepath.Join(fork, "PROVENANCE.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +34,7 @@ func TestMaintainedEnrySourceMatchesProvenance(t *testing.T) {
 	if provenance.LinguistVersion != "9.7.0" || provenance.EnryVersion != "v2.9.6" || len(provenance.Files) == 0 || len(provenance.UpstreamFiles) == 0 {
 		t.Fatal("unexpected or empty source provenance")
 	}
-	if provenance.RuntimeModule != "github.com/war-and-code/dircue/v2/third_party/go-enry" {
+	if provenance.RuntimeModule != "github.com/war-and-code/dircue/v2/internal/third_party/go-enry" {
 		t.Fatalf("unexpected embedded Enry import path %q", provenance.RuntimeModule)
 	}
 	check := func(filename, expected string) {
@@ -108,7 +108,7 @@ func TestRootModuleSupportsVersionedInstallShape(t *testing.T) {
 func TestMaintainedPatchSizes(t *testing.T) {
 	root := filepath.Join("..", "..", "third_party")
 	for fork, name := range map[string]string{"go-git": "go-git-reader-delta.patch", "go-enry": "enry-linguist-9.7.patch"} {
-		data, err := os.ReadFile(filepath.Join(root, fork, "PROVENANCE.json"))
+		data, err := os.ReadFile(filepath.Join(root, "..", "internal", "third_party", fork, "PROVENANCE.json"))
 		if err != nil {
 			t.Fatal(err)
 		}

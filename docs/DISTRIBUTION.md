@@ -70,7 +70,7 @@ Starting with 1.0.0, the binary answers to both `dircue` and `dirq`. The two nam
 
 ## Go module installation
 
-The root module embeds its maintained Enry and go-git packages beneath `github.com/war-and-code/dircue/v2/third_party/...`; it uses no local module `replace` directives. Build the candidate locally with `make build`. After the v2.0.0 tag is published, use the following installation commands.
+The root module embeds its maintained Enry and go-git packages beneath `github.com/war-and-code/dircue/v2/internal/third_party/...`; it uses no local module `replace` directives. Build the candidate locally with `make build`. After the v2.0.0 tag is published, use the following installation commands.
 
 ```sh
 go install github.com/war-and-code/dircue/v2@v2.0.0        # installs dircue

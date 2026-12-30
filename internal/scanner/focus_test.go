@@ -11,10 +11,10 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/focus"
 	"github.com/war-and-code/dircue/v2/internal/profile"
-	git "github.com/war-and-code/dircue/v2/third_party/go-git"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/filemode"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	git "github.com/war-and-code/dircue/v2/internal/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/filemode"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/object"
 )
 
 func focusedMetricFiles(t *testing.T, metrics *profile.MetricsReport) map[string]profile.FileMetrics {

@@ -20,14 +20,14 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/declarations"
 	"github.com/war-and-code/dircue/v2/internal/formats"
 	"github.com/war-and-code/dircue/v2/internal/profile"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/cache"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/filemode"
-	formatcfg "github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/config"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/storer"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/storage/filesystem"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/storage/filesystem/dotgit"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/cache"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/filemode"
+	formatcfg "github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/format/config"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/storer"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/storage/filesystem"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/storage/filesystem/dotgit"
 )
 
 type gitSnapshot struct {

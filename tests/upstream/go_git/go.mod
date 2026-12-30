@@ -1,4 +1,4 @@
-module dircue-upstream-audit
+module github.com/war-and-code/dircue/v2/tests/upstream/go_git
 
 go 1.26.12
 

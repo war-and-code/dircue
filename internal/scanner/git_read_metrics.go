@@ -3,9 +3,9 @@ package scanner
 import (
 	"sync/atomic"
 
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/cache"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/format/packfile"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/cache"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/format/packfile"
 )
 
 // GitReadMetrics is an opt-in measurement hook for the maintained Git reader.

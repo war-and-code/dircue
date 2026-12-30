@@ -20,7 +20,7 @@ def main():
     def output(command):
         return subprocess.check_output(command, cwd=root, text=True).strip()
     files = output(["git", "ls-files", "*.go", "go.mod", "go.sum", "*.gz", "*.bin", "*.db"]).splitlines()
-    production = ["go.mod", "go.sum", "main.go", "internal", "pkg", "third_party/go-enry"]
+    production = ["go.mod", "go.sum", "main.go", "internal", "pkg"]
     changes = output(["git", "diff", "HEAD", "--", *production])
     untracked = output(["git", "ls-files", "--others", "--exclude-standard", "--", *production])
     if changes or untracked:

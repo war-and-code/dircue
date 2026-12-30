@@ -16,12 +16,12 @@ test:
 check:
 	go vet ./...
 	go test -race ./...
-	cd third_party/go-enry && go test ./...
-	cd third_party/go-git && go test -race . ./plumbing/format/packfile ./storage/filesystem ./storage/filesystem/dotgit
+	cd internal/third_party/go-enry && go test ./...
+	cd internal/third_party/go-git && go test -race . ./plumbing/format/packfile ./storage/filesystem ./storage/filesystem/dotgit
 
 fmt-check:
 	@set -e; files="$$(mktemp)"; trap 'rm -f "$$files"' 0; \
-	git ls-files -z --cached --others --exclude-standard -- '*.go' ':(exclude)third_party/**' ':(exclude)**/testdata/**' ':(exclude)**/fixtures/**' > "$$files"; \
+	git ls-files -z --cached --others --exclude-standard -- '*.go' ':(exclude)internal/third_party/**' ':(exclude)**/testdata/**' ':(exclude)**/fixtures/**' > "$$files"; \
 	unformatted="$$(xargs -0 gofmt -l < "$$files")"; \
 	if [ -n "$$unformatted" ]; then echo "$$unformatted"; exit 1; fi
 

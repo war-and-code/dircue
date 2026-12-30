@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing"
 )
 
 // Reader uses the caller's bounded regular-file reader inside Root.

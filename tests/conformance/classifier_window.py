@@ -85,7 +85,7 @@ def main():
                 'generator_sha256': digest(Path(__file__).read_bytes()),
                 'probe_source_sha256': digest((HERE / 'classifier_window' / 'main.go').read_bytes()),
                 'classifier_source_sha256': digest(
-                    (ROOT / 'third_party' / 'go-enry' / 'centroid.go').read_bytes()
+                    (ROOT / 'internal' / 'third_party' / 'go-enry' / 'centroid.go').read_bytes()
                 ),
                 'probe_sha256': digest(probe.read_bytes()),
                 'fixture_sha256': actual_hashes,

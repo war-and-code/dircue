@@ -17,8 +17,8 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/maphooks"
 	"github.com/war-and-code/dircue/v2/internal/profile"
 	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
 )
 
 type historyRevision struct{ Name, Commit string }

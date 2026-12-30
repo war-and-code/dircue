@@ -70,7 +70,7 @@ def main():
     a.output = a.output.resolve()
     if a.output.exists():
         p.error('output must not exist; refuse to overwrite a measured build')
-    fork_root = ROOT/'third_party/go-enry'
+    fork_root = ROOT/'internal/third_party/go-enry'
     fork_before = verified_fork_inventory(fork_root)
     pins = json.loads((HERE/'pins.json').read_text())
     env = dict(os.environ, GOWORK='off', GOFLAGS='', GOENV='off', CGO_ENABLED='0', GOOS=a.goos, GOARCH=a.goarch,
@@ -128,7 +128,7 @@ def main():
                     (module/'go.mod').write_text('module enry-performance-driver\n\ngo 1.26.6\n\nrequire github.com/go-enry/go-enry/v2 '+library+'\n')
                     shutil.copyfile(HERE/'library.go.txt', module/'main.go')
                     if fork:
-                        run(['go', 'mod', 'edit', '-replace=github.com/go-enry/go-enry/v2='+str(ROOT/'third_party/go-enry')], module)
+                        run(['go', 'mod', 'edit', '-replace=github.com/go-enry/go-enry/v2='+str(ROOT/'internal/third_party/go-enry')], module)
                 run(['go', 'mod', 'download'], module)
                 flags = '' if a.profile else '-s -w'
                 if cli:
@@ -150,7 +150,7 @@ def main():
                     'binary_modules': binary_modules,
                     'go_mod': (module/'go.mod').read_text(), 'go_sum': (module/'go.sum').read_text() if (module/'go.sum').exists() else '',
                     'driver_sha256': digest(HERE/'library.go.txt') if not cli else None,
-                    'fork_provenance_sha256': digest(ROOT/'third_party/go-enry/PROVENANCE.json') if fork else None}
+                    'fork_provenance_sha256': digest(ROOT/'internal/third_party/go-enry/PROVENANCE.json') if fork else None}
         receipt['maintained_source_after'] = unchanged_fork(fork_root, fork_before)
         receipt['maintained_source_stable_during_build'] = True
         receipt['complete'] = True

@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/war-and-code/dircue/v2/internal/profile"
-	git "github.com/war-and-code/dircue/v2/third_party/go-git"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing"
-	"github.com/war-and-code/dircue/v2/third_party/go-git/plumbing/object"
+	git "github.com/war-and-code/dircue/v2/internal/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/object"
 )
 
 func commitFixture(t testing.TB, root string, repo *git.Repository) plumbing.Hash {
