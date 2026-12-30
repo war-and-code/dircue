@@ -16,6 +16,34 @@ The `multi-ecosystem-local-inputs-v2` rule set supports Maven, Gradle, npm, pnpm
 
 See [Gradle inputs and solution groups](GRADLE_SOLUTION_INVENTORY.md), [Composer](COMPOSER_RESOLUTION.md) and [additional inputs](ADDITIONAL_RESOLUTION_INPUTS.md) for the supported forms. Some adapters always report partial coverage because evaluating build logic would require running inspected code.
 
+With `--resolution-units`, an unclaimed lockfile appears in
+`resolution_units.unassigned` with reason `unowned_lockfile`. A recognized
+manifest without a model uses `unmodeled_manifest`. Both carry `sha256` on a
+complete read. Saved snapshot comparison can detect a byte change even without
+`--targets`. Missing digests leave identity unverified. These entries establish
+neither a project owner nor a resolved package graph.
+
+Recognized names include the following.
+
+- Locks include `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`,
+  `pnpm-lock.yaml`, `bun.lock`, `deno.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`,
+  `uv.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml`, `conda-lock.yml`,
+  `conda-lock.yaml`, `gradle.lockfile`, `maven_install.json`, `packages.lock.json`,
+  `paket.lock`, `Gemfile.lock`, `composer.lock`, `mix.lock`, `pubspec.lock`, `Podfile.lock`,
+  `Package.resolved`, `conan.lock`, `renv.lock`, `Chart.lock`, `.terraform.lock.hcl`
+  and `flake.lock`.
+- Other inputs include `environment.yml`, `environment.yaml`, `Podfile`, `conanfile.txt`,
+  `conanfile.py`, `vcpkg.json`, `ivy.xml`, `paket.dependencies`, `bower.json` and
+  unclaimed Gradle catalogs such as `libs.versions.toml`.
+
+The resolution inventory does not recognize `project.assets.json`, `app.deps.json`,
+`app.nuspec`, `flake.nix`, `docker-compose.yml` or `.github/workflows/ci.yml` as
+standalone resolution inputs. Other observers can still identify those files.
+
+A semicolon-separated NuGet item list requires MSBuild evaluation.
+`nuget-id-list-withheld` marks the omitted list and qualifies link coverage.
+A single package ID in a sibling reference remains usable.
+
 For Maven, the inventory uses the following ownership rules. Each root has an ID derived from its manifest path. A reactor owns unconditional module members. A local parent or matching BOM may contribute to several units without merging those roots. A local coordinate match describes a candidate in the selected inventory. It cannot establish which bytes a build would load from a registry. The module list, dependency management and dependency declarations describe different relationships.
 
 For example, if A and B share a local parent POM, editing that parent changes both fingerprints. Editing a README leaves them alone. A BOM imported by coordinate alone stays visible even if its contents are unavailable. External input coverage remains unknown. Only selected `pom.xml` files contribute bytes to `maven-local-inputs-v1`. Registry state, settings, profile activation, plugin behavior and resolver versions are outside the digest. A match establishes equality of the observed local inputs under the stated rules.

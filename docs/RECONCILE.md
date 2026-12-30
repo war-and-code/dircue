@@ -113,7 +113,7 @@ return json.NewEncoder(w).Encode(result)
 
 The decoder checks the supported CycloneDX 1.5/1.6/1.7 or Syft JSON envelope and consumed field shapes, including duplicate keys throughout. CycloneDX generator summaries accept legacy tool arrays, components and services, including scoped names such as `@cyclonedx/cdxgen`. Distinct retained producers or versions yield `multiple`. Unknown producer fields are bounded and ignored. Full upstream conformance validation remains outside the importer. Syft schema 16.1.10 is tested. Other 16.x.y schemas must pass the same shape checks and carry a partial-coverage warning. An absent Syft schema limits coverage. Unsafe text, unmodeled qualifiers and inconsistent identities can withhold evidence.
 
-A snapshot is bounded at 32 MiB. Supply at most 32 reports of up to 16 MiB each and 64 MiB total. Report JSON is limited to depth 64 and two million values in aggregate. Up to 1,024 assertions fit in a 1 MiB bindings file. Declaration and attribution joins share a one-million-step limit, including repeated target framework and runtime entries.
+A snapshot is bounded at 32 MiB and 1,000,000 JSON values. See [joining direct deltas](DEPENDENCY_DELTAS.md#joining-comparison-and-reconciliation) for the member and package keys. Supply at most 32 reports of up to 16 MiB each and 64 MiB total. Report JSON is limited to depth 64 and two million values in aggregate. Up to 1,024 assertions fit in a 1 MiB bindings file. Declaration and attribution joins share a one-million-step limit, including repeated target framework and runtime entries.
 
 | `ReconcileLimits` field | CLI flag | Default | Maximum |
 | --- | --- | ---: | ---: |

@@ -89,6 +89,10 @@ most 65,536 references (also constrained by output size), and joining caps work
 at 1,048,576 operations. Output space is reserved before each association is
 retained; incomplete joins report an association-limit omission.
 
+An overflowing association bucket qualifies only targets that depend on that
+path, root or member. Exhausting the shared work or bookkeeping budget can
+still leave other joins unverified.
+
 Traversal follows the source selection of the snapshot and never reopens a
 worktree in place of a selected Git revision. Sorted path order determines budget
 admission; worker count does not change evidence. Summarized directories, tree

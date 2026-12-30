@@ -40,6 +40,31 @@ deterministic omission when the aggregate bound is exceeded. Version strings
 with recognizable credential prefixes or assignments are withheld. As with
 other declared identifiers, arbitrary opaque secrets cannot be identified reliably.
 
+## Joining comparison and reconciliation
+
+Use the same snapshot side and bind its SHA-256. Join the unit `id` to
+`unit_id` and the declaring `manifest` to `member_id` within that unit.
+For Maven and Gradle, join `coordinate` (group and artifact) to the reconciliation
+`key`. The Maven delta `key` also includes the type (default `jar`) and any
+classifier. For other supported ecosystems use the normalized `key` on both
+sides. Retain variants, inherited sources, bindings, scopes and frameworks
+when a join has multiple candidates. A shared identity alone cannot establish
+version agreement.
+
+Python and Cargo declaration deltas retain the pin operators `==` and `=`
+and normalize surrounding whitespace. Reconciliation extracts the literal
+`declared_version` without that operator. A conditional declaration such as
+a profile-only Maven dependency can carry `condition` with the marker
+`condition-present; expression-withheld`. This does not assert activation.
+Recognizable credential-bearing versions are withheld during snapshot capture,
+including in map and profile evidence.
+
+## Matching changes
+
+When a whole unit is added or removed, structural evidence is required only
+on the observed side once the opposite inventory establishes absence. A
+removed unit can therefore have a complete delta.
+
 Matching first cancels identical records. A remaining old/new pair for one
 manifest and normalized package identity becomes a change only when the match
 is unambiguous. Maven type/classifier changes can pair through their common

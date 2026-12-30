@@ -49,6 +49,13 @@ For example, an input with eight known omitted targets can produce a comparison 
 zero omitted rows. The comparison can describe every retained path while still missing candidates.
 A partial population can still contain verified differences. A missing row alone cannot prove absence.
 
+Read `targets.identity_coverage` for byte comparisons and
+`targets.inspection_coverage` for metadata, membership and container context.
+For example, a JAR or Dockerfile can have complete byte identity and partial
+inspection. Both fields are `unavailable` when the populations cannot be compared.
+Omitted comparison rows qualify both fields. The aggregate `targets.coverage`
+also accounts for limits and association gaps.
+
 Target additions and removals require complete opposite enumeration. For members of an existing
 archive, the opposite archive must also establish membership. Matching prefixes, names, sizes and
 embedded metadata cannot prove byte equality. When the enclosing archives have matching
@@ -134,6 +141,19 @@ These checks cannot authenticate the producer.
 Each input is limited to 32 MiB, one million JSON values, 64 nesting levels, 64 KiB strings
 and 128-byte numeric tokens. Duplicate keys and invalid Unicode fail. Large snapshots can exceed
 the comparison input limits. Select a narrower scope or omit unrelated observers on both sides.
+
+**Narrowing scope can hide inherited inputs.** Prefer retaining the repository root
+and omitting unrelated observers. A Git subtree records
+`selection.ancestor_inputs_uninspected`. Unit fingerprints and deltas become
+partial with `git_subtree_ancestor_inputs_uninspected`, and the unit comparison
+can be `unmappable` even when every selected file is identical.
+
+Directory scans never inspect ancestors. Local evidence can qualify units with
+`parent_outside_inventory`, `missing_central_package_input`,
+`msbuild_version_expression_unevaluated` or `outside_selected_inventory`.
+A directory alone cannot reveal a root npm override or Go workspace that leaves
+no reference inside it. Scan from the common root to include those files.
+
 Comparison retains at most 4,096 rows across sections, counting unit, input, declaration and
 structural rows individually. Contexts and unassigned manifests each get up to 512 rows and
 512 KiB. Changes take priority over gaps and equal rows within those sections. Units get up to 3 MiB, targets just under 4 MiB. Each delta is capped at 2,048 rows

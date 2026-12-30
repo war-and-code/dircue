@@ -217,6 +217,13 @@ These bounds protect parser work and report size. They are separate from a memor
 
 ## Caller-supplied unit routing descriptors
 
+Both built-in and descriptor routes accept a saved v2 snapshot directly.
+For example, run `dircue map route --json snapshot.json`. The command validates
+the entire [snapshot](SNAPSHOT.md) under the saved snapshot limits, then reads
+its map offline. Include `--resolution-units` when capturing a snapshot for
+unit proposals. Each built-in JSON plan for a snapshot includes `report_sha256`.
+Whitespace changes in the envelope change that binding even if the map is identical.
+
 `map route` keeps its built-in routes unless you pass `--descriptor`. The aggregate `plan` command is unchanged. To try the [example descriptor](examples/unit-route-descriptor-v1.json) from a dircue checkout, point the first command at a project and save the map outside the inspected tree.
 
 ```sh
@@ -226,7 +233,7 @@ dircue map route --descriptor docs/examples/unit-route-descriptor-v1.json --json
 
 The example describes a fictional analyzer for npm and NuGet. A matching npm workspace produces one proposal for the workspace, even when it has several members. Two NuGet projects sharing a central props file still produce separate proposals. A Maven unit returns `not_applicable` with this descriptor when the full set of pairs fits the output limit. To exercise the mixed example offline, run `python3 -m unittest discover -s tests/reconciliation -v`.
 
-Each `unit_routes` result pairs one descriptor with one unit. It carries the SHA-256 of the exact saved map bytes and the entire descriptor file, descriptor ID and version, unit ID and root, and the complete input fingerprint when available. `expected_coverage` comes from the caller. `observed_coverage` stays `unknown` and `executable` is always false.
+Each `unit_routes` result pairs one descriptor with one unit. It carries the SHA-256 of the exact saved map or snapshot bytes and the entire descriptor file, descriptor ID and version, unit ID and root, and the complete input fingerprint when available. `expected_coverage` comes from the caller. `observed_coverage` stays `unknown` and `executable` is always false.
 
 | State | Meaning |
 | --- | --- |

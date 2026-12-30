@@ -10,6 +10,11 @@ dircue capabilities --schema snapshot > ../snapshot.schema.json
 
 The command always emits JSON. You can omit `--json` or pass it explicitly. Passing `--json=false` fails before scanning. Write output outside the input directory. Check the exit status before consuming stdout. For reproducible runs pin the executable and use a full commit ID with `--rev` or a tree ID with `--tree`. The default `auto` policy can select the working directory. For a directory without Git, pass `--source directory`.
 
+The CLI warns on stderr when the saved output exceeds 33,554,432 bytes (32 MiB,
+including the final newline) or 1,000,000 JSON values. The full JSON still goes
+to stdout. Both `compare` and `reconcile` reject inputs over either limit.
+See [comparison limits and scope](SNAPSHOT_COMPARE.md) before reducing the selection.
+
 ## Reading the result
 
 Check for `kind: "snapshot"` and `schema_version: "2.0.0"`. Each nested document keeps its own version and coverage. An omitted optional section means it was not requested or was unavailable. Inspect warnings, coverage reasons, limits and omissions before inferring absence. There is no combined success score.
