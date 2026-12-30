@@ -434,8 +434,9 @@ class PyPIUvxReadinessTests(unittest.TestCase):
                     'PIP_INDEX_URL': 'https://private.example/simple', 'PYTHONPATH': '/tmp/shadow',
                     'PYTHONHOME': '/tmp/poisoned-python', 'HOME': '/tmp'}
         self.assertEqual(ready.uv_environment(poisoned), {'PATH': '/bin', 'HOME': '/tmp'})
-        logged = ready.redact_diagnostic(b'https://user:secret@example.test/path')
-        self.assertNotIn(b'secret', logged)
+        for url in (b'https://user:secret@example.test/path', b'https://user:p@secret@example.test',
+                    b'https://example.test/path?token=secret', b'https://example.test/#secret'):
+            self.assertNotIn(b'secret', ready.redact_diagnostic(url))
         self.assertLessEqual(len(ready.redact_diagnostic(b'x' * 100000)),
                              ready.MAX_DIAGNOSTIC_BYTES + len(b'\n...[diagnostic truncated]\n'))
 

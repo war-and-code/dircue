@@ -51,6 +51,9 @@ def write_lock(directory, missing=0):
 class PyPIReadinessTests(unittest.TestCase):
     def test_expected_hashes_must_cover_exactly_the_release_platforms(self):
         self.assertEqual(ready.expected_inventory(VERSION, json.dumps(EXPECTED)), EXPECTED)
+        duplicate = '{"' + next(iter(EXPECTED)) + '":"bad",' + json.dumps(EXPECTED)[1:]
+        with self.assertRaisesRegex(ValueError, 'duplicate field'):
+            ready.expected_inventory(VERSION, duplicate)
         for wrong in ({}, list(EXPECTED), dict(EXPECTED, extra='a' * 64),
                       {name: 'wrong' for name in EXPECTED}):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
@@ -61,6 +64,11 @@ class PyPIReadinessTests(unittest.TestCase):
             ready.validate_catalog(catalog(simple), VERSION, EXPECTED, simple)
             with self.assertRaises(ready.NotReady):
                 ready.validate_catalog(catalog(simple, missing=2), VERSION, EXPECTED, simple)
+            for reason in ('', 'withdrawn', None, 0):
+                data = catalog(simple)
+                data['files' if simple else 'urls'][0]['yanked'] = reason
+                with self.subTest(simple=simple, reason=reason), self.assertRaisesRegex(ValueError, 'yanked'):
+                    ready.validate_catalog(data, VERSION, EXPECTED, simple)
             for mutation in ('hash', 'duplicate', 'unexpected', 'yanked'):
                 data = catalog(simple)
                 entries = data['files' if simple else 'urls']
@@ -211,6 +219,9 @@ class PyPIReadinessTests(unittest.TestCase):
         with patch.object(ready, 'urlopen') as opening:
             response = opening.return_value.__enter__.return_value
             response.geturl.return_value = 'https://pypi.org/simple/dircue/'
+            response.read.return_value = b'{"hashes":{"sha256":"wrong","sha256":"second"}}'
+            with self.assertRaisesRegex(ValueError, 'duplicate field'):
+                ready.fetch_json('https://pypi.org/simple/dircue/')
             response.read.return_value = b'{'
             with self.assertRaises(ValueError):
                 ready.fetch_json('https://pypi.org/simple/dircue/')

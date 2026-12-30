@@ -42,7 +42,8 @@ def redact_diagnostic(data):
         text = str(data)
     # The subprocess has no configured private index, but guard retained logs
     # against a future uv error that prints credentials from another source.
-    text = re.sub(r'(?i)(https?://)[^/\s@]+@', r'\1<redacted>@', text)
+    text = re.sub(r'(?i)(https?://)[^/\s]+@', r'\1<redacted>@', text)
+    text = re.sub(r'(?i)(https?://[^\s?#]+)[?#]\S+', r'\1?<redacted>', text)
     encoded = text.encode('utf-8', errors='replace')
     if len(encoded) > MAX_DIAGNOSTIC_BYTES:
         encoded = encoded[:MAX_DIAGNOSTIC_BYTES] + b'\n...[diagnostic truncated]\n'
@@ -121,7 +122,7 @@ def host_platforms():
 
 def missing_platform(version, expected, message):
     """Return the single verified compatible wheel missing from uv's partial view."""
-    if not expected:
+    if not isinstance(expected, dict) or not expected:
         return None
     pin = re.escape(version)
     tag = r'`[a-z0-9_]+`'

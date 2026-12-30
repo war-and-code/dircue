@@ -29,8 +29,16 @@ class NotReady(Exception):
     """An incomplete public view can be retried without publishing again."""
 
 
+def unique_fields(pairs):
+    # A later value must never hide a conflicting filename or digest.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate field in wheel inventory or catalog')
+    return fields
+
+
 def expected_inventory(version, raw):
-    expected = json.loads(raw)
+    expected = json.loads(raw, object_pairs_hook=unique_fields)
     names = set(pypi_release.expected_wheels(version))
     if not isinstance(expected, dict) or set(expected) != names or any(
             not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value)
@@ -70,7 +78,7 @@ def fetch_json(url):
         raise NotReady('public catalog request failed or timed out') from error
     if len(data) > MAX_RESPONSE_BYTES:
         raise ValueError('public catalog exceeded the response byte limit')
-    return json.loads(data)
+    return json.loads(data, object_pairs_hook=unique_fields)
 
 
 def validate_catalog(catalog, version, expected, simple):
@@ -103,7 +111,8 @@ def validate_catalog(catalog, version, expected, simple):
         hashes = entry.get('hashes' if simple else 'digests')
         if not isinstance(hashes, dict) or hashes.get('sha256') != expected[name]:
             raise ValueError(f'public wheel hash differs: {name}')
-        if entry.get('yanked', False):
+        # The Simple API also accepts a reason string, including an empty one.
+        if entry.get('yanked', False) is not False:
             raise ValueError(f'public wheel was yanked: {name}')
         found[name] = expected[name]
     missing = sorted(set(expected) - set(found))
