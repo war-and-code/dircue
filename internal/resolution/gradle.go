@@ -15,6 +15,7 @@ import (
 	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
 	"github.com/war-and-code/dircue/v2/internal/projects"
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
@@ -1172,6 +1173,9 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		alias := false
 		if j < len(tokens) && tokens[j].Literal && gradleCoordinate.MatchString(tokens[j].Value) {
 			value = tokens[j].Value
+			if versiontext.Withhold(versiontext.JVMVersion(value)) {
+				value = ""
+			}
 			j++
 		} else if j < len(tokens) && !tokens[j].Literal && tokens[j].Value == "libs" {
 			j++

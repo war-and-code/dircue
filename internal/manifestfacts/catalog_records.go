@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 const MaxCatalogEntries = 128
@@ -25,13 +26,9 @@ var catalogModule = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,255}:[A-Za-z0-9_.-]{1,
 
 var catalogVersion = regexp.MustCompile(`^[A-Za-z0-9*\[\](][A-Za-z0-9._+*^~<>=!| (),\[\]-]{0,255}$`)
 
-var credentialVersion = regexp.MustCompile(`(?i)(^|[[:space:]<>=~^|,!(\[])(gh[opusr]_|github_pat_|glpat-|xox[baprs]-|npm_|sk-|AIza[[:alnum:]_-]{20}|(AKIA|ASIA)[A-Z0-9]{16})`)
-var versionAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
-
-// WithholdVersion excludes assignments, expression tails and recognizable
-// credential prefixes from both catalog records and direct version deltas.
+// WithholdVersion applies the source-reader checks to saved observations.
 func WithholdVersion(s string) bool {
-	return strings.ContainsRune(s, ';') || strings.ContainsRune(s, '=') && versionAssignment.MatchString(s) || credentialVersion.MatchString(s)
+	return versiontext.Withhold(s)
 }
 
 func ValidCatalogEntry(e CatalogEntry) bool {

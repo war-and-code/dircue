@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 type cargoData struct {
@@ -481,7 +483,7 @@ func cargoParseDependency(d *Document, alias string, value any, scope, selector 
 	return dep
 }
 func cargoDependencyVersion(value string) bool {
-	if !cargoText(value) || !strings.ContainsAny(value, "0123456789*") {
+	if !cargoText(value) || !strings.ContainsAny(value, "0123456789*") || versiontext.Withhold(value) {
 		return false
 	}
 	for _, r := range value {

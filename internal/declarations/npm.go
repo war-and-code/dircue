@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 type npmDeclarationData struct {
@@ -168,7 +170,7 @@ func npmPackageName(value string) bool {
 // This accepts declaration text, not semver validity. URL and protocol syntax
 // is deliberately absent so credentials cannot enter a version observation.
 func npmRange(value string) bool {
-	if len(value) > 1024 || value == "" {
+	if len(value) > 1024 || value == "" || versiontext.Withhold(value) {
 		return false
 	}
 	for _, r := range value {

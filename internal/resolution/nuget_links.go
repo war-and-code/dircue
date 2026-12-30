@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
@@ -94,6 +95,9 @@ func readNuGetLock(data []byte, reason string) *nugetLockObservation {
 						return &nugetLockObservation{}
 					}
 					if len(o.entries) >= nugetLinkLimit || len(value.Requested) > 4096 || len(value.Resolved) > 4096 || strings.ContainsRune(value.Requested, 0) || strings.ContainsRune(value.Resolved, 0) {
+						return &nugetLockObservation{}
+					}
+					if versiontext.Withhold(value.Requested) || versiontext.Withhold(value.Resolved) {
 						return &nugetLockObservation{}
 					}
 					o.entries = append(o.entries, nugetLockEntry{group, id, value.Requested, value.Resolved})
@@ -304,6 +308,9 @@ func parseNuGetSource(data []byte, index *nugetIndex) nugetSource {
 				out.central = v
 			}
 			if (n == "packagereference" || n == "packageversion") && current != nil {
+				if versiontext.Withhold(current.version) {
+					current.version, current.uncertain = "", true
+				}
 				if kind == "packagereference" {
 					out.refs = append(out.refs, *current)
 				} else {

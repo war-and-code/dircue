@@ -1,0 +1,27 @@
+// Package versiontext screens untrusted version strings before retention.
+package versiontext
+
+import (
+	"regexp"
+	"strings"
+)
+
+var credentialVersion = regexp.MustCompile(`(?i)(^|[[:space:]<>=~^|,!(\[])(gh[opusr]_|github_pat_|glpat-|xox[baprs]-|npm_|sk-|AIza[[:alnum:]_-]{20}|(AKIA|ASIA)[A-Z0-9]{16})`)
+var versionAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
+
+// Withhold excludes assignments, expression tails and recognizable
+// credential prefixes from version observations.
+func Withhold(s string) bool {
+	if s == "" {
+		return false
+	}
+	return strings.ContainsRune(s, ';') || strings.ContainsRune(s, '=') && versionAssignment.MatchString(s) || credentialVersion.MatchString(s)
+}
+
+// JVMVersion isolates the version from a Maven or Gradle coordinate. A group
+// or artifact ID can itself start with a token-like prefix.
+func JVMVersion(coordinate string) string {
+	_, rest, _ := strings.Cut(coordinate, ":")
+	_, version, _ := strings.Cut(rest, ":")
+	return version
+}

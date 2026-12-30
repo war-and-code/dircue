@@ -12,6 +12,7 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
@@ -197,6 +198,10 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 				}
 			}
 			group, _, _ := strings.Cut(coord, ":")
+			if versiontext.Withhold(versiontext.JVMVersion(coord)) {
+				out.partial = true
+				continue
+			}
 			if !out.add("gradle-catalog-library", coord, group, budget, textBudget) {
 				break
 			}

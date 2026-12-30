@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 const jvmMavenNamespace = "http://maven.apache.org/POM/4.0.0"
@@ -255,7 +256,7 @@ type jvmObservationBudget struct {
 	document            *Document
 	name                string
 	bytes, observations int
-	exceeded            bool
+	exceeded, withheld  bool
 }
 
 func (b *jvmObservationBudget) fail() {
@@ -282,6 +283,21 @@ func (b *jvmObservationBudget) accept(fields ...string) bool {
 }
 func (b *jvmObservationBudget) requirement(r Requirement) {
 	if b.accept(r.TextFields()...) {
+		// Screen the resolved version, including property substitutions.
+		version := r.Value
+		switch r.Kind {
+		case "maven-dependency", "maven-managed-dependency", "maven-plugin", "maven-managed-plugin", "maven-bom-import", "maven-parent", "code-generation":
+			version = versiontext.JVMVersion(r.Value)
+		case "maven-groupId", "maven-artifactId", "maven-packaging", "gradle-root-name":
+			version = ""
+		}
+		if versiontext.Withhold(version) || versiontext.Withhold(r.MavenLiteralVersion) {
+			r.Value, r.MavenLiteralVersion, r.State = "[value-withheld]", "[value-withheld]", "unresolved"
+			if !b.withheld {
+				b.withheld = true
+				b.document.Diagnostics = append(b.document.Diagnostics, withheldVersionDiagnostic(b.name))
+			}
+		}
 		if b.project == nil {
 			b.document.Requirements = append(b.document.Requirements, r)
 		} else {

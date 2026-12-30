@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 const pythonMatchBudget = 1 << 20
@@ -129,7 +131,7 @@ func ParsePython(name string, content []byte) *Document {
 			}
 			if present {
 				s, ok := value.(string)
-				if !ok || !pythonText(s) || (key == "name" && !pythonNamePattern.MatchString(s)) || (key == "version" && !pythonVersion.MatchString(s)) || (key == "requires-python" && !pythonRequires.MatchString(s)) {
+				if !ok || !pythonText(s) || (key == "name" && !pythonNamePattern.MatchString(s)) || (key == "version" && (!pythonVersion.MatchString(s) || versiontext.Withhold(s))) || (key == "requires-python" && !pythonRequires.MatchString(s)) {
 					state = "unsupported"
 					AddDiagnostic(d, "invalid-python-metadata", "A project identity or Python requirement has an unsupported value.")
 				} else {
@@ -537,7 +539,7 @@ func parsePythonSetup(name string, content []byte) *Document {
 		switch key {
 		case "name", "version":
 			literal, ok := pythonLiteralString(value)
-			if !ok || (key == "name" && !pythonNamePattern.MatchString(literal)) || (key == "version" && !pythonVersion.MatchString(literal)) {
+			if !ok || (key == "name" && !pythonNamePattern.MatchString(literal)) || (key == "version" && (!pythonVersion.MatchString(literal) || versiontext.Withhold(literal))) {
 				AddDiagnostic(d, "dynamic-python-setup-metadata", "setup.py has a non-literal or unsupported project identity; the expression was not evaluated.")
 				continue
 			}
@@ -815,7 +817,10 @@ func pythonRequirement(d *Document, data *pythonData, raw, scope, kind string) {
 		state = "conditional"
 	}
 	display := strings.TrimSpace(value)
-	if strings.Contains(rest, "@") || strings.ContainsAny(display, "/\\:") {
+	if versiontext.Withhold(rest) {
+		display, state = name, "unresolved"
+		AddDiagnostic(d, "version-withheld", "A dependency version contains an assignment or credential-like text and was withheld.")
+	} else if strings.Contains(rest, "@") || strings.ContainsAny(display, "/\\:") {
 		display = name
 		AddDiagnostic(d, "python-requirement-source-withheld", "A direct dependency source is omitted; its distribution name is retained.")
 	}
