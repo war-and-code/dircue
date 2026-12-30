@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ func TestSnapshotSavedLimits(t *testing.T) {
 	check := func(data []byte, want string) {
 		t.Helper()
 		var warn bytes.Buffer
-		if err := writeSnapshot(io.Discard, &warn, data); err != nil {
+		if err := writeSnapshot(io.Discard, &warn, json.RawMessage(data)); err != nil {
 			t.Fatal(err)
 		}
 		if want == "" {
@@ -36,7 +37,7 @@ func TestSnapshotSavedLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := writeSnapshot(f, io.Discard, data); err != nil {
+		if err := writeSnapshot(f, io.Discard, json.RawMessage(data)); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.Close(); err != nil {
@@ -60,4 +61,23 @@ func TestSnapshotSavedLimits(t *testing.T) {
 	check(data[:len(data)-1], "")
 	copy(data[len(data)-3:], `a"}`)
 	check(data, "33554432 bytes")
+}
+
+func TestSnapshotOutputBoundaries(t *testing.T) {
+	doc := json.RawMessage(`{"empty":[],"escaped":["a\",[]","\\",{}]}`)
+	var out, warn bytes.Buffer
+	if err := writeSnapshot(&out, &warn, doc); err != nil || out.String() != string(doc)+"\n" || warn.Len() != 0 {
+		t.Fatalf("output %q, warnings %q, error %v", out.String(), warn.String(), err)
+	}
+	for split := range len(doc) + 1 {
+		size := snapshotSize{nodes: 1}
+		size.Write(doc[:split])
+		size.Write(doc[split:])
+		if size.bytes != len(doc) || size.nodes != 6 {
+			t.Fatalf("split %d: %+v", split, size)
+		}
+	}
+	if err := writeSnapshot(capabilityShortWriter{}, &warn, doc); err != io.ErrShortWrite {
+		t.Fatalf("short write returned %v", err)
+	}
 }

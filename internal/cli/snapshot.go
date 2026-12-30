@@ -99,11 +99,7 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			data, err := json.Marshal(r)
-			if err != nil {
-				return err
-			}
-			return writeSnapshot(cmd.OutOrStdout(), cmd.ErrOrStderr(), data)
+			return writeSnapshot(cmd.OutOrStdout(), cmd.ErrOrStderr(), r)
 		}}
 	c.SetUsageFunc(inventoryUsage)
 	budgets.addRuntimeFlags(c)
@@ -166,44 +162,57 @@ func readGenerationContexts(name string) ([]dircuemap.GenerationContext, error) 
 	return dircuemap.ParseGenerationContexts(data)
 }
 
-// writeSnapshot takes compact json.Marshal output. Include the terminating LF
-// in the saved byte count and leave stdout usable by other consumers.
-func writeSnapshot(out, diagnostics io.Writer, data []byte) error {
-	if len(data)+1 > reportdiff.MaxInputBytes {
-		fmt.Fprintln(diagnostics, "warning: compare and reconcile cannot read this snapshot:", reportdiff.ErrByteLimit)
-	}
-	if len(data) > reportdiff.MaxJSONNodes && snapshotNodeLimitExceeded(data) {
-		fmt.Fprintln(diagnostics, "warning: compare and reconcile cannot read this snapshot:", reportdiff.ErrNodeLimit)
-	}
-	if _, err := out.Write(data); err != nil {
+// Count the compact encoding (including its LF) as it goes to stdout.
+// json.Marshal would copy the entire encoded snapshot for this check.
+func writeSnapshot(out, diagnostics io.Writer, report any) error {
+	size := snapshotSize{nodes: 1}
+	if err := json.NewEncoder(io.MultiWriter(out, &size)).Encode(report); err != nil {
 		return err
 	}
-	_, err := io.WriteString(out, "\n")
-	return err
+	if size.bytes > reportdiff.MaxInputBytes {
+		fmt.Fprintln(diagnostics, "warning: compare and reconcile cannot read this snapshot:", reportdiff.ErrByteLimit)
+	}
+	if size.nodes > reportdiff.MaxJSONNodes {
+		fmt.Fprintln(diagnostics, "warning: compare and reconcile cannot read this snapshot:", reportdiff.ErrNodeLimit)
+	}
+	return nil
+}
+
+type snapshotSize struct {
+	bytes, nodes            int
+	quoted, escaped, opened bool
 }
 
 // Each nonempty container starts one child and each comma starts another.
-// Count only values, as in reportdiff.DecodeJSON, without building a second tree.
-func snapshotNodeLimitExceeded(data []byte) bool {
-	nodes := 1
-	for i := 0; i < len(data); i++ {
-		switch data[i] {
-		case '"':
-			for i++; data[i] != '"'; i++ {
-				if data[i] == '\\' {
-					i++
-				}
-			}
-		case '{', '[':
-			if data[i+1] != '}' && data[i+1] != ']' {
-				nodes++
-			}
-		case ',':
-			nodes++
-		}
-		if nodes > reportdiff.MaxJSONNodes {
-			return true
-		}
+// Only values count in reportdiff.DecodeJSON. Keep quote and container state
+// across writes so an escape or an empty array can straddle two chunks.
+func (s *snapshotSize) Write(data []byte) (int, error) {
+	s.bytes += len(data)
+	// A complete single write ending in the encoder's LF has at most
+	// one value per byte. Small snapshots need no second pass.
+	if s.bytes == len(data) && len(data) > 0 && len(data) <= reportdiff.MaxJSONNodes && data[len(data)-1] == '\n' {
+		return len(data), nil
 	}
-	return false
+	for _, c := range data {
+		if s.nodes > reportdiff.MaxJSONNodes {
+			break
+		}
+		if s.quoted {
+			switch {
+			case s.escaped:
+				s.escaped = false
+			case c == '\\':
+				s.escaped = true
+			case c == '"':
+				s.quoted = false
+			}
+			continue
+		}
+		if s.opened && c != '}' && c != ']' || c == ',' {
+			s.nodes++
+		}
+		s.opened = c == '{' || c == '['
+		s.quoted = c == '"'
+	}
+	return len(data), nil
 }
