@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"reflect"
@@ -99,7 +100,7 @@ func load(reader io.Reader, targeted bool) (*Snapshot, error) {
 // and duplicate-key limits before callers validate their own document schema.
 func DecodeJSON(data []byte) (any, error) {
 	if len(data) > MaxInputBytes {
-		return nil, ErrLimit
+		return nil, ErrByteLimit
 	}
 	if !utf8.Valid(data) || !jsontext.ValidUnicode(data) {
 		return nil, ErrInvalid
@@ -119,8 +120,11 @@ func DecodeJSON(data []byte) (any, error) {
 
 func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 	*nodes++
-	if depth > MaxJSONDepth || *nodes > MaxJSONNodes {
-		return nil, ErrLimit
+	if depth > MaxJSONDepth {
+		return nil, fmt.Errorf("%w (maximum depth %d)", ErrLimit, MaxJSONDepth)
+	}
+	if *nodes > MaxJSONNodes {
+		return nil, ErrNodeLimit
 	}
 	token, err := d.Token()
 	if err != nil {
@@ -128,7 +132,7 @@ func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 	}
 	if value, ok := token.(string); ok {
 		if len(value) > MaxStringBytes {
-			return nil, ErrLimit
+			return nil, fmt.Errorf("%w (maximum %d bytes per string)", ErrLimit, MaxStringBytes)
 		}
 		return value, nil
 	}
@@ -151,7 +155,7 @@ func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 			}
 			name, ok := key.(string)
 			if !ok || len(name) > MaxStringBytes {
-				return nil, ErrLimit
+				return nil, fmt.Errorf("%w (maximum %d bytes per string)", ErrLimit, MaxStringBytes)
 			}
 			if _, found := result[name]; found {
 				return nil, ErrInvalid
@@ -186,12 +190,12 @@ func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 func boundedNumber(number json.Number) error {
 	raw := string(number)
 	if len(raw) > MaxNumberBytes {
-		return ErrLimit
+		return fmt.Errorf("%w (maximum %d bytes per number)", ErrLimit, MaxNumberBytes)
 	}
 	if i := strings.IndexAny(raw, "eE"); i >= 0 {
 		exponent, err := strconv.ParseInt(raw[i+1:], 10, 32)
 		if err != nil || exponent < -MaxNumberExponent || exponent > MaxNumberExponent {
-			return ErrLimit
+			return fmt.Errorf("%w (maximum absolute exponent %d)", ErrLimit, MaxNumberExponent)
 		}
 	}
 	return nil

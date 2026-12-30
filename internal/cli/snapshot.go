@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
 )
 
 func newSnapshotCommand(opts *options) *cobra.Command {
@@ -98,7 +99,11 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+			data, err := json.Marshal(r)
+			if err != nil {
+				return err
+			}
+			return writeSnapshot(cmd.OutOrStdout(), cmd.ErrOrStderr(), data)
 		}}
 	c.SetUsageFunc(inventoryUsage)
 	budgets.addRuntimeFlags(c)
@@ -159,4 +164,46 @@ func readGenerationContexts(name string) ([]dircuemap.GenerationContext, error) 
 		return nil, fmt.Errorf("cannot read snapshot contexts")
 	}
 	return dircuemap.ParseGenerationContexts(data)
+}
+
+// writeSnapshot takes compact json.Marshal output. Include the terminating LF
+// in the saved byte count and leave stdout usable by other consumers.
+func writeSnapshot(out, diagnostics io.Writer, data []byte) error {
+	if len(data)+1 > reportdiff.MaxInputBytes {
+		fmt.Fprintln(diagnostics, "warning: compare and reconcile cannot read this snapshot:", reportdiff.ErrByteLimit)
+	}
+	if len(data) > reportdiff.MaxJSONNodes && snapshotNodeLimitExceeded(data) {
+		fmt.Fprintln(diagnostics, "warning: compare and reconcile cannot read this snapshot:", reportdiff.ErrNodeLimit)
+	}
+	if _, err := out.Write(data); err != nil {
+		return err
+	}
+	_, err := io.WriteString(out, "\n")
+	return err
+}
+
+// Each nonempty container starts one child and each comma starts another.
+// Count only values, as in reportdiff.DecodeJSON, without building a second tree.
+func snapshotNodeLimitExceeded(data []byte) bool {
+	nodes := 1
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
+		case '"':
+			for i++; data[i] != '"'; i++ {
+				if data[i] == '\\' {
+					i++
+				}
+			}
+		case '{', '[':
+			if data[i+1] != '}' && data[i+1] != ']' {
+				nodes++
+			}
+		case ',':
+			nodes++
+		}
+		if nodes > reportdiff.MaxJSONNodes {
+			return true
+		}
+	}
+	return false
 }

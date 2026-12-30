@@ -212,14 +212,14 @@ func readReconcileInput(path, label string, limit int) ([]byte, error) {
 		return nil, fmt.Errorf("%s must be a readable regular file", label)
 	}
 	if st.Size() > int64(limit) {
-		return nil, fmt.Errorf("%s exceeds byte limit", label)
+		return nil, fmt.Errorf("%s exceeds byte limit (%d bytes)", label, limit)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s", label)
 	}
 	if len(data) > limit {
-		return nil, fmt.Errorf("%s exceeds byte limit", label)
+		return nil, fmt.Errorf("%s exceeds byte limit (%d bytes)", label, limit)
 	}
 	return data, nil
 }

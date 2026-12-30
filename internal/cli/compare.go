@@ -103,14 +103,14 @@ func loadComparisonFile(path, role, displayName string) (*comparisonInput, error
 		return nil, fmt.Errorf("%s report must be a readable regular file", role)
 	}
 	if opened.Size() > reportdiff.MaxInputBytes {
-		return nil, fmt.Errorf("%s report: %w", role, reportdiff.ErrLimit)
+		return nil, fmt.Errorf("%s report: %w", role, reportdiff.ErrByteLimit)
 	}
 	data, err := io.ReadAll(io.LimitReader(file, reportdiff.MaxInputBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read %s report: %w", role, err)
 	}
 	if len(data) > reportdiff.MaxInputBytes {
-		return nil, fmt.Errorf("%s report: %w", role, reportdiff.ErrLimit)
+		return nil, fmt.Errorf("%s report: %w", role, reportdiff.ErrByteLimit)
 	}
 	switch documentKind(data) {
 	case "snapshot":

@@ -5,6 +5,7 @@ package reportdiff
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/war-and-code/dircue/v2/internal/profile"
 )
@@ -26,6 +27,8 @@ var (
 	ErrInvalid     = errors.New("invalid dircue profile JSON")
 	ErrUnsupported = errors.New("unsupported dircue profile schema")
 	ErrLimit       = errors.New("saved report exceeds comparison limits")
+	ErrByteLimit   = fmt.Errorf("%w (maximum %d bytes)", ErrLimit, MaxInputBytes)
+	ErrNodeLimit   = fmt.Errorf("%w (maximum %d JSON nodes)", ErrLimit, MaxJSONNodes)
 )
 
 // Snapshot retains validated input. Its digest identifies the exact saved
