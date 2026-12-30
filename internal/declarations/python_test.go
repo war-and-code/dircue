@@ -1304,3 +1304,34 @@ func TestPythonRequirementsLongEquals(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonWithholdsSensitiveVersionsAndMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, retained string
+	}{
+		{"pyproject.toml", `[project]
+name = "example"
+version = "ghp_CANARY_META"
+dependencies = ["lib==1; extra == 'ghp_CANARY_MARKER'", "normal==1; python_version >= '3.11'", "unsafe==ghp_CANARY_DEP"]
+[tool.uv.sources]
+lib = {path="local",marker="extra == 'ghp_CANARY_UV'"}
+`, "python_version"},
+		{"Pipfile", "[requires]\npython_version='ghp_CANARY_PIP'\n[packages]\nnormal='*'\n", "normal"},
+		{"setup.py", "setup(name='example', version='ghp_CANARY_SETUP', install_requires=['normal==1'])", "normal==1"},
+		{"requirements.txt", "lib==1; password=CANARY_ASSIGN\nnormal==1; extra == 'npm'\n", "extra == 'npm'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Parse(tc.name, []byte(tc.body))
+			if d == nil || len(d.Diagnostics) == 0 {
+				t.Fatal("missing qualification")
+			}
+			text, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(text), "CANARY") || !strings.Contains(string(text), tc.retained) {
+				t.Fatal("sensitive declaration retained or ordinary declaration lost")
+			}
+		})
+	}
+}
