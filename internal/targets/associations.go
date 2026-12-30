@@ -58,16 +58,39 @@ func (r *Report) Associate(d *mapdoc.Document) {
 	unassigned := map[string]bool{}
 	memberUnits := map[string][]string{}
 	indexLimit := min(65536, max(256, r.Limits.OutputBytes/128))
+	pathOverflow, rootOverflow, memberOverflow := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	indexCount, work := 0, 0
-	incomplete := false
-	add := func(index map[string][]Association, key string, a Association) {
-		work++
-		if work > associationWorkLimit || indexCount >= indexLimit || len(index[key]) >= maxAssociations {
-			incomplete = true
+	// An overflowing bucket only qualifies targets that use it. Bound
+	// bookkeeping for skipped keys independently of the retained rows.
+	overflowBudget := indexLimit
+	overflowUnknown := false
+	mark := func(overflow map[string]bool, key string) {
+		if overflow[key] {
 			return
 		}
-		index[key] = append(index[key], a)
+		if overflowBudget == 0 {
+			overflowUnknown = true
+			return
+		}
+		overflowBudget--
+		overflow[key] = true
+	}
+	reserve := func(overflow map[string]bool, key string, count int) bool {
+		if work > associationWorkLimit {
+			return false
+		}
+		if indexCount >= indexLimit || count >= maxAssociations {
+			mark(overflow, key)
+			return false
+		}
 		indexCount++
+		return true
+	}
+	add := func(index map[string][]Association, overflow map[string]bool, key string, a Association) {
+		work++
+		if reserve(overflow, key, len(index[key])) {
+			index[key] = append(index[key], a)
+		}
 	}
 	var units []mapdoc.ResolutionUnit
 	if d.ResolutionUnits != nil {
@@ -83,22 +106,17 @@ func (r *Report) Associate(d *mapdoc.Document) {
 			return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.To, b.To), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Evidence, b.Evidence))
 		})
 		if work > associationWorkLimit {
-			incomplete = true
 			break
 		}
 		members := map[string]bool{}
 		for _, m := range u.Members {
 			work++
 			if work > associationWorkLimit {
-				incomplete = true
 				break
 			}
 			members[m] = true
-			if len(memberUnits[m]) < maxAssociations && indexCount < indexLimit {
+			if reserve(memberOverflow, m, len(memberUnits[m])) {
 				memberUnits[m] = append(memberUnits[m], u.ID)
-				indexCount++
-			} else {
-				incomplete = true
 			}
 		}
 		for _, in := range u.Inputs {
@@ -109,7 +127,7 @@ func (r *Report) Associate(d *mapdoc.Document) {
 			if members[in.Path] {
 				a.MemberID = in.Path
 			}
-			add(byPath, in.Path, a)
+			add(byPath, pathOverflow, in.Path, a)
 		}
 		for _, rel := range u.Relationships {
 			if work > associationWorkLimit {
@@ -119,9 +137,9 @@ func (r *Report) Associate(d *mapdoc.Document) {
 			if members[rel.From] {
 				a.MemberID = rel.From
 			}
-			add(byPath, rel.To, a)
+			add(byPath, pathOverflow, rel.To, a)
 		}
-		add(byRoot, u.Root, Association{UnitID: u.ID, Relation: "scope_hint", Evidence: u.Root})
+		add(byRoot, rootOverflow, u.Root, Association{UnitID: u.ID, Relation: "scope_hint", Evidence: u.Root})
 	}
 	nodes := make([]*mapdoc.Node, 0, len(d.Nodes))
 	for i := range d.Nodes {
@@ -132,7 +150,6 @@ func (r *Report) Associate(d *mapdoc.Document) {
 	slices.SortFunc(nodes, func(a, b *mapdoc.Node) int { return strings.Compare(a.ID, b.ID) })
 	for _, node := range nodes {
 		if work > associationWorkLimit {
-			incomplete = true
 			break
 		}
 		facts := inOrder(node.Facts, func(a, b mapdoc.Fact) int {
@@ -141,7 +158,6 @@ func (r *Report) Associate(d *mapdoc.Document) {
 		for _, fact := range facts {
 			work++
 			if work > associationWorkLimit {
-				incomplete = true
 				break
 			}
 			if fact.Kind != "artifact_reference" || fact.State != "present" || !safePath(fact.Value) {
@@ -158,14 +174,17 @@ func (r *Report) Associate(d *mapdoc.Document) {
 					continue
 				}
 				a := Association{ComponentID: node.ID, Relation: "declared_local_reference", Evidence: ev.Path}
+				if memberOverflow[ev.Path] {
+					mark(pathOverflow, fact.Value)
+				}
 				if uids := memberUnits[ev.Path]; len(uids) > 0 {
 					a.MemberID = ev.Path
 					for _, uid := range uids {
 						a.UnitID = uid
-						add(byPath, fact.Value, a)
+						add(byPath, pathOverflow, fact.Value, a)
 					}
 				} else {
-					add(byPath, fact.Value, a)
+					add(byPath, pathOverflow, fact.Value, a)
 				}
 			}
 		}
@@ -190,7 +209,7 @@ func (r *Report) Associate(d *mapdoc.Document) {
 		if e.ParentArchive != "" {
 			continue
 		}
-		limited := incomplete
+		limited := overflowUnknown || pathOverflow[e.Path]
 		seen := map[Association]bool{}
 		owners := map[string]bool{}
 		take := func(rows []Association) {
@@ -231,6 +250,7 @@ func (r *Report) Associate(d *mapdoc.Document) {
 				limited = true
 				break
 			}
+			limited = limited || rootOverflow[dir]
 			take(byRoot[dir])
 			if dir == "." {
 				break

@@ -540,3 +540,54 @@ func TestUnreadableArtifactConsumesInspectionAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAssociationOverflowLimitedToAffectedTargets(t *testing.T) {
+	for _, key := range []string{"path", "root", "member"} {
+		t.Run(key, func(t *testing.T) {
+			const affected = "shared/library.jar"
+			r := New(Limits{})
+			d := &mapdoc.Document{ResolutionUnits: &mapdoc.ResolutionReport{}}
+			for i := 0; i <= maxAssociations; i++ {
+				name := fmt.Sprintf("other/%03d.jar", i)
+				if i == 0 {
+					name = affected
+				}
+				if err := r.Observe(t.Context(), *candidate(name, []byte("jar")), "archive"); err != nil {
+					t.Fatal(err)
+				}
+				u := mapdoc.ResolutionUnit{ID: fmt.Sprintf("unit:%03d", i), Root: fmt.Sprintf("unit-%03d", i)}
+				switch key {
+				case "path":
+					u.Inputs = []mapdoc.ResolutionInput{{Path: affected}}
+				case "root":
+					u.Root = "shared"
+				case "member":
+					u.Members = []string{"pom.xml"}
+				}
+				d.ResolutionUnits.Units = append(d.ResolutionUnits.Units, u)
+			}
+			if key == "member" {
+				d.Nodes = []mapdoc.Node{{ID: "component", Kind: mapdoc.NodeComponent, Facts: []mapdoc.Fact{{
+					Kind: "artifact_reference", State: "present", Value: affected,
+					Evidence: []mapdoc.Evidence{{Path: "pom.xml", Basis: mapdoc.BasisDeclaredConfig}},
+				}}}}
+			}
+			r.Associate(d)
+			if r.Omissions["association_limit"] != 1 || len(r.Entries[0].Associations) != maxAssociations {
+				t.Fatalf("overflow: %v, retained %d associations", r.Omissions, len(r.Entries[0].Associations))
+			}
+			if err := Validate(r, d); err != nil {
+				t.Fatal(err)
+			}
+			first, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slices.Reverse(d.ResolutionUnits.Units)
+			r.Associate(d)
+			if again, err := json.Marshal(r); err != nil || !bytes.Equal(first, again) {
+				t.Fatal("overflow changed with order or repeated association")
+			}
+		})
+	}
+}
