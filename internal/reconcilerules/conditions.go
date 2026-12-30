@@ -39,7 +39,7 @@ func (x *Index) versionConditions(u *mapdoc.ResolutionUnit, remaining *int) (ver
 			v.unit = first(v.unit, c.Code)
 		case "registry_evidence_incomplete":
 			// A missing origin alone cannot change a direct version.
-		case "uv_override_dependencies_unevaluated", "uv_sources_unevaluated":
+		case "uv_override_dependencies_unevaluated", "uv_sources_unevaluated", "uv_constraint_dependencies_unevaluated", "uv_exclude_dependencies_unevaluated":
 			// Package-specific conditions are indexed below.
 		default:
 			v.paths[c.Path] = true
@@ -67,6 +67,10 @@ func (x *Index) versionConditions(u *mapdoc.ResolutionUnit, remaining *int) (ver
 			switch req.Kind {
 			case "uv-source-declaration":
 				reason = "uv_sources_unevaluated"
+			case "uv-constraint-dependency":
+				reason = "uv_constraint_dependencies_unevaluated"
+			case "uv-exclude-dependency":
+				reason = "uv_exclude_dependencies_unevaluated"
 			case "uv-override-dependency":
 				reason = "uv_override_dependencies_unevaluated"
 			default:

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -71,10 +72,10 @@ func newReconcileCommand(opts *options) *cobra.Command {
 				return fmt.Errorf("attachments exceed report count limit")
 			}
 			paths := make([]reportPath, 0, len(attachments))
-			for _, value := range attachments {
+			for i, value := range attachments {
 				kind, path, ok := strings.Cut(value, "=")
 				if !ok || path == "" || kind != "cyclonedx-json" && kind != "syft-json" {
-					return fmt.Errorf("--attach requires cyclonedx-json=PATH or syft-json=PATH")
+					return fmt.Errorf("attachment[%d]: --attach requires cyclonedx-json=PATH or syft-json=PATH", i)
 				}
 				paths = append(paths, reportPath{kind, path})
 			}
@@ -190,7 +191,7 @@ func readReconcileAttachments(ctx context.Context, paths []reportPath) ([]dircue
 			report = dircuemap.ReportAttachment{Kind: a.kind, Data: data}
 			read[a.path] = report
 		} else if report.Kind != a.kind {
-			return nil, fmt.Errorf("attachment[%d]: conflicting attachment kinds for the same file", i)
+			return nil, fmt.Errorf("attachment[%d] sha256=%x: conflicting attachment kinds for the same file", i, sha256.Sum256(report.Data))
 		}
 		remaining -= len(report.Data)
 		if remaining < 0 {

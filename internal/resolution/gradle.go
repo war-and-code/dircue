@@ -350,12 +350,12 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 					compositeRoots[target] = true
 				}
 				// Composite builds can apply substitutions and settings hooks.
-				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
-			case "versionCatalogs":
-				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
-			case "apply", "plugins", "buildscript", "dependencyResolutionManagement",
-				"buildFileName", "setBuildFileName", "allprojects", "subprojects", "beforeProject", "afterProject",
-				"projectsLoaded", "projectsEvaluated", "settingsEvaluated", "<dynamic>", "if", "when", "for", "while":
+				fallthrough
+			case "apply", "plugins", "buildscript", "allprojects", "subprojects", "beforeProject", "afterProject",
+				"projectsLoaded", "projectsEvaluated", "settingsEvaluated":
+				// Settings logic can change versions in any member build.
+				c.reasons = append(c.reasons, "settings_build_logic_unresolved", "gradle_build_logic_unresolved")
+			case "versionCatalogs", "dependencyResolutionManagement", "buildFileName", "setBuildFileName", "<dynamic>", "if", "when", "for", "while":
 				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
 			}
 		}

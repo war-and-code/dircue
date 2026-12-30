@@ -137,3 +137,52 @@ func TestSyftNonPackageAbsence(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestReconcileRootEdgeLoss(t *testing.T) {
+	s := saveFixture(t, map[string]string{"pom.xml": fixturePOM}, snapshotOptions())
+	other := strings.NewReplacer(`"l"`, `"v2"`, "@1", "@2").Replace(lib)
+	for _, tc := range []struct{ name, edges, status string }{
+		{"matching_first", `{"ref":"r","dependsOn":["l","v2"]},{"ref":"l"}`, "indeterminate"},
+		{"conflicting_first", `{"ref":"r","dependsOn":["v2","l"]},{"ref":"l"}`, "indeterminate"},
+		{"different_parent", `{"ref":"r","dependsOn":["l"]},{"ref":"l","dependsOn":["v2"]}`, "supported_match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := cyclone(lib+","+other, rootMetadata+`,"dependencies":[`+tc.edges+`,{"ref":"v2"}]`)
+			out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{bind(s, a, "pom.xml")}, Limits: dircuemap.ReconcileLimits{Edges: 1}})
+			row := out.Reports[0].Comparisons[0]
+			if row.Status != tc.status || row.DirectEdge != "direct" || row.Presence != "present" || tc.status == "indeterminate" && (row.ObservedVersion != "" || row.Reason != "incomplete_report_evidence") {
+				t.Fatalf("%+v", row)
+			}
+		})
+	}
+}
+
+func TestReconcileVersionlessComponentAttribution(t *testing.T) {
+	s := saveFixture(t, map[string]string{"pom.xml": fixturePOM}, snapshotOptions())
+	a := cyclone(strings.Replace(lib, "@1", "", 1), rootMetadata+`,"dependencies":[{"ref":"r","dependsOn":["l"]},{"ref":"l"}]`)
+	row := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{bind(s, a, "pom.xml")}}).Reports[0].Comparisons[0]
+	if row.Status != "indeterminate" || row.Presence != "present" || row.DirectEdge != "direct" || row.Attribution != "attributed" || row.Reason != "version_comparison_unresolved" {
+		t.Fatalf("%+v", row)
+	}
+}
+
+func TestReportBindingLimitIdentity(t *testing.T) {
+	rows := make([]dircuemap.ReportBinding, dircuemap.MaxReportBindings+1)
+	s := saveFixture(t, map[string]string{"pom.xml": fixturePOM}, snapshotOptions())
+	_, apiErr := dircuemap.Reconcile(s, []dircuemap.ReportAttachment{cyclone(lib, "")}, dircuemap.ReconcileOptions{Bindings: rows})
+	check := func(err error) {
+		t.Helper()
+		if !errors.Is(err, dircuemap.ErrInvalidReportBinding) || !errors.Is(err, dircuemap.ErrReportTooLarge) {
+			t.Errorf("lost size or binding error: %v", err)
+		}
+	}
+	check(apiErr)
+	for _, data := range [][]byte{
+		snapshotBytes(t, rows),
+		[]byte(strings.Repeat(" ", dircuemap.MaxBindingsBytes+1)),
+		[]byte(strings.Repeat("[", 66) + "0" + strings.Repeat("]", 66)),
+	} {
+		_, err := dircuemap.ParseReportBindings(data)
+		check(err)
+	}
+}

@@ -27,8 +27,10 @@ func writeReconcileMarkdown(w io.Writer, r *dircuemap.Reconciliation) error {
 	for _, report := range r.Reports {
 		fmt.Fprintf(&b, "\n### Report %s\n\n%s · coverage %s · shape %s · %d components · %d unattributed\n\nInventory: %s · graph: %s · attribution: %s · graph present: %t · occurrences present: %t\n", evidenceLabel(report.SHA256), evidenceLabel(report.Kind), evidenceLabel(report.Coverage), evidenceLabel(report.Shape), report.ComponentCount, report.Unattributed, evidenceLabel(report.InventoryCoverage), evidenceLabel(report.GraphCoverage), evidenceLabel(report.AttributionCoverage), report.HasDependenciesGraph, report.HasOccurrences)
 		fmt.Fprintf(&b, "\nSource: %s · copies: %d · %d omitted rows · %d omitted components · %d omitted edges · %d omitted traversals\n", evidenceLabel(report.SourceStatus), report.Copies, report.OmittedRows, report.OmittedComponents, report.OmittedEdges, report.OmittedTraversals)
-		if report.Generator != "" {
-			fmt.Fprintf(&b, "\nGenerator: %s · version %s · report specification %s\n", evidenceLabel(report.Generator), evidenceLabel(report.GeneratorVersion), evidenceLabel(report.SpecVersion))
+		if report.SpecVersion != "" {
+			fmt.Fprintf(&b, "\nReport specification %s", evidenceLabel(report.SpecVersion))
+			fields([][2]string{{"generator", report.Generator}, {"version", report.GeneratorVersion}, {"composition aggregates", strings.Join(report.CompositionAggregates, ", ")}})
+			b.WriteByte('\n')
 		}
 		if len(report.Reasons) > 0 {
 			fmt.Fprintf(&b, "\nReasons: %s\n", evidenceLabel(strings.Join(report.Reasons, ", ")))

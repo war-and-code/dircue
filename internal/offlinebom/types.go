@@ -28,6 +28,8 @@ type Component struct {
 	InvalidLocation, Conflict     bool
 	// Adjacency distinguishes a recorded leaf from absent graph evidence.
 	Adjacency string
+	// Some outgoing edges could not be retained or their targets were ambiguous.
+	IncompleteEdges bool
 }
 
 type Report struct {

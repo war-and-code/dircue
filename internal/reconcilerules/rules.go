@@ -190,7 +190,7 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 	}
 	var inheritance mavenInheritance
 	if u.Ecosystem == "maven" {
-		inheritance, ok = parentIndex(u, remaining)
+		inheritance, ok = inheritanceIndex(u, remaining)
 		if !ok {
 			return finish(out, append(reasons, "declaration_work_limit"))
 		}
@@ -286,6 +286,15 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			d.RuleSet = ruleSet(u.Ecosystem)
 			if u.Ecosystem == "maven" {
 				scopes.apply(&d, req)
+				if req.Evidence != member {
+					// A value expanded in the parent can be overridden by the
+					// child. The saved display value alone cannot prove a pin.
+					f := x.files[req.Evidence]
+					if f.Unmodeled || f.Status != "complete" || f.SHA256 != inputs[req.Evidence].SHA256 || f.RemainderSHA256 == "" || x.diagnostics[req.Evidence] || x.duplicates[req.Evidence] {
+						d.Reason = first(d.Reason, "inherited_declarations_unreconciled")
+						reasons = append(reasons, "inherited_declarations_unreconciled")
+					}
+				}
 			}
 			if u.Ecosystem == "nuget" {
 				referenceVersion := d.Version

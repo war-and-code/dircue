@@ -134,3 +134,87 @@ func TestReconcileSharedNuGetManagementAndImports(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileMavenBOMScope(t *testing.T) {
+	const imported = "<dependencyManagement><dependencies><dependency><groupId>org.example</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>"
+	const bom = "<project><groupId>org.example</groupId><artifactId>bom</artifactId><version>1</version><packaging>pom</packaging>"
+	const indirect = "<dependencies><dependency><groupId>org.example</groupId><artifactId>not-imported</artifactId><version>1</version></dependency></dependencies>"
+	for _, tc := range []struct{ name, management, scope, reason string }{
+		{"test", managedLib("<scope>test</scope>"), "test", "dependency_scope_incompatible_or_unmodeled"},
+		{"runtime", managedLib("<scope>runtime</scope>"), "runtime", ""},
+		{"unrelated", strings.Replace(managedLib("<scope>test</scope>"), ">lib<", ">unrelated<", 1), "compile", ""},
+		{"external", "", "", "maven_inherited_scope_unknown"},
+		{"conflicting", managedLib("<scope>runtime</scope>"), "", "maven_inherited_scope_unknown"},
+		{"explicit_external", "", "compile", ""},
+		{"nested", strings.Replace(imported, ">bom<", ">nested<", 1), "test", "dependency_scope_incompatible_or_unmodeled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"pom.xml": strings.Replace(fixturePOM, "<dependencies>", imported+"<dependencies>", 1)}
+			if tc.management != "" {
+				files["bom/pom.xml"] = bom + tc.management + indirect + "</project>"
+			}
+			if tc.name == "explicit_external" {
+				files["pom.xml"] = strings.Replace(files["pom.xml"], ">lib</artifactId>", ">lib</artifactId><scope>compile</scope>", 1)
+			}
+			if tc.name == "conflicting" {
+				another := strings.Replace(imported, ">bom<", ">nested<", 1)
+				pair := strings.TrimSuffix(imported, "</dependencies></dependencyManagement>") + strings.TrimPrefix(another, "<dependencyManagement><dependencies>")
+				files["pom.xml"] = strings.Replace(files["pom.xml"], imported, pair, 1)
+			}
+			if tc.name == "nested" || tc.name == "conflicting" {
+				files["nested/pom.xml"] = strings.Replace(bom, ">bom<", ">nested<", 1) + managedLib("<scope>test</scope>") + "</project>"
+			}
+			s := saveFixture(t, files, snapshotOptions())
+			empty := cyclone("", "")
+			b := bind(s, empty, "pom.xml")
+			b.Scope = "runtime"
+			out := reconcile(t, s, []dircuemap.ReportAttachment{empty}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{b}})
+			seen := 0
+			for _, row := range out.Reports[0].Comparisons {
+				if row.MemberID != b.MemberID {
+					continue
+				}
+				seen++
+				if row.DeclaredScope != tc.scope || row.Reason != tc.reason || row.Key != "org.example:lib" || (row.Status == "missing_from_report") != (tc.reason == "") {
+					t.Errorf("unexpected BOM effect: %+v", row)
+				}
+			}
+			if seen != 1 {
+				t.Fatalf("got %d declarations for the importer", seen)
+			}
+		})
+	}
+}
+
+func TestReconcileMavenInheritedDeclarationUncertainty(t *testing.T) {
+	for _, tc := range []struct{ name, parentDep, childDeps, reason string }{
+		{"literal", inheritedLib, "", ""},
+		{"property", strings.Replace(inheritedLib, "<version>1", "<version>${v}", 1), "", "inherited_declarations_unreconciled"},
+		{"redeclared", strings.Replace(inheritedLib, "</dependency>", "<scope>test</scope></dependency>", 1), "<dependencies>" + inheritedLib + "</dependencies>", "maven_inherited_scope_unknown"},
+		{"explicit", strings.Replace(inheritedLib, "</dependency>", "<scope>test</scope></dependency>", 1), "<dependencies>" + strings.Replace(inheritedLib, "</dependency>", "<scope>compile</scope></dependency>", 1) + "</dependencies>", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const member = "app/pom.xml"
+			s := saveFixture(t, map[string]string{
+				"pom.xml": "<project>" + parentGAV + "<properties><v>1</v></properties><dependencies>" + tc.parentDep + "</dependencies></project>",
+				member:    "<project><parent>" + parentGAV + "</parent><artifactId>app</artifactId><properties><v>2</v></properties>" + tc.childDeps + "</project>",
+			}, snapshotOptions())
+			a := cyclone(lib, "")
+			b := bind(s, a, member)
+			b.Scope = "runtime"
+			out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{b}})
+			seen := 0
+			for _, row := range out.Reports[0].Comparisons {
+				if row.MemberID == member {
+					seen++
+					if row.Reason != tc.reason || (row.Status == "supported_match") != (tc.reason == "") {
+						t.Errorf("unexpected inheritance: %+v", row)
+					}
+				}
+			}
+			if seen != 1 {
+				t.Fatalf("got %d declarations for the child", seen)
+			}
+		})
+	}
+}

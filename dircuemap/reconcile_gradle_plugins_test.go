@@ -48,3 +48,27 @@ func TestReconcileGradleCoreJVMPlugins(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileGradleSettingsPlugins(t *testing.T) {
+	for _, tc := range []struct{ name, settings, reason string }{
+		{"plain", "", ""},
+		{"repositories", "dependencyResolutionManagement { repositories { mavenCentral() } }", ""},
+		{"settings_plugin", `plugins { id("org.example.conventions") version "2" }`, "unevaluated_resolution_conditions"},
+		{"settings_script", `apply(from = "conventions.gradle.kts")`, "unevaluated_resolution_conditions"},
+		{"composite", `includeBuild("other")`, "unevaluated_resolution_conditions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const member = "app/build.gradle.kts"
+			s := saveFixture(t, map[string]string{
+				"settings.gradle.kts": tc.settings + "\ninclude(\"app\")",
+				member:                "plugins { java }\ndependencies { implementation(\"org.example:lib:1\") }",
+			}, snapshotOptions())
+			a := cyclone(lib, "")
+			out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{bind(s, a, member)}})
+			rows := out.Reports[0].Comparisons
+			if len(rows) != 1 || rows[0].Reason != tc.reason || (rows[0].Status == "supported_match") != (tc.reason == "") {
+				t.Fatalf("unexpected settings effect: %+v", rows)
+			}
+		})
+	}
+}
