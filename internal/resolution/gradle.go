@@ -129,11 +129,49 @@ func gradleRepositoriesOnly(tokens []gradlelexer.ScriptToken, start int) bool {
 		case g.is(i, "repositories") && g.is(i+1, "{"):
 			i++
 			depth++
+		case g.is(i, "repositoriesMode"):
+			// This selects which repositories apply, not a version.
+			n := gradleRepositoriesMode(g, i)
+			if n == 0 {
+				return false
+			}
+			i += n - 1
 		case !g.is(i, ";"):
 			return false
 		}
 	}
 	return false
+}
+
+// gradleRepositoriesMode returns the token count of a literal assignment such
+// as repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS), or zero.
+func gradleRepositoriesMode(g gradleRules, i int) int {
+	n, call := 1, false
+	switch {
+	case g.is(i+1, "="):
+		n = 2
+	case g.is(i+1, ".") && g.is(i+2, "set") && g.is(i+3, "("):
+		n, call = 4, true
+	default:
+		return 0
+	}
+	if g.is(i+n, "RepositoriesMode") && g.is(i+n+1, ".") {
+		n += 2
+	}
+	if !g.is(i+n, "PREFER_PROJECT") && !g.is(i+n, "PREFER_SETTINGS") && !g.is(i+n, "FAIL_ON_PROJECT_REPOS") {
+		return 0
+	}
+	n++
+	if call {
+		if !g.is(i+n, ")") {
+			return 0
+		}
+		n++
+	}
+	if g.is(i+n, ".") {
+		return 0
+	}
+	return n
 }
 
 var compositeFiles = []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties", "gradle/libs.versions.toml"}
@@ -378,6 +416,12 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 				c.reasons = append(c.reasons, "settings_build_logic_unresolved")
 				if scope.depth != 0 || !gradleRepositoriesOnly(tokens, i) {
 					c.reasons = append(c.reasons, "gradle_build_logic_unresolved")
+				}
+			case "gradle", "getGradle":
+				// The Gradle object can register rules for any project.
+				g := gradleRules{tokens: tokens}
+				if !g.is(i+1, ".") || !g.is(i+2, "startParameter") && !g.is(i+2, "gradleVersion") {
+					c.reasons = append(c.reasons, "settings_build_logic_unresolved", "gradle_build_logic_unresolved")
 				}
 			case "includeBuild":
 				if target := scope.composite(c.root, tokens, i); target != "" {

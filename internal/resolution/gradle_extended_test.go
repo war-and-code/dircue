@@ -168,6 +168,13 @@ func TestGradleSettingsVersionLogic(t *testing.T) {
 		reason   string
 	}{
 		{`dependencyResolutionManagement { repositories { maven { name = "}" } }; repositories { google() } }`, ""},
+		{`dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google() } }`, ""},
+		{`dependencyResolutionManagement { repositoriesMode = RepositoriesMode.PREFER_SETTINGS; repositories { google() } }`, ""},
+		{`dependencyResolutionManagement { repositoriesMode.set(pick()) }`, "gradle_build_logic_unresolved"},
+		{`dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS).also { change() } }`, "gradle_build_logic_unresolved"},
+		{`gradle.rootProject { configurations.all { resolutionStrategy.force("org.a:a:2") } }`, "gradle_build_logic_unresolved"},
+		{`gradle.addProjectEvaluationListener(Rules())`, "gradle_build_logic_unresolved"},
+		{`install(gradle)`, "gradle_build_logic_unresolved"},
 		{`dependencyResolutionManagement { repositories { mavenCentral() }; components { all { change() } } }`, "gradle_build_logic_unresolved"},
 		{`dependencyResolutionManagement { repositories { if (ready) google() } }`, "gradle_build_logic_unresolved"},
 		{`getDependencyResolutionManagement().getVersionCatalogs().named("libs")`, "gradle_build_logic_unresolved"},

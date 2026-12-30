@@ -22,6 +22,12 @@ foo = { module = "com.example:foo", version.ref = "foo" }
     repositories { mavenCentral(); maven { url = uri("https://example.org") } }
     // versionCatalogs { ... }
 }`, true},
+		{"repositories_mode", ".kts", `dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { mavenCentral() }
+}`, true},
+		{"start_parameter", ".kts", `buildCache { local { isEnabled = !gradle.startParameter.isOffline } }`, true},
+		{"root_project_rule", "", `gradle.rootProject { configurations.all { resolutionStrategy.force 'com.example:foo:2.0.0' } }`, false},
 		{"catalog", "", `dependencyResolutionManagement { versionCatalogs { libs { version('foo', '2.0.0') } } }`, false},
 		{"conditional", ".kts", `if (useCustomVersions) { configureCatalog() }`, false},
 		{"interpolated", "", `configureCatalog("$branch")`, false},
