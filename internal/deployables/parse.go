@@ -26,6 +26,8 @@ var (
 	dockerArg      = regexp.MustCompile(`(?i)^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 	dockerEnv      = regexp.MustCompile(`(?i)^\s*ENV\s+(.+)$`)
 	dockerVarRef   = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+	// Build tools treat these forms as remote sources, not directories.
+	remoteSource   = regexp.MustCompile(`^(?i:[a-z][a-z0-9+.-]*://|github\.com/|[^/\\:@\s]+(?::[^/\\@\s]*)?@[^/\\:@\s]+:)`)
 	dockerShellAmp = regexp.MustCompile(`(^|\s)&(\s|$)`)
 	// Only a two-operand cp can establish a source-to-destination transfer.
 	// A third path makes the final operand a directory; matching the first two
@@ -40,6 +42,12 @@ type yamlDocLimitError struct{}
 func (e *yamlDocLimitError) Error() string { return "yaml_document_limit" }
 
 func parse(name string, content []byte) ([]Definition, bool, error) {
+	defs, recognized, err := parseDefinitions(name, content)
+	withholdCredentials(defs)
+	return defs, recognized, err
+}
+
+func parseDefinitions(name string, content []byte) ([]Definition, bool, error) {
 	base := strings.ToLower(path.Base(name))
 	switch {
 	case name == "Procfile":
@@ -834,8 +842,8 @@ func skaffoldDefinitions(doc map[interface{}]interface{}, content []byte) ([]Def
 		if dynamic(image) {
 			coverage, imageQualification = "qualified", "unresolved"
 		}
-		if dynamic(contextDir) || !safeRelative(contextDir) {
-			coverage, contextQualification = "qualified", "unresolved"
+		if contextQualification = sourceQualification(contextDir); contextQualification != "local" {
+			coverage = "qualified"
 		}
 		d := Definition{Kind: "container_build", Provider: "skaffold", Name: bounded(image), Coverage: coverage,
 			Evidence: []Evidence{imageEvidence, contextEvidence}, References: []Reference{
@@ -994,11 +1002,7 @@ func githubDefinitions(doc map[interface{}]interface{}, content []byte) ([]Defin
 					if strings.HasPrefix(strings.ToLower(uses), "docker/build-push-action@") {
 						if inputs, ok := object(step, "with"); ok {
 							if context, ok := stringValue(inputs, "context"); ok {
-								q := "local"
-								if dynamic(context) || !safeRelative(context) {
-									q = "unresolved"
-								}
-								ref := withCheckout(Reference{Kind: "build_context", Value: bounded(context), Qualification: q, Evidence: Evidence{Field: "with.context", Value: bounded(context), Line: lineOf(content, "context:"), Basis: "github-build-push-action"}}, context, earlier)
+								ref := withCheckout(Reference{Kind: "build_context", Value: bounded(context), Qualification: sourceQualification(context), Evidence: Evidence{Field: "with.context", Value: bounded(context), Line: lineOf(content, "context:"), Basis: "github-build-push-action"}}, context, earlier)
 								if ref.CheckoutUnknown && ref.Qualification == "local" {
 									ref.Qualification = "unresolved"
 								} else if ref.CheckoutNamed && ref.Qualification == "local" {
@@ -1342,11 +1346,7 @@ func kubernetesImages(value interface{}, depth int) []string {
 }
 
 func localBuildRef(kind, value string, content []byte, basis string) Reference {
-	qualification := "local"
-	if dynamic(value) || !safeRelative(value) {
-		qualification = "unresolved"
-	}
-	return Reference{Kind: kind, Value: bounded(value), Qualification: qualification, Evidence: Evidence{Field: kind, Value: bounded(value), Line: lineOf(content, kind+":"), Basis: basis}}
+	return Reference{Kind: kind, Value: bounded(value), Qualification: sourceQualification(value), Evidence: Evidence{Field: kind, Value: bounded(value), Line: lineOf(content, kind+":"), Basis: basis}}
 }
 func cloudFormationDefinitions(doc map[interface{}]interface{}, content []byte) ([]Definition, bool, error) {
 	resources, ok := object(doc, "Resources")
@@ -1398,10 +1398,25 @@ func workflowRef(kind, value string, content []byte) Reference {
 }
 func composeRef(filename, kind, value string, content []byte) Reference {
 	q := "local"
-	if dynamic(value) || !safeComposePath(filename, kind, value) {
+	if kind == "build_context" && remoteSource.MatchString(value) && !dynamic(value) {
+		q = "external"
+	} else if dynamic(value) || !safeComposePath(filename, kind, value) {
 		q = "unresolved"
 	}
 	return Reference{Kind: kind, Value: bounded(value), Qualification: q, Evidence: Evidence{Field: kind, Value: bounded(value), Line: lineOf(content, strings.ReplaceAll(kind, "_", "-")+":"), Basis: "compose-build-field"}}
+}
+
+// sourceQualification separates a directory in the scan from a remote source.
+func sourceQualification(value string) string {
+	switch {
+	case dynamic(value):
+		return "unresolved"
+	case remoteSource.MatchString(value):
+		return "external"
+	case !safeRelative(value):
+		return "unresolved"
+	}
+	return "local"
 }
 
 func safeComposePath(filename, kind, value string) bool {

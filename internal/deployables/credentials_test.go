@@ -1,0 +1,134 @@
+package deployables
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestCleanSource(t *testing.T) {
+	for _, value := range []string{
+		"", ".", "./app", "../modules/x", "services/api", "packages/@scope/app", "vendor/lib@1.2.0", "@stable", "alias:stable",
+		"hashicorp/consul/aws", "app.terraform.io/org/mod/aws", "github.com/org/repo//sub", "github.com/org/repo?ref=v1.2.0",
+		"https://charts.example.test/stable", "https://charts.example.test:8443/stable/", "http://localhost:8080/charts", "http://[::1]:8080/charts",
+		"https://example.test/pkg@1.0.0/x.zip", "https://example.test/a%20b/x.zip", "HTTPS://Example.test/X", "oci://registry.example.test/charts",
+		"file://../common", "file:///srv/charts", "s3://bucket/key.zip", "git::https://example.test/x.git//sub?ref=v1.2.0",
+		"https://github.com/org/repo.git#main:docker", "https://${var.host}/x.zip", "https://{{ host }}/x", "${var.source}",
+		"C:\\work\\app", "github.com:org/repo.git",
+	} {
+		if got, ok := cleanSource(value); got != value || !ok {
+			t.Errorf("changed %q to %q (%v)", value, got, ok)
+		}
+	}
+	for value, want := range map[string]string{
+		"https://oauth2:SECRET@example.test/x.git":                                 "https://example.test/x.git",
+		"https://SECRET@example.test/x.git":                                        "https://example.test/x.git",
+		"HTTPS://user:SECRET@example.test:8443/x":                                  "HTTPS://example.test:8443/x",
+		"https://user:SEC@RET@example.test/x":                                      "https://example.test/x",
+		"https://user%3ASECRET@example.test/x":                                     "https://example.test/x",
+		"https://%gg:SECRET@example.test/x":                                        "https://example.test/x",
+		"https://user:SECRET@example.test/x@sha256:0123":                           "https://example.test/x@sha256:0123",
+		"//user:SECRET@example.test/x":                                             "//example.test/x",
+		"https://example.test/x.tgz?token=SECRET":                                  "https://example.test/x.tgz",
+		"https://example.test/x.tgz?ref=v1&token=SECRET#access_token=SECRET":       "https://example.test/x.tgz?ref=v1",
+		"https://example.test/x.tgz?ref=ghp_SECRET":                                "https://example.test/x.tgz",
+		"git::https://oauth2:SECRET@example.test/x.git//sub?ref=v1":                "git::https://example.test/x.git//sub?ref=v1",
+		"git::ssh://git:SECRET@example.test/x.git":                                 "git::ssh://example.test/x.git",
+		"s3::https://s3.example.test/b/m.zip?aws_access_key_secret=SECRET":         "s3::https://s3.example.test/b/m.zip",
+		"b.s3.example.test/m.zip?aws_access_key_id=A&aws_access_key_secret=SECRET": "b.s3.example.test/m.zip",
+		"github.com/org/repo?ref=v1&sshkey=SECRET":                                 "github.com/org/repo?ref=v1",
+		"git@github.com:org/repo.git":                                              "github.com:org/repo.git",
+		"git::git@github.com:org/repo.git?ref=v1&sshkey=SECRET":                    "git::github.com:org/repo.git?ref=v1",
+		"oauth2:SECRET@example.test:org/repo.git":                                  "example.test:org/repo.git",
+		"SECRET@github.com/org/repo":                                               "github.com/org/repo",
+		"https://${var.user}:${var.token}@example.test/x":                          "https://example.test/x",
+		"https://user:SECRET@${var.host}/x":                                        "https://${var.host}/x",
+	} {
+		if got, ok := cleanSource(value); got != want || !ok {
+			t.Errorf("%q: got %q (%v), want %q", value, got, ok, want)
+		}
+	}
+	// The credential's extent is unclear in these.
+	for _, value := range []string{
+		"https://user:SEC/RET@example.test/x", "https://user:1/SECRET@example.test/x", "https://user:1?SECRET@example.test/x", "https://user/SECRET@example.test/x",
+		"https://user:SECRET\\@example.test/x", "https://user:SECRET%40example.test/x", "https:/user:SECRET@example.test/x", "https:user:SECRET@example.test/x",
+		"https://example.test/https://user:SECRET@other.test/x", "user:SECRET@example.test/x", "https:///x", "x y://user:SECRET@example.test/x",
+		"ht\ntps:/\n/user:SECRET@example.test/x", "https://" + strings.Repeat("a", 300) + "/x",
+	} {
+		if got, ok := cleanSource(value); got != withheldText || ok {
+			t.Errorf("%q: got %q (%v)", value, got, ok)
+		}
+	}
+}
+
+func TestDefinitionsWithholdCredentials(t *testing.T) {
+	const url = "https://oauth2:SECRET@example.test/x.git"
+	for _, tc := range []struct {
+		name, file, content string
+		want                []string // kind, value and qualification
+	}{
+		{"terraform", "main.tf", "module \"m\" {\n  source = \"git::" + url + "?ref=v1\"\n}\n", []string{"module_source git::https://example.test/x.git?ref=v1 external"}},
+		{"terraform_clean", "main.tf", "module \"m\" {\n  source = \"hashicorp/consul/aws\"\n}\n", []string{"module_source hashicorp/consul/aws external"}},
+		{"terraform_unclear", "main.tf", "module \"m\" {\n  source = \"https://user:SEC/RET@example.test/x\"\n}\n", []string{"module_source [value-withheld] withheld_value"}},
+		{"helm", "Chart.yaml", "apiVersion: v2\nname: c\nversion: password=SECRET\nappVersion: ghp_SECRET\ndependencies:\n- name: d\n  version: token=SECRET\n  repository: " + url + "\n",
+			[]string{"chart_dependency name:d external", "chart_dependency repository:https://example.test/x.git external", "chart_dependency version:[value-withheld] withheld_value"}},
+		{"helm_clean", "Chart.yaml", "apiVersion: v2\nname: c\nversion: 1.0.0\ndependencies:\n- name: d\n  version: ^1.2.0\n  repository: \"@stable\"\n- name: e\n  repository: file://../e\n",
+			[]string{"chart_dependency name:d external", "chart_dependency name:e external", "chart_dependency repository:@stable external", "chart_dependency repository:file://../e external", "chart_dependency version:^1.2.0 external"}},
+		{"compose", "compose.yaml", "services:\n  a:\n    build: " + url + "#main\n  b:\n    build:\n      context: oauth2:SECRET@example.test:org/x.git\n  c:\n    build: ./c\n",
+			[]string{"build_context https://example.test/x.git#main external", "build_context example.test:org/x.git external", "build_context ./c local"}},
+		{"gitlab", ".gitlab-ci.yml", "include:\n- remote: " + url + "\n- remote: https://example.test/ci.yml\n- component: example.test/a/b@1.0\n  inputs:\n    token: SECRET\n- " + url + "\n- local: /ci/a.yml\n",
+			[]string{"include component:example.test/a/b@1.0 external", "include https://example.test/x.git external", "include inputs:[value-withheld] withheld_value", "include local:/ci/a.yml local", "include remote:https://example.test/ci.yml external", "include remote:https://example.test/x.git external"}},
+		{"github", ".github/workflows/a.yml", "name: Clone " + url + "\non: push\njobs:\n  a:\n    steps:\n    - uses: docker/build-push-action@v6\n      with:\n        context: " + url + "\n",
+			[]string{"action docker/build-push-action@v6 external", "build_context https://example.test/x.git external"}},
+		{"skaffold", "skaffold.yaml", "apiVersion: skaffold/v4beta1\nkind: Config\nbuild:\n  artifacts:\n  - image: a\n    context: " + url + "\n", []string{"image a declared", "build_context https://example.test/x.git external"}},
+		{"skaffold_local", "skaffold.yaml", "apiVersion: skaffold/v4beta1\nkind: Config\nbuild:\n  artifacts:\n  - image: a\n    context: services/a\n", []string{"build_context services/a local"}},
+		{"sam", "template.yaml", "AWSTemplateFormatVersion: \"2010-09-09\"\nResources:\n  A:\n    Type: AWS::Serverless::Function\n    Properties:\n      CodeUri: s3://bucket/a.zip?token=SECRET\n  B:\n    Type: AWS::Serverless::Function\n    Properties:\n      CodeUri: src/b\n", []string{"code_uri s3://bucket/a.zip external", "code_uri src/b local"}},
+		{"kubernetes", "job.yaml", "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: a\nspec:\n  template:\n    spec:\n      containers:\n      - name: a\n        image: repo/a:1@sha256:" + strings.Repeat("0", 64) + "\n",
+			[]string{"image repo/a:1@sha256:" + strings.Repeat("0", 64) + " external"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defs, _, err := parse(tc.file, []byte(tc.content))
+			if err != nil || len(defs) == 0 {
+				t.Fatalf("got %d definitions: %v", len(defs), err)
+			}
+			data, err := json.Marshal(defs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{"SECRET", "SEC/", "oauth2"} {
+				if strings.Contains(string(data), text) {
+					t.Errorf("%q retained: %s", text, data)
+				}
+			}
+			got := map[string]bool{}
+			for _, d := range defs {
+				for _, r := range d.References {
+					got[r.Kind+" "+r.Value+" "+r.Qualification] = true
+				}
+			}
+			for _, want := range tc.want {
+				if !got[want] {
+					t.Errorf("missing %q in %v", want, got)
+				}
+			}
+		})
+	}
+}
+
+func FuzzCleanSource(f *testing.F) {
+	for _, seed := range []string{"x", "git::", "#f", "?ref=v1", ":8443", "\\", "//", "%40", "${v}"} {
+		f.Add(seed, seed)
+	}
+	f.Fuzz(func(t *testing.T, before, after string) {
+		// Text next to a complete userinfo must not bring it back.
+		value := before + "https://user:SECRET@example.test/" + after
+		if got, _ := cleanSource(value); strings.Contains(got, "SECRET") && !strings.Contains(before+after, "SECRET") {
+			t.Fatalf("%q kept %q", value, got)
+		}
+		if again, ok := cleanSource(value); ok {
+			if twice, _ := cleanSource(again); twice != again {
+				t.Fatalf("%q is not stable: %q then %q", value, again, twice)
+			}
+		}
+	})
+}
