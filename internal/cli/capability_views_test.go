@@ -41,7 +41,9 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 		t.Fatalf("commands=%d kind=%s", len(contract.Commands), contract.Kind)
 	}
 	flagLine := regexp.MustCompile(`(?m)^\s+(?:-[A-Za-z0-9],\s+)?--([a-z0-9-]+)(?:\s|$)`)
+	commands := make(map[string]cliCommandContract, len(contract.Commands))
 	for _, command := range contract.Commands {
+		commands[strings.Join(command.Path, " ")] = command
 		help, stderr, err := invoke(append(append([]string{}, command.Path[1:]...), "--help")...)
 		if err != nil || stderr != "" {
 			t.Fatalf("%v: %s %v", command.Path, stderr, err)
@@ -73,20 +75,17 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 			t.Fatal("single-file falsely mapped to directory schema")
 		}
 	}
-	var mapCommand *cliCommandContract
-	for i := range contract.Commands {
-		if strings.Join(contract.Commands[i].Path, " ") == "dircue map" {
-			mapCommand = &contract.Commands[i]
-			break
+	snapshotRestrictions := strings.Join(commands["dircue snapshot"].Restrictions, " ")
+	for _, want := range []string{"--cache", "outside the source", "DIRCUE_CACHE_DIR", "--cpu-limit", "--memory-limit", "cooperative"} {
+		if !strings.Contains(snapshotRestrictions, want) {
+			t.Errorf("snapshot restrictions omit %q: %q", want, snapshotRestrictions)
 		}
 	}
-	if mapCommand == nil {
-		t.Fatal("CLI catalog omits the map command")
+	mapRestrictions := strings.Join(commands["dircue map"].Restrictions, " ")
+	if !strings.Contains(mapRestrictions, "bifrost-code-query-json") {
+		t.Fatalf("map attachment contract omits a supported provider: %q", mapRestrictions)
 	}
-	if restrictions := strings.Join(mapCommand.Restrictions, " "); !strings.Contains(restrictions, "bifrost-code-query-json") {
-		t.Fatalf("map attachment contract omits a supported provider: %q", restrictions)
-	}
-	if !strings.Contains(strings.Join(mapCommand.Restrictions, " "), "--resolution-units cannot be used with --forest") {
+	if !strings.Contains(mapRestrictions, "--resolution-units cannot be used with --forest") {
 		t.Fatal("missing forest restriction")
 	}
 	for _, extra := range [][]string{{"--resolution-units"}, {"--namespace", "maven:example"}, {"--attach", "syft-json=absent.json"}, {"--attach-binding", "caller-asserted"}} {
@@ -94,12 +93,9 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 			t.Fatalf("accepted %v in forest mode", extra)
 		}
 	}
-	var reconcileFound, bindingsFound bool
-	for _, command := range contract.Commands {
-		if strings.Join(command.Path, " ") == "dircue reconcile" {
-			reconcileFound = strings.Contains(strings.Join(command.Restrictions, " "), "--bindings") && len(command.OutputContracts) == 1 && command.OutputContracts[0] == "reconciliation"
-		}
-	}
+	reconcile := commands["dircue reconcile"]
+	reconcileFound := strings.Contains(strings.Join(reconcile.Restrictions, " "), "--bindings") && len(reconcile.OutputContracts) == 1 && reconcile.OutputContracts[0] == "reconciliation"
+	var bindingsFound bool
 	for _, resource := range contract.SchemaResources {
 		if resource.Name == "report-bindings" && resource.Scope == "input document" {
 			bindingsFound = true
