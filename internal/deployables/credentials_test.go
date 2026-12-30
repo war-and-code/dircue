@@ -246,3 +246,22 @@ func TestEmbeddedSourceCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestSourceScreenBounds(t *testing.T) {
+	// Truncating before the @ hides the information needed to recognize
+	// split userinfo. The retained prefix must not become a source.
+	raw := "https://token.dot/CANARY_" + strings.Repeat("x", DefaultStringBytes) + "@example.test/repo"
+	defs, _, err := parse("compose.yaml", []byte("services:\n  app:\n    build: "+raw+"\n    image: "+raw+"\n"))
+	if err != nil || len(defs) != 1 || len(defs[0].References) != 2 {
+		t.Fatalf("Compose fixture: %v", err)
+	}
+	for _, r := range defs[0].References {
+		if r.Qualification != withheldState || r.Value != withheldText || r.Evidence.Value != withheldText {
+			t.Error("oversized URL retained as a partial source")
+		}
+	}
+	// Replacing short malformed URLs with a placeholder can grow a name.
+	if got := scrubURLs(strings.Repeat("a://? ", DefaultStringBytes/6)); len(got) > DefaultStringBytes {
+		t.Error("screening expanded a value beyond the string budget")
+	}
+}

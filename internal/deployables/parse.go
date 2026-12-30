@@ -1583,6 +1583,10 @@ func safeRelative(s string) bool {
 }
 func bounded(s string) string {
 	if len(s) > DefaultStringBytes {
+		// A truncated credential can lose the @ that marks its end.
+		if strings.Contains(s, "@") {
+			return withheldText
+		}
 		return s[:DefaultStringBytes]
 	}
 	return s

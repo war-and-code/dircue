@@ -73,10 +73,14 @@ func scrubURLs(s string) string {
 	if !strings.Contains(s, "://") {
 		return s
 	}
-	return embeddedURL.ReplaceAllStringFunc(s, func(raw string) string {
-		cleaned, _ := cleanSource(raw, "")
-		return cleaned
+	cleaned := embeddedURL.ReplaceAllStringFunc(s, func(raw string) string {
+		source, _ := cleanSource(raw, "")
+		return source
 	})
+	if len(cleaned) > DefaultStringBytes {
+		return withheldText
+	}
+	return cleaned
 }
 
 // cleanField handles the "name:value" text that a list of maps produces.
@@ -106,6 +110,9 @@ func cleanField(s string) (string, bool) {
 // revision, which is kept. Other text is unchanged. It withholds a value when
 // it cannot tell which part is a credential.
 func cleanSource(value, revision string) (string, bool) {
+	if value == withheldText {
+		return withheldText, false
+	}
 	if value == "." || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") {
 		return scrubURLs(value), true
 	}
