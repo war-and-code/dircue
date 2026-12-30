@@ -86,7 +86,7 @@ Investigate any post-publication failure before changing source or versions. The
 After PyPI publication, pin the version in the project that invokes dircue:
 
 ```sh
-uv add 'dircue==1.0.1'
+uv add 'dircue==2.0.0'
 uv sync --locked
 uv run dircue --version
 ```

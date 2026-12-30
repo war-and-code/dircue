@@ -18,18 +18,18 @@ Every fact carries evidence identifying its source file and rule; a source span 
 
 `dircue` started as "just" a Linguist-compatible language profiler, and that's still a supported use case. `dirq` is a shorter alias for `dircue`.
 
-The [design principles](docs/DESIGN_PRINCIPLES.md) explain the trade-offs behind defaults, user control and evidence honesty. The [compatibility policy](docs/COMPATIBILITY.md) says what stays stable across 1.x, and the [CHANGELOG](CHANGELOG.md) says what changed in each version.
+The [design principles](docs/DESIGN_PRINCIPLES.md) explain the trade-offs behind defaults, user control and evidence honesty. The [compatibility policy](docs/COMPATIBILITY.md) says what stays stable within a major version, and the [CHANGELOG](CHANGELOG.md) says what changed in each version.
 
 Use [`dircue map --resolution-units --json`](docs/RESOLUTION.md) to see which projects share a manifest, lockfile or other dependency input. Compare two saved maps to find affected units. You can also [compare direct Maven declarations with package reports](docs/DEPENDENCY_RECONCILIATION.md) or [plan follow-up work](docs/MAP.md) with your own tool descriptors. The [Go API](docs/GO_API.md) builds maps in process.
 
 For large checkouts, run [`dircue map scope --base HEAD~1 --head HEAD`](docs/SCOPED_INPUTS.md) at the repository root to select units affected by changed inputs. Use [`dircue history --first-parent --composition`](docs/FACT_CACHE_HISTORY.md) for a local time series or [`dircue map --forest --forest-details`](docs/FOREST_DETAILS.md) to profile a directory of repositories.
 
-## One-shot profile in the v2 candidate
+## One-shot profile
 
-Build this checkout with `make build`, then run
+Capture one snapshot of a committed tree:
 
 ```sh
-bin/dircue snapshot --source git --rev HEAD --resolution-units --lockfiles --content --json .
+dircue snapshot --source git --rev HEAD --resolution-units --lockfiles --content --json .
 ```
 
 The [snapshot guide](docs/SNAPSHOT.md) explains the nested map and profile, optional observers, reading limits and Go module migration. Add `--targets` to inventory loose artifacts, archives and container definitions. [Compare two saved snapshots](docs/SNAPSHOT_COMPARE.md) offline with `dircue compare --json base.json head.json`. Use [offline reconciliation](docs/RECONCILE.md) to check package reports against saved declarations, inspect their graphs and see which projects they cover. The existing language, map and analysis commands remain available.
@@ -82,7 +82,7 @@ dircue map locate map.json results.sarif > located.sarif     # which component o
 dircue map --forest /disk                                    # nested repositories, dependency trees and the rest
 ```
 
-The v2 candidate includes an in-process [Go API](docs/GO_API.md) and a typed [Python API](docs/PYTHON_API.md) in each platform wheel. Both support snapshots, comparisons and offline report reconciliation.
+Version 2 includes an in-process [Go API](docs/GO_API.md) and a typed [Python API](docs/PYTHON_API.md) in each platform wheel. Both support snapshots, comparisons and offline report reconciliation.
 
 Attached reports add facts and run coverage to the map. The [map guide](docs/MAP.md) documents the node and edge model, limits, source binding, attachments, comparison, routing and SARIF annotation.
 
@@ -104,35 +104,35 @@ Check the exit status before consuming stdout:
 
 ## Install
 
-Each release has platform archives and Python wheels, which contain the same Go executable, plus a signed `SHA256SUMS` manifest. Version 1.0.1 is also available on [PyPI](https://pypi.org/project/dircue/1.0.1/). There is no published container image.
+Each release has platform archives and Python wheels, which contain the same Go executable, plus a signed `SHA256SUMS` manifest. The wheels are also on [PyPI](https://pypi.org/project/dircue/). There is no published container image.
 
 ```sh
 # Add dircue to a Python project's dependencies, then use its environment
-uv add 'dircue==1.0.1'
+uv add 'dircue==2.0.0'
 uv sync --locked
 uv run dircue --version
 
 # Or run without adding a project dependency
-uvx dircue@1.0.1 map --summary /path/to/checkout
+uvx dircue@2.0.0 map --summary /path/to/checkout
 ```
 
 ```sh
-# After v2.0.0 publication, with Go 1.26.0 or later
+# With Go 1.26.0 or later
 go install github.com/war-and-code/dircue/v2@v2.0.0           # dircue
 go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # dirq, the same program
 
 # Release archive + checksum verification (Linux amd64 shown; substitute your platform)
-curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/dircue_1.0.0_linux_amd64.tar.gz
-curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/SHA256SUMS
+curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v2.0.0/dircue_2.0.0_linux_amd64.tar.gz
+curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v2.0.0/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf dircue_1.0.0_linux_amd64.tar.gz
+tar -xzf dircue_2.0.0_linux_amd64.tar.gz
 mkdir -p "$HOME/.local/bin"
 install -m 755 dircue "$HOME/.local/bin/dircue"
 ln -sf dircue "$HOME/.local/bin/dirq"    # the archive's dirq is this same link
 
 # Python wheel via uv (offline-compatible; the launcher only invokes the bundled Go binary)
 uvx --from \
-  https://github.com/war-and-code/dircue/releases/download/v1.0.0/dircue-1.0.0-py3-none-manylinux_2_17_x86_64.whl \
+  https://github.com/war-and-code/dircue/releases/download/v2.0.0/dircue-2.0.0-py3-none-manylinux_2_17_x86_64.whl \
   dircue map --summary /path/to/checkout    # the wheel also installs dirq
 ```
 
@@ -146,14 +146,14 @@ Every release asset has a GitHub build attestation (SLSA provenance), and `SHA25
 # Install the GitHub CLI (https://cli.github.com) and cosign (https://docs.sigstore.dev/cosign/system_config/installation)
 
 # 1. Verify the SLSA build provenance attestation for any asset (example: the Linux amd64 archive)
-gh attestation verify dircue_1.0.0_linux_amd64.tar.gz \
+gh attestation verify dircue_2.0.0_linux_amd64.tar.gz \
   --repo war-and-code/dircue \
   --signer-workflow war-and-code/dircue/.github/workflows/release-candidate.yml \
   --source-ref refs/heads/main
 
 # 2. Download the Sigstore bundle alongside SHA256SUMS
-curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/SHA256SUMS
-curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/SHA256SUMS.sigstore.json
+curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v2.0.0/SHA256SUMS
+curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v2.0.0/SHA256SUMS.sigstore.json
 
 # 3. Verify the cosign signature on SHA256SUMS
 cosign verify-blob \
@@ -182,10 +182,10 @@ CGO_ENABLED=0 go build -trimpath -o bin/dircue .
 Build a local image from the tagged source and run it with the network denied and the source mounted read-only:
 
 ```sh
-docker build --build-arg VERSION=1.0.0 -t dircue:1.0.0 .
+docker build --build-arg VERSION=2.0.0 -t dircue:2.0.0 .
 docker run --rm --network none \
   -v /path/to/checkout:/repo:ro \
-  dircue:1.0.0 map --json /repo
+  dircue:2.0.0 map --json /repo
 ```
 
 The image runs as an unprivileged user and includes `dirq` but not the structural worker. Mounted source must be readable by that user; `--user` can match your pipeline's permissions.
@@ -194,7 +194,7 @@ The image runs as an unprivileged user and includes `dirq` but not the structura
 
 Version 0.9 kept the documented legacy Linguist CLI and JSON as a compatibility target.
 
-The [`dircue map`](docs/MAP.md) document is the primary 1.x contract, and the [compatibility policy](docs/COMPATIBILITY.md) lists every surface 1.x keeps stable.
+Version 2 keeps the 1.x commands and their documents, and adds snapshots. The [compatibility policy](docs/COMPATIBILITY.md) lists the stable surfaces and what changed from 1.x.
 
 Against the published 0.9.0 executable, 227 of 278 compatibility cases produce identical stdout and stderr; 51 have output changes, with no exit-status changes. Strict raw Linguist output matches for committed trees, ordinary directories and unborn repositories. See the [comparison receipt](tests/compatibility_v100/results/v090-compatibility.json).
 

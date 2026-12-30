@@ -1,6 +1,6 @@
 # Python API
 
-The v2 candidate wheels include a typed `dircue` package for Python 3.10 and newer. Install the wheel for your [platform](DISTRIBUTION.md) in the Python environment that runs your application. Before publication, use a local candidate wheel with `python -m pip install --no-index --no-deps /path/to/dircue-…whl`. After publication, use `python -m pip install 'dircue>=2,<3'` or `uv add 'dircue>=2,<3'`.
+The v2 wheels include a typed `dircue` package for Python 3.10 and newer. Install the wheel for your [platform](DISTRIBUTION.md) in the Python environment that runs your application. Use `python -m pip install 'dircue>=2,<3'` or `uv add 'dircue>=2,<3'`. For a local wheel, use `python -m pip install --no-index --no-deps /path/to/dircue-…whl`.
 
 The package has no third-party runtime dependencies. Each profiling or comparison call starts the bundled executable directly with an argument list. Importing the module starts no process. The wrapper never searches `PATH` for dircue, evaluates a shell command or downloads a binary. The package includes `py.typed`. See the [v2 compatibility policy](COMPATIBILITY.md).
 

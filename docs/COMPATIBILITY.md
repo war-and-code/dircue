@@ -1,14 +1,14 @@
 # Compatibility policy
 
-## v2.0.0 candidate
+## Version 2
 
-The staged Go module is `github.com/war-and-code/dircue/v2`. The complete supported Go library surface is `github.com/war-and-code/dircue/v2/dircuemap`, `github.com/war-and-code/dircue/v2/pkg/mapdoc` and `github.com/war-and-code/dircue/v2/schema`. Go treats v1 and v2 types as distinct. See the [Go API](GO_API.md) and [snapshot migration guide](SNAPSHOT.md).
+The Go module is `github.com/war-and-code/dircue/v2`. The complete supported Go library surface is `github.com/war-and-code/dircue/v2/dircuemap`, `github.com/war-and-code/dircue/v2/pkg/mapdoc` and `github.com/war-and-code/dircue/v2/schema`. Go treats v1 and v2 types as distinct. See the [Go API](GO_API.md) and [snapshot migration guide](SNAPSHOT.md).
 
 Across v2 releases the documented Go functions, types and fields remain source compatible. Use keyed struct literals to allow additive fields. The root package and `cmd/dirq` are commands. All `internal/` packages, including build-system parsers and embedded dependencies, are private.
 
 The [Python wheel API](PYTHON_API.md) supports Python 3.10+ on the published wheel platforms. The `dircue` functions `get_binary_path`, `version`, `run`, `snapshot`, `compare_snapshots`, `reconcile`, `map` and `scope`, their documented arguments and returns, and the `DircueError` hierarchy and diagnostic attributes are supported throughout v2. New optional keywords may be added. Private modules, exception wording and the installation path are implementation details. Returned JSON follows the corresponding CLI document versions. Check coverage before interpreting missing evidence.
 
-Build this candidate with `make build`. **After the v2.0.0 tag is published**, install either command with the corresponding module path.
+Install either command from the v2.0.0 tag, or build a checkout with `make build`.
 
 ```sh
 go install github.com/war-and-code/dircue/v2@v2.0.0
@@ -20,7 +20,7 @@ Some map values changed from 1.12.0 in two maintenance releases.
 - [1.12.1](releases/1.12.1.md) removed user information, queries and fragments from supported deployment URLs. Terraform `ref=` and build context fragments can still retain recognizable Git revisions. Remote build contexts became `external`. The patch also screened sensitive Maven versions, archive names, registry labels and Python dependency markers.
 - [1.12.2](releases/1.12.2.md) restored Docker action tags and supported digests, excluded withheld images from relationship matching, and corrected project ownership and executable naming.
 
-The 2.0.0 candidate carries these fixes into snapshots and extends version screening to credential-like prerelease and build identifiers, including Cargo package and workspace versions. A resolution condition can name one `package`. Gradle settings and build logic that can change dependency resolution qualify the unit fingerprint and version comparisons. Regenerate saved snapshots to capture the new conditions and use the same version for both sides of a comparison.
+Version 2.0.0 carries these fixes into snapshots and extends version screening to credential-like prerelease and build identifiers, including Cargo package and workspace versions. A resolution condition can name one `package`. Gradle settings and build logic that can change dependency resolution qualify the unit fingerprint and version comparisons. Regenerate saved snapshots to capture the new conditions and use the same version for both sides of a comparison.
 
 Version 2.0.0 raises the default registry configuration limit from 64 to 512 files per ecosystem. The maximum stays 4,096. A repository with more than 64 of these files in one ecosystem can report more declarations, and its registry coverage can change from `partial` to `complete`. For other repositories only the recorded limit changes, so saved registry reports and maps can still differ from 1.12.2 in that value. To keep the 1.x default:
 
@@ -30,7 +30,7 @@ Version 2.0.0 raises the default registry configuration limit from 64 to 512 fil
 
 See [ecosystem budgets](ECOSYSTEM_BUDGETS.md) for the other limits.
 
-The candidate retains the documented legacy commands. The new `snapshot` command emits a JSON envelope with its own schema version. Read each nested section according to its own version and coverage. See the [staged release notes](releases/2.0.0.md).
+Version 2 retains the documented legacy commands. The new `snapshot` command emits a JSON envelope with its own schema version. Read each nested section according to its own version and coverage. See the [release notes](releases/2.0.0.md).
 
 ## 1.x compatibility surfaces
 

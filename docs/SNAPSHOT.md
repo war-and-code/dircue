@@ -33,7 +33,7 @@ Use `--shapes --suppress-names` to omit shape field names. Other sections still 
 
 ## Go migration
 
-Change the module requirement to `github.com/war-and-code/dircue/v2`. Update imports of both `dircuemap` and `pkg/mapdoc` together. A v1 package and a v2 package with the same exported names have distinct Go types. From this checkout, build with `make build`. Use the [tagged install commands](DISTRIBUTION.md#go-module-installation) after publication.
+Change the module requirement to `github.com/war-and-code/dircue/v2`. Update imports of both `dircuemap` and `pkg/mapdoc` together. A v1 package and a v2 package with the same exported names have distinct Go types. Build a checkout with `make build`, or use the [tagged install commands](DISTRIBUTION.md#go-module-installation).
 
 ```go
 import "github.com/war-and-code/dircue/v2/dircuemap"

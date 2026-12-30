@@ -86,7 +86,7 @@ Literal Gradle plugin blocks and plugin applications are accepted only for `java
 
 Python uv overrides, constraints, exclusions and sources qualify the named packages. So do npm `overrides`, Yarn `resolutions`, pnpm overrides and patched dependencies. A pnpm selector such as `foo@1.0.0 > bar` qualifies both named packages. A selector that cannot be safely parsed qualifies every declaration in the unit. A lifecycle script at the Node workspace root can affect every member. A member's script alone does not qualify its siblings.
 
-Reconciliation reads only the saved evidence. Regenerate snapshots made with earlier candidates to capture updated selector and settings qualifications.
+Reconciliation reads only the saved evidence. Regenerate a snapshot after upgrading dircue to capture updated selector and settings qualifications.
 
 For Go modules `goarch`, `goos` and `type=module` may qualify a PURL without changing the module key. A CycloneDX group and name must reconstruct the exact module path when joined with a slash. For example, `example.org` and `lib/v2` identify `example.org/lib/v2`. Without a group the full path or its final segment can corroborate the PURL. PyPI, NuGet and Cargo package IDs have no group in these rules. A nonempty group makes the identity uncertain.
 

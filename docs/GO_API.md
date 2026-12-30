@@ -1,6 +1,6 @@
 # Go API
 
-The staged v2 module supports exactly three library packages. Import them with the `github.com/war-and-code/dircue/v2/` prefix.
+The v2 module supports exactly three library packages. Import them with the `github.com/war-and-code/dircue/v2/` prefix.
 
 | Package | Use |
 | --- | --- |
