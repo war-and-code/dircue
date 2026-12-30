@@ -99,6 +99,7 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 	inputs := map[string]mapdoc.ResolutionInput{}
 	replacement := false
 	var legacy, shared []string
+	centralInput := false
 	for _, in := range u.Inputs {
 		if !charge(remaining) {
 			return finish(out, append(reasons, "declaration_work_limit"))
@@ -110,8 +111,13 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		if slices.Contains(in.Roles, "legacy-packages") {
 			legacy = append(legacy, in.Path)
 		}
-		if u.Ecosystem == "nuget" && sharedBuildInput(in.Path) && slices.Contains(in.Roles, "manifest-or-import") {
-			shared = append(shared, in.Path)
+		if u.Ecosystem == "nuget" && slices.Contains(in.Roles, "manifest-or-import") {
+			if sharedBuildInput(in.Path) {
+				shared = append(shared, in.Path)
+			}
+			if strings.EqualFold(path.Base(in.Path), "Directory.Packages.props") {
+				centralInput = true
+			}
 		}
 		if u.Ecosystem == "go" {
 			if p, ok := x.projects[in.Path]; ok {
@@ -128,10 +134,15 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 	}
 	links := map[string]*nugetEvidence{}
 	if u.Ecosystem == "nuget" && u.NuGetLinks != nil && u.NuGetLinks.RuleSet == mapdoc.NuGetLinksRuleSet {
+		// The NuGet adapter marks shared PackageReference items in central
+		// props as unmodeled, including when no member references exist.
+		// Missing lock evidence alone does not imply shared declarations.
+		uncertainCentral := len(u.NuGetLinks.Links) == 0
 		for _, l := range u.NuGetLinks.Links {
 			if !charge(remaining) {
 				return finish(out, append(reasons, "declaration_work_limit"))
 			}
+			uncertainCentral = uncertainCentral || l.Reason == "unmodeled_input"
 			key := l.Project + "\x00" + strings.ToLower(l.PackageID)
 			e := links[key]
 			if e == nil {
@@ -139,6 +150,9 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 				links[key] = e
 			}
 			e.observe(l)
+		}
+		if centralInput && uncertainCentral && u.NuGetLinks.Status == "partial" {
+			reasons = append(reasons, "inherited_declarations_unreconciled")
 		}
 	}
 	conditions, ok := x.versionConditions(u, remaining)

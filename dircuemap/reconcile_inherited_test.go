@@ -106,3 +106,31 @@ func TestReconcileInheritedDeclarations(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileSharedNuGetManagementAndImports(t *testing.T) {
+	const management = `<PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Serilog" Version="3.1.1"/></ItemGroup>`
+	const reference = `<ItemGroup><PackageReference Include="Log" Version="1.0.0"/></ItemGroup>`
+	for _, tc := range []struct {
+		name, path, imported, local string
+		partial                     bool
+	}{
+		{"central_reference", "Directory.Packages.props", reference, "", true},
+		{"mixed", "Directory.Packages.props", management + reference, `<ItemGroup><PackageReference Include="Serilog"/></ItemGroup>`, true},
+		{"central_versions_only", "Directory.Packages.props", management, "", false},
+		{"central_without_lock", "Directory.Packages.props", management, `<ItemGroup><PackageReference Include="Serilog"/></ItemGroup>`, false},
+		{"targets", "Directory.Build.targets", reference, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := saveFixture(t, map[string]string{
+				tc.path:      "<Project>" + tc.imported + "</Project>",
+				"App.csproj": `<Project Sdk="Microsoft.NET.Sdk">` + tc.local + "</Project>",
+			}, snapshotOptions())
+			a := cyclone("", "")
+			out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{bind(s, a, "App.csproj")}})
+			const reason = "inherited_declarations_unreconciled"
+			if slices.Contains(out.Reasons, reason) != tc.partial || slices.Contains(out.Reports[0].Reasons, reason) != tc.partial || tc.partial && out.Coverage != "partial" {
+				t.Fatalf("unexpected shared input coverage: %+v", out)
+			}
+		})
+	}
+}
