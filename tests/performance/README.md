@@ -8,7 +8,7 @@ Each tool gets three warmups and 20 recorded runs, alternating execution order. 
 
 ## Reproduce
 
-Requires Docker, Go 1.26.6+, Git, Python 3, and enough space for approximately 1.7 GiB of fetched checkouts plus a copy on a Docker volume and container images. Run from the repository root. Fetching uses the network; measured scans run with networking disabled. Public checkouts are shallow; the separate [stress suite](../stress/README.md) tests packed history and larger synthetic inputs.
+Requires Docker, Go 1.26.12+, Git, Python 3, and enough space for approximately 1.7 GiB of fetched checkouts plus a copy on a Docker volume and container images. Run from the repository root. Fetching uses the network; measured scans run with networking disabled. Public checkouts are shallow; the separate [stress suite](../stress/README.md) tests packed history and larger synthetic inputs.
 
 ```sh
 make reference
@@ -16,7 +16,7 @@ python3 tests/performance/fetch.py
 mkdir -p .cache/performance bin
 # Select arm64 or amd64 to match the Docker engine, not necessarily the host.
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath \
-  -ldflags '-s -w -X dircue/internal/cli.Version=0.1.0' \
+  -ldflags '-s -w -X github.com/war-and-code/dircue/v2/internal/cli.Version=2.0.0-rc.1' \
   -o bin/dircue-linux-arm64 .
 docker volume create dircue-benchmark-corpus
 python3 tests/performance/receipt.py --candidate bin/dircue-linux-arm64

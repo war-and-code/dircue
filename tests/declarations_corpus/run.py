@@ -192,7 +192,14 @@ def main():
             elif source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
-        own_spec = {'facts': [{'id': 'go.mod', 'project': {'name': 'dircue'}}, {'id': 'go.mod', 'references': {'kind': 'go-local-replacement', 'target': 'third_party/go-enry/go.mod', 'target_status': 'present'}}]}
+        own_spec = {
+            'facts': [
+                {'id': 'go.mod', 'project': {'name': 'github.com/war-and-code/dircue/v2'}},
+                {'id': 'tests/upstream/go_git/go.mod', 'references': {
+                    'kind': 'go-local-replacement', 'target': 'go.mod', 'target_status': 'present'}},
+            ],
+            'forbidden_facts': [{'id': 'go.mod', 'references': {'kind': 'go-local-replacement'}}],
+        }
         cases.append(('dircue-selected-working-tree', own, own_spec, ['directory'], {'selection': 'working-tree tracked and nonignored untracked files; no .git or ignored .cache', 'inventory': inventory(own)}))
     if 'multi-workspace' in selected_cases:
         synth = output / 'synthetic-input'
