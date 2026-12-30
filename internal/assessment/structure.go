@@ -150,6 +150,7 @@ func structurePopulationKey(population, ecosystem, role string) string {
 // and fails when one is missing.
 var diagnosticRelationshipScopeTable = map[string]string{
 	"native-build-unresolved": "both",
+	"nuget-id-list-withheld":  "dependencies",
 	// Cargo workspace membership.
 	"cargo-ambiguous-workspace":             "membership",
 	"cargo-conflicting-workspace":           "membership",

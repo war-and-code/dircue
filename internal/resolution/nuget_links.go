@@ -248,6 +248,9 @@ func parseNuGetSource(data []byte, index *nugetIndex) nugetSource {
 				}
 				v := nugetDeclaration{id: attrs["include"], version: attrs["version"], uncertain: cond || parent != "itemgroup"}
 				if !resolutionrules.LiteralNuGetID(v.id) {
+					// Invalid and unevaluated IDs (including MSBuild item
+					// lists) cannot name a single package in the link table.
+					v.id = ""
 					out.uncertain = true
 				}
 				for key, value := range attrs {
