@@ -18,16 +18,17 @@ import (
 // SnapshotSelection records the selected population and limits that affect
 // local comparisons. Scheduling and cache settings do not define a population.
 type SnapshotSelection struct {
-	Version                 string `json:"version"`
-	ScopeSHA256             string `json:"scope_sha256,omitempty"`
-	TreeSize                int    `json:"tree_size"`
-	FileBytes               int64  `json:"file_bytes"`
-	SummarizeTrees          bool   `json:"summarize_trees"`
-	ErrorPolicy             string `json:"error_policy"`
-	ResolutionWork          int    `json:"resolution_work"`
-	ResolutionFiles         int    `json:"resolution_files"`
-	ResolutionBytes         int64  `json:"resolution_bytes"`
-	ResolutionLockfileBytes int64  `json:"resolution_lockfile_bytes"`
+	Version                   string `json:"version"`
+	ScopeSHA256               string `json:"scope_sha256,omitempty"`
+	AncestorInputsUninspected bool   `json:"ancestor_inputs_uninspected,omitempty"`
+	TreeSize                  int    `json:"tree_size"`
+	FileBytes                 int64  `json:"file_bytes"`
+	SummarizeTrees            bool   `json:"summarize_trees"`
+	ErrorPolicy               string `json:"error_policy"`
+	ResolutionWork            int    `json:"resolution_work"`
+	ResolutionFiles           int    `json:"resolution_files"`
+	ResolutionBytes           int64  `json:"resolution_bytes"`
+	ResolutionLockfileBytes   int64  `json:"resolution_lockfile_bytes"`
 }
 
 func selection(o *scanner.Options, scope string) *SnapshotSelection {

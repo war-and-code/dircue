@@ -28,6 +28,7 @@
       "properties": {
         "version": {"const": "1"},
         "scope_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "ancestor_inputs_uninspected": {"type": "boolean"},
         "tree_size": {"type": "integer", "minimum": 1, "maximum": 10000000},
         "file_bytes": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
         "summarize_trees": {"type": "boolean"},

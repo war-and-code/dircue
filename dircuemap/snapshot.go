@@ -167,6 +167,7 @@ func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotR
 	r.report.Kind = "snapshot"
 	r.report.Map = d
 	r.report.Profile.Root = "."
+	r.report.Selection.AncestorInputsUninspected = r.report.gitSubtree()
 	if r.content != nil {
 		r.report.Content = r.content.Report
 	}
@@ -179,4 +180,17 @@ func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotR
 		return SnapshotReport{}, err
 	}
 	return r.report, nil
+}
+
+// Use the scanner's selected tree, including explicit subtree replay. Never
+// infer an ancestor from a directory name or inspect above the selected root.
+func (s *SnapshotReport) gitSubtree() bool {
+	if s.Map.Source.Mode == "git" {
+		for _, warning := range s.Profile.Warnings {
+			if warning.Code == "git_subtree_ancestor_attributes_uninspected" {
+				return true
+			}
+		}
+	}
+	return false
 }
