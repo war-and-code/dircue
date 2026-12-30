@@ -1163,8 +1163,10 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 			continue
 		}
 		// Arguments can hold more names, but their end is only found once.
+		several := false
 		if i >= ownClosure {
 			ownClosure = gradleArgumentsEnd(tokens, i+1)
+			several = gradleSeveralPackages(tokens, i+1, ownClosure)
 		}
 		d := mapdoc.GradleDependency{Configuration: t.Value, Kind: "dependency", Value: "<unresolved>", Evidence: filename, State: "unresolved"}
 		if stack[len(stack)-1] == "constraints" {
@@ -1245,8 +1247,13 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 				d.State = "unresolved"
 				reasons = append(reasons, "gradle_catalog_alias_unresolved")
 			}
+			several = strings.HasPrefix(value, "libs.bundles.")
 		} else {
 			reasons = append(reasons, "gradle_dependency_unresolved")
+		}
+		if several {
+			// One observation cannot stand for every package in the call.
+			reasons = append(reasons, "gradle_declaration_unread")
 		}
 		if !emit(d) {
 			break
@@ -1279,6 +1286,49 @@ func gradleArgumentsEnd(tokens []gradlelexer.ScriptToken, i int) int {
 		}
 	}
 	return i
+}
+
+// gradleSeveralPackages reports whether one call's arguments, up to end, can
+// name more than one package. A variable can hold a list.
+func gradleSeveralPackages(tokens []gradlelexer.ScriptToken, i, end int) bool {
+	is := func(j int, value string) bool { return j < end && !tokens[j].Literal && tokens[j].Value == value }
+	if is(i, "(") {
+		i, end = i+1, end-1
+	}
+	if is(i, "[") {
+		return !is(i+2, ":")
+	}
+	packages, depth, start := 0, 0, i
+	for j := i; j <= end; j++ {
+		if j < end && (depth > 0 || !is(j, ",")) {
+			switch {
+			case is(j, "("), is(j, "["), is(j, "{"):
+				depth++
+			case is(j, ")"), is(j, "]"), is(j, "}"):
+				depth--
+			}
+			continue
+		}
+		argument := tokens[start:min(j, end)]
+		start = j + 1
+		if len(argument) == 0 || argument[0].Value == "{" || len(argument) > 1 && (argument[1].Value == ":" || argument[1].Value == "=") {
+			continue // A closure or a named part of one coordinate.
+		}
+		if argument[0].Literal {
+			if strings.Contains(argument[0].Value, ":") {
+				packages++
+			}
+			continue
+		}
+		packages++
+		accessor := !slices.ContainsFunc(argument, func(t gradlelexer.ScriptToken) bool {
+			return t.Literal || t.Value != "." && !gradleConfigName.MatchString(t.Value)
+		})
+		if accessor && argument[0].Value != "projects" && (argument[0].Value != "libs" || len(argument) > 2 && argument[2].Value == "bundles") {
+			return true
+		}
+	}
+	return packages > 1
 }
 
 func safeGradleRelative(s string) bool {
