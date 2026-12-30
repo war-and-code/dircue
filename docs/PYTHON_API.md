@@ -28,7 +28,9 @@ if previous.is_file():
     print(changes["kind"])
 ```
 
-The JSON helpers return dictionaries matching the corresponding CLI documents. Check each section's coverage even when the call succeeds. Paths accept strings and `os.PathLike[str]`. All calls that launch a process accept `cwd` and `timeout` (seconds). Relative input paths are interpreted in the child's working directory. Timeouts apply to the subprocess and must be finite and nonnegative. Each call buffers its output in memory.
+The JSON helpers return dictionaries matching the corresponding CLI documents. Check each section's coverage even when the call succeeds. Paths, including `cwd`, accept strings and `os.PathLike[str]` without NUL characters. Use bytes only for in-memory documents. All calls that launch a process accept `cwd` and `timeout` (seconds). Relative input paths are interpreted in the child's working directory. Timeouts apply to the subprocess. Each call buffers its output in memory.
+
+Use finite, nonnegative numbers for timeouts and CPU limits. CPU limits can be fractional up to 1024. For memory, pass an integer byte count or a CLI size string such as `512MiB`. The minimum positive size is 1 MiB. Zero inherits the runtime setting for CPU and memory. The wrapper rejects booleans and negative zero for numeric controls before launching the process. The CLI parses size strings.
 
 - `snapshot(path=".", …)` supports `source`, `revision`, `tree`, `namespaces`, `resolution_units`, `targets`, `content`, `generation_contexts`, `selection_sha256`, `cache_dir`, `memory_limit` and `cpu_limit`. Use `source="git", revision="HEAD"` for committed content. Keep the cache outside the scanned tree. See [snapshot controls](SNAPSHOT.md).
 - `include` and `sections` are combined sequences of optional section flags. Use `projects`, `metrics`, `lockfiles`, `assessment`, `resolution-units`, `targets`, `content`, `shapes`, `artifacts`, `files`, `npm-workspace-locks`, `functions` or `hotspots`. Underscores also work. Normal CLI prerequisites apply, including explicit selection of a trusted structural worker for function or hotspot observations.

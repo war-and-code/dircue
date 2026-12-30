@@ -61,7 +61,7 @@ class PythonAPITests(unittest.TestCase):
         self.assertEqual(dircue.version(cwd=self.cwd, timeout=12), "2.0.0-rc.1")
         invoke.assert_called_once_with(
             [dircue.get_binary_path(), "--version"], shell=False, capture_output=True,
-            check=False, timeout=12, cwd=self.cwd,
+            check=False, timeout=12, cwd=str(self.cwd),
         )
         invoke.return_value = response(b"SECRET malformed output")
         with self.assertRaises(dircue.DircueDecodeError) as caught:
@@ -169,7 +169,7 @@ class PythonAPITests(unittest.TestCase):
         self.assertClean()
 
         def inspect(argv, **options):
-            self.assertEqual(options["cwd"], self.cwd)
+            self.assertEqual(options["cwd"], str(self.cwd))
             first, second = (Path(value) for value in argv[-2:])
             self.assertTrue(first.is_absolute() and second.is_absolute())
             self.assertEqual(first.read_bytes(), original)
@@ -186,7 +186,7 @@ class PythonAPITests(unittest.TestCase):
         contexts = [{"kind": "member", "id": "sub/pom.xml", "scope": "all", "sha256": "a"*64}]
 
         def inspect(argv, **options):
-            self.assertEqual((options["timeout"], options["cwd"]), (42, self.cwd))
+            self.assertEqual((options["timeout"], options["cwd"]), (42, str(self.cwd)))
             context = next(a.split("=", 1)[1] for a in argv if a.startswith("--context-file="))
             self.assertEqual(json.loads(Path(context).read_bytes()), contexts)
             self.assertEqual(argv[1], "snapshot")
@@ -217,7 +217,7 @@ class PythonAPITests(unittest.TestCase):
 
         def inspect(argv, **options):
             self.assertEqual(argv[1], "reconcile")
-            self.assertEqual(options["cwd"], self.cwd)
+            self.assertEqual(options["cwd"], str(self.cwd))
             self.assertEqual(argv[-4:-1], ["--max-rows=10", "--json", "--"])
             self.assertEqual(Path(argv[-1]).read_bytes(), b"snapshot bytes")
             flags = [arg.split("=", 2) for arg in argv if arg.startswith("--attach=")]
@@ -261,19 +261,72 @@ class PythonAPITests(unittest.TestCase):
         self.assertEqual(invoke.call_args.args[0][1:5], ["map", "scope", "--base=v1", "--head=HEAD"])
         invoke.return_value = response(b'{"kind":"map"}')
         dircue.map("scope", source="git", revision="HEAD", resolution_units=True,
-                   cache_dir=Path("cache"), cpu_limit=2, memory_limit=1000000)
+                   cache_dir=Path("cache"), cpu_limit=2, memory_limit=1048576)
         self.assertEqual(invoke.call_args.args[0][1:], [
-            "map", "--source=git", "--rev=HEAD", "--memory-limit=1000000", "--cpu-limit=2",
+            "map", "--source=git", "--rev=HEAD", "--memory-limit=1048576", "--cpu-limit=2",
             "--cache=cache", "--resolution-units", "--json", "--", "scope",
         ])
+
+    @mock.patch("dircue._api.subprocess.run")
+    def test_invalid_working_directory_never_launches(self, invoke):
+        for cwd, error in ((123, TypeError), ("SECRET\0path", ValueError), (b"SECRET", ValueError)):
+            with self.subTest(cwd=cwd):
+                with self.assertRaises(error) as caught:
+                    dircue.run(["--version"], cwd=cwd)
+                self.assertPrivate(caught.exception)
+                for contexts in (None, []):
+                    with self.assertRaises(error):
+                        dircue.snapshot(self.cwd, cwd=cwd, generation_contexts=contexts)
+                self.assertClean()
+        invoke.assert_not_called()
+
+    @mock.patch("dircue._api.subprocess.run")
+    def test_invalid_numeric_controls_never_launch(self, invoke):
+        for value, error in (
+            (True, TypeError), (False, TypeError), (-1, ValueError), (-0.0, ValueError),
+            (float("nan"), ValueError), (float("inf"), ValueError), (-float("inf"), ValueError),
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(error):
+                    dircue.run(["--version"], timeout=value)
+                for option in ("cpu_limit", "memory_limit"):
+                    with self.assertRaises(error):
+                        dircue.snapshot(**{option: value})
+        with self.assertRaises(TypeError):
+            dircue.version(timeout="1")
+        with self.assertRaises(TypeError):
+            dircue.map(cpu_limit="2")
+        with self.assertRaises(TypeError):
+            dircue.scope(memory_limit=1.5)
+        with self.assertRaises(ValueError):
+            dircue.scope(cpu_limit=1024.5)
+        for size in (1, (1 << 20) - 1, 1 << 63):
+            with self.assertRaises(ValueError):
+                dircue.map(memory_limit=size)
+        invoke.assert_not_called()
+
+    @mock.patch("dircue._api.subprocess.run")
+    def test_zero_and_boundary_controls_are_forwarded(self, invoke):
+        invoke.return_value = response(b'{"kind":"map"}')
+        for cpu, memory in ((0.0, 0), (1024, (1 << 63) - 1)):
+            dircue.map(cpu_limit=cpu, memory_limit=memory, timeout=0)
+            self.assertEqual(invoke.call_args.kwargs["timeout"], 0)
+            self.assertEqual(invoke.call_args.args[0][2:4],
+                             [f"--memory-limit={memory}", f"--cpu-limit={cpu}"])
+
+    @mock.patch("dircue._api.subprocess.run")
+    def test_attachment_tuple_length_and_cleanup(self, invoke):
+        for item in ((), ("SECRET",), ("cyclonedx-json", b"bom", "SECRET")):
+            with self.subTest(item=item), self.assertRaisesRegex(
+                    ValueError, r"^attachment tuples must be \(kind, document\) pairs$"):
+                dircue.reconcile(b"snapshot", [b"first", item])
+            self.assertClean()
+        invoke.assert_not_called()
 
     @mock.patch("dircue._api.subprocess.run")
     def test_invalid_inputs_never_execute_or_leave_files(self, invoke):
         for call in (
             lambda: dircue.run("SECRET"),
-            lambda: dircue.run([], timeout=float("inf")),
-            lambda: dircue.map(timeout=float("nan")),
-            lambda: dircue.snapshot(timeout=-1),
             lambda: dircue.snapshot(include=["--SECRET"]),
             lambda: dircue.compare_snapshots(b"first", {"SECRET": float("nan")}),
             lambda: dircue.reconcile(b"s", []),

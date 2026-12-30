@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from typing import Any, NoReturn, TypeAlias
 
@@ -66,15 +67,24 @@ def _diagnostic(data: bytes | None) -> str:
     return (data or b"").decode("utf-8", errors="replace")
 
 
+def _check_number(name: str, value: float, maximum: float) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be an integer or float")
+    # The range check also rejects NaN, infinities and oversized integers.
+    if not 0 <= value <= maximum or math.copysign(1.0, value) < 0:
+        raise ValueError(f"{name} must be finite, nonnegative and within range")
+
+
 def run(args: Sequence[_Path], *, timeout: float | None = None,
         cwd: _Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
     """Run the bundled CLI directly. Set check=False to inspect nonzero exits."""
-    if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
-        raise ValueError("timeout must be a finite nonnegative number of seconds")
+    if timeout is not None:
+        _check_number("timeout", timeout, sys.float_info.max)
+    cwd_path = None if cwd is None else _path(cwd)
     argv = [get_binary_path(), *_args(args)]
     try:
         process = subprocess.run(
-            argv, shell=False, capture_output=True, check=False, timeout=timeout, cwd=cwd,
+            argv, shell=False, capture_output=True, check=False, timeout=timeout, cwd=cwd_path,
         )
     except subprocess.TimeoutExpired as error:
         raise DircueTimeoutError(
@@ -166,7 +176,7 @@ def _inputs(cwd: _Path | None, source: _Path | None = None) -> Iterator[
                 try:
                     parent = Path(tempfile.gettempdir()).resolve()
                     if source is not None:
-                        root = (Path(_path(cwd or ".")) / _path(source)).resolve()
+                        root = (Path("." if cwd is None else _path(cwd)) / _path(source)).resolve()
                         if parent.is_relative_to(root):
                             raise ValueError("temporary inputs must be outside the scanned source")
                 except RuntimeError:
@@ -184,16 +194,25 @@ def _inputs(cwd: _Path | None, source: _Path | None = None) -> Iterator[
             raise OSError("could not stage dircue input") from None
 
 
-def _flags(**options: _Path | int | float | None) -> list[str]:
-    return [f"--{key.replace('_', '-')}={value if isinstance(value, (int, float)) else _path(value)}"
+def _flags(**options: _Path | None) -> list[str]:
+    return [f"--{key.replace('_', '-')}={_path(value)}"
             for key, value in options.items() if value is not None]
 
 
 def _scan(source: str | None, revision: str | None, tree: str | None,
           namespaces: Sequence[str], memory_limit: str | int | None,
           cpu_limit: float | None) -> list[str]:
-    args = _flags(source=source, rev=revision, tree=tree,
-                  memory_limit=memory_limit, cpu_limit=cpu_limit)
+    if memory_limit is not None and not isinstance(memory_limit, str):
+        _check_number("memory_limit", memory_limit, (1 << 63) - 1)
+        if not isinstance(memory_limit, int):
+            raise TypeError("memory_limit must be an integer byte count or a size string")
+        if 0 < memory_limit < 1 << 20:
+            raise ValueError("memory_limit must be zero or at least 1 MiB")
+        memory_limit = str(memory_limit)
+    if cpu_limit is not None:
+        _check_number("cpu_limit", cpu_limit, 1024)
+    args = _flags(source=source, rev=revision, tree=tree, memory_limit=memory_limit,
+                  cpu_limit=None if cpu_limit is None else str(cpu_limit))
     args.extend("--namespace=" + name for name in _args(namespaces))
     return args
 
@@ -271,6 +290,8 @@ def reconcile(snapshot: _Document, attachments: Sequence[_Attachment], *,
         for item in attachments:
             report: _Document
             if isinstance(item, tuple):
+                if len(item) != 2:
+                    raise ValueError("attachment tuples must be (kind, document) pairs")
                 kind, report = item
             elif isinstance(item, str) and item.startswith(("cyclonedx-json=", "syft-json=")):
                 kind, report = item.split("=", 1)
