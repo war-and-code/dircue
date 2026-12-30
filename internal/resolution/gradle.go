@@ -1049,6 +1049,10 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 	if gradleChangesResolution(tokens) {
 		reasons = append(reasons, "gradle_build_logic_unresolved")
 	}
+	// A closure that configures one declaration is covered by that
+	// declaration's own observation.
+	const ownedBlock = "<declaration>"
+	ownClosure := -1
 	depth := 0
 	for i, t := range tokens {
 		if t.Literal {
@@ -1085,9 +1089,13 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 				reasons = append(reasons, "gradle_build_logic_unresolved")
 				name = ""
 			}
-			if len(stack) == 1 && stack[0] == "dependencies" && name != "constraints" || len(stack) > 1 && stack[0] == "dependencies" {
-				// Declarations inside another closure are never read.
-				reasons = append(reasons, "gradle_dependency_unresolved")
+			if len(stack) > 0 && stack[0] == "dependencies" {
+				if i == ownClosure || slices.Contains(stack, ownedBlock) {
+					name = ownedBlock
+				} else if len(stack) > 1 || name != "constraints" {
+					// Declarations inside another closure are never read.
+					reasons = append(reasons, "gradle_declaration_unread")
+				}
 			}
 			stack = append(stack, name)
 			continue
@@ -1112,11 +1120,11 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 				continue
 			}
 			if !kotlin || !gradleConfigName.MatchString(t.Value) || i+1 >= len(tokens) || tokens[i+1].Literal || tokens[i+1].Value != "(" {
-				reasons = append(reasons, "gradle_dependency_unresolved")
+				reasons = append(reasons, "gradle_dependency_unresolved", "gradle_declaration_unread")
 				continue
 			}
 		} else if statementStart && (t.Value == "<dynamic>" || t.Value == "(") {
-			reasons = append(reasons, "gradle_dependency_unresolved")
+			reasons = append(reasons, "gradle_dependency_unresolved", "gradle_declaration_unread")
 			continue
 		}
 		if !t.Literal && (t.Value == "if" || t.Value == "else" || t.Value == "when" || t.Value == "for" || t.Value == "while") {
@@ -1131,6 +1139,10 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		// immediately opened dependencies/constraints block on the same line.
 		if !statementStart {
 			continue
+		}
+		// Arguments can hold more names, but their end is only found once.
+		if i >= ownClosure {
+			ownClosure = gradleArgumentsEnd(tokens, i+1)
 		}
 		d := mapdoc.GradleDependency{Configuration: t.Value, Kind: "dependency", Value: "<unresolved>", Evidence: filename, State: "unresolved"}
 		if stack[len(stack)-1] == "constraints" {
@@ -1219,6 +1231,29 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		reasons = append(reasons, "gradle_build_syntax_unsupported")
 	}
 	return out, reasons
+}
+
+// gradleArgumentsEnd returns the index after a call's parenthesized arguments,
+// or after bare arguments on the same line.
+func gradleArgumentsEnd(tokens []gradlelexer.ScriptToken, i int) int {
+	depth := 0
+	for start := i; i < len(tokens); i++ {
+		if tokens[i].Literal {
+			continue
+		}
+		if depth == 0 && (tokens[i].Value == "{" || tokens[i].Value == "}" || i > start && tokens[i].Line != tokens[i-1].Line) {
+			break
+		}
+		switch tokens[i].Value {
+		case "(", "[":
+			depth++
+		case ")", "]":
+			if depth--; depth == 0 && tokens[start].Value == "(" {
+				return i + 1
+			}
+		}
+	}
+	return i
 }
 
 func safeGradleRelative(s string) bool {

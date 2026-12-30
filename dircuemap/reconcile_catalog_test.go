@@ -58,7 +58,7 @@ func TestReconciliationReasonCatalog(t *testing.T) {
 				// Input enums, binding states and comparison outcomes are not reasons.
 				switch code {
 				case "gradle_build_logic_unresolved", "gradle_buildsrc_uninspected", "gradle_build_syntax_unsupported", "registry_evidence_incomplete",
-					"context_limit", "gradle_dependency_unresolved", "input_missing", "input_uninspected", "maven_extensions", "property_identity",
+					"context_limit", "gradle_declaration_unread", "input_missing", "input_uninspected", "maven_extensions", "property_identity",
 					"_", "scope_hint", "scope_mismatch", "conditional_or_unresolved_reference", "local_target_uninspected", "parent_coordinates_unconfirmed", "parent_outside_inventory", "matched_assertion", "missing_from_report", "supported_match", "version_conflict", "repo_wide", "per_target", "transitive_only", "not_specified", "lock_evidence_unavailable", "unmodeled_input",
 					"incomplete_first_party_only", "incomplete_first_party_opensource_only", "incomplete_first_party_proprietary_only", "incomplete_third_party_only", "incomplete_third_party_opensource_only", "incomplete_third_party_proprietary_only":
 					return true
