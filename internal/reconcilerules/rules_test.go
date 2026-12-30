@@ -68,7 +68,7 @@ func unit(t *testing.T, s *dircuemap.SnapshotReport, member string) *mapdoc.Reso
 func records(t *testing.T, s *dircuemap.SnapshotReport, member string) []reconcilerules.Direct {
 	t.Helper()
 	work := 100000
-	d, reasons := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts).ForUnit(unit(t, s, member), &work)
+	d, reasons := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts, s.Map.ResolutionUnits.Units).ForUnit(unit(t, s, member), &work)
 	if len(reasons) > 0 {
 		t.Logf("qualifications: %v", reasons)
 	}
@@ -214,7 +214,7 @@ func TestLegacyCollisionAndWorkLimit(t *testing.T) {
 		t.Fatalf("collision coalesced %+v", rows)
 	}
 	work := 1
-	rows, reasons := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts).ForUnit(unit(t, s, "App.csproj"), &work)
+	rows, reasons := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts, s.Map.ResolutionUnits.Units).ForUnit(unit(t, s, "App.csproj"), &work)
 	if work < 0 || len(rows) > 0 || !slices.Contains(reasons, "declaration_work_limit") {
 		t.Fatalf("limit hidden rows=%+v reasons=%v work=%d", rows, reasons, work)
 	}
@@ -416,7 +416,7 @@ func TestIncompatibleDeclarationsAndInvalidPinsAreQualified(t *testing.T) {
 		}
 	}
 	work := 100000
-	rows, reasons := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts).ForUnit(unit(t, s, "package.json"), &work)
+	rows, reasons := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts, s.Map.ResolutionUnits.Units).ForUnit(unit(t, s, "package.json"), &work)
 	if len(rows) != 1 || rows[0].Ecosystem != "npm" || !slices.Contains(reasons, "incompatible_declaration_ecosystem") {
 		t.Fatalf("misplaced declaration: %+v %+v", rows, reasons)
 	}

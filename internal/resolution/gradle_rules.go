@@ -1,6 +1,10 @@
 package resolution
 
-import "github.com/war-and-code/dircue/v2/internal/gradlelexer"
+import (
+	"strings"
+
+	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
+)
 
 func gradleNames(names ...string) map[string]bool {
 	out := make(map[string]bool, len(names))
@@ -14,7 +18,7 @@ var (
 	// Any use of these names can replace, add, lock or reject a module after
 	// it has been declared.
 	gradleResolutionRules = gradleNames("belongsTo", "capabilitiesResolution", "componentSelection", "defaultDependencies",
-		"dependencyLocking", "dependencySubstitution", "eachDependency", "replacedBy", "useTarget", "useVersion", "withDependencies", "withModule")
+		"dependencyLocking", "dependencySubstitution", "eachDependency", "replacedBy", "setExtendsFrom", "useTarget", "useVersion", "withDependencies", "withModule")
 	// These strategy settings control caching and failure, not selection.
 	gradleStrategySettings = gradleNames("cacheChangingModulesFor", "cacheDynamicVersionsFor", "failOnChangingVersions",
 		"failOnDynamicVersions", "failOnNonReproducibleResolution", "failOnVersionConflict")
@@ -82,8 +86,14 @@ func gradleChangesResolution(tokens []gradlelexer.ScriptToken) bool {
 			}
 		case "exclude":
 			// An exclusion on one dependency removes only that dependency's
-			// transitives. A task's file filter names no group or module.
+			// transitives. A task's file filter names no group or module, and
+			// its patterns seldom come as two names without a wildcard or path.
 			if i >= declarations && g.namesModule(i+1) {
+				return true
+			}
+		case "extendsFrom":
+			// Assigning the parents can detach every declared dependency.
+			if g.is(i+1, "=") || g.is(i+1, "-") || g.is(i+1, "+") {
 				return true
 			}
 		case "configurations":
@@ -145,6 +155,9 @@ func (g *gradleRules) strategy(i int) (int, bool) {
 func (g *gradleRules) namesModule(i int) bool {
 	for g.is(i, "(") || g.is(i, "[") || g.is(i, "mapOf") {
 		i++
+	}
+	if i+3 < len(g.tokens) && g.tokens[i].Literal && g.is(i+1, ",") && g.tokens[i+2].Literal && g.is(i+3, ")") {
+		return !strings.ContainsAny(g.tokens[i].Value+g.tokens[i+2].Value, "*/")
 	}
 	if i >= len(g.tokens) || g.tokens[i].Value != "group" && g.tokens[i].Value != "module" {
 		return false

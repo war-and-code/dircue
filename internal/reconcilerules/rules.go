@@ -31,13 +31,15 @@ type Index struct {
 	files                map[string]manifestfacts.File
 	diagnostics          map[string]bool
 	duplicates           map[string]bool
+	units                []mapdoc.ResolutionUnit
+	mavenLiteral         map[string]bool // Built once, when a unit first needs it.
 	unavailable, partial bool
 }
 
 // New indexes bounded saved observations. Duplicate project/file identities are
 // retained as uncertainty, never resolved by input order.
-func New(r *declarations.Report, facts *manifestfacts.Report) *Index {
-	x := &Index{projects: map[string]declarations.Project{}, files: map[string]manifestfacts.File{}, diagnostics: map[string]bool{}, duplicates: map[string]bool{}}
+func New(r *declarations.Report, facts *manifestfacts.Report, units []mapdoc.ResolutionUnit) *Index {
+	x := &Index{units: units, projects: map[string]declarations.Project{}, files: map[string]manifestfacts.File{}, diagnostics: map[string]bool{}, duplicates: map[string]bool{}}
 	if r == nil || r.ProviderVersion != declarations.ProviderVersion || len(r.Projects) > declarations.MaxDocuments || len(r.Diagnostics) > declarations.MaxTotalObservations {
 		x.unavailable = true
 		return x
@@ -207,12 +209,13 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		out = append(out, d)
 	}
 	var inheritance mavenInheritance
-	var literal map[string]bool
 	if u.Ecosystem == "maven" {
-		if conditions.mavenProperties {
-			if literal, ok = literalMaven(u, remaining); !ok {
+		if conditions.mavenProperties && x.mavenLiteral == nil {
+			literal, ok := literalMaven(x.units, remaining)
+			if !ok {
 				return finish(out, append(reasons, "declaration_work_limit"))
 			}
+			x.mavenLiteral = literal
 		}
 		inheritance, ok = inheritanceIndex(u, remaining)
 		if !ok {
@@ -334,7 +337,7 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			}
 			if u.Ecosystem == "maven" {
 				scopes.apply(&d, req)
-				if conditions.mavenProperties && !literal[req.Evidence+"\x00"+d.Key] {
+				if conditions.mavenProperties && !x.mavenLiteral[req.Evidence+"\x00"+d.Key] {
 					d.Reason = first(d.Reason, "maven_config_uninspected")
 				}
 				if req.Evidence != member {

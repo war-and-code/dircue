@@ -333,7 +333,7 @@ func (run *reconciliationRun) indexDeclarations(s *savedSnapshot) {
 	for _, reason := range coverage.Reasons {
 		run.result.limit(reason)
 	}
-	rules := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts)
+	rules := reconcilerules.New(s.Profile.Declarations, s.ManifestFacts, r.Units)
 	run.units = slices.Sorted(maps.Keys(run.subjects.units))
 	for _, id := range run.units {
 		u := run.subjects.units[id]
