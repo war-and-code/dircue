@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"github.com/war-and-code/dircue/v2/dircuemap"
 	"github.com/war-and-code/dircue/v2/internal/coverageledger"
 	"github.com/war-and-code/dircue/v2/internal/declarations"
 	"github.com/war-and-code/dircue/v2/internal/providerjoin"
@@ -95,18 +97,37 @@ func mergeQuestionCoverage(base, extra []mapdoc.QuestionCoverage) []mapdoc.Quest
 	return out
 }
 
+// Keep the exact envelope bytes for report bindings, even when routing
+// uses only the validated map carried by a snapshot.
+func readRouteDocument(ctx context.Context, filename, displayName string) (mapdoc.Document, []byte, bool, error) {
+	raw, err := readRegularFileBounded(ctx, filename, maxMapComparisonBytes, "map or snapshot")
+	if err != nil {
+		return mapdoc.Document{}, nil, false, err
+	}
+	kind := documentKind(raw)
+	if kind == "snapshot" {
+		snapshot, err := dircuemap.ReadSnapshot(raw)
+		if err != nil {
+			return mapdoc.Document{}, nil, false, err
+		}
+		return snapshot.Map, raw, true, nil
+	}
+	doc, err := parseMapDocument(raw, kind, "map document", displayName)
+	return doc, raw, false, err
+}
+
 func newMapRouteCommand(opts *options) *cobra.Command {
 	n := opts.displayName
 	var descriptorPath string
 	var expectedInputs []string
 	cmd := &cobra.Command{
-		Use:     "route <map.json>",
-		Short:   "Create inert analyzer follow-up plans from a saved map",
-		Long:    "Read a saved " + n + " map and emit deterministic, non-executable routing plans. Plans contain placeholders and declared prerequisites; " + n + " does not inspect PATH, download tools, or execute any plan.",
+		Use:     "route <map.json|snapshot.json>",
+		Short:   "Create inert analyzer follow-up plans from a saved map or snapshot",
+		Long:    "Read a saved " + n + " map or snapshot and emit deterministic, non-executable routing plans. Plans contain placeholders and declared prerequisites; " + n + " does not inspect PATH, download tools, or execute any plan.",
 		Example: "  " + n + " map --json /checkout > map.json\n  " + n + " map route map.json --json",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 {
-				return fmt.Errorf("map route requires one saved map file; see: %s map route --help", n)
+				return fmt.Errorf("map route requires one saved map or snapshot file; see: %s map route --help", n)
 			}
 			return nil
 		},
@@ -118,17 +139,23 @@ func newMapRouteCommand(opts *options) *cobra.Command {
 				if descriptorPath == "" {
 					return fmt.Errorf("--descriptor requires a path")
 				}
-				return runCustomUnitRoutes(cmd, args[0], descriptorPath, expectedInputs, opts.json)
+				return runCustomUnitRoutes(cmd, n, args[0], descriptorPath, expectedInputs, opts.json)
 			}
 			if len(expectedInputs) > 0 {
 				return fmt.Errorf("--expect-unit-input requires --descriptor")
 			}
-			doc, err := loadMapDocument(args[0], "map document", n)
+			doc, raw, snapshot, err := readRouteDocument(cmd.Context(), args[0], n)
 			if err != nil {
 				return err
 			}
 			plans := providerjoin.Route(providerInput(doc))
 			if opts.json {
+				if snapshot {
+					digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+					for i := range plans {
+						plans[i].ReportSHA256 = digest
+					}
+				}
 				return writeJSON(cmd.OutOrStdout(), plans)
 			}
 			for _, plan := range plans {

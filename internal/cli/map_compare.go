@@ -158,10 +158,14 @@ func loadMapDocument(filename, role, displayName string) (mapdoc.Document, error
 	if len(data) > maxMapComparisonBytes {
 		return mapdoc.Document{}, fmt.Errorf("%s exceeds the %d-byte input limit", role, maxMapComparisonBytes)
 	}
+	return parseMapDocument(data, documentKind(data), role, displayName)
+}
+
+func parseMapDocument(data []byte, kind, role, displayName string) (mapdoc.Document, error) {
 	// Check the document kind before full parsing so non-map documents get a
 	// helpful error pointing to the right command. An empty kind means the
 	// document has no top-level kind field; treat it like a legacy profile.
-	if kind := documentKind(data); kind != "map" {
+	if kind != "map" {
 		if kind != "" {
 			return mapdoc.Document{}, fmt.Errorf("%s is not a map document (kind: %q); use: %s compare", role, kind, displayName)
 		}

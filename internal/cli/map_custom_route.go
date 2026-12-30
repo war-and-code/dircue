@@ -9,10 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/v2/internal/customroute"
-	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
-func runCustomUnitRoutes(cmd *cobra.Command, reportPath, descriptorPath string, expectedSpecs []string, jsonOutput bool) error {
+func runCustomUnitRoutes(cmd *cobra.Command, displayName, reportPath, descriptorPath string, expectedSpecs []string, jsonOutput bool) error {
 	data, err := readRegularFileBounded(cmd.Context(), descriptorPath, customroute.MaxBytes, "descriptor")
 	if err != nil {
 		return err
@@ -21,16 +20,9 @@ func runCustomUnitRoutes(cmd *cobra.Command, reportPath, descriptorPath string, 
 	if err != nil {
 		return err
 	}
-	report, err := readRegularFileBounded(cmd.Context(), reportPath, maxMapComparisonBytes, "map document")
+	doc, report, _, err := readRouteDocument(cmd.Context(), reportPath, displayName)
 	if err != nil {
 		return err
-	}
-	doc, err := mapdoc.UnmarshalStrict(report)
-	if err != nil {
-		return err
-	}
-	if doc.Kind != "map" {
-		return fmt.Errorf("input is not a map document")
 	}
 	if len(expectedSpecs) > customroute.MaxProposals {
 		return fmt.Errorf("--expect-unit-input exceeds %d limit", customroute.MaxProposals)

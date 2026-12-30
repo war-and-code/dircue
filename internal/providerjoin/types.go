@@ -80,6 +80,7 @@ type Prerequisite struct {
 }
 
 type Plan struct {
+	ReportSHA256  string         `json:"report_sha256,omitempty"`
 	Tool          string         `json:"tool"`
 	ComponentID   string         `json:"component_id,omitempty"`
 	Applicable    bool           `json:"applicable"`
