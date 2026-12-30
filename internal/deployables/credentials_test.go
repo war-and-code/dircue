@@ -208,3 +208,41 @@ func TestMakefileRemoteSourcesAreNotLocalBuilds(t *testing.T) {
 		}
 	}
 }
+
+func TestAmbiguousSourceCredentials(t *testing.T) {
+	for _, raw := range []string{
+		"git::https://ghp_CANARYA.dot/part@github.com/org/repo.git?ref=main",
+		"https://eyJhbGci.eyJzdWI.CANARYC?x=1@github.com/org/repo.git",
+		"https://user.dot#part@github.com/org/repo.git",
+		"https://token.dot/CANARYG@github.com/org/repo.git#main",
+		"https://other.dot/CANARY@host.test:8443",
+		"https://ghp_CANARY.example/path",
+		"https://token.dot/CANARY_BARE@localhost/path",
+		"https://token.dot/CANARY_IP@192.0.2.1/path",
+		"https://token.dot/CANARY_IPV@[2001:db8::1]/path",
+	} {
+		for _, mark := range []string{"?ref=", "#", ""} {
+			if got, ok := cleanSource(raw, mark); ok || got != withheldText {
+				t.Error("ambiguous credential retained")
+			}
+		}
+	}
+}
+
+func TestEmbeddedSourceCredentials(t *testing.T) {
+	const raw = "https://user:CANARY_USER@reg.example.com/app:1.0?token=CANARY_QUERY#CANARY_FRAGMENT"
+	for _, tc := range []struct{ file, body string }{
+		{"compose.yaml", "services:\n  app:\n    image: " + raw + "\n"},
+		{"pod.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: app\nspec:\n  containers:\n  - name: demo\n    image: " + raw + "\n"},
+		{"skaffold.yaml", "apiVersion: skaffold/v4beta1\nkind: Config\nbuild:\n  artifacts:\n  - image: " + raw + "\n"},
+		{".github/workflows/build.yml", "name: Use " + raw + "\non: push\njobs:\n  test:\n    steps:\n      - uses: docker://user:CANARY_USER@reg.example.com/app:1.0#CANARY_FRAGMENT\n"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			r := observeOne(t, tc.file, tc.body)
+			data, err := json.Marshal(r)
+			if err != nil || strings.Contains(string(data), "CANARY_") || !strings.Contains(string(data), "reg.example.com/app:1.0") {
+				t.Error("expected a sanitized reference and evidence")
+			}
+		})
+	}
+}

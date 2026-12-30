@@ -14,18 +14,18 @@ const (
 )
 
 var (
-	embeddedUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\\?#\s"'<>]*@`)
-	getterPrefix     = regexp.MustCompile(`^(?:[A-Za-z0-9]+::)+`)
-	schemeText       = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
-	scpAddress       = regexp.MustCompile(`^[^/\\:@\s]+:[^\s]`)
-	hostAndPath      = regexp.MustCompile(`^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?/`)
-	gitRevision      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}(?::[A-Za-z0-9._/-]{0,100})?$`)
-	fieldName        = regexp.MustCompile(`^[a-z][A-Za-z_-]*$`)
+	embeddedURL  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"<>]+`)
+	pathVersion  = regexp.MustCompile(`^(?:v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][A-Za-z0-9.-]+)?|sha(?:256|384|512):[0-9a-fA-F]+)$`)
+	getterPrefix = regexp.MustCompile(`^(?:[A-Za-z0-9]+::)+`)
+	schemeText   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+	scpAddress   = regexp.MustCompile(`^[^/\\:@\s]+:[^\s]`)
+	hostAndPath  = regexp.MustCompile(`^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?/`)
+	gitRevision  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}(?::[A-Za-z0-9._/-]{0,100})?$`)
+	fieldName    = regexp.MustCompile(`^[a-z][A-Za-z_-]*$`)
 )
 
-// withholdCredentials screens every value a parser returned, so a new parser
-// can't skip it. A value that is not a source keeps all of its text except the
-// userinfo of an embedded URL.
+// Screen names and evidence as well as references. Parsers can retain
+// the same source in more than one field.
 func withholdCredentials(defs []Definition) {
 	for i := range defs {
 		d := &defs[i]
@@ -55,6 +55,7 @@ func withholdCredentials(defs []Definition) {
 				r.Value, ok = cleanField(r.Value)
 			default:
 				r.Value = scrubURLs(r.Value)
+				ok = r.Value != withheldText
 			}
 			if !ok {
 				r.Qualification = withheldState
@@ -68,7 +69,15 @@ func withholdCredentials(defs []Definition) {
 	}
 }
 
-func scrubURLs(s string) string { return embeddedUserinfo.ReplaceAllString(s, "$1") }
+func scrubURLs(s string) string {
+	if !strings.Contains(s, "://") {
+		return s
+	}
+	return embeddedURL.ReplaceAllStringFunc(s, func(raw string) string {
+		cleaned, _ := cleanSource(raw, "")
+		return cleaned
+	})
+}
 
 // cleanField handles the "name:value" text that a list of maps produces.
 func cleanField(s string) (string, bool) {
@@ -131,12 +140,14 @@ func cleanSource(value, revision string) (string, bool) {
 	}
 	authority, path := head[start:end], head[end:]
 	authority = authority[strings.LastIndexByte(authority, '@')+1:]
-	if !plainAuthority(authority) && !(authority == "" && strings.EqualFold(head[:start], "file://")) {
+	if versiontext.Credential(authority) || !plainAuthority(authority) && !(authority == "" && strings.EqualFold(head[:start], "file://")) {
 		return withheldText, false
 	}
-	// An unescaped "/", "?" or "#" in a password ends the authority early. The
-	// real host then follows a later "@".
-	if strings.Contains(path+tail, "@") && (strings.Contains(authority, ":") || !strings.Contains(authority, ".")) || passwordText(path) {
+	// An unescaped delimiter can split userinfo before the real host.
+	// Dotted tokens can themselves look like hostnames. Keep ordinary
+	// package versions and image digests in the path.
+	if strings.Contains(tail, "@") || strings.Contains(path, "@") && (strings.Contains(authority, ":") || !strings.Contains(authority, ".") ||
+		ambiguousPath(path)) {
 		return withheldText, false
 	}
 	return prefix + head[:start] + authority + path + suffix, true
@@ -158,6 +169,17 @@ func revisionSuffix(tail, mark string) string {
 		return ""
 	}
 	return mark + revision
+}
+
+// Only allow recognizable versions and digests after a path segment's
+// name. A leading @ can also introduce a package scope.
+func ambiguousPath(path string) bool {
+	for segment := range strings.FieldsFuncSeq(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if name, suffix, found := strings.Cut(segment, "@"); found && (strings.ContainsAny(name, ":") || strings.Contains(suffix, "@") || name != "" && !pathVersion.MatchString(suffix)) {
+			return true
+		}
+	}
+	return false
 }
 
 // passwordText finds "user:password@" at the start of any path segment.

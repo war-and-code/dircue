@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.1 (2026-12-30)
+
+- Remove URL credentials and request parameters from deployment observations, including image references, names and evidence. Withhold ambiguous remote sources and GitLab include inputs. Classify remote build contexts as external.
+- Screen sensitive Maven versions, archive names, registry labels and Python dependency markers before reporting them. Bound Maven archive name expansion.
+- Affected reports and derived identifiers can change. Regenerate baselines after upgrading and review earlier reports before sharing them. See the [release notes](docs/releases/1.12.1.md).
+
 ## 1.12.0 (2026-12-29)
 
 **Git selection change.** When scanning a linked worktree or submodule directly, `--source auto` now fails if Git metadata lives outside the scan root. For a trusted checkout use `dircue map --source git <path>` to retain the committed view. See [migration guidance](docs/GIT_SOURCE_LAYOUTS.md).
