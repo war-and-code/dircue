@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -30,6 +31,11 @@ class DircueError(RuntimeError):
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+
+    def __reduce__(self) -> tuple[type[DircueError], tuple[object, ...]]:
+        # Exception.args contains only the safe message. Worker processes
+        # also need the constructor arguments when they return an exception.
+        return type(self), (str(self), self.argv, self.returncode, self.stdout, self.stderr)
 
 
 class DircueTimeoutError(DircueError):
@@ -63,6 +69,8 @@ def _diagnostic(data: bytes | None) -> str:
 def run(args: Sequence[_Path], *, timeout: float | None = None,
         cwd: _Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
     """Run the bundled CLI directly. Set check=False to inspect nonzero exits."""
+    if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
+        raise ValueError("timeout must be a finite nonnegative number of seconds")
     argv = [get_binary_path(), *_args(args)]
     try:
         process = subprocess.run(
@@ -112,7 +120,7 @@ def _reject_constant(value: str) -> NoReturn:
     raise ValueError(f"nonfinite JSON number: {value}")
 
 
-def _json(args: list[str], paths: Sequence[_Path], extra_args: Sequence[_Path],
+def _json(kinds: tuple[str, ...], args: list[str], paths: Sequence[_Path], extra_args: Sequence[_Path],
           timeout: float | None, cwd: _Path | None) -> _Object:
     extra = _args(extra_args)
     if "--" in extra:
@@ -126,7 +134,7 @@ def _json(args: list[str], paths: Sequence[_Path], extra_args: Sequence[_Path],
         value = json.loads(result.stdout, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         raise _invalid_response(result) from None
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or value.get("kind") not in kinds:
         raise _invalid_response(result)
     return value
 
@@ -220,14 +228,15 @@ def snapshot(path: _Path = ".", *, source: str | None = None, revision: str | No
     with _inputs(cwd, path) as materialize:
         if generation_contexts is not None:
             args.extend(_flags(context_file=materialize(generation_contexts)))
-        return _json(args, [path], extra_args, timeout, cwd)
+        return _json(("snapshot",), args, [path], extra_args, timeout, cwd)
 
 
 def compare_snapshots(base: _Document, head: _Document, *, extra_args: Sequence[_Path] = (),
                       timeout: float | None = None, cwd: _Path | None = None) -> _Object:
     """Compare saved paths, exact JSON bytes or snapshot dictionaries offline."""
     with _inputs(cwd) as materialize:
-        return _json(["compare"], [materialize(base), materialize(head)], extra_args, timeout, cwd)
+        return _json(("snapshot-comparison",), ["compare"], [materialize(base), materialize(head)],
+                     extra_args, timeout, cwd)
 
 
 def reconcile(snapshot: _Document, attachments: Sequence[_Attachment], *,
@@ -270,7 +279,7 @@ def reconcile(snapshot: _Document, attachments: Sequence[_Attachment], *,
             if kind not in ("cyclonedx-json", "syft-json"):
                 raise ValueError("unsupported attachment kind")
             args.append(f"--attach={kind}={materialize(report)}")
-        return _json(args, [materialize(snapshot)], extra_args, timeout, cwd)
+        return _json(("reconciliation",), args, [materialize(snapshot)], extra_args, timeout, cwd)
 
 
 def map(path: _Path = ".", *, source: str | None = None, revision: str | None = None,
@@ -283,7 +292,7 @@ def map(path: _Path = ".", *, source: str | None = None, revision: str | None = 
     args.extend(_flags(cache=cache_dir))
     if resolution_units:
         args.append("--resolution-units")
-    return _json(args, [path], extra_args, timeout, cwd)
+    return _json(("map", "forest"), args, [path], extra_args, timeout, cwd)
 
 
 def scope(path: _Path = ".", *, subtree: _Path | None = None, solution: _Path | None = None,
@@ -295,4 +304,4 @@ def scope(path: _Path = ".", *, subtree: _Path | None = None, solution: _Path | 
     """Call map scope with a subtree, solution or base/head revision pair."""
     args = ["map", "scope", *_scan(source, revision, tree, namespaces, memory_limit, cpu_limit)]
     args.extend(_flags(subtree=subtree, solution=solution, base=base, head=head))
-    return _json(args, [path], extra_args, timeout, cwd)
+    return _json(("map_scope",), args, [path], extra_args, timeout, cwd)

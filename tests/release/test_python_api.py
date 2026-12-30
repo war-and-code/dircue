@@ -1,5 +1,6 @@
 """Unit contracts for the typed package, independent of a native release build."""
 import json
+import pickle
 from pathlib import Path
 import subprocess
 import sys
@@ -115,6 +116,26 @@ class PythonAPITests(unittest.TestCase):
                 self.assertPrivate(caught.exception)
 
     @mock.patch("dircue._api.subprocess.run")
+    def test_wrong_report_family_is_rejected(self, invoke):
+        invoke.return_value = response(b'{"kind":"dircue-report-comparison","data":"SECRET"}')
+        with self.assertRaises(dircue.DircueDecodeError) as caught:
+            dircue.compare_snapshots({}, {})
+        self.assertEqual(caught.exception.returncode, 0)
+        self.assertPrivate(caught.exception)
+        self.assertClean()
+        invoke.return_value = response(b'{"kind":"forest"}')
+        self.assertEqual(dircue.map(extra_args=["--forest"]), {"kind": "forest"})
+
+    def test_worker_exceptions_keep_private_diagnostics(self):
+        for cls in (dircue.DircueError, dircue.DircueDecodeError, dircue.DircueTimeoutError):
+            error = cls("failure", ["SECRET"], 7, "SECRET data", "SECRET details")
+            restored = pickle.loads(pickle.dumps(error))
+            self.assertIs(type(restored), cls)
+            self.assertEqual(vars(restored), vars(error))
+            self.assertEqual(str(restored), "failure")
+            self.assertPrivate(restored)
+
+    @mock.patch("dircue._api.subprocess.run")
     def test_timeout_launch_failure_and_nonzero_clean_up(self, invoke):
         for result, expected in (
             (subprocess.TimeoutExpired(["SECRET"], 1, output=b"partial", stderr=b"SECRET"),
@@ -154,7 +175,7 @@ class PythonAPITests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), original)
             self.assertEqual(second.read_bytes(),
                              '{"text":"é\\u003c\\u0026\\u003e\\u2028\\u2029","n":2}\n'.encode("utf-8"))
-            return response()
+            return response(b'{"kind":"snapshot-comparison"}')
 
         invoke.side_effect = inspect
         dircue.compare_snapshots(original, {"text": "é<&>\u2028\u2029", "n": 2}, cwd=self.cwd)
@@ -176,7 +197,7 @@ class PythonAPITests(unittest.TestCase):
                 "--memory-limit=1GiB", "--cpu-limit=1.5", "--cache=cache path",
                 "--context-file=" + context, "--selection-sha256=" + "b"*64, "--workers=2",
             ])
-            return response(b'{"coverage":"partial"}')
+            return response(b'{"kind":"snapshot","coverage":"partial"}')
 
         invoke.side_effect = inspect
         report = dircue.snapshot(
@@ -186,7 +207,7 @@ class PythonAPITests(unittest.TestCase):
             generation_contexts=contexts, cache_dir=Path("cache path"), selection_sha256="b"*64,
             extra_args=["--workers=2"], cwd=self.cwd, timeout=42,
         )
-        self.assertEqual(report, {"coverage": "partial"})
+        self.assertEqual(report, {"kind": "snapshot", "coverage": "partial"})
         self.assertClean()
 
     @mock.patch("dircue._api.subprocess.run")
@@ -218,8 +239,9 @@ class PythonAPITests(unittest.TestCase):
         self.assertEqual(result, {"kind": "reconciliation"})
         self.assertClean()
 
-    @mock.patch("dircue._api.subprocess.run", return_value=response())
+    @mock.patch("dircue._api.subprocess.run")
     def test_live_reconciliation_and_map_scope_arguments(self, invoke):
+        invoke.return_value = response(b'{"kind":"reconciliation"}')
         dircue.reconcile(Path("."), ["bom.json"], source="git", tree="a"*40,
                          generation_contexts=Path("gen contexts.json"), bindings="assertions.json")
         self.assertEqual(invoke.call_args.args[0][1:], [
@@ -227,6 +249,7 @@ class PythonAPITests(unittest.TestCase):
             "--context-file=gen contexts.json", "--bindings=assertions.json",
             "--attach=cyclonedx-json=bom.json", "--json", "--", ".",
         ])
+        invoke.return_value = response(b'{"kind":"map_scope"}')
         dircue.scope(".", subtree=Path("sub tree"), source="directory", namespaces=["npm:a"])
         self.assertEqual(invoke.call_args.args[0][1:], [
             "map", "scope", "--source=directory", "--namespace=npm:a", "--subtree=sub tree",
@@ -236,6 +259,7 @@ class PythonAPITests(unittest.TestCase):
         self.assertIn("--solution=App.sln", invoke.call_args.args[0])
         dircue.scope("checkout", base="v1", head="HEAD")
         self.assertEqual(invoke.call_args.args[0][1:5], ["map", "scope", "--base=v1", "--head=HEAD"])
+        invoke.return_value = response(b'{"kind":"map"}')
         dircue.map("scope", source="git", revision="HEAD", resolution_units=True,
                    cache_dir=Path("cache"), cpu_limit=2, memory_limit=1000000)
         self.assertEqual(invoke.call_args.args[0][1:], [
@@ -247,6 +271,9 @@ class PythonAPITests(unittest.TestCase):
     def test_invalid_inputs_never_execute_or_leave_files(self, invoke):
         for call in (
             lambda: dircue.run("SECRET"),
+            lambda: dircue.run([], timeout=float("inf")),
+            lambda: dircue.map(timeout=float("nan")),
+            lambda: dircue.snapshot(timeout=-1),
             lambda: dircue.snapshot(include=["--SECRET"]),
             lambda: dircue.compare_snapshots(b"first", {"SECRET": float("nan")}),
             lambda: dircue.reconcile(b"s", []),
