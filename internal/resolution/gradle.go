@@ -955,10 +955,78 @@ func standaloneGradleBlock(tokens []gradlelexer.ScriptToken, name int) bool {
 	return false
 }
 
+// Only standalone literal applications of Gradle's built-in JVM plugins
+// are transparent to this reader. A version, alias, expression, or additional
+// statement in the block leaves the entire application unevaluated.
+func coreGradlePlugins(tokens []gradlelexer.ScriptToken, start int, kotlin bool) bool {
+	if !standaloneGradleBlock(tokens, start) {
+		return false
+	}
+	i := start + 1
+	take := func(symbol string) bool {
+		if i >= len(tokens) || tokens[i].Literal || tokens[i].Value != symbol {
+			return false
+		}
+		i++
+		return true
+	}
+	core := func(literal bool) bool {
+		if i >= len(tokens) || tokens[i].Literal != literal {
+			return false
+		}
+		switch tokens[i].Value {
+		case "java", "java-library", "application", "war", "groovy", "scala":
+			i++
+			return true
+		}
+		return false
+	}
+	if tokens[start].Value == "apply" {
+		wrapped := take("(")
+		assign := ":"
+		if kotlin {
+			if !wrapped {
+				return false
+			}
+			assign = "="
+		}
+		if !take("plugin") || !take(assign) || !core(true) || wrapped && !take(")") {
+			return false
+		}
+	} else {
+		if !take("{") {
+			return false
+		}
+		for !take("}") {
+			if take("id") {
+				wrapped := take("(")
+				if kotlin && !wrapped || !core(true) || wrapped && !take(")") {
+					return false
+				}
+			} else if kotlin && take("`") {
+				if !core(false) || !take("`") {
+					return false
+				}
+			} else if !kotlin || !core(false) || tokens[i-1].Value == "java-library" {
+				return false
+			}
+			if !take(";") && i < len(tokens) && tokens[i].Line == tokens[i-1].Line && tokens[i].Value != "}" {
+				return false
+			}
+		}
+	}
+	if i == len(tokens) || take(";") {
+		return true
+	}
+	next := tokens[i]
+	return next.Line > tokens[i-1].Line && !next.Literal && gradleConfigName.MatchString(next.Value)
+}
+
 // gradleDependencies recognizes only literal calls in a dependencies block.
 // Any expression outside that small subset is preserved as unresolved evidence.
 func gradleDependencies(filename string, data []byte, aliases map[string]bool, budget *int) ([]mapdoc.GradleDependency, []string) {
-	tokens, ok := gradlelexer.Script(data, strings.HasSuffix(filename, ".kts"))
+	kotlin := strings.HasSuffix(filename, ".kts")
+	tokens, ok := gradlelexer.Script(data, kotlin)
 	if !ok {
 		return nil, []string{"gradle_build_syntax_unsupported"}
 	}
@@ -977,13 +1045,28 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 		out = append(out, d)
 		return true
 	}
+	depth := 0
 	for i, t := range tokens {
-		if !t.Literal && (t.Value == "plugins" || t.Value == "apply" || t.Value == "buildscript" || t.Value == "subprojects" || t.Value == "allprojects") {
-			reasons = append(reasons, "gradle_build_logic_unresolved")
+		if t.Literal {
+			continue
 		}
-		// Calls such as dependencies.add(...) bypass the block grammar.
-		if !t.Literal && t.Value == "dependencies" && i+1 < len(tokens) && !tokens[i+1].Literal && tokens[i+1].Value == "." {
+		switch t.Value {
+		case "{", "(", "[":
+			depth++
+		case "}", ")", "]":
+			depth--
+		case "plugins", "apply":
+			if depth == 0 && coreGradlePlugins(tokens, i, kotlin) {
+				continue
+			}
+			fallthrough
+		case "buildscript", "subprojects", "allprojects":
 			reasons = append(reasons, "gradle_build_logic_unresolved")
+		case "dependencies":
+			// Calls such as dependencies.add(...) bypass the block grammar.
+			if i+1 < len(tokens) && !tokens[i+1].Literal && tokens[i+1].Value == "." {
+				reasons = append(reasons, "gradle_build_logic_unresolved")
+			}
 		}
 	}
 	for i := 0; i < len(tokens); i++ {
@@ -1020,7 +1103,7 @@ func gradleDependencies(filename string, data []byte, aliases map[string]bool, b
 			if !statementStart {
 				continue
 			}
-			if !strings.HasSuffix(filename, ".kts") || !gradleConfigName.MatchString(t.Value) || i+1 >= len(tokens) || tokens[i+1].Literal || tokens[i+1].Value != "(" {
+			if !kotlin || !gradleConfigName.MatchString(t.Value) || i+1 >= len(tokens) || tokens[i+1].Literal || tokens[i+1].Value != "(" {
 				reasons = append(reasons, "gradle_dependency_unresolved")
 				continue
 			}
