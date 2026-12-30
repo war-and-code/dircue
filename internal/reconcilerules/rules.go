@@ -98,7 +98,7 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 	}
 	inputs := map[string]mapdoc.ResolutionInput{}
 	replacement := false
-	legacy := []string{}
+	var legacy, shared []string
 	for _, in := range u.Inputs {
 		if !charge(remaining) {
 			return finish(out, append(reasons, "declaration_work_limit"))
@@ -109,6 +109,9 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		inputs[in.Path] = in
 		if slices.Contains(in.Roles, "legacy-packages") {
 			legacy = append(legacy, in.Path)
+		}
+		if u.Ecosystem == "nuget" && sharedBuildInput(in.Path) && slices.Contains(in.Roles, "manifest-or-import") {
+			shared = append(shared, in.Path)
 		}
 		if u.Ecosystem == "go" {
 			if p, ok := x.projects[in.Path]; ok {
@@ -176,6 +179,14 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		}
 		out = append(out, d)
 	}
+	var inheritance mavenInheritance
+	if u.Ecosystem == "maven" {
+		var ok bool
+		inheritance, ok = parentIndex(u, remaining)
+		if !ok {
+			return finish(out, append(reasons, "declaration_work_limit"))
+		}
+	}
 	members := slices.Clone(u.Members)
 	slices.Sort(members)
 	for _, member := range members {
@@ -232,7 +243,17 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		fs = slices.Compact(fs)
 		slices.Sort(rs)
 		rs = slices.Compact(rs)
-		reqs := slices.Clone(p.Requirements)
+		var reqs []declarations.Requirement
+		var scopes mavenScopes
+		if u.Ecosystem == "maven" {
+			var ok bool
+			reqs, scopes, ok = x.mavenRequirements(member, inheritance, inputs, remaining)
+			if !ok {
+				return finish(out, append(reasons, "declaration_work_limit"))
+			}
+		} else {
+			reqs = slices.Clone(p.Requirements)
+		}
 		for _, ref := range p.References {
 			if !charge(remaining) {
 				return finish(out, append(reasons, "declaration_work_limit"))
@@ -243,6 +264,9 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			if !charge(remaining) {
 				return finish(out, append(reasons, "declaration_work_limit"))
 			}
+			if len(out) >= declarations.MaxTotalObservations {
+				return finish(out, append(reasons, "declaration_retention_incomplete"))
+			}
 			d, relevant := parse(member, req)
 			if !relevant {
 				continue
@@ -252,6 +276,9 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 				continue
 			}
 			d.RuleSet = ruleSet(u.Ecosystem)
+			if u.Ecosystem == "maven" {
+				scopes.apply(&d, req)
+			}
 			if u.Ecosystem == "nuget" {
 				referenceVersion := d.Version
 				observed := links[member+"\x00"+d.Key]
@@ -340,6 +367,30 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		_, observed := slices.BinarySearch(members, project)
 		if len(legacy) > 0 && (!named || !observed) {
 			return finish(out, append(reasons, "legacy_member_unobserved"))
+		}
+		// The declaration observer records both PackageVersion and PackageReference
+		// as package-reference. Keep shared build evidence qualified rather than
+		// asserting that MSBuild will add these items unconditionally.
+		for _, name := range shared {
+			p := x.projects[name]
+			for _, req := range p.Requirements {
+				if !charge(remaining) {
+					return finish(out, append(reasons, "declaration_work_limit"))
+				}
+				if req.Kind != "package-reference" {
+					continue
+				}
+				reasons = append(reasons, "inherited_declarations_unreconciled")
+				if !named || !observed {
+					continue
+				}
+				d, relevant := parse(project, req)
+				if relevant {
+					d.RuleSet = ruleSet("nuget")
+					d.Reason = "inherited_declarations_unreconciled"
+					add(d, p)
+				}
+			}
 		}
 		for _, name := range legacy {
 			p, ok := x.projects[name]

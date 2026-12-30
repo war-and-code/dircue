@@ -61,7 +61,7 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 				d.Reason = first(d.Reason, "unsupported_dependency_classifier")
 			}
 		}
-		if !slices.Contains([]string{"compile", "runtime", "test", "provided", "system"}, d.Scope) {
+		if !mavenScope(d.Scope) {
 			d.Reason = first(d.Reason, "unresolved_dependency_scope")
 		}
 	case "package-reference":
