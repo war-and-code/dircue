@@ -1,8 +1,9 @@
 package declarations
 
 import (
-	"github.com/war-and-code/dircue/v2/pkg/buildsys"
 	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/v2/internal/buildsys"
 )
 
 // ParseCMake reads CMakeLists.txt or meson.build manifests. It never executes build scripts.

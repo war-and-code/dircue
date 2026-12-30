@@ -45,7 +45,10 @@ type StructuralOptions struct {
 }
 
 type TargetLimits = targets.Limits
-type TargetInventory = targets.Report
+
+// TargetInventory is the saved inventory, without the scanner's collector methods.
+type TargetInventory targets.Report
+
 type Target = targets.Entry
 type TargetAssociation = targets.Association
 type TargetIdentity = targets.Identity
@@ -168,8 +171,8 @@ func Snapshot(ctx context.Context, root string, opts SnapshotOptions) (SnapshotR
 		r.report.Content = r.content.Report
 	}
 	if r.targets != nil {
-		r.report.Targets = r.targets.Report
-		r.report.Targets.Associate(&d)
+		r.targets.Report.Associate(&d)
+		r.report.Targets = (*TargetInventory)(r.targets.Report)
 	}
 	r.report.ManifestFacts = r.facts.Result()
 	if _, err := r.report.resolveContexts(); err != nil {

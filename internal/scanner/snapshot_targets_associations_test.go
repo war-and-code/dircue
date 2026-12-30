@@ -43,7 +43,7 @@ func TestSnapshotTargetsActualMavenAndHintPathAssociations(t *testing.T) {
 			t.Fatalf("missing declared association for %s: %+v", p, r.Targets)
 		}
 	}
-	if err := targets.Validate(r.Targets, &r.Map); err != nil {
+	if err := targets.Validate((*targets.Report)(r.Targets), &r.Map); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
 	"github.com/war-and-code/dircue/v2/internal/reportdiff"
+	"github.com/war-and-code/dircue/v2/internal/targets"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 	"github.com/war-and-code/dircue/v2/schema"
 )
@@ -173,7 +174,7 @@ func indexSubjects(s *savedSnapshot) *subjectIndex {
 // assertions. Existing IDs alone cannot prove that they belong together.
 func (x *subjectIndex) associated(s *savedSnapshot, t *Target, c subject) bool {
 	if x.derived == nil {
-		inventory := *s.Targets
+		inventory := targets.Report(*s.Targets)
 		inventory.Omissions = maps.Clone(inventory.Omissions)
 		inventory.Entries = slices.Clone(inventory.Entries)
 		for i := range inventory.Entries {

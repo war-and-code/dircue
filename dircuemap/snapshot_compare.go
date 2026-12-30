@@ -143,7 +143,7 @@ func readSnapshot(data []byte) (*savedSnapshot, error) {
 	if err != nil {
 		return nil, errInvalidSnapshot
 	}
-	if s.Targets != nil && targets.Validate(s.Targets, &s.Map) != nil {
+	if s.Targets != nil && targets.Validate((*targets.Report)(s.Targets), &s.Map) != nil {
 		return nil, errInvalidSnapshot
 	}
 	s.Contexts, err = canonicalContexts(s.Contexts)
