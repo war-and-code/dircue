@@ -61,11 +61,17 @@ var (
 // Snapshot additionally checks the bound IDs against its observed inventory.
 func ParseGenerationContexts(data []byte) ([]GenerationContext, error) {
 	if len(data) > MaxContextBytes {
-		return nil, errContext
+		return nil, errors.New("snapshot contexts exceed 1 MiB")
 	}
 	raw, err := reportdiff.DecodeJSON(data)
+	if errors.Is(err, reportdiff.ErrLimit) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, errors.New("invalid snapshot context JSON: check syntax, encoding and duplicate keys")
+	}
 	rows, ok := raw.([]any)
-	if err != nil || !ok || len(rows) > MaxContexts {
+	if !ok || len(rows) > MaxContexts {
 		return nil, errContext
 	}
 	for _, row := range rows {

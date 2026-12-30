@@ -541,3 +541,17 @@ func TestNonArtifactTargetsRetainByteIdentityWithoutInspection(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerationContextDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`[{"id":"private",]`, "context JSON"},
+		{`[{"id":"private","id":"other"}]`, "context JSON"},
+		{`[{"kind":"member","id":"private","scope":"runtime","sha256":"invalid"}]`, "lowercase SHA-256"},
+		{`[{"kind":"member","id":"","scope":"private","sha256":"` + strings.Repeat("a", 64) + `"}]`, "unique unit"},
+	} {
+		_, err := dircuemap.ParseGenerationContexts([]byte(tc.input))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+			t.Errorf("expected redacted %q, got %v", tc.want, err)
+		}
+	}
+}
