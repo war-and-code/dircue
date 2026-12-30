@@ -555,3 +555,36 @@ func TestGenerationContextDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetByteAndInspectionCoverage(t *testing.T) {
+	opts := snapshotOptions()
+	for name, data := range map[string]string{
+		"opaque.jar": "opaque", "Dockerfile": "FROM scratch", "embedded.jar": zipFixture(t, "lib/a.jar"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := saveFixture(t, map[string]string{name: data}, opts)
+			got := compareSaved(t, base, base).Targets
+			if got.Coverage != "partial" || got.IdentityCoverage != "complete" || got.InspectionCoverage != "partial" {
+				t.Fatal(got)
+			}
+			for _, e := range got.Entries {
+				if e.Status != "unchanged" {
+					t.Error(e)
+				}
+			}
+		})
+	}
+	files := map[string]string{"pom.xml": fixturePOM}
+	base := saveFixture(t, files, opts)
+	if got := compareSaved(t, base, base).Targets; got.IdentityCoverage != "complete" || got.InspectionCoverage != "complete" || got.Coverage != "complete" {
+		t.Fatal(got)
+	}
+	opts.Targets.HashBytes = 1
+	if got := compareSaved(t, base, saveFixture(t, files, opts)).Targets; got.IdentityCoverage != "partial" || got.InspectionCoverage != "complete" || got.Coverage != "partial" {
+		t.Fatal(got)
+	}
+	opts.Targets = nil
+	if got := compareSaved(t, base, saveFixture(t, files, opts)).Targets; got.IdentityCoverage != "unavailable" || got.InspectionCoverage != "unavailable" {
+		t.Fatal(got)
+	}
+}

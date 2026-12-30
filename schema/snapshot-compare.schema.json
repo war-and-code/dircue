@@ -25,10 +25,12 @@
     "targets": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["compatibility", "coverage", "reasons", "omitted", "entries"],
+      "required": ["compatibility", "coverage", "identity_coverage", "inspection_coverage", "reasons", "omitted", "entries"],
       "properties": {
         "compatibility": {"enum": ["comparable", "incompatible", "unavailable"]},
         "coverage": {"enum": ["complete", "partial", "unavailable"]},
+        "identity_coverage": {"enum": ["complete", "partial", "unavailable"]},
+        "inspection_coverage": {"enum": ["complete", "partial", "unavailable"]},
         "reasons": {"type": "array", "maxItems": 256, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
         "omitted": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
         "entries": {"type": "array", "maxItems": 4096, "items": {"$ref": "#/$defs/target"}}

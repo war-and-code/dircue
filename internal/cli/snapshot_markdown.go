@@ -25,7 +25,7 @@ func evidenceLabel(s string) string {
 }
 func declarationLabel(d dependencydelta.Declaration) string {
 	fields := []string{d.Key}
-	for _, pair := range [][2]string{{"version", d.Version}, {"scope", d.Scope}, {"optional", d.Optional}, {"type", d.Type}, {"classifier", d.Classifier}} {
+	for _, pair := range [][2]string{{"version", d.Version}, {"scope", d.Scope}, {"optional", d.Optional}, {"type", d.Type}, {"classifier", d.Classifier}, {"condition", d.Condition}} {
 		if pair[1] != "" {
 			fields = append(fields, pair[0]+"="+pair[1])
 		}
@@ -105,6 +105,7 @@ func writeSnapshotMarkdown(w io.Writer, r *dircuemap.SnapshotComparison) error {
 		}
 	}
 	section("Targets", r.Targets.ComparisonCoverage)
+	fmt.Fprintf(&b, "Byte identity %s · inspection %s\n\n", r.Targets.IdentityCoverage, r.Targets.InspectionCoverage)
 	for _, v := range r.Targets.Entries {
 		e := v.Head
 		if e == nil {

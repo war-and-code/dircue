@@ -11,9 +11,13 @@ import (
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
+// TargetChanges distinguishes byte comparison from inspection and context
+// evidence. Coverage remains the combined assessment, including omitted joins.
 type TargetChanges struct {
 	ComparisonCoverage
-	Entries []TargetChange `json:"entries"`
+	IdentityCoverage   string         `json:"identity_coverage"`
+	InspectionCoverage string         `json:"inspection_coverage"`
+	Entries            []TargetChange `json:"entries"`
 }
 type TargetChange struct {
 	ID              string  `json:"id"`
@@ -77,8 +81,13 @@ func provesAbsence(e *Target, other *TargetInventory, index map[string]*Target) 
 	parent := index[e.ParentArchive]
 	return parent == nil || parent.Membership == "complete"
 }
-func targetCoverage(a, b *savedSnapshot) ComparisonCoverage {
-	c := selectionCoverage(a, b)
+func targetCoverage(a, b *savedSnapshot) TargetChanges {
+	c := TargetChanges{
+		ComparisonCoverage: selectionCoverage(a, b),
+		IdentityCoverage:   "complete",
+		InspectionCoverage: "complete",
+		Entries:            []TargetChange{},
+	}
 	if a.Targets == nil || b.Targets == nil {
 		c.unavailable("missing_target_inventory")
 		return c
@@ -93,12 +102,19 @@ func targetCoverage(a, b *savedSnapshot) ComparisonCoverage {
 	for _, t := range []*TargetInventory{a.Targets, b.Targets} {
 		if t.Coverage.Enumeration != "complete" {
 			c.limit("incomplete_enumeration")
+			c.IdentityCoverage, c.InspectionCoverage = "partial", "partial"
 		}
 		if t.Coverage.Identity != "complete" {
 			c.limit("incomplete_identity")
+			// Embedded files have no standalone digest. Identical enclosing
+			// bytes can still prove member equality in compareMember.
+			if t.Coverage.Identity == "unavailable" || !slices.ContainsFunc(t.Entries, func(e Target) bool { return e.ParentArchive != "" }) {
+				c.IdentityCoverage = "partial"
+			}
 		}
 		if t.Coverage.Inspection != "complete" {
 			c.limit("incomplete_inspection")
+			c.InspectionCoverage = "partial"
 		}
 		for _, k := range slices.Sorted(maps.Keys(t.Omissions)) {
 			c.limit(k)
@@ -107,7 +123,7 @@ func targetCoverage(a, b *savedSnapshot) ComparisonCoverage {
 	return c
 }
 func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
-	out := TargetChanges{ComparisonCoverage: targetCoverage(a, b), Entries: []TargetChange{}}
+	out := targetCoverage(a, b)
 	x, y := indexTargets(a), indexTargets(b)
 	for _, id := range unionIDs(x, y) {
 		l, r := x[id], y[id]
@@ -126,9 +142,11 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 			if side.Kind == "container_definition" {
 				row.ContextCoverage = "unknown"
 				out.limit("container_context_unknown")
+				out.InspectionCoverage = "partial"
 			}
 			if (side.Kind == "archive" || side.Kind == "oci_layout") && side.Membership != "complete" {
 				out.limit("membership_unknown")
+				out.InspectionCoverage = "partial"
 			}
 		}
 		switch {
@@ -165,6 +183,9 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 		}
 		if row.Status == "unverified" {
 			out.limit("unverified_targets")
+			out.IdentityCoverage = "partial"
+		} else if (l == nil || r == nil) && e.Identity.Status != "complete" {
+			out.IdentityCoverage = "partial"
 		}
 		out.Entries = append(out.Entries, row)
 	}
@@ -183,8 +204,12 @@ func compareTargets(a, b *savedSnapshot, budget diffBudget) TargetChanges {
 		}
 		out.Omitted++
 		out.limit("target_delta_limit_reached")
+		out.IdentityCoverage, out.InspectionCoverage = "partial", "partial"
 		return true
 	})
+	if out.Compatibility != "comparable" {
+		out.IdentityCoverage, out.InspectionCoverage = "unavailable", "unavailable"
+	}
 	return out
 }
 

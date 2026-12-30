@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/dependencydelta"
 	"github.com/war-and-code/dircue/v2/schema"
 )
 
@@ -63,7 +64,7 @@ func TestSnapshotComparisonCLI(t *testing.T) {
 		if err != nil || strings.Contains(md, "SECRET_MARKER") {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"## Snapshot comparison", "3 targets retained, 0 omitted", "selection `" + strings.Repeat("f", 64) + "`", "Changed", "Added", "Removed", "Structural", "lib.jar", "build context unknown", "Generation contexts"} {
+		for _, want := range []string{"## Snapshot comparison", "3 targets retained, 0 omitted", "selection `" + strings.Repeat("f", 64) + "`", "Changed", "Added", "Removed", "Structural", "lib.jar", "Byte identity complete · inspection partial", "build context unknown", "Generation contexts"} {
 			if !strings.Contains(md, want) {
 				t.Errorf("missing %q in %s", want, md)
 			}
@@ -94,5 +95,16 @@ func TestSnapshotInventoryFlagValidation(t *testing.T) {
 	}
 	if s := evidenceLabel("a`\n# Heading\u202e"); s != "`a‵ # Heading `" {
 		t.Errorf("unsafe Markdown %q", s)
+	}
+}
+
+func TestSnapshotMarkdownDeclarationCondition(t *testing.T) {
+	d := dependencydelta.Declaration{Manifest: "pom.xml", Key: "org.example:demo"}
+	if label := declarationLabel(d); strings.Contains(label, "condition=") {
+		t.Fatalf("ordinary declaration marked conditional: %s", label)
+	}
+	d.Condition = "condition-present; expression-withheld"
+	if label := declarationLabel(d); !strings.Contains(label, "condition="+d.Condition) {
+		t.Fatalf("condition marker missing: %s", label)
 	}
 }
