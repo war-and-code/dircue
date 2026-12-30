@@ -287,10 +287,10 @@ class PythonAPITests(unittest.TestCase):
             (float("nan"), ValueError), (float("inf"), ValueError), (-float("inf"), ValueError),
         ):
             with self.subTest(value=value):
-                with self.assertRaises(error):
+                with self.assertRaisesRegex(error, "timeout"):
                     dircue.run(["--version"], timeout=value)
                 for option in ("cpu_limit", "memory_limit"):
-                    with self.assertRaises(error):
+                    with self.assertRaisesRegex(error, option):
                         dircue.snapshot(**{option: value})
         with self.assertRaises(TypeError):
             dircue.version(timeout="1")

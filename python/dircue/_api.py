@@ -69,7 +69,7 @@ def _diagnostic(data: bytes | None) -> str:
 
 def _check_number(name: str, value: float, maximum: float) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{name} must be an integer or float")
+        raise TypeError(f"invalid numeric type for {name}")
     # The range check also rejects NaN, infinities and oversized integers.
     if not 0 <= value <= maximum or math.copysign(1.0, value) < 0:
         raise ValueError(f"{name} must be finite, nonnegative and within range")
