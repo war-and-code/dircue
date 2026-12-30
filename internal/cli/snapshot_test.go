@@ -4,10 +4,37 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"testing"
 
 	"github.com/war-and-code/dircue/v2/dircuemap"
 )
+
+func TestSnapshotRuntimeAndCache(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cpu, memory := runtime.GOMAXPROCS(0), debug.SetMemoryLimit(-1)
+	for _, args := range [][]string{{"--cache", cache}, {"--cache", root}, {"--cache="}, {"--memory-limit=1"}, {"--cpu-limit=NaN"}, {"--cpu-limit=1025"}} {
+		cmd := append([]string{"snapshot", "--source=directory", "--cpu-limit=0.5", "--memory-limit=64MiB"}, args...)
+		got, _, err := invoke(append(cmd, root)...)
+		if args[len(args)-1] == cache {
+			if err != nil || !json.Valid([]byte(got)) {
+				t.Fatalf("cache: %v", err)
+			}
+			if files, err := os.ReadDir(cache); err != nil || len(files) == 0 {
+				t.Fatalf("empty cache: %v", err)
+			}
+		} else if err == nil || got != "" {
+			t.Fatalf("accepted %v", args)
+		}
+		if runtime.GOMAXPROCS(0) != cpu || debug.SetMemoryLimit(-1) != memory {
+			t.Fatalf("runtime settings leaked after %v", args)
+		}
+	}
+}
 
 func TestSnapshotControls(t *testing.T) {
 	root := t.TempDir()

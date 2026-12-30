@@ -55,6 +55,10 @@ The graph, profile and optional content are separate fields of `dircuemap.Snapsh
 
 For a decoded JSON object, `schema.ValidateSnapshot` checks the bundled schemas and agreement on source mode, tree and commit wherever those identifiers are reported. It loads no external resources. Before decoding untrusted bytes, bound the size, nesting and numeric inputs and reject duplicate keys. Use `mapdoc.Validate` for graph invariants. These checks cannot authenticate an input or prove that a directory stayed unchanged.
 
+## Cache and runtime controls
+
+Use `--cache DIR` for an opt-in fact cache outside the selected source. As with `map`, `--cpu-limit` accepts up to 1024 logical CPUs and rounds fractions up for Go scheduling. `--memory-limit` accepts bytes or KiB, MiB and GiB suffixes with a minimum nonzero size of 1 MiB. Both default to zero to inherit the runtime settings. These controls are cooperative. They do not impose an OS quota. The Go library leaves process-wide settings alone.
+
 ## Reading and consistency limits
 
 The graph and profile use one scanner selection. Worker observers [share eligible reads](SHARED_READS.md). Deferred observers can reopen files, especially for larger inputs, streaming readers and exhausted cache budgets. A directory can change between reads. A requested directory digest takes another walk and carries partial source binding with `live_directory_not_atomic`. Use immutable Git objects when consistency across sections matters.

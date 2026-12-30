@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/spf13/cobra"
 	"github.com/war-and-code/dircue/v2/dircuemap"
@@ -17,6 +18,7 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 	var structural dircuemap.StructuralOptions
 	var summarize bool
 	var sharedBytes int64
+	var budgets runtimeFlags
 	c := &cobra.Command{Use: "snapshot [path]", Args: pathArgs, Short: "Produce a versioned repository profile and graph from a shared scan",
 		Long:    "Write one JSON snapshot. Languages, declarations, discovery, formats, registries, environments and the map share a selected source. Additional observers are opt-in. Inspect each section's coverage before treating missing evidence as absence.",
 		Example: "  " + opts.displayName + " snapshot --assessment --resolution-units --content .\n  " + opts.displayName + " snapshot --source git --rev HEAD --metrics --shapes --suppress-names .",
@@ -33,11 +35,18 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 					return fmt.Errorf("--%s does not apply to snapshot", name)
 				}
 			}
-			for _, name := range []string{"tree", "rev", "source", "on-error", "structural-worker", "digest", "metrics-scope", "context-file", "selection-sha256"} {
+			for _, name := range []string{"tree", "rev", "source", "on-error", "structural-worker", "digest", "metrics-scope", "context-file", "selection-sha256", "cache"} {
 				if cmd.Flags().Changed(name) && cmd.Flags().Lookup(name).Value.String() == "" {
 					return fmt.Errorf("--%s requires a value", name)
 				}
 			}
+			memory, err := budgets.parse()
+			if err != nil {
+				return err
+			}
+			defer applyMapRuntimeSettings(resolvedMapSettings{
+				CPULimit: int(math.Ceil(budgets.CPULimit)), MemoryLimit: memory,
+			})()
 			q.Map.Source = opts.source
 			q.Map.Tree = opts.tree
 			if cmd.Flags().Changed("rev") {
@@ -95,7 +104,9 @@ func newSnapshotCommand(opts *options) *cobra.Command {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 		}}
 	c.SetUsageFunc(inventoryUsage)
+	budgets.addRuntimeFlags(c)
 	f := c.Flags()
+	f.StringVar(&q.Map.CacheDir, "cache", "", "Opt-in fact cache directory outside the source")
 	f.BoolVar(&inventory, "targets", false, "Inventory compiled files, archives, container inputs and manifests. Enables resolution units")
 	f.IntVar(&limits.Rows, "target-rows", 0, "Maximum inventory entries (0 selects the default)")
 	f.Int64Var(&limits.HashBytes, "target-hash-bytes", 0, "Total bytes for target digests (0 selects the default)")

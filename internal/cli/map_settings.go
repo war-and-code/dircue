@@ -21,10 +21,9 @@ import (
 var mapPresetNames = []string{"balanced", "low-memory", "thorough"}
 
 type mapSettingsFlags struct {
-	Preset        string
-	Overrides     []string
-	CPULimit      float64
-	MemoryLimit   string
+	Preset    string
+	Overrides []string
+	runtimeFlags
 	EnforceLimits bool
 	StrictLimits  bool
 	CgroupParent  string
@@ -76,8 +75,28 @@ type resolvedMapSettings struct {
 func addMapSettingsFlags(command *cobra.Command, flags *mapSettingsFlags, name string) {
 	command.Flags().StringVar(&flags.Preset, "preset", "balanced", "Resource preset: balanced, low-memory, or thorough")
 	command.Flags().StringArrayVar(&flags.Overrides, "set", nil, "Override a map setting as NAME=VALUE (repeatable; see: "+name+" map settings --json)")
+	flags.addRuntimeFlags(command)
+}
+
+type runtimeFlags struct {
+	CPULimit    float64
+	MemoryLimit string
+}
+
+func (flags *runtimeFlags) addRuntimeFlags(command *cobra.Command) {
 	command.Flags().Float64Var(&flags.CPULimit, "cpu-limit", 0, "CPU budget in logical CPUs; 0 inherits the process setting")
 	command.Flags().StringVar(&flags.MemoryLimit, "memory-limit", "0", "Cooperative Go memory limit in bytes or KiB/MiB/GiB; 0 inherits the process setting")
+}
+
+func (flags runtimeFlags) parse() (int64, error) {
+	if !validCPUQuota(flags.CPULimit) {
+		return 0, fmt.Errorf("CPU limit must be between 0 and 1024")
+	}
+	memory, err := parseMemoryLimit(flags.MemoryLimit)
+	if err != nil {
+		return 0, fmt.Errorf("--memory-limit: %w", err)
+	}
+	return memory, nil
 }
 
 func validCPUQuota(n float64) bool { return !math.Signbit(n) && n <= 1024 }
@@ -262,18 +281,15 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	if cmd.Flags().Changed("max-file-bytes") {
 		maxFileBytes, origins["content.file_bytes"] = opts.maxFileBytes, "--max-file-bytes"
 	}
+	parsedMemory, err := flags.runtimeFlags.parse()
+	if err != nil {
+		return resolvedMapSettings{}, err
+	}
 	if cmd.Flags().Changed("cpu-limit") {
-		if !validCPUQuota(flags.CPULimit) {
-			return resolvedMapSettings{}, fmt.Errorf("CPU limit must be between 0 and 1024")
-		}
 		cpuQuota, origins["runtime.cpu"] = flags.CPULimit, "--cpu-limit"
 	}
 	if cmd.Flags().Changed("memory-limit") {
-		parsed, err := parseMemoryLimit(flags.MemoryLimit)
-		if err != nil {
-			return resolvedMapSettings{}, fmt.Errorf("--memory-limit: %w", err)
-		}
-		memoryLimit, origins["runtime.memory_bytes"] = parsed, "--memory-limit"
+		memoryLimit, origins["runtime.memory_bytes"] = parsedMemory, "--memory-limit"
 	}
 	if workers < 0 || workers > 1024 {
 		return resolvedMapSettings{}, fmt.Errorf("workers must be between 0 and 1024")
