@@ -10,7 +10,6 @@ import (
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
 	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
-	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
@@ -20,6 +19,7 @@ import (
 type Direct struct {
 	Member, RuleSet, Ecosystem, Key, Coordinate, Version, VersionSource, Scope, Reason string
 	Frameworks, Runtimes                                                               []string
+	nuget                                                                              *nugetEvidence
 }
 
 type Index struct {
@@ -123,13 +123,19 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			}
 		}
 	}
-	links := map[string][]mapdoc.NuGetLink{}
+	links := map[string]*nugetEvidence{}
 	if u.Ecosystem == "nuget" && u.NuGetLinks != nil && u.NuGetLinks.RuleSet == mapdoc.NuGetLinksRuleSet {
 		for _, l := range u.NuGetLinks.Links {
 			if !charge(remaining) {
 				return finish(out, append(reasons, "declaration_work_limit"))
 			}
-			links[l.Project+"\x00"+strings.ToLower(l.PackageID)] = append(links[l.Project+"\x00"+strings.ToLower(l.PackageID)], l)
+			key := l.Project + "\x00" + strings.ToLower(l.PackageID)
+			e := links[key]
+			if e == nil {
+				e = &nugetEvidence{reference: l.ReferenceVersion, central: l.CentralVersion, source: l.CentralPath}
+				links[key] = e
+			}
+			e.observe(l)
 		}
 	}
 	conditions := map[string]bool{}
@@ -250,19 +256,19 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 				referenceVersion := d.Version
 				observed := links[member+"\x00"+d.Key]
 				if d.Version == "" {
-					version, source := centralVersion(observed, inputs)
-					if version != "" {
+					if version := observed.centralVersion(inputs); version != "" {
 						copyReq := req
 						copyReq.Value = d.Coordinate + "@" + version
 						d, _ = parse(member, copyReq)
 						d.RuleSet = ruleSet(u.Ecosystem)
-						d.VersionSource = source
+						d.VersionSource = observed.source
 					}
 				}
+				d.nuget = observed
 				d.Frameworks, d.Runtimes = fs, rs
 				d.Reason = first(d.Reason, contextReason)
 				in, f := inputs[member], x.files[member]
-				if f.Status != "complete" || f.SHA256 != in.SHA256 || f.RemainderSHA256 == "" || f.Unmodeled || !safeNugetLinks(observed, referenceVersion) {
+				if f.Status != "complete" || f.SHA256 != in.SHA256 || f.RemainderSHA256 == "" || f.Unmodeled || observed == nil || observed.uncertain || observed.reference != referenceVersion {
 					d.Reason = first(d.Reason, "nuget_metadata_or_static_semantics_unavailable")
 				}
 			}
@@ -358,36 +364,6 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 	return finish(out, reasons)
 }
 
-func safeNugetLinks(links []mapdoc.NuGetLink, referenceVersion string) bool {
-	if len(links) == 0 {
-		return false
-	}
-	for _, l := range links {
-		if l.ReferenceVersion != referenceVersion {
-			return false
-		}
-		if l.State == "indeterminate" && l.Reason != "lock_evidence_unavailable" {
-			return false
-		}
-	}
-	return true
-}
-
-func centralVersion(links []mapdoc.NuGetLink, inputs map[string]mapdoc.ResolutionInput) (string, string) {
-	version, source := "", ""
-	for _, l := range links {
-		if l.CentralPath == "" || l.ReferenceVersion != "" || !resolutionrules.PlainNuGetVersion(l.CentralVersion) ||
-			inputs[l.CentralPath].Status != "complete" || l.State == "indeterminate" && l.Reason != "lock_evidence_unavailable" {
-			return "", ""
-		}
-		if version != "" && (version != l.CentralVersion || source != l.CentralPath) {
-			return "", ""
-		}
-		version, source = l.CentralVersion, l.CentralPath
-	}
-	return version, source
-}
-
 func finish(out []Direct, reasons []string) ([]Direct, []string) {
 	slices.SortFunc(out, func(a, b Direct) int {
 		return cmp.Or(strings.Compare(a.Member, b.Member),
@@ -420,8 +396,11 @@ func supported(s string) bool {
 	return slices.Contains([]string{"maven", "nuget", "gradle", "npm", "pnpm", "yarn", "bun", "go", "python", "cargo"}, s)
 }
 func ruleSet(s string) string { return s + "-direct-package-comparison-v1" }
+
+// A nonliteral version alone does not preclude an absence observation.
+// Preserve the first qualification that also affects identity or scope.
 func first(a, b string) string {
-	if a != "" {
+	if a != "" && (a != "unresolved_declaration_version" || b == "") {
 		return a
 	}
 	return b

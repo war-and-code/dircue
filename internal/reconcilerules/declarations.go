@@ -119,12 +119,15 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 			d.Coordinate = m[1]
 			d.Key = manifestfacts.PythonKey(m[1])
 			rest := strings.TrimSpace(m[2])
+			if strings.HasPrefix(rest, "[") {
+				d.Reason = "unsupported_python_extras"
+			}
 			if strings.HasPrefix(rest, "==") && !strings.HasPrefix(rest, "===") {
 				d.Version = strings.TrimSpace(rest[2:])
 			}
 		}
 		if !exact(d.Version) {
-			d.Reason = "unresolved_declaration_version"
+			d.Reason = first(d.Reason, "unresolved_declaration_version")
 		}
 	case "cargo-dependency":
 		d.Ecosystem = "cargo"
@@ -151,7 +154,7 @@ func parse(member string, r declarations.Requirement) (Direct, bool) {
 			}
 		}
 		if !pinned.MatchString(d.Version) || !semver.IsValid("v"+d.Version) {
-			d.Reason = "unresolved_declaration_version"
+			d.Reason = first(d.Reason, "unresolved_declaration_version")
 		}
 		if strings.Contains(r.Condition, "target=") || strings.Contains(r.Condition, "optional=true") || !strings.HasSuffix(r.Condition, "; source=registry") {
 			d.Reason = first(d.Reason, "conditional_or_nonregistry_cargo_dependency")
@@ -190,7 +193,7 @@ func gradleScope(s string) bool {
 // Qualify checks the caller's target and report population against source
 // semantics. Identifying a target never evaluates conditional declarations.
 func (d Direct) Qualify(scope, framework, runtime string) string {
-	if d.Reason != "" {
+	if d.Reason != "" && d.Reason != "unresolved_declaration_version" {
 		return d.Reason
 	}
 	if len(d.Frameworks) > 0 {
@@ -210,32 +213,32 @@ func (d Direct) Qualify(scope, framework, runtime string) string {
 		}
 	}
 	if scope == "all" {
-		return ""
+		return d.Reason
 	}
 	if scope == "" || scope == "unknown" {
 		return "dependency_scope_not_attested"
 	}
 	if d.Scope == scope {
-		return ""
+		return d.Reason
 	}
 	switch d.RuleSet {
 	case "maven-direct-package-comparison-v1":
 		if scope == "runtime" && (d.Scope == "compile" || d.Scope == "runtime") {
-			return ""
+			return d.Reason
 		}
 	case "gradle-direct-package-comparison-v1":
 		if scope == "runtime" && slices.Contains([]string{"implementation", "api", "runtimeOnly", "compile", "runtime"}, d.Scope) {
-			return ""
+			return d.Reason
 		}
 		if scope == "test" && strings.HasPrefix(d.Scope, "test") {
-			return ""
+			return d.Reason
 		}
 	case "npm-direct-package-comparison-v1", "pnpm-direct-package-comparison-v1", "yarn-direct-package-comparison-v1", "bun-direct-package-comparison-v1":
 		if scope == "runtime" && d.Scope == "dependencies" {
-			return ""
+			return d.Reason
 		}
 		if (scope == "test" || scope == "development") && d.Scope == "devDependencies" {
-			return ""
+			return d.Reason
 		}
 	case "nuget-direct-package-comparison-v1":
 		// PackageReference alone does not identify runtime, test or build assets.
@@ -243,13 +246,13 @@ func (d Direct) Qualify(scope, framework, runtime string) string {
 		return "nuget_dependency_scope_unobserved"
 	case "cargo-direct-package-comparison-v1":
 		if scope == "runtime" && d.Scope == "dependencies" {
-			return ""
+			return d.Reason
 		}
 		if scope == "test" && d.Scope == "dev-dependencies" {
-			return ""
+			return d.Reason
 		}
 		if scope == "build" && d.Scope == "build-dependencies" {
-			return ""
+			return d.Reason
 		}
 	}
 	return "dependency_scope_incompatible_or_unmodeled"

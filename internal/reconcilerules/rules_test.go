@@ -312,7 +312,7 @@ func checkReconcileAPI(t *testing.T, live, s *dircuemap.SnapshotReport, d reconc
 			}
 			row := r.Comparisons[0]
 			expected := want[r.SHA256]
-			if !verified || d.Reason != "" {
+			if !verified || d.Reason != "" && (d.Reason != "unresolved_declaration_version" || r.SHA256 != digest(missing)) {
 				expected = "indeterminate"
 			}
 			if row.Status != expected {
