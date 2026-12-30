@@ -76,7 +76,7 @@ class TestResolveKind(unittest.TestCase):
         self.assertIn("infrastructure", resolve_kind("terraform_module", DEPLOYABLE_KIND_ALIASES))
 
     def test_deployable_function(self):
-        self.assertIn("infrastructure", resolve_kind("function", DEPLOYABLE_KIND_ALIASES))
+        self.assertEqual(resolve_kind("function", DEPLOYABLE_KIND_ALIASES), {"function"})
 
 
 class TestMatchComponent(unittest.TestCase):
@@ -149,12 +149,14 @@ class TestMatchDeployable(unittest.TestCase):
                           evidence_paths=["production/helm/loki/Chart.yaml"])
         self.assertTrue(match_deployable(lb, node))
 
-    def test_function_alias(self):
+    def test_sam_function_requires_specific_kind(self):
         lb = {"kind": "function", "name": "GetOrderFunction", "path": "template.yaml"}
-        node = _make_node("deployable", "GetOrderFunction", dkind="infrastructure",
+        node = _make_node("deployable", "GetOrderFunction", dkind="function",
                           paths=["template.yaml"],
                           evidence_paths=["template.yaml"])
         self.assertTrue(match_deployable(lb, node))
+        node["properties"]["kind"] = "infrastructure"
+        self.assertFalse(match_deployable(lb, node))
 
     def test_container_build_by_path(self):
         # dircue may name the container_build "(root)" but label says "ruff"

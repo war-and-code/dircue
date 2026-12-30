@@ -33,12 +33,9 @@ func addWorkflowComponentEdges(d *mapdoc.Document, r *deployables.Report) {
 
 	// Build component root → IDs index from the already-built document nodes.
 	componentsByRoot := map[string][]string{}
-	for _, n := range d.Nodes {
-		if n.Kind == mapdoc.NodeComponent {
-			root := n.Properties["root"]
-			if root != "" {
-				componentsByRoot[root] = append(componentsByRoot[root], n.ID)
-			}
+	for n := range rootComponents(d.Nodes) {
+		if root := n.Properties["root"]; root != "" {
+			componentsByRoot[root] = append(componentsByRoot[root], n.ID)
 		}
 	}
 	if len(componentsByRoot) == 0 {

@@ -1051,7 +1051,7 @@
               "path": "template.yaml",
               "properties": {
                 "provider": "cloudformation",
-                "kind": "infrastructure"
+                "kind": "function"
               }
             }
           ],
@@ -1081,6 +1081,13 @@
       "change": "Component name oras.land/oras \u2192 oras; add go_module=oras.land/oras.",
       "source_url": "https://github.com/oras-project/oras/blob/be7921423828a0d4d4b56c995fe98c96de9f7a40/go.mod#L1",
       "reason": "The pinned go.mod declares module oras.land/oras. The map uses its final path segment as the display name and retains the full declared module path in go_module; the previous expectation conflated these separate values. The published 1.0.1 binary and current candidate emit the same name and property."
+    },
+    {
+      "repository": "aws-sam-java-rest",
+      "question": "sam-resource",
+      "change": "Change GetOrderFunction from infrastructure to function and retain its cloudformation provider.",
+      "source_url": "https://github.com/aws-samples/aws-sam-java-rest/blob/e10df9e4cd021746e58ed1b59296bb62e3a4a883/template.yaml#L19-L23",
+      "reason": "The pinned template declares AWS::Serverless::Function and specifies a Java handler. The map distinguishes functions from generic infrastructure resources."
     }
   ]
 }

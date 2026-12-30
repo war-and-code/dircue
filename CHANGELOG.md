@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.2 (2026-12-30)
+
+- Preserve Docker action image tags and supported digests while screening credential-bearing references. Exclude withheld image values from relationship matching.
+- Restore project ownership of builds and interfaces alongside native build targets. Keep Cargo executable names distinct from Python distribution names and recognize matching implicit maturin binaries.
+- Correct two public corpus expectations and refresh the [labeled results](docs/GOLDEN.md). See the [release notes](docs/releases/1.12.2.md) for baseline guidance.
+
 ## 1.12.1 (2026-12-30)
 
 - Remove URL credentials and request parameters from deployment observations, including image references, names and evidence. Withhold ambiguous remote sources and GitLab include inputs. Classify remote build contexts as external.

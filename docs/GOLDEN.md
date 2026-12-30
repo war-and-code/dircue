@@ -2,15 +2,15 @@
 
 The seven repositories below were initially labeled by hand from source files, before the labelers ran dircue or saw its output. The labels and map implementation were then corrected during comparison, and this corpus became a regression suite. The scores below describe the final implementation against those corrected labels; they are not an independent holdout measurement. `tests/map_corpus/verify_golden.py` performs the comparison.
 
-## Results
+## Results for 1.12.2
 
 | Question | Precision | Recall | TP | FP | FN |
 |---|---|---|---|---|---|
 | components | 1.00 | 1.00 | 15 | 0 | 0 |
 | deployables | 1.00 | 1.00 | 40 | 0 | 0 |
-| interfaces | 1.00 | 0.98 | 46 | 0 | 1 |
+| interfaces | 1.00 | 1.00 | 47 | 0 | 0 |
 | capabilities | 1.00 | 1.00 | 46 | 0 | 0 |
-| edges | 0.995 | 0.98 | 216 | 1 | 4 |
+| edges | 1.00 | 0.9818 | 216 | 0 | 4 |
 
 Every question meets the gate (`make golden`): precision ≥ 0.90 and recall ≥ 0.80.
 
@@ -53,7 +53,7 @@ For each repository, a set of **oracle files** bounds the evaluation. The files 
 
 ## Remaining disagreements
 
-See `tests/map_corpus/DISAGREEMENTS.md`.
+The [four missed relationships](../tests/map_corpus/DISAGREEMENTS.md) remain in the score. The labels and thresholds are unchanged.
 
 ## Reproduce
 

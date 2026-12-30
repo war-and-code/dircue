@@ -12,6 +12,7 @@ type cargoData struct {
 	usable                      bool
 	incomplete                  bool
 	packagePresent, workspace   bool
+	implicitMain                bool
 	members, excludes, defaults []string
 	defaultsSet                 bool
 	workspacePath               string
@@ -195,6 +196,11 @@ func ParseCargo(name string, content []byte) *Document {
 				cargoInvalid(d, "package.build")
 			}
 		}
+		// Without explicit binary declarations, Cargo can infer a binary
+		// named after the package from a selected src/main.rs.
+		_, explicit := object["bin"]
+		auto, configured := pkg["autobins"]
+		data.implicitMain = !explicit && (!configured || auto == true)
 		cargoTargets(d, object)
 		if value, exists := pkg["default-run"]; exists {
 			if text, ok := value.(string); ok && cargoIdentifier(text) {
