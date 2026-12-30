@@ -14,27 +14,33 @@ const (
 )
 
 var (
-	embeddedUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\\?#\s"'<>]*@`)
-	getterPrefix     = regexp.MustCompile(`^(?:[A-Za-z0-9]+::)+`)
-	schemeText       = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
-	scpAddress       = regexp.MustCompile(`^[^/\\:@\s]+:[^\s]`)
-	hostAndPath      = regexp.MustCompile(`^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?/`)
-	gitRevision      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}(?::[A-Za-z0-9._/-]{0,100})?$`)
-	fieldName        = regexp.MustCompile(`^[a-z][A-Za-z_-]*$`)
+	embeddedURL  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"<>]+`)
+	dockerDigest = regexp.MustCompile(`@(?:sha256:[0-9a-fA-F]{64}|sha384:[0-9a-fA-F]{96}|sha512:[0-9a-fA-F]{128})$`)
+	dockerTag    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	pathVersion  = regexp.MustCompile(`^(?:v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][A-Za-z0-9.-]+)?|sha(?:256|384|512):[0-9a-fA-F]+)$`)
+	getterPrefix = regexp.MustCompile(`^(?:[A-Za-z0-9]+::)+`)
+	schemeText   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+	scpAddress   = regexp.MustCompile(`^[^/\\:@\s]+:[^\s]`)
+	hostAndPath  = regexp.MustCompile(`^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?/`)
+	gitRevision  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}(?::[A-Za-z0-9._/-]{0,100})?$`)
+	fieldName    = regexp.MustCompile(`^[a-z][A-Za-z_-]*$`)
 )
 
-// withholdCredentials screens every value a parser returned, so a new parser
-// can't skip it. A value that is not a source keeps all of its text except the
-// userinfo of an embedded URL.
+// Screen names and evidence as well as references. Parsers can retain
+// the same source in more than one field.
 func withholdCredentials(defs []Definition) {
 	for i := range defs {
 		d := &defs[i]
 		d.Name = scrubURLs(d.Name)
 		for j := range d.Evidence {
 			e := &d.Evidence[j]
-			e.Value = scrubURLs(e.Value)
-			if (e.Field == "version" || e.Field == "appVersion") && versiontext.Withhold(e.Value) {
+			switch {
+			case d.Provider == "skaffold" && e.Field == "context":
+				e.Value, _ = cleanSource(e.Value, "#")
+			case (e.Field == "version" || e.Field == "parent.version" || e.Field == "appVersion" || e.Field == "finalName") && versiontext.Withhold(e.Value):
 				e.Value = withheldText
+			default:
+				e.Value = scrubURLs(e.Value)
 			}
 		}
 		for j := range d.References {
@@ -51,6 +57,7 @@ func withholdCredentials(defs []Definition) {
 				r.Value, ok = cleanField(r.Value)
 			default:
 				r.Value = scrubURLs(r.Value)
+				ok = r.Value != withheldText
 			}
 			if !ok {
 				r.Qualification = withheldState
@@ -64,7 +71,19 @@ func withholdCredentials(defs []Definition) {
 	}
 }
 
-func scrubURLs(s string) string { return embeddedUserinfo.ReplaceAllString(s, "$1") }
+func scrubURLs(s string) string {
+	if !strings.Contains(s, "://") {
+		return s
+	}
+	cleaned := embeddedURL.ReplaceAllStringFunc(s, func(raw string) string {
+		source, _ := cleanSource(raw, "")
+		return source
+	})
+	if len(cleaned) > DefaultStringBytes {
+		return withheldText
+	}
+	return cleaned
+}
 
 // cleanField handles the "name:value" text that a list of maps produces.
 func cleanField(s string) (string, bool) {
@@ -93,6 +112,9 @@ func cleanField(s string) (string, bool) {
 // revision, which is kept. Other text is unchanged. It withholds a value when
 // it cannot tell which part is a credential.
 func cleanSource(value, revision string) (string, bool) {
+	if value == withheldText {
+		return withheldText, false
+	}
 	if value == "." || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") {
 		return scrubURLs(value), true
 	}
@@ -121,18 +143,40 @@ func cleanSource(value, revision string) (string, bool) {
 		}
 		return prefix + head + suffix, true
 	}
+	// In a Docker action the digest belongs to the image, even for
+	// docker://alpine@sha256:... with no registry or path.
+	docker := strings.EqualFold(head[:start], "docker://")
+	if docker {
+		digest := dockerDigest.FindString(head)
+		head = strings.TrimSuffix(head, digest)
+		suffix = digest + suffix
+	}
 	end := len(head)
 	if i := strings.IndexAny(head[start:], "/\\"); i >= 0 {
 		end = start + i
 	}
 	authority, path := head[start:end], head[end:]
 	authority = authority[strings.LastIndexByte(authority, '@')+1:]
-	if !plainAuthority(authority) && !(authority == "" && strings.EqualFold(head[:start], "file://")) {
+	valid := plainAuthority(authority) || authority == "" && strings.EqualFold(head[:start], "file://")
+	if docker {
+		image := authority
+		if path != "" {
+			image = path[strings.LastIndexAny(path, "/\\")+1:]
+		} else if dockerTag.MatchString(authority) {
+			valid = true
+		}
+		if _, tag, ok := strings.Cut(image, ":"); ok && versiontext.Credential(tag) {
+			return withheldText, false
+		}
+	}
+	if versiontext.Credential(authority) || !valid {
 		return withheldText, false
 	}
-	// An unescaped "/", "?" or "#" in a password ends the authority early. The
-	// real host then follows a later "@".
-	if strings.Contains(path+tail, "@") && (strings.Contains(authority, ":") || !strings.Contains(authority, ".")) || passwordText(path) {
+	// An unescaped delimiter can split userinfo before the real host.
+	// Dotted tokens can themselves look like hostnames. Keep ordinary
+	// package versions and image digests in the path.
+	if strings.Contains(tail, "@") || strings.Contains(path, "@") && (strings.Contains(authority, ":") || !strings.Contains(authority, ".") ||
+		ambiguousPath(path)) {
 		return withheldText, false
 	}
 	return prefix + head[:start] + authority + path + suffix, true
@@ -154,6 +198,17 @@ func revisionSuffix(tail, mark string) string {
 		return ""
 	}
 	return mark + revision
+}
+
+// Only allow recognizable versions and digests after a path segment's
+// name. A leading @ can also introduce a package scope.
+func ambiguousPath(path string) bool {
+	for segment := range strings.FieldsFuncSeq(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if name, suffix, found := strings.Cut(segment, "@"); found && (strings.Contains(name, ":") || strings.Contains(suffix, "@") || name != "" && !pathVersion.MatchString(suffix)) {
+			return true
+		}
+	}
+	return false
 }
 
 // passwordText finds "user:password@" at the start of any path segment.

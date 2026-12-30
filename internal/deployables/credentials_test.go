@@ -150,3 +150,138 @@ func FuzzCleanSource(f *testing.F) {
 		}
 	})
 }
+
+func TestSecondarySourceEvidence(t *testing.T) {
+	defs, _, err := parse("skaffold.yaml", []byte("apiVersion: skaffold/v4beta1\nkind: Config\nbuild:\n  artifacts:\n  - image: demo\n    context: https://example.test/m?token=CANARY_CONTEXT\n"))
+	if err != nil || len(defs) != 1 {
+		t.Fatalf("Skaffold fixture: %v", err)
+	}
+	data, err := json.Marshal(defs)
+	if err != nil || strings.Contains(string(data), "CANARY_") {
+		t.Error("Skaffold definition retained query credentials")
+	}
+	refs := parseHelmValuesRefs([]byte("image:\n  repository: https://user:CANARY_USER@example.test/path?token=CANARY_QUERY\n  tag: v1\nother:\n  repository: org/project\n  tag: ghp_CANARY_TAG\n"))
+	if len(refs) != 2 || refs[0].Value != "https://example.test/path:v1" || refs[0].Evidence.Value != "https://example.test/path" || refs[1].Qualification != withheldState || refs[1].Value != withheldText {
+		t.Fatal("Helm enrichment skipped source or tag screening")
+	}
+}
+
+func TestMavenArchiveNameBounds(t *testing.T) {
+	props := map[string]string{"version": "${revision}", "revision": "ghp_CANARY", "long": strings.Repeat("a", DefaultStringBytes)}
+	for _, name := range []string{"app-${version}", "${long}x", "x${long}", "${long}${long}"} {
+		if expandArchiveName(name, props) != withheldText {
+			t.Fatal("retained sensitive or oversized archive name")
+		}
+	}
+	if len(expandArchiveName("${long}", props)) != DefaultStringBytes {
+		t.Fatal("discarded a value at the bound")
+	}
+}
+
+func TestArchiveNamesWithholdSensitiveVersions(t *testing.T) {
+	for _, tc := range []struct{ kind, body, want, coverage string }{
+		{"war", "<version>ghp_CANARY_APP</version>", "[value-withheld].war", "qualified"},
+		{"ear", "<parent><version>ghp_CANARY_PARENT</version></parent>", "[value-withheld].ear", "qualified"},
+		{"war", "<properties><revision>ghp_CANARY_REV</revision></properties><build><finalName>app-${revision}</finalName></build>", "[value-withheld].war", "qualified"},
+		{"war", "<version>1.0</version>", "sk-normal-1.0.war", "complete"},
+	} {
+		body := "<project><artifactId>sk-normal</artifactId><packaging>" + tc.kind + "</packaging>" + tc.body + "</project>"
+		r := observeOne(t, "pom.xml", body)
+		data, err := json.Marshal(r)
+		if err != nil || strings.Contains(string(data), "CANARY_") {
+			t.Fatal("archive evidence retained sensitive text or failed to serialize")
+		}
+		if len(r.Definitions) != 1 || r.Definitions[0].Name != tc.want || r.Definitions[0].Coverage != tc.coverage {
+			t.Errorf("expected %s (%s)", tc.want, tc.coverage)
+		}
+	}
+}
+
+func TestMakefileRemoteSourcesAreNotLocalBuilds(t *testing.T) {
+	for _, args := range []string{
+		"-f Dockerfile https://user:CANARY@example.test/repo",
+		"-f Dockerfile git@example.test:org/repo",
+		"-f https://example.test/Dockerfile .",
+	} {
+		if r := observeOne(t, "Makefile", "image:\n\tdocker build "+args+"\n"); len(r.BuildContexts) != 0 {
+			t.Fatal("remote source entered local context resolution")
+		}
+	}
+}
+
+func TestAmbiguousSourceCredentials(t *testing.T) {
+	for _, raw := range []string{
+		"git::https://ghp_CANARYA.dot/part@github.com/org/repo.git?ref=main",
+		"https://eyJhbGci.eyJzdWI.CANARYC?x=1@github.com/org/repo.git",
+		"https://user.dot#part@github.com/org/repo.git",
+		"https://token.dot/CANARYG@github.com/org/repo.git#main",
+		"https://other.dot/CANARY@host.test:8443",
+		"https://ghp_CANARY.example/path",
+		"https://token.dot/CANARY_BARE@localhost/path",
+		"https://token.dot/CANARY_IP@192.0.2.1/path",
+		"https://token.dot/CANARY_IPV@[2001:db8::1]/path",
+	} {
+		for _, mark := range []string{"?ref=", "#", ""} {
+			if got, ok := cleanSource(raw, mark); ok || got != withheldText {
+				t.Error("ambiguous credential retained")
+			}
+		}
+	}
+}
+
+func TestEmbeddedSourceCredentials(t *testing.T) {
+	const raw = "https://user:CANARY_USER@reg.example.com/app:1.0?token=CANARY_QUERY#CANARY_FRAGMENT"
+	for _, tc := range []struct{ file, body string }{
+		{"compose.yaml", "services:\n  app:\n    image: " + raw + "\n"},
+		{"pod.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: app\nspec:\n  containers:\n  - name: demo\n    image: " + raw + "\n"},
+		{"skaffold.yaml", "apiVersion: skaffold/v4beta1\nkind: Config\nbuild:\n  artifacts:\n  - image: " + raw + "\n"},
+		{".github/workflows/build.yml", "name: Use " + raw + "\non: push\njobs:\n  test:\n    steps:\n      - uses: docker://user:CANARY_USER@reg.example.com/app:1.0#CANARY_FRAGMENT\n"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			r := observeOne(t, tc.file, tc.body)
+			data, err := json.Marshal(r)
+			if err != nil || strings.Contains(string(data), "CANARY_") || !strings.Contains(string(data), "reg.example.com/app:1.0") {
+				t.Error("expected a sanitized reference and evidence")
+			}
+		})
+	}
+}
+
+func TestSourceScreenBounds(t *testing.T) {
+	// Truncating before the @ hides the information needed to recognize
+	// split userinfo. The retained prefix must not become a source.
+	raw := "https://token.dot/CANARY_" + strings.Repeat("x", DefaultStringBytes) + "@example.test/repo"
+	defs, _, err := parse("compose.yaml", []byte("services:\n  app:\n    build: "+raw+"\n    image: "+raw+"\n"))
+	if err != nil || len(defs) != 1 || len(defs[0].References) != 2 {
+		t.Fatalf("Compose fixture: %v", err)
+	}
+	for _, r := range defs[0].References {
+		if r.Qualification != withheldState || r.Value != withheldText || r.Evidence.Value != withheldText {
+			t.Error("oversized URL retained as a partial source")
+		}
+	}
+	// Replacing short malformed URLs with a placeholder can grow a name.
+	if got := scrubURLs(strings.Repeat("a://? ", DefaultStringBytes/6)); len(got) > DefaultStringBytes {
+		t.Error("screening expanded a value beyond the string budget")
+	}
+}
+
+func TestDockerActionTagsAndDigests(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for _, image := range []string{
+		"alpine:3.18", "busybox:latest", "alpine" + digest, "alpine:3.18" + digest,
+		"registry.example:8443/acme/a" + digest, "localhost/acme/a" + digest,
+	} {
+		want := "docker://" + image
+		for _, input := range []string{want, "docker://user:CANARY_USER@" + image + "?token=CANARY_QUERY#CANARY_FRAGMENT"} {
+			if got := scrubURLs(input); got != want {
+				t.Errorf("could not retain sanitized Docker action %q", want)
+			}
+		}
+	}
+	for _, input := range []string{"docker://token.dot/CANARY@host.test/image" + digest, "docker://alpine:ghp_CANARY", "docker://ghcr.io/acme/app:ghp_CANARY" + digest, "docker://acme/app:ghp_CANARY", "docker://user:CANARY?x=1@host/image"} {
+		if got := scrubURLs(input); strings.Contains(got, "CANARY") {
+			t.Error("Docker action retained credential marker")
+		}
+	}
+}

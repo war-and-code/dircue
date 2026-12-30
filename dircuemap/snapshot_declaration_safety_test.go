@@ -127,3 +127,54 @@ func TestSnapshotWithholdsNuGetSDKDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotMavenArchiveCredentials(t *testing.T) {
+	data := saveFixture(t, map[string]string{
+		"app/pom.xml":      "<project><groupId>g</groupId><artifactId>app</artifactId><packaging>war</packaging><version>ghp_CANARY_APP</version></project>",
+		"child/pom.xml":    "<project><parent><groupId>g</groupId><artifactId>base</artifactId><version>ghp_CANARY_BASE</version></parent><artifactId>child</artifactId><packaging>ear</packaging></project>",
+		"custom/pom.xml":   `<project><groupId>g</groupId><artifactId>custom</artifactId><version>1</version><properties><revision>ghp_CANARY_REV</revision></properties><packaging>war</packaging><build><finalName>app-${revision}</finalName></build></project>`,
+		"ordinary/pom.xml": "<project><groupId>g</groupId><artifactId>sk-normal</artifactId><packaging>war</packaging><version>1.0</version></project>",
+	}, snapshotOptions())
+	if bytes.Contains(data, []byte("CANARY_")) {
+		t.Fatal("credential-like string retained in snapshot")
+	}
+	s, err := dircuemap.ReadSnapshot(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withheld := 0
+	for _, n := range s.Map.Nodes {
+		if n.Properties["provider"] == "maven" && n.Properties["kind"] == "archive" {
+			switch n.Name {
+			case "sk-normal-1.0.war":
+			case "[value-withheld].war", "[value-withheld].ear":
+				if n.Coverage.Status != "partial" {
+					t.Fatal("withheld archive appears complete")
+				}
+				withheld++
+			default:
+				t.Fatal("unexpected archive name")
+			}
+		}
+	}
+	if withheld != 3 || !bytes.Contains(data, []byte("sk-normal-1.0.war")) {
+		t.Fatal("missing archive or unrelated version")
+	}
+}
+
+func TestSnapshotDeploymentURLPrivacy(t *testing.T) {
+	data := saveFixture(t, map[string]string{
+		"main.tf":       "module \"app\" {\n  source = \"git::https://ghp_CANARY_DOT.dot/part@github.com/org/repo.git?ref=main\"\n}\n",
+		"jwt.tf":        "module \"lib\" {\n  source = \"https://eyJhbGci.eyJzdWI.CANARY_JWT?x=1@github.com/org/repo.git\"\n}\n",
+		"compose.yaml":  "services:\n  app:\n    build:\n      context: https://token.dot/CANARY_PART@github.com/org/repo.git#main\n    image: https://reg.example.com/app:1.0?token=CANARY_IMAGE\n",
+		"skaffold.yaml": "apiVersion: skaffold/v4beta1\nkind: Config\nbuild:\n  artifacts:\n  - image: https://user:CANARY_USER@reg.example.com/demo:1.0#CANARY_FRAGMENT\n",
+	}, snapshotOptions())
+	if bytes.Contains(data, []byte("CANARY_")) {
+		t.Fatal("snapshot retained a credential marker")
+	}
+	for _, want := range []string{"[value-withheld]", "https://reg.example.com/app:1.0", "https://reg.example.com/demo:1.0"} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Errorf("missing sanitized evidence %q", want)
+		}
+	}
+}
