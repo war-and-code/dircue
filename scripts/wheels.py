@@ -23,44 +23,13 @@ PLATFORMS = {
     ('darwin', 'arm64'): ('macosx_12_0_arm64',),
     ('windows', 'amd64'): ('win_amd64',),
 }
-LAUNCHER = '''"""Locate and run the bundled dircue executable without downloading anything."""
-import errno
-import os
-import subprocess
-import sys
+PACKAGE = Path(__file__).resolve().parents[1] / 'python' / 'dircue'
+PACKAGE_FILES = ('__init__.py', '__main__.py', '_api.py', '_launcher.py', 'py.typed')
 
 
-def get_binary_path():
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", {binary!r})
-
-
-def main():
-    binary = get_binary_path()
-    # Pass the invoking script\'s basename as argv[0] when it is "dirq" so the
-    # Go binary can show the right display name; otherwise keep the binary path.
-    script = os.path.basename(os.path.splitext(sys.argv[0])[0])
-    if sys.platform == "win32":
-        script = script.lower()
-    argv0 = script if script == "dirq" else binary
-    try:
-        if sys.platform == "win32":
-            # Separate executable from command line so argv[0] can differ from
-            # the binary path when the "dirq" console script is invoked.
-            popen_args = [argv0, *sys.argv[1:]]
-            child = (subprocess.Popen(popen_args, executable=binary)
-                     if argv0 != binary else subprocess.Popen(popen_args))
-            while True:
-                try:
-                    raise SystemExit(child.wait())
-                except KeyboardInterrupt:
-                    # The child shares the console and receives Ctrl-C itself.
-                    # Keep its exit status instead of killing it or tracing here.
-                    continue
-        os.execv(binary, [argv0, *sys.argv[1:]])
-    except OSError as error:
-        print("dircue: cannot execute bundled binary: " + str(error), file=sys.stderr)
-        raise SystemExit(127 if error.errno == errno.ENOENT else 126)
-'''
+def python_files():
+    """Only package the reviewed source files, independent of build host."""
+    return {'dircue/' + name: (PACKAGE / name).read_bytes() for name in PACKAGE_FILES}
 
 
 def sha(data):
@@ -267,8 +236,7 @@ def wheel_files(version, git_version, platform, row, payload, provenance):
                 'Description-Content-Type: text/markdown\n\n' +
                 pypi_readme(payload['README.md'].decode('utf-8'), git_version))
     files = {
-        'dircue/__init__.py': LAUNCHER.format(binary=binary).encode(),
-        'dircue/__main__.py': b'from . import main\n\nmain()\n',
+        **python_files(),
         'dircue/bin/' + binary: payload[binary],
         info + '/METADATA': metadata.encode(),
         info + '/WHEEL': ('Wheel-Version: 1.0\nGenerator: dircue archive adapter 1\nRoot-Is-Purelib: false\nTag: py3-none-' + platform + '\n').encode(),

@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import struct
@@ -18,6 +19,8 @@ from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
 
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -134,6 +137,9 @@ class WheelTests(unittest.TestCase):
                     self.assertEqual(entries[info + '/licenses/THIRD_PARTY_NOTICES.md'], b'Dependency licenses\n')
                     metadata = entries[info + '/METADATA'].decode()
                     self.assertIn('License-File: THIRD_PARTY_NOTICES.md\n', metadata)
+                    self.assertNotIn('Requires-Dist:', metadata)
+                    for name in ('__init__.py', '__main__.py', '_launcher.py', '_api.py', 'py.typed'):
+                        self.assertEqual(entries['dircue/' + name], (wheels.PACKAGE / name).read_bytes())
                     self.assertIn('Requires-Python: >=3.10\n', metadata)
                     self.assertIn('Root-Is-Purelib: false\n', entries[info + '/WHEEL'].decode())
                     self.assertIn('Tag: py3-none-' + row['platform'], entries[info + '/WHEEL'].decode())
@@ -236,17 +242,18 @@ class WheelTests(unittest.TestCase):
                 wheels.package(Path('unused'), Path(temporary))
 
     def test_launcher_import_and_windows_exit_and_error(self):
-        namespace = {'__file__': '/installed with spaces/dircue/__init__.py'}
-        binary_path = '/installed with spaces/dircue/bin/dircue.exe'
+        directory = os.path.abspath('/installed with spaces/dircue')
+        binary_path = os.path.join(directory, 'bin', 'dircue.exe')
         with mock.patch('os.execv') as execute, mock.patch('subprocess.Popen') as child:
-            exec(wheels.LAUNCHER.format(binary='dircue.exe'), namespace)
+            launcher = module('launcher', wheels.PACKAGE / '_launcher.py')
+            launcher.__file__ = os.path.join(directory, '_launcher.py')
             execute.assert_not_called()
             child.assert_not_called()
             # When invoked as "dircue", argv[0] is the binary path (unchanged).
             with mock.patch('sys.platform', 'win32'), mock.patch('sys.argv', ['dircue', 'path with spaces', '--json']):
                 child.return_value.wait.return_value = 23
                 with self.assertRaises(SystemExit) as status:
-                    namespace['main']()
+                    launcher.main()
                 self.assertEqual(status.exception.code, 23)
                 child.assert_called_once_with([binary_path, 'path with spaces', '--json'])
             child.reset_mock()
@@ -255,22 +262,21 @@ class WheelTests(unittest.TestCase):
             with mock.patch('sys.platform', 'win32'), mock.patch('sys.argv', ['dirq', '--version']):
                 child.return_value.wait.return_value = 0
                 with self.assertRaises(SystemExit):
-                    namespace['main']()
+                    launcher.main()
                 child.assert_called_once_with(['dirq', '--version'], executable=binary_path)
             for number, expected in ((errno.ENOENT, 127), (errno.EACCES, 126)):
                 with mock.patch('sys.platform', 'linux'), mock.patch('sys.stderr', io.StringIO()):
                     execute.side_effect = OSError(number, 'test execution failure')
                     with self.assertRaises(SystemExit) as status:
-                        namespace['main']()
+                        launcher.main()
                     self.assertEqual(status.exception.code, expected)
 
     def test_windows_launcher_waits_through_console_interrupt(self):
-        namespace = {'__file__': '/installed/dircue/__init__.py'}
-        exec(wheels.LAUNCHER.format(binary='dircue.exe'), namespace)
+        launcher = module('launcher', wheels.PACKAGE / '_launcher.py')
         with mock.patch('sys.platform', 'win32'), mock.patch('subprocess.Popen') as spawn:
             spawn.return_value.wait.side_effect = [KeyboardInterrupt(), KeyboardInterrupt(), 130]
             with self.assertRaises(SystemExit) as status:
-                namespace['main']()
+                launcher.main()
             self.assertEqual(status.exception.code, 130)
             self.assertEqual(spawn.return_value.wait.call_count, 3)
             spawn.return_value.kill.assert_not_called()
@@ -285,7 +291,7 @@ class WheelTests(unittest.TestCase):
             program.write_text('#!' + sys.executable + '\nimport json,sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(19)\n')
             program.chmod(0o755)
             wrapper = root / 'launcher.py'
-            wrapper.write_text(wheels.LAUNCHER.format(binary='dircue') + '\nmain()\n')
+            wrapper.write_text((wheels.PACKAGE / '_launcher.py').read_text(encoding='utf-8') + '\nmain()\n')
             arguments = ['path with spaces', '--json', 'semi;colon', '$(literal)', '']
             result = subprocess.run([sys.executable, str(wrapper), *arguments], capture_output=True, text=True)
             self.assertEqual(result.returncode, 19, result.stderr)
@@ -293,33 +299,25 @@ class WheelTests(unittest.TestCase):
 
     def test_dirq_launcher_passes_dirq_as_argv0(self):
         """When invoked as 'dirq', execv receives 'dirq' as argv[0]; 'dircue' keeps the binary path."""
-        namespace = {'__file__': '/installed/dircue/__init__.py'}
-        exec(wheels.LAUNCHER.format(binary='dircue'), namespace)
-        binary = '/installed/dircue/bin/dircue'
+        launcher = module('launcher', wheels.PACKAGE / '_launcher.py')
+        binary = str(wheels.PACKAGE / 'bin/dircue')
         with mock.patch('os.execv') as execv:
             # dircue invocation: argv[0] stays as the binary path (unchanged behavior).
             with mock.patch('sys.platform', 'linux'), mock.patch('sys.argv', ['/usr/local/bin/dircue', '--version']):
-                namespace['main']()
+                launcher.main()
                 execv.assert_called_once_with(binary, [binary, '--version'])
             execv.reset_mock()
             # dirq invocation: argv[0] is the basename 'dirq'.
             with mock.patch('sys.platform', 'linux'), mock.patch('sys.argv', ['/usr/local/bin/dirq', '--version']):
-                namespace['main']()
+                launcher.main()
                 execv.assert_called_once_with(binary, ['dirq', '--version'])
-            execv.reset_mock()
-            # A script path with a .exe extension (e.g. Windows case via dirq.exe) is stripped.
-            with mock.patch('sys.platform', 'win32'), mock.patch('sys.argv', ['C:/Scripts/dirq.EXE', 'map', '.']):
-                # On Windows the code path goes through Popen, not execv.
-                pass
         # Windows: verify argv[0] handling via Popen.
         with mock.patch('subprocess.Popen') as popen:
             popen.return_value.wait.return_value = 0
-            namespace2 = {'__file__': '/installed/dircue/__init__.py'}
-            exec(wheels.LAUNCHER.format(binary='dircue.exe'), namespace2)
-            binary2 = '/installed/dircue/bin/dircue.exe'
+            binary2 = str(wheels.PACKAGE / 'bin/dircue.exe')
             with mock.patch('sys.platform', 'win32'), mock.patch('sys.argv', ['C:/Scripts/dirq.EXE', 'map', '.']):
                 with self.assertRaises(SystemExit):
-                    namespace2['main']()
+                    launcher.main()
                 popen.assert_called_once_with(['dirq', 'map', '.'], executable=binary2)
 
 

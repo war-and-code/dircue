@@ -82,7 +82,7 @@ dircue map locate map.json results.sarif > located.sarif     # which component o
 dircue map --forest /disk                                    # nested repositories, dependency trees and the rest
 ```
 
-Go programs can build maps in process with the [Go map API](docs/GO_API.md).
+The v2 candidate includes an in-process [Go API](docs/GO_API.md) and a typed [Python API](docs/PYTHON_API.md) in each platform wheel. Both support snapshots, comparisons and offline report reconciliation.
 
 Attached reports add facts and run coverage to the map. The [map guide](docs/MAP.md) documents the node and edge model, limits, source binding, attachments, comparison, routing and SARIF annotation.
 

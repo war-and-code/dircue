@@ -70,8 +70,9 @@ def verify_wheel(path, version, commit, target, core_sha, sums):
     info = f'dircue-{wheels.python_version(version)}.dist-info'
     binary_name = 'dircue.exe' if os_name == 'windows' else 'dircue'
     binary_path = 'dircue/bin/' + binary_name
+    sources = wheels.python_files()
     expected_entries = {
-        'dircue/__init__.py', 'dircue/__main__.py', binary_path,
+        *sources, binary_path,
         *(info + '/' + name for name in (
             'METADATA', 'WHEEL', 'RECORD', 'bundled-binary.json', 'entry_points.txt',
             'licenses/LICENSE', 'licenses/THIRD_PARTY_NOTICES.md', 'release-provenance.json')),
@@ -79,12 +80,15 @@ def verify_wheel(path, version, commit, target, core_sha, sums):
     entries = draft_release.read_archive(path)
     require(set(entries) == expected_entries, f'{path.name} has an unexpected wheel payload')
     verify_record(entries, info + '/RECORD')
+    require(all(entries[name] == content for name, content in sources.items()),
+            f'{path.name} Python package differs from release source')
 
     metadata = BytesParser(policy=default).parsebytes(entries[info + '/METADATA'])
     require(metadata['Name'] == 'dircue' and metadata['Version'] == wheels.python_version(version),
             f'{path.name} package identity differs')
     require(metadata['Requires-Python'] == '>=3.10' and metadata['License-Expression'] == 'MIT',
             f'{path.name} Python or license metadata differs')
+    require('Requires-Dist' not in metadata, f'{path.name} declares a runtime dependency')
     description = metadata.get_payload()
     require('There is no PyPI package' not in description and
             "Releases aren't published to PyPI" not in description,

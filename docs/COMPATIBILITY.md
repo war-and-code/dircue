@@ -2,7 +2,11 @@
 
 ## v2.0.0 candidate
 
-The staged Go module is `github.com/war-and-code/dircue/v2`. Import `github.com/war-and-code/dircue/v2/dircuemap` and `github.com/war-and-code/dircue/v2/pkg/mapdoc` together. Go treats v1 and v2 types as distinct. See the [Go API](GO_API.md) and [snapshot migration guide](SNAPSHOT.md).
+The staged Go module is `github.com/war-and-code/dircue/v2`. The complete supported Go library surface is `github.com/war-and-code/dircue/v2/dircuemap`, `github.com/war-and-code/dircue/v2/pkg/mapdoc` and `github.com/war-and-code/dircue/v2/schema`. Go treats v1 and v2 types as distinct. See the [Go API](GO_API.md) and [snapshot migration guide](SNAPSHOT.md).
+
+Across v2 releases the documented Go functions, types and fields remain source compatible. Use keyed struct literals to allow additive fields. The root package and `cmd/dirq` are commands. All `internal/` packages, including build-system parsers and embedded dependencies, are private.
+
+The [Python wheel API](PYTHON_API.md) supports Python 3.10+ on the published wheel platforms. The `dircue` functions `get_binary_path`, `version`, `run`, `snapshot`, `compare_snapshots`, `reconcile`, `map` and `scope`, their documented arguments and returns, and the `DircueError` hierarchy and diagnostic attributes are supported throughout v2. New optional keywords may be added. Private modules, exception wording and the installation path are implementation details. Returned JSON follows the corresponding CLI document versions. Check coverage before interpreting missing evidence.
 
 Build this candidate with `make build`. **After the v2.0.0 tag is published**, install either command with the corresponding module path.
 

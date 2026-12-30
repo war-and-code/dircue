@@ -28,7 +28,11 @@ class NativeWheelSmokeTests(unittest.TestCase):
                 return b'fixture source'
         root = WindowsFile('C:/checkout')
         with mock.patch.object(smoke, 'ROOT', root), mock.patch.object(smoke, 'Path', return_value=root / 'scripts/wheel_release_smoke.py'):
-            self.assertEqual({'scripts/wheel_release_smoke.py', 'scripts/declarations_release_smoke.py', 'scripts/wheels.py'}, set(smoke.source_inputs()))
+            expected = {'scripts/wheel_release_smoke.py', 'scripts/declarations_release_smoke.py',
+                        'scripts/wheels.py', 'scripts/python_api_smoke.py', 'python/dircue/__init__.py',
+                        'python/dircue/__main__.py', 'python/dircue/_api.py', 'python/dircue/_launcher.py',
+                        'python/dircue/py.typed'}
+            self.assertEqual(expected, set(smoke.source_inputs()))
 
     def receipt(self, version='0.5.0', target='linux-amd64'):
         required = smoke.declarations.declarations_required(version)
@@ -62,7 +66,60 @@ class NativeWheelSmokeTests(unittest.TestCase):
             from test_v060_smoke import formats_receipt
             receipt['formats'] = formats_receipt(version)
             receipt['formats']['candidate_sha256'] = receipt['launcher_sha256']
+        if smoke.api_required(version):
+            receipt['python_api'] = {
+                'version': version, 'checks': list(smoke.api.CHECKS),
+                'source_removed_before_compare': True,
+                'stdout_sha256': {key: smoke.sha(key.encode()) for key in smoke.api.OUTPUTS},
+            }
         return receipt
+
+    def test_python_api_runs_isolated_and_rejects_altered_package(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(smoke, 'execute') as execute:
+            area = Path(temporary)
+            package = area / 'dircue'
+            package.mkdir()
+            for name in smoke.wheels.PACKAGE_FILES:
+                (package / name).write_bytes((smoke.wheels.PACKAGE / name).read_bytes())
+            version = '2.0.0-rc.1'
+            python = area / 'isolated interpreter'
+            proof = self.receipt(version)['python_api']
+            execute.return_value.stdout = json.dumps(proof).encode()
+            self.assertEqual(smoke.run_api(python, package, version, {}, area), proof)
+            execute.assert_called_once_with([python, '-I', ROOT / 'scripts/python_api_smoke.py', version], {}, area)
+            execute.reset_mock()
+            for name in ('_api.py', 'py.typed'):
+                path = package / name
+                original = path.read_bytes()
+                path.write_bytes(b'changed')
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'reviewed source'):
+                    smoke.run_api(python, package, version, {}, area)
+                path.write_bytes(original)
+            execute.assert_not_called()
+
+    def test_python_api_receipt_required_from_v2(self):
+        def validate(receipt):
+            return smoke.validate_receipt(receipt, receipt['version'], 'linux-amd64', 'b' * 64,
+                                          receipt['wheel'], 'a' * 64)
+
+        for version in ('2.0.0-rc.1', '2.0.0', '2.1.0'):
+            baseline = self.receipt(version)
+            self.assertEqual(validate(baseline), baseline)
+            proof = baseline.pop('python_api')
+            with self.assertRaisesRegex(ValueError, 'Python API'):
+                validate(baseline)
+            digests = proof['stdout_sha256']
+            for field, value in (
+                    ('version', '1.12.0'), ('source_removed_before_compare', False), ('checks', proof['checks'][:-1]),
+                    ('stdout_sha256', {}), ('stdout_sha256', dict(digests, compare='bad')),
+                    ('stdout_sha256', dict(digests, snapshot_head=digests['snapshot_base']))):
+                altered = dict(baseline, python_api={**proof, field: value})
+                with self.subTest(version=version, field=field), self.assertRaisesRegex(ValueError, 'Python API'):
+                    validate(altered)
+        old = self.receipt('1.12.0')
+        self.assertNotIn('python_api', validate(old))
+        with self.assertRaisesRegex(ValueError, 'unexpected Python API'):
+            validate(dict(old, python_api=proof))
 
     def test_receipt_scope_and_identity_are_required(self):
         baseline = self.receipt()
@@ -253,6 +310,9 @@ class NativeWheelSmokeTests(unittest.TestCase):
                             smoke.native_platform(), os.environ.get('DIRCUE_NATIVE_WHEEL_VERSION', '0.5.0'))
         self.assertTrue(receipt['passed'])
         self.assertNotEqual(receipt['installed_core_sha256'], receipt['launcher_sha256'])
+        if smoke.api_required(receipt['version']):
+            self.assertEqual(set(receipt['python_api']['stdout_sha256']),
+                             {'snapshot_base', 'snapshot_head', 'scope', 'map', 'compare', 'reconcile'})
 
 
 if __name__ == '__main__':

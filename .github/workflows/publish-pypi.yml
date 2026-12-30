@@ -102,7 +102,10 @@ jobs:
       - name: Verify wheel metadata, contents, source, and checksums
         env:
           RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
-        run: python scripts/pypi_release.py --directory dist/pypi --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT"
+        run: |
+          # Compare the payload with the tagged sources even if main has advanced.
+          git restore --source="$RELEASE_COMMIT" --worktree -- python/dircue
+          python scripts/pypi_release.py --directory dist/pypi --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT"
       - name: Install and run the Linux release wheel
         shell: bash
         run: |

@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,6 +51,15 @@ class PyPIPublicationTests(unittest.TestCase):
             directory = fixture(Path(temporary))
             result = pypi_release.verify(directory, '0.1.0', '0' * 40)
             self.assertEqual(len(result), 7)
+
+    def test_valid_record_cannot_substitute_for_release_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = fixture(Path(temporary))
+            sources = wheels.python_files()
+            sources['dircue/_api.py'] += b'# different\n'
+            with mock.patch.object(wheels, 'python_files', return_value=sources):
+                with self.assertRaisesRegex(ValueError, 'Python package differs'):
+                    pypi_release.verify(directory, '0.1.0', '0' * 40)
 
     def test_wrong_commit_or_version_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:

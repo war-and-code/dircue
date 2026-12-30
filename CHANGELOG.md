@@ -4,7 +4,9 @@
 
 - Combine a graph, profile and optional content in a [versioned snapshot](docs/SNAPSHOT.md) from one source selection.
 - Inventory [generation targets](docs/TARGETS.md) and [compare saved snapshots](docs/SNAPSHOT_COMPARE.md) for local input, direct declaration, artifact and caller context changes.
-- Move Go imports to `github.com/war-and-code/dircue/v2`. Keep the existing CLI and standalone reports.
+- Use the [Go API](docs/GO_API.md) through `dircuemap`, `pkg/mapdoc` and `schema` under `github.com/war-and-code/dircue/v2`.
+- Call the bundled executable through the typed [Python API](docs/PYTHON_API.md) with no extra runtime dependencies.
+- Verify installed wheel behavior and retry fresh `uvx` checks when a partial catalog omits the verified host wheel.
 - Add optional Linux cgroup v2 enforcement, fractional CPU limits, progress and Go runtime diagnostics.
 - Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
 
