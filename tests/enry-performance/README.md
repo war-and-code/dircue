@@ -54,7 +54,9 @@ Build official variants in fresh temporary modules outside the repository, with
 `go list -m -json all`, the module sum, source hashes, `go version -m`, build flags,
 and binary hashes. The official v2.9.6 module must have no `Replace` field and the
 sum in `pins.json`. The maintained driver must record its explicit local replace
-and fork provenance manifest. Never allow the root module's replace to affect an
+and fork provenance manifest. The builder stages a temporary copy of the embedded
+package with the upstream module name and self-imports so both drivers compile
+the same source. The repository's embedded package stays private. Never allow the root module's replace to affect an
 official baseline. Preserve the official CLI license beside downloaded source.
 
 Use Go 1.26.6, CGO disabled, Linux arm64, and the same optimization and trimpath
