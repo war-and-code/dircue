@@ -15,21 +15,26 @@ import (
 func TestSnapshotAncestorCoverage(t *testing.T) {
 	const parent = "<groupId>g</groupId><artifactId>root</artifactId><version>1</version>"
 	const nuget = `<Project><ItemGroup><PackageReference Include="Lib"/></ItemGroup></Project>`
+	const props = `<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Lib" Version="1.0.0"/></ItemGroup></Project>`
 	const node = `{"name":"app","dependencies":{"lib":"1.0.0"}}`
 	const module = "module example.org/app\n\ngo 1.21\n"
 	const ancestor = "git_subtree_ancestor_inputs_uninspected"
 	scoped := map[string]string{
-		"m/pom.xml":               "<project><parent>" + parent + "</parent><artifactId>app</artifactId></project>",
-		"m/App.csproj":            nuget,
-		"m/Build.csproj":          `<Project><ItemGroup><PackageReference Include="Lib" Version="$(LibVersion)"/></ItemGroup></Project>`,
-		"m/package.json":          node,
-		"m/go.mod":                module,
-		"m/relative/package.json": `{"name":"relative","dependencies":{"lib":"file:../../lib"}}`,
+		"m/pom.xml":                          "<project><parent>" + parent + "</parent><artifactId>app</artifactId></project>",
+		"m/App.csproj":                       nuget,
+		"m/Build.csproj":                     `<Project><ItemGroup><PackageReference Include="Lib" Version="$(LibVersion)"/></ItemGroup></Project>`,
+		"m/central/App.csproj":               nuget,
+		"m/central/Directory.Packages.props": strings.Replace(props, "1.0.0", "$(LibVersion)", 1),
+		"m/missing/App.csproj":               nuget,
+		"m/missing/Directory.Packages.props": strings.Replace(props, "Lib", "Other", 1),
+		"m/package.json":                     node,
+		"m/go.mod":                           module,
+		"m/relative/package.json":            `{"name":"relative","dependencies":{"lib":"file:../../lib"}}`,
 	}
 	standalone := map[string]string{
 		"pom.xml":                  "<project>" + parent + "</project>",
 		"App.csproj":               nuget,
-		"Directory.Packages.props": `<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Lib" Version="1.0.0"/></ItemGroup></Project>`,
+		"Directory.Packages.props": props,
 		"package.json":             node,
 		"go.mod":                   module,
 	}
@@ -49,7 +54,7 @@ func TestSnapshotAncestorCoverage(t *testing.T) {
 					if scope == "m" {
 						writeCLILockfileFixture(t, root, map[string]string{
 							"pom.xml":                  "<project>" + parent + "<properties><lib>" + version + "</lib></properties></project>",
-							"Directory.Packages.props": strings.Replace(standalone["Directory.Packages.props"], "1.0.0", version, 1),
+							"Directory.Packages.props": strings.Replace(props, "1.0.0", version, 1),
 							"Directory.Build.props":    "<Project><PropertyGroup><LibVersion>" + version + "</LibVersion></PropertyGroup></Project>",
 							"package.json":             `{"name":"root","workspaces":["m"],"overrides":{"lib":"` + version + `"}}`,
 							"go.work":                  "go 1.21\nuse ./m\nreplace example.org/lib => example.org/lib v" + version + "\n",
@@ -106,7 +111,7 @@ func TestSnapshotAncestorCoverage(t *testing.T) {
 					if len(units.Units) != 4 || units.Coverage != "complete" {
 						t.Errorf("unexpected root coverage: %+v", units.ComparisonCoverage)
 					}
-				} else if len(units.Units) != 6 || units.Coverage != "partial" {
+				} else if len(units.Units) != 8 || units.Coverage != "partial" {
 					t.Errorf("unexpected scoped coverage: %+v (%d units)", units.ComparisonCoverage, len(units.Units))
 				}
 				for _, unit := range units.Units {
@@ -121,9 +126,9 @@ func TestSnapshotAncestorCoverage(t *testing.T) {
 						switch unit.ID {
 						case "maven:pom.xml":
 							reason = "parent_outside_inventory"
-						case "nuget:App.csproj":
+						case "nuget:App.csproj", "nuget:missing/App.csproj":
 							reason = "missing_central_package_input"
-						case "nuget:Build.csproj":
+						case "nuget:Build.csproj", "nuget:central/App.csproj":
 							reason = "msbuild_version_expression_unevaluated"
 						case "npm:relative/package.json":
 							reason = "outside_selected_inventory"

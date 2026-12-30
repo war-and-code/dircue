@@ -238,10 +238,10 @@ func inheritedInputGap(u *mapdoc.ResolutionUnit) string {
 			return ""
 		}
 		for _, link := range links.Links {
-			if strings.TrimSpace(link.ReferenceVersion) == "" && link.CentralPath == "" {
+			if strings.TrimSpace(link.ReferenceVersion) == "" && strings.TrimSpace(link.CentralVersion) == "" {
 				return missingCentralInput
 			}
-			if strings.Contains(link.ReferenceVersion, "$(") {
+			if strings.Contains(link.ReferenceVersion, "$(") || strings.Contains(link.CentralVersion, "$(") {
 				return msbuildVersionExpression
 			}
 		}
