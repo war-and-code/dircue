@@ -829,8 +829,12 @@ func pythonRequirement(d *Document, data *pythonData, raw, scope, kind string) {
 		return
 	}
 	condition := scope
-	if strings.TrimSpace(marker) != "" {
-		condition = pythonCondition(condition, "marker:"+strings.TrimSpace(marker))
+	if marker = strings.TrimSpace(marker); marker != "" {
+		if versiontext.Credential(marker) {
+			marker = "[value-withheld]"
+			AddDiagnostic(d, "version-withheld", "A dependency marker contains credential-like text and was withheld.")
+		}
+		condition = pythonCondition(condition, "marker:"+marker)
 	}
 	state := "declared"
 	if condition != "" {
@@ -899,7 +903,7 @@ func pythonParseSource(d *Document, raw any) pythonSource {
 		switch key {
 		case "marker", "extra", "group":
 			value, ok := source[key].(string)
-			if !ok || !pythonText(value) || !pythonMarkerText.MatchString(value) || (key != "marker" && !pythonNamePattern.MatchString(value)) {
+			if !ok || !pythonText(value) || !pythonMarkerText.MatchString(value) || versiontext.Credential(value) || (key != "marker" && !pythonNamePattern.MatchString(value)) {
 				s.invalid = true
 				continue
 			}

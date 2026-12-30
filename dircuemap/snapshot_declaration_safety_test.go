@@ -79,6 +79,31 @@ func TestSnapshotWithholdsAdditionalProjectVersions(t *testing.T) {
 	}
 }
 
+// A match or a version is not the only text that a declaration retains.
+func TestSnapshotWithholdsCredentialLikeQualifiers(t *testing.T) {
+	opts := snapshotOptions()
+	opts.Projects = true
+	dependency := func(artifact, qualifier string) string {
+		return "<dependency><groupId>org.example</groupId><artifactId>" + artifact + "</artifactId><version>1</version>" + qualifier + "</dependency>"
+	}
+	data := saveFixture(t, map[string]string{
+		"pom.xml": "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version><dependencies>" +
+			dependency("a", "<classifier>ghp_SECRET_CLASSIFIER</classifier>") + dependency("b", "<type>token=SECRET_TYPE</type>") + dependency("c", "<scope>npm_SECRET_SCOPE</scope>") +
+			dependency("d", "<classifier>sources</classifier><type>test-jar</type><scope>test</scope>") +
+			"</dependencies><profiles><profile><id>ghp_SECRET_PROFILE</id><dependencies>" + dependency("e", "") + "</dependencies></profile><profile><id>release</id><dependencies>" + dependency("f", "") + "</dependencies></profile></profiles></project>",
+		"settings.xml":     "<settings><profiles><profile><id>ghp_SECRET_SETTINGS</id></profile><profile><id>corporate</id></profile></profiles></settings>",
+		"requirements.txt": "lib==1; extra == 'ghp_SECRET_MARKER'\nnormal==1; extra == 'npm'\n",
+	}, opts)
+	if bytes.Contains(data, []byte("SECRET_")) {
+		t.Fatal("credential-like qualifier retained")
+	}
+	for _, want := range []string{"[value-withheld]", "Maven profile release", "corporate", `"sources"`, `"test-jar"`, "org.example:e:1", "extra == 'npm'", `"lib==1"`} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}
+
 func TestSnapshotWithholdsNuGetSDKDetails(t *testing.T) {
 	opts := snapshotOptions()
 	opts.Lockfiles = true

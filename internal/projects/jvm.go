@@ -440,7 +440,11 @@ func jvmParseMaven(name string, content []byte, d *Document) {
 			budget.fail()
 			break
 		}
-		condition := "Maven profile " + profile.value("id")
+		id := profile.value("id")
+		if versiontext.Withhold(id) {
+			id = "[value-withheld]"
+		}
+		condition := "Maven profile " + id
 		profileProps := map[string]string{}
 		for k, v := range props {
 			profileProps[k] = v
@@ -505,6 +509,9 @@ func jvmMavenQualifiers(dep *jvmNode) *MavenDependencyQualifiers {
 			return nil
 		}
 		v := strings.TrimSpace(n.text.String())
+		if versiontext.Withhold(v) {
+			v = "[value-withheld]"
+		}
 		return &v
 	}
 	q := &MavenDependencyQualifiers{Scope: value("scope"), Optional: value("optional"), Type: value("type"), Classifier: value("classifier")}

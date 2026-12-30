@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-var credentialVersion = regexp.MustCompile(`(?i)(^|[[:space:]<>=~^|,!(\[])(gh[opusr]_|github_pat_|glpat-|xox[baprs]-|npm_|sk-|AIza[[:alnum:]_-]{20}|(AKIA|ASIA)[A-Z0-9]{16})`)
+var credentialVersion = regexp.MustCompile(`(?i)(^|[[:space:]<>=~^|,!(\['"])(gh[opusr]_|github_pat_|glpat-|xox[baprs]-|npm_|sk-|AIza[[:alnum:]_-]{20}|(AKIA|ASIA)[A-Z0-9]{16})`)
 var versionAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
 
 // Withhold excludes assignments, expression tails and recognizable
@@ -17,6 +17,10 @@ func Withhold(s string) bool {
 	}
 	return strings.ContainsRune(s, ';') || strings.ContainsRune(s, '=') && versionAssignment.MatchString(s) || credentialVersion.MatchString(s)
 }
+
+// Credential reports only recognizable credential prefixes. Use it for text
+// such as an environment marker, where an assignment sign is ordinary syntax.
+func Credential(s string) bool { return credentialVersion.MatchString(s) }
 
 // JVMVersion isolates the version from a Maven or Gradle coordinate. A group
 // or artifact ID can itself start with a token-like prefix.
