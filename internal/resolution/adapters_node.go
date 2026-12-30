@@ -12,7 +12,7 @@ import (
 )
 
 type nodePackage struct {
-	name, manager              string
+	name, manager, overrides   string
 	explicitManager, lifecycle bool
 	local                      []string
 	workspaceRefs              []string
@@ -71,8 +71,10 @@ func parseNodePackage(f AdapterFile) nodePackage {
 			}
 		}
 	}
-	for _, key := range []string{"overrides", "resolutions"} {
-		if _, ok := raw[key]; ok {
+	pnpm, _ := raw["pnpm"].(map[string]any)
+	for _, settings := range []map[string]any{raw, pnpm} {
+		if nodeOverrides(settings) {
+			n.overrides = f.Path
 			n.partial = true
 		}
 	}
@@ -103,6 +105,15 @@ func parseNodePackage(f AdapterFile) nodePackage {
 	n.local = unique(n.local)
 	n.workspaceRefs = unique(n.workspaceRefs)
 	return n
+}
+
+func nodeOverrides(settings map[string]any) bool {
+	for _, key := range []string{"overrides", "resolutions", "patchedDependencies"} {
+		if _, ok := settings[key]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *adapterInventory) nodePlans() []*adapterPlan {
@@ -146,6 +157,9 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			patterns, invalid := stringPatterns(config["packages"])
 			if err != nil {
 				patterns = nil
+			}
+			if nodeOverrides(config) {
+				n.overrides = path.Join(dir, "pnpm-workspace.yaml")
 			}
 			n.patterns = patterns
 			n.workspacePartial = n.workspacePartial || err != nil || invalid
@@ -546,6 +560,9 @@ func (a *adapterInventory) nodeLocalInputs(p *adapterPlan, name string, packages
 	}
 	if n.partial {
 		a.partial(p, "qualified_package_manager_semantics")
+	}
+	if n.overrides != "" {
+		a.versionCondition(p, n.overrides, "node_overrides_unevaluated")
 	}
 	if n.lifecycle && a.retain(len(name)+len("npm_lifecycle_script")+96) {
 		p.unit.Conditions = append(p.unit.Conditions, condition(name, "npm_lifecycle_script"))

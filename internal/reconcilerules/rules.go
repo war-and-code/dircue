@@ -141,12 +141,9 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			e.observe(l)
 		}
 	}
-	conditions := map[string]bool{}
-	for _, c := range u.Conditions {
-		if !charge(remaining) {
-			return finish(out, append(reasons, "declaration_work_limit"))
-		}
-		conditions[c.Path] = true
+	conditions, ok := x.versionConditions(u, remaining)
+	if !ok {
+		return finish(out, append(reasons, "declaration_work_limit"))
 	}
 	add := func(d Direct, p declarations.Project) {
 		if d.Ecosystem == "" {
@@ -168,11 +165,9 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		if in, ok := inputs[p.ID]; !ok || in.Status != "complete" {
 			d.Reason = "incomplete_manifest_input"
 		}
+		d.Reason = first(d.Reason, conditions.reason(p.ID, d.Key, u.Root))
 		if x.diagnostics[p.ID] || x.diagnostics["."] {
 			d.Reason = first(d.Reason, "incomplete_static_declarations")
-		}
-		if conditions[p.ID] || conditions[u.Root] || conditions["."] {
-			d.Reason = first(d.Reason, "unevaluated_resolution_conditions")
 		}
 		if d.Ecosystem == "golang" && replacement {
 			d.Reason = first(d.Reason, "go_replacement_unevaluated")
@@ -181,7 +176,6 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 	}
 	var inheritance mavenInheritance
 	if u.Ecosystem == "maven" {
-		var ok bool
 		inheritance, ok = parentIndex(u, remaining)
 		if !ok {
 			return finish(out, append(reasons, "declaration_work_limit"))

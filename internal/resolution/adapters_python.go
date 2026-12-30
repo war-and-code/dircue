@@ -142,7 +142,17 @@ func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 			a.partial(p, "unsupported_python_lockfile")
 		}
 		if base == "uv.toml" {
-			a.partial(p, "unsupported_python_environment_syntax")
+			// We don't model all uv settings. Only version-affecting keys
+			// (or an unreadable configuration) also prevent direct matches.
+			f := a.files[target]
+			cfg, err := declarations.ValidateTOML(f.Data)
+			if f.Status != "complete" || err != nil || cfg["override-dependencies"] != nil ||
+				cfg["constraint-dependencies"] != nil || cfg["exclude-dependencies"] != nil ||
+				cfg["sources"] != nil || cfg["dependency-metadata"] != nil {
+				a.versionCondition(p, target, "unsupported_python_environment_syntax")
+			} else {
+				a.partial(p, "unsupported_python_environment_syntax")
+			}
 		}
 		if reason := a.files[target].lockReason; reason != "" {
 			a.partial(p, reason)
@@ -196,6 +206,12 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 	}
 	if base == "setup.py" {
 		a.partial(p, "python_setup_unevaluated")
+	}
+	if info.Overrides {
+		a.versionCondition(p, name, "uv_override_dependencies_unevaluated")
+	}
+	if info.Sources {
+		a.versionCondition(p, name, "uv_sources_unevaluated")
 	}
 	if info.ConditionalSource {
 		a.partial(p, "conditional_uv_source")

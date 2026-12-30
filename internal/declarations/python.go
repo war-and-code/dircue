@@ -33,6 +33,7 @@ type pythonData struct {
 	project   bool
 	managed   bool
 	workspace bool
+	overrides bool
 	auxiliary bool
 	// buildSystemPresent preserves the table/key signal used to distinguish
 	// package pyprojects from tool-only files, even when the table is empty and
@@ -308,6 +309,13 @@ func ParsePython(name string, content []byte) *Document {
 		}
 	}
 	pythonDependencies(d, data, uv, "dev-dependencies", "legacy-dev")
+	for _, override := range pythonStrings(d, uv, "override-dependencies") {
+		if d.limited {
+			break
+		}
+		data.overrides = true
+		pythonRequirement(d, nil, override, "", "uv-override-dependency")
+	}
 	if sources, ok := pythonTable(d, uv, "sources"); ok {
 		for _, sourceName := range pythonKeys(sources) {
 			if d.limited {
@@ -786,6 +794,12 @@ func pythonRequirement(d *Document, data *pythonData, raw, scope, kind string) {
 	rest := strings.TrimSpace(parts[2])
 	if rest != "" && !strings.ContainsAny(rest[:1], "[<>=!~(@") {
 		AddDiagnostic(d, "unsupported-python-requirement", "A dependency uses an unsupported requirement form.")
+		return
+	}
+	if kind == "uv-override-dependency" {
+		// An override is a resolution rule, not a direct dependency. Retain
+		// only the affected distribution name, never a URL or marker body.
+		AddRequirement(d, Requirement{Kind: kind, Value: name, State: "declared", Evidence: d.Project.ID})
 		return
 	}
 	if marker != "" && !pythonMarkerText.MatchString(marker) {

@@ -364,6 +364,12 @@ func (a *adapterInventory) partial(p *adapterPlan, reason string) {
 	p.unit.Coverage.LocalInputs = "partial"
 	p.unit.ReasonCodes = append(p.unit.ReasonCodes, reason)
 }
+func (a *adapterInventory) versionCondition(p *adapterPlan, name, code string) {
+	a.partial(p, code)
+	if a.retain(len(name) + len(code) + 96) {
+		p.unit.Conditions = append(p.unit.Conditions, mapdoc.ResolutionCondition{Path: name, Code: code, State: "unevaluated"})
+	}
+}
 func (a *adapterInventory) add(p *adapterPlan, target, role string) bool {
 	cost := len(role)
 	if p.inputs[target] == nil {
