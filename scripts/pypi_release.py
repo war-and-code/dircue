@@ -84,9 +84,9 @@ def verify_wheel(path, version, commit, target, core_sha, sums):
             f'{path.name} Python package differs from release source')
 
     metadata = BytesParser(policy=default).parsebytes(entries[info + '/METADATA'])
-    require(metadata['Name'] == 'dircue' and metadata['Version'] == wheels.python_version(version),
+    require(metadata.get_all('Name') == ['dircue'] and metadata.get_all('Version') == [wheels.python_version(version)],
             f'{path.name} package identity differs')
-    require(metadata['Requires-Python'] == '>=3.10' and metadata['License-Expression'] == 'MIT',
+    require(metadata.get_all('Requires-Python') == ['>=3.10'] and metadata.get_all('License-Expression') == ['MIT'],
             f'{path.name} Python or license metadata differs')
     require('Requires-Dist' not in metadata, f'{path.name} declares a runtime dependency')
     description = metadata.get_payload()
@@ -95,8 +95,8 @@ def verify_wheel(path, version, commit, target, core_sha, sums):
             f'{path.name} would publish a stale PyPI availability claim')
     require(wheels.pypi_readme(description, version) == description,
             f'{path.name} contains unresolved repository-relative README links')
-    require(entries[info + '/WHEEL'].decode('utf-8').splitlines()[-1] == 'Tag: py3-none-' + tag,
-            f'{path.name} platform tag differs')
+    require(entries[info + '/WHEEL'] == wheels.wheel_metadata(tag),
+            f'{path.name} wheel metadata or platform tag differs')
     require(entries[info + '/entry_points.txt'] ==
             b'[console_scripts]\ndircue = dircue:main\ndirq = dircue:main\n',
             f'{path.name} console scripts differ')

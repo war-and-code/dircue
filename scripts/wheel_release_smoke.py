@@ -50,18 +50,11 @@ def validate_api(proof, version):
             'native wheel Python API output identity differs')
 
 
-def validated_assessment_gate(smoke, version, launcher_sha256):
-    declarations.validate_receipt(smoke, version, launcher_sha256)
-    if declarations.assessment_required(version):
-        return smoke['assessment_required']
-    return None
-
-
-def validated_structure_gate(smoke, version, launcher_sha256):
-    declarations.validate_receipt(smoke, version, launcher_sha256)
-    if declarations.structure_required(version):
-        return smoke['structure_required']
-    return None
+def check_launchers(commands, version, env, area):
+    for name, command in commands.items():
+        result = execute([command, '--version'], env, area)
+        if result.stdout != f'{name} {version}\n'.encode() or result.stderr:
+            raise ValueError(f'{name} launcher identity or version differs')
 
 
 def validate_receipt(receipt, version, target, core_sha256, wheel_name, wheel_sha256):
@@ -215,18 +208,8 @@ def run(core, directory, target, version):
         execute([python, '-E', '-s', ROOT / 'scripts/declarations_release_smoke.py',
                  '--candidate', launcher, '--version', version, '--output', smoke_file], env, area)
         smoke = json.loads(smoke_file.read_bytes())
-        require(smoke['passed'] is True and smoke['candidate_sha256'] == launcher_hash,
-                'console entrypoint smoke identity differs')
-        assessment_gate = validated_assessment_gate(smoke, version, launcher_hash)
-        structure_gate = validated_structure_gate(smoke, version, launcher_hash)
-        # Verify dirq --version exits 0 and embeds the correct version number.
-        dirq_version_result = execute([dirq_launcher, '--version'], env, area)
-        dirq_version_line = dirq_version_result.stdout.decode('utf-8', errors='replace').strip()
-        dircue_version_result = execute([launcher, '--version'], env, area)
-        dircue_version_line = dircue_version_result.stdout.decode('utf-8', errors='replace').strip()
-        # Extract the version number (last whitespace-delimited token) from each line.
-        require(dirq_version_line.split()[-1:] == dircue_version_line.split()[-1:],
-                f'dirq --version number differs from dircue --version: {dirq_version_line!r} vs {dircue_version_line!r}')
+        declarations.validate_receipt(smoke, version, launcher_hash)
+        check_launchers({'dircue': launcher, 'dirq': dirq_launcher}, version, env, area)
         receipt = {'schema_version': '1.0.0', 'passed': True, 'version': version,
                 'platform': target, 'wheel': wheel.name, 'wheel_sha256': wheel_hash,
                 'wheel_tag_executed': tag, 'installed_core_sha256': row['binary_sha256'],
@@ -237,10 +220,9 @@ def run(core, directory, target, version):
                 'negative_cases': smoke['negative_cases'], 'harness_sha256': source_inputs(), 'scope': SCOPE}
         if api_required(version):
             receipt['python_api'] = run_api(python, Path(identity['module']).resolve().parent, version, env, area)
-        if assessment_gate is not None:
-            receipt['assessment_required'] = assessment_gate
-        if structure_gate is not None:
-            receipt['structure_required'] = structure_gate
+        for gate in ('assessment_required', 'structure_required'):
+            if gate in smoke:
+                receipt[gate] = smoke[gate]
         if formats.required(version):
             format_file = area / 'launcher-formats.json'
             execute([python, '-E', '-s', ROOT / 'scripts/formats_release_smoke.py',

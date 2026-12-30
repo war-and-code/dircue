@@ -108,7 +108,11 @@ class WheelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             provenance = fixture_release(root / 'release')
-            first = wheels.package(root / 'release', root / 'first')
+            with mock.patch.object(wheels, 'python_files', wraps=wheels.python_files) as capture:
+                first = wheels.package(root / 'release', root / 'first')
+                capture.assert_called_once_with()
+            self.assertEqual(first['python_sha256'], {name: wheels.sha(data)
+                                                      for name, data in wheels.python_files().items()})
             second = wheels.package(root / 'release', root / 'second')
             self.assertEqual(first, second)
             self.assertEqual(len(first['wheels']), 7)

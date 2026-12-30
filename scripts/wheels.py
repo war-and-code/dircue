@@ -224,7 +224,12 @@ def pypi_readme(readme, git_version):
     return re.sub(r'\]\(([^)\s]+)\)', resolve, readme)
 
 
-def wheel_files(version, git_version, platform, row, payload, provenance):
+def wheel_metadata(platform):
+    return ('Wheel-Version: 1.0\nGenerator: dircue archive adapter 1\n'
+            f'Root-Is-Purelib: false\nTag: py3-none-{platform}\n').encode()
+
+
+def wheel_files(version, git_version, platform, row, payload, provenance, sources):
     info = f'dircue-{version}.dist-info'
     binary = 'dircue.exe' if row['os'] == 'windows' else 'dircue'
     metadata = ('Metadata-Version: 2.4\nName: dircue\nVersion: ' + version + '\n'
@@ -236,10 +241,10 @@ def wheel_files(version, git_version, platform, row, payload, provenance):
                 'Description-Content-Type: text/markdown\n\n' +
                 pypi_readme(payload['README.md'].decode('utf-8'), git_version))
     files = {
-        **python_files(),
+        **sources,
         'dircue/bin/' + binary: payload[binary],
         info + '/METADATA': metadata.encode(),
-        info + '/WHEEL': ('Wheel-Version: 1.0\nGenerator: dircue archive adapter 1\nRoot-Is-Purelib: false\nTag: py3-none-' + platform + '\n').encode(),
+        info + '/WHEEL': wheel_metadata(platform),
         info + '/entry_points.txt': b'[console_scripts]\ndircue = dircue:main\ndirq = dircue:main\n',
         info + '/licenses/LICENSE': payload['LICENSE'],
         info + '/licenses/THIRD_PARTY_NOTICES.md': payload['THIRD_PARTY_NOTICES.md'],
@@ -271,6 +276,7 @@ def package(release_dir, output):
     if os.path.lexists(output):
         raise ValueError('wheel output must not already exist')
     provenance, raw_provenance, version, loaded = load_release(release_dir)
+    sources = python_files()
     wheels = []
     with tempfile.TemporaryDirectory(prefix='dircue-wheels-') as temporary:
         staging = Path(temporary)
@@ -279,7 +285,7 @@ def package(release_dir, output):
                 filename = f'dircue-{version}-py3-none-{platform}.whl'
                 path = staging / filename
                 write_wheel(path, wheel_files(version, provenance['version'], platform, row,
-                                              payload, raw_provenance))
+                                              payload, raw_provenance, sources))
                 wheels.append({'name': filename, 'sha256': sha(path.read_bytes()),
                                'source_archive': row['name'], 'source_archive_sha256': row['sha256'],
                                'binary_sha256': row['binary_sha256'], 'platform': platform,
@@ -287,6 +293,7 @@ def package(release_dir, output):
         receipt = {'version': version, 'binary_version': provenance['version'],
                    'release_provenance_sha256': sha(raw_provenance),
                    'source_revision': provenance['git_revision'], 'go_rebuilt': False,
+                   'python_sha256': {name: sha(data) for name, data in sources.items()},
                    'packager_sha256': sha(Path(__file__).read_bytes()), 'wheels': wheels}
         (staging / 'wheel-provenance.json').write_bytes(encoded(receipt))
         (staging / 'release-provenance.json').write_bytes(raw_provenance)

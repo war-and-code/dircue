@@ -11,7 +11,7 @@ from unittest import mock
 OUTPUTS = {'snapshot_base', 'snapshot_head', 'map', 'scope', 'compare', 'reconcile'}
 CHECKS = ['installed_import', 'py.typed', 'version', 'run', 'snapshot_cache_and_limits',
           'map', 'scope', 'compare_paths', 'compare_memory', 'repeatable_attachments',
-          'nonzero_exit', 'timeout_exception']
+          'bound_match', 'reject_profile_comparison', 'nonzero_exit', 'timeout_exception']
 
 
 def require(condition, message):
@@ -96,6 +96,12 @@ def exercise(version, area):
     parity('scope', ['map', 'scope', '--source=directory', '--subtree=app', '--json', '--', source],
            dircue.scope(source, source='directory', subtree='app'))
     shutil.rmtree(source)
+    try:
+        dircue.compare_snapshots(base_data['profile'], head_data['profile'])
+    except dircue.DircueDecodeError as error:
+        require(error.returncode == 0, 'expected successful aggregate comparison')
+    else:
+        raise ValueError('aggregate profiles passed as snapshots')
     comparison = dircue.compare_snapshots(base, head)
     parity('compare', ['compare', '--json', '--', base, head], comparison,
            dircue.compare_snapshots(base_data, head.read_bytes()))
@@ -107,9 +113,16 @@ def exercise(version, area):
     first.write_bytes(b'{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}\n')
     second.write_bytes(b'{"bomFormat":"CycloneDX","specVersion":"1.6","components":['
                        b'{"type":"library","name":"left-pad","version":"1.3.1","purl":"pkg:npm/left-pad@1.3.1"}]}\n')
-    reports = dircue.reconcile(head_data, [first, ('cyclonedx-json', second.read_bytes())])
+    bindings = [{'member_id': 'app/package.json', 'scope': 'all',
+                 'snapshot_sha256': digests['snapshot_head'],
+                 'report_sha256': hashlib.sha256(second.read_bytes()).hexdigest()}]
+    claims = area / 'report bindings.json'
+    claims.write_bytes(json.dumps(bindings).encode())
+    reports = dircue.reconcile(head_data, [first, ('cyclonedx-json', second.read_bytes())], bindings=bindings)
+    require(reports['summary']['unique_matches'] == 1, 'lost digest-bound package match')
     parity('reconcile', ['reconcile', '--attach', 'cyclonedx-json=' + str(first),
-                         '--attach', 'cyclonedx-json=' + str(second), '--json', '--', head], reports)
+                         '--attach', 'cyclonedx-json=' + str(second), '--bindings', claims,
+                         '--json', '--', head], reports, dircue.reconcile(head, [first, second], bindings=claims))
     require(len(reports['reports']) == 2 and not source.exists(), 'offline report coverage differs')
     check_errors(dircue, source)
     return {'version': version, 'checks': CHECKS, 'stdout_sha256': digests,

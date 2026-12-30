@@ -73,7 +73,7 @@ short-lived PyPI credential through Trusted Publishing. Only this job has
 `id-token: write`; it has no checkout or repository write permission. After
 publication, the workflow waits for both public PyPI catalogs to expose all seven verified wheel filenames and SHA-256 hashes. It then creates a universal `uv.lock` and verifies that the lock contains the same complete wheel inventory. Catalog requests and lock attempts have finite timeouts and a retry budget; a partial lock is never uploaded for the host checks. Fresh installations using that same lockfile run on Linux x64/ARM64, both Mac architectures, and Windows x64.
 
-For v2, verification compares all seven wheels with the tagged Python package, including `py.typed`, and rejects runtime dependencies. The candidate workflow also installs a native wheel in a fresh environment on each release host and exercises the [Python API](PYTHON_API.md).
+For v2, verification compares all seven wheels with the tagged Python package, including `py.typed`, and rejects runtime dependencies, missing executable permissions and conflicting platform tags. The candidate workflow also installs a native wheel in a fresh environment on each release host and exercises the [Python API](PYTHON_API.md).
 
 Each post-publication host checks a fresh `uvx` install with a bounded deadline and saves attempt receipts. A wrapped, pinned resolver message can indicate delayed propagation. A partial tag list qualifies only when it is a strict subset of the signed inventory and omits the verified compatible wheel. Unknown compatibility, unexpected output or a hash mismatch stops the check. Each retry checks both catalogs again and uses a fresh cache. Publication itself is never retried by this check.
 

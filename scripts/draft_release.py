@@ -71,6 +71,9 @@ def read_archive(path):
         with zipfile.ZipFile(path) as archive:
             for row in archive.infolist():
                 checked(stat.S_IFMT(row.external_attr >> 16) in (0, stat.S_IFREG) and not row.is_dir(), 'nonregular archive entry')
+                if path.suffix == '.whl' and row.filename.startswith('dircue/bin/'):
+                    checked(row.create_system == 3 and row.external_attr >> 16 == 0o100755,
+                            'wheel binary lacks its executable file mode')
                 add(row.filename, row.file_size, lambda: archive.read(row))
     else:
         with tarfile.open(path, 'r:gz') as archive:

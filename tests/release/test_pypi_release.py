@@ -107,14 +107,38 @@ class PyPIPublicationTests(unittest.TestCase):
             with zipfile.ZipFile(wheel) as archive:
                 entries = {row.filename: archive.read(row) for row in archive.infolist()}
             entries['dircue/__main__.py'] = b'changed after packaging\n'
-            with zipfile.ZipFile(wheel, 'w') as archive:
-                for name, content in entries.items():
-                    archive.writestr(name, content)
+            wheels.write_wheel(wheel, entries)
             lines = (directory / 'SHA256SUMS').read_text().splitlines()
             (directory / 'SHA256SUMS').write_text(''.join(
                 f'{sha(wheel.read_bytes()) if line.endswith(wheel.name) else line.split("  ", 1)[0]}  '
                 f'{line.split("  ", 1)[1]}\n' for line in lines))
             with self.assertRaisesRegex(ValueError, 'RECORD mismatch'):
+                pypi_release.verify(directory, '0.1.0', '0' * 40)
+
+    def test_executable_mode_is_checked_even_when_record_is_intact(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = fixture(Path(temporary))
+            wheel = next(directory.glob('*musllinux*whl'))
+            with zipfile.ZipFile(wheel) as archive:
+                entries = [(row, archive.read(row)) for row in archive.infolist()]
+            with zipfile.ZipFile(wheel, 'w') as archive:
+                for row, content in entries:
+                    if row.filename == 'dircue/bin/dircue':
+                        row.external_attr = 0o100644 << 16
+                    archive.writestr(row, content)
+            with self.assertRaisesRegex(ValueError, 'executable file mode'):
+                pypi_release.draft_release.read_archive(wheel)
+
+    def test_multiple_platform_tags_rejected_with_valid_record(self):
+        metadata = wheels.wheel_metadata
+
+        def ambiguous(tag):
+            return b'Tag: py3-none-any\n' + metadata(tag)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.object(wheels, 'wheel_metadata', side_effect=ambiguous):
+                directory = fixture(Path(temporary))
+            with self.assertRaisesRegex(ValueError, 'platform tag differs'):
                 pypi_release.verify(directory, '0.1.0', '0' * 40)
 
     def test_candidate_platform_count_is_rejected(self):

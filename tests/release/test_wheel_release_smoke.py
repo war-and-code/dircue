@@ -217,25 +217,19 @@ class NativeWheelSmokeTests(unittest.TestCase):
         self.assertEqual(receipt, smoke.validate_receipt(receipt, version, 'linux-amd64', 'b' * 64,
                                                          receipt['wheel'], 'a' * 64))
 
-    def test_assessment_gate_is_taken_from_validated_launcher_receipt(self):
-        inner = {'assessment_required': True}
-        with mock.patch.object(smoke.declarations, 'validate_receipt', return_value=inner) as validate:
-            self.assertIs(smoke.validated_assessment_gate(inner, '1.4.0-rc.1', 'c' * 64), True)
-            validate.assert_called_once_with(inner, '1.4.0-rc.1', 'c' * 64)
-        older = {}
-        with mock.patch.object(smoke.declarations, 'validate_receipt', return_value=older) as validate:
-            self.assertIsNone(smoke.validated_assessment_gate(older, '1.3.99', 'c' * 64))
-            validate.assert_called_once_with(older, '1.3.99', 'c' * 64)
+    def test_both_console_names_and_versions_must_match(self):
+        commands = {'dircue': 'dircue.exe', 'dirq': 'dirq.exe'}
+        with mock.patch.object(smoke, 'execute') as execute:
+            def output(line):
+                return subprocess.CompletedProcess([], 0, line, b'')
 
-    def test_structure_gate_is_taken_from_validated_launcher_receipt(self):
-        current = {'structure_required': True}
-        with mock.patch.object(smoke.declarations, 'validate_receipt', return_value=current) as validate:
-            self.assertIs(smoke.validated_structure_gate(current, STRUCTURAL_WORKER_TEST_VERSION, 'c' * 64), True)
-            validate.assert_called_once_with(current, STRUCTURAL_WORKER_TEST_VERSION, 'c' * 64)
-        older = {}
-        with mock.patch.object(smoke.declarations, 'validate_receipt', return_value=older) as validate:
-            self.assertIsNone(smoke.validated_structure_gate(older, '1.4.0-rc.1', 'c' * 64))
-            validate.assert_called_once_with(older, '1.4.0-rc.1', 'c' * 64)
+            primary = output(b'dircue 2.0.0\n')
+            for alias in (b'dircue 2.0.0\n', b'dirq 1.0.0\n', b'', b'extra dirq 2.0.0\n'):
+                execute.side_effect = [primary, output(alias)]
+                with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, 'dirq launcher'):
+                    smoke.check_launchers(commands, '2.0.0', {}, ROOT)
+            execute.side_effect = [primary, output(b'dirq 2.0.0\n')]
+            smoke.check_launchers(commands, '2.0.0', {}, ROOT)
 
     def test_inherited_python_and_pip_controls_removed(self):
         env = smoke.environment({'PATH': 'keep', 'SystemRoot': 'keep-windows', 'PYTHONPATH': 'bad',
