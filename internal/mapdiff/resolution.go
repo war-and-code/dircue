@@ -1,6 +1,7 @@
 package mapdiff
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -11,11 +12,18 @@ import (
 // UnitComparison concerns observed local inputs. It makes no assertion about
 // the freshness of external artifacts or an effective dependency graph.
 type UnitComparison struct {
-	Solutions  []SolutionChange              `json:"solution_groups,omitempty"`
-	Units      []UnitChange                  `json:"units"`
-	Unmappable []mapdoc.ResolutionUnassigned `json:"unmappable"`
-	Uncertain  bool                          `json:"uncertain"`
-	Reason     string                        `json:"reason,omitempty"`
+	Solutions  []SolutionChange  `json:"solution_groups,omitempty"`
+	Units      []UnitChange      `json:"units"`
+	Unmappable []UnassignedInput `json:"unmappable"`
+	Uncertain  bool              `json:"uncertain"`
+	Reason     string            `json:"reason,omitempty"`
+}
+
+// UnassignedInput is a path/reason pair across both maps. Only snapshot
+// comparison distinguishes the two sides and compares their observed bytes.
+type UnassignedInput struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 // SolutionChange compares declared solution associations, independently of restore units.
@@ -135,7 +143,7 @@ func CompareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	if a == nil && b == nil {
 		return nil
 	}
-	c := &UnitComparison{Units: []UnitChange{}, Unmappable: []mapdoc.ResolutionUnassigned{}}
+	c := &UnitComparison{Units: []UnitChange{}, Unmappable: []UnassignedInput{}}
 	switch {
 	case a == nil || b == nil:
 		c.Reason = "missing_inventory"
@@ -146,17 +154,13 @@ func CompareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	}
 	for _, r := range []*mapdoc.ResolutionReport{a, b} {
 		if r != nil {
-			c.Unmappable = append(c.Unmappable, r.Unassigned...)
+			for _, input := range r.Unassigned {
+				c.Unmappable = append(c.Unmappable, UnassignedInput{Path: input.Path, Reason: input.Reason})
+			}
 		}
 	}
-	slices.SortFunc(c.Unmappable, func(a, b mapdoc.ResolutionUnassigned) int {
-		if a.Path < b.Path || a.Path == b.Path && a.Reason < b.Reason {
-			return -1
-		}
-		if a == b {
-			return 0
-		}
-		return 1
+	slices.SortFunc(c.Unmappable, func(a, b UnassignedInput) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Reason, b.Reason))
 	})
 	c.Unmappable = slices.Compact(c.Unmappable)
 	c.Uncertain = c.Reason != "" || len(c.Unmappable) > 0

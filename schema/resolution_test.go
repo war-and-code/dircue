@@ -142,3 +142,36 @@ func TestResolutionInventoryAndComparison(t *testing.T) {
 		t.Fatal("legacy map established equality")
 	}
 }
+
+func TestUnassignedComparisonSchema(t *testing.T) {
+	root := t.TempDir()
+	build := func(content string) mapdoc.Document {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "poetry.lock"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := dircuemap.Build(t.Context(), root, dircuemap.Options{Source: "directory", ResolutionUnits: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.ResolutionUnits.Unassigned) != 1 || doc.ResolutionUnits.Unassigned[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(content))) {
+			t.Fatalf("missing unassigned identity: %+v", doc.ResolutionUnits)
+		}
+		return doc
+	}
+	a, b := build("before"), build("after")
+	_, compareSchema := compileExportPair(t, "map-compare")
+	for _, head := range []mapdoc.Document{a, b} {
+		report, err := mapdiff.Compare(a, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := compareSchema.Validate(exportJSONValue(t, report)); err != nil {
+			t.Fatal(err)
+		}
+		rows := report.ResolutionUnits.Unmappable
+		if !report.ResolutionUnits.Uncertain || len(rows) != 1 || rows[0].Path != "poetry.lock" || rows[0].Reason != "unowned_lockfile" {
+			t.Fatalf("unexpected map comparison: %+v", report.ResolutionUnits)
+		}
+	}
+}
