@@ -1335,3 +1335,30 @@ lib = {path="local",marker="extra == 'ghp_CANARY_UV'"}
 		})
 	}
 }
+
+func TestMaturinImplicitDefaultRun(t *testing.T) {
+	for _, tc := range []struct {
+		config   string
+		main     bool
+		resolved bool
+	}{
+		{"", true, true},
+		{"autobins = true", true, true},
+		{"autobins = false", true, false},
+		{"autobins = 'invalid'", true, false},
+		{"", false, false},
+		{"[[bin]]\nname='other'", true, false},
+	} {
+		python := ParsePython("pyproject.toml", []byte("[project]\nname='distribution'\nversion='1'\n[tool.maturin]\nbindings='bin'\nmanifest-path='rust/Cargo.toml'\n"))
+		cargo := ParseCargo("rust/Cargo.toml", []byte("[package]\nname='worker'\nversion='1.0.0'\ndefault-run='worker'\n"+tc.config))
+		ResolveCargo([]*Document{python, cargo}, map[string]bool{"rust/Cargo.toml": true, "rust/src/main.rs": tc.main})
+		got := python.Project.Interfaces[0]
+		wantName, wantState := "unresolved", "unresolved"
+		if tc.resolved {
+			wantName, wantState = "worker", "declared"
+		}
+		if got.Name != wantName || got.State != wantState {
+			t.Errorf("%+v: got %+v", tc, got)
+		}
+	}
+}

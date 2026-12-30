@@ -47,10 +47,8 @@ ECOSYSTEM_ALIASES: dict[str, set[str]] = {
 
 DEPLOYABLE_KIND_ALIASES: dict[str, set[str]] = {
     # Label kind      → dircue properties.kind
-    # dircue uses "infrastructure" for multiple IaC/serverless node types
     "terraform_module": {"infrastructure"},  # Terraform module directory; dircue provider=terraform
     "helm":             {"infrastructure"},  # Helm Chart.yaml; dircue provider=helm
-    "function":         {"infrastructure"},  # SAM/Lambda function; dircue provider=cloudformation
     "container_build":  {"container_build"}, # Dockerfile; same in both
     "service":          {"service"},         # Compose/K8s Service; same in both
     "workload":         {"workload"},        # K8s Deployment/StatefulSet; same in both

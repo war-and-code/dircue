@@ -1,6 +1,7 @@
 package mapbuild
 
 import (
+	"iter"
 	"path"
 	"slices"
 	"strings"
@@ -233,4 +234,35 @@ func taskMakefiles(projects []declarations.Project) map[string]bool {
 		}
 	}
 	return ignored
+}
+
+// rootComponents yields directory owners, retaining every co-located
+// project. Native targets describe what a build can produce. Only their
+// directory can own files, and only in the absence of a project manifest.
+func rootComponents(nodes []mapdoc.Node) iter.Seq[mapdoc.Node] {
+	return func(yield func(mapdoc.Node) bool) {
+		var native map[string]int
+		for i, n := range nodes {
+			if n.Kind == mapdoc.NodeComponent && n.Properties["ecosystem"] == "native-build" && n.Properties["project_kind"] == "build-directory" {
+				if native == nil {
+					native = make(map[string]int)
+				}
+				native[n.Properties["root"]] = i
+			}
+		}
+		for _, n := range nodes {
+			if n.Kind != mapdoc.NodeComponent || n.Properties["ecosystem"] == "native-build" {
+				continue
+			}
+			delete(native, n.Properties["root"])
+			if !yield(n) {
+				return
+			}
+		}
+		for _, i := range native {
+			if !yield(nodes[i]) {
+				return
+			}
+		}
+	}
 }

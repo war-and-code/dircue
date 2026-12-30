@@ -15,6 +15,8 @@ const (
 
 var (
 	embeddedURL  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"<>]+`)
+	dockerDigest = regexp.MustCompile(`@(?:sha256:[0-9a-fA-F]{64}|sha384:[0-9a-fA-F]{96}|sha512:[0-9a-fA-F]{128})$`)
+	dockerTag    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 	pathVersion  = regexp.MustCompile(`^(?:v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][A-Za-z0-9.-]+)?|sha(?:256|384|512):[0-9a-fA-F]+)$`)
 	getterPrefix = regexp.MustCompile(`^(?:[A-Za-z0-9]+::)+`)
 	schemeText   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
@@ -141,13 +143,42 @@ func cleanSource(value, revision string) (string, bool) {
 		}
 		return prefix + head + suffix, true
 	}
+	// In a Docker action the digest belongs to the image, even for
+	// docker://alpine@sha256:... with no registry or path.
+	docker := strings.EqualFold(head[:start], "docker://")
+	if docker {
+		digest := dockerDigest.FindString(head)
+		head = strings.TrimSuffix(head, digest)
+		// A malformed digest must not be reinterpreted as an image
+		// called "sha256" with the image name discarded as userinfo.
+		if at := strings.LastIndexByte(head, '@'); at >= 0 {
+			algorithm, _, _ := strings.Cut(head[at+1:], ":")
+			switch strings.ToLower(algorithm) {
+			case "sha256", "sha384", "sha512":
+				return withheldText, false
+			}
+		}
+		suffix = digest + suffix
+	}
 	end := len(head)
 	if i := strings.IndexAny(head[start:], "/\\"); i >= 0 {
 		end = start + i
 	}
 	authority, path := head[start:end], head[end:]
 	authority = authority[strings.LastIndexByte(authority, '@')+1:]
-	if versiontext.Credential(authority) || !plainAuthority(authority) && !(authority == "" && strings.EqualFold(head[:start], "file://")) {
+	valid := plainAuthority(authority) || authority == "" && strings.EqualFold(head[:start], "file://")
+	if docker {
+		image := authority
+		if path != "" {
+			image = path[strings.LastIndexAny(path, "/\\")+1:]
+		} else if dockerTag.MatchString(authority) {
+			valid = true
+		}
+		if _, tag, ok := strings.Cut(image, ":"); ok && versiontext.Credential(tag) {
+			return withheldText, false
+		}
+	}
+	if versiontext.Credential(authority) || !valid {
 		return withheldText, false
 	}
 	// An unescaped delimiter can split userinfo before the real host.
@@ -182,7 +213,7 @@ func revisionSuffix(tail, mark string) string {
 // name. A leading @ can also introduce a package scope.
 func ambiguousPath(path string) bool {
 	for segment := range strings.FieldsFuncSeq(path, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if name, suffix, found := strings.Cut(segment, "@"); found && (strings.ContainsAny(name, ":") || strings.Contains(suffix, "@") || name != "" && !pathVersion.MatchString(suffix)) {
+		if name, suffix, found := strings.Cut(segment, "@"); found && (strings.Contains(name, ":") || strings.Contains(suffix, "@") || name != "" && !pathVersion.MatchString(suffix)) {
 			return true
 		}
 	}

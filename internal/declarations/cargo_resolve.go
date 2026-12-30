@@ -308,22 +308,14 @@ func ResolveCargoBounded(docs []*Document, files map[string]bool, maxWork int) i
 			}
 		}
 	}
-	resolveMaturinBinaryNames(docs)
+	resolveMaturinBinaryNames(docs, index, files)
 	return work.remaining
 }
 
 // resolveMaturinBinaryNames links a maturin bin binding to its selected Cargo
 // manifest. Cargo's declared binary target (or default-run when present) is
 // authoritative; the Python distribution name is not.
-func resolveMaturinBinaryNames(docs []*Document) {
-	cargoByManifest := map[string]*Document{}
-	for _, d := range docs {
-		if d != nil && d.Project != nil {
-			if _, ok := d.Data.(*cargoData); ok {
-				cargoByManifest[d.Project.ID] = d
-			}
-		}
-	}
+func resolveMaturinBinaryNames(docs []*Document, cargoByManifest map[string]*Document, files map[string]bool) {
 	for _, python := range docs {
 		if python == nil || python.Project == nil {
 			continue
@@ -353,6 +345,9 @@ func resolveMaturinBinaryNames(docs []*Document) {
 			}
 			name := ""
 			if defaultRun != "" {
+				if defaultRun == cargo.Project.Name && cargo.Data.(*cargoData).implicitMain && files[path.Join(cargo.Project.Root, "src/main.rs")] {
+					name = defaultRun
+				}
 				for _, bin := range bins {
 					if bin == defaultRun {
 						name = bin

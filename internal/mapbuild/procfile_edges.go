@@ -30,14 +30,10 @@ func addProcfileEdges(d *mapdoc.Document, report *deployables.Report) {
 	seenEdges := map[string]bool{}
 	for i, node := range d.Nodes {
 		nodeIndices[node.ID] = i
-		if node.Kind != mapdoc.NodeComponent {
-			continue
-		}
-		root := node.Properties["root"]
-		if root == "" {
-			root = "."
-		}
-		componentsByRoot[path.Clean(root)] = append(componentsByRoot[path.Clean(root)], node)
+	}
+	for node := range rootComponents(d.Nodes) {
+		root := path.Clean(node.Properties["root"])
+		componentsByRoot[root] = append(componentsByRoot[root], node)
 	}
 	for _, edge := range d.Edges {
 		seenEdges[edge.ID] = true

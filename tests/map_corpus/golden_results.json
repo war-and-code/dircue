@@ -434,18 +434,17 @@
         },
         {
           "question": "interfaces",
-          "tp": 1,
+          "tp": 2,
           "fp": 0,
-          "fn": 1,
+          "fn": 0,
           "precision": 1.0,
-          "recall": 0.5,
+          "recall": 1.0,
           "tp_items": [
+            "kind=cli_binary name=ruff",
             "kind=cli_binary name=ruff"
           ],
           "fp_items": [],
-          "fn_items": [
-            "kind=cli_binary name=ruff path=pyproject.toml"
-          ]
+          "fn_items": []
         },
         {
           "question": "capabilities",
@@ -460,16 +459,15 @@
         },
         {
           "question": "edges",
-          "tp": 56,
-          "fp": 1,
-          "fn": 0,
-          "precision": 0.9825,
-          "recall": 1.0,
+          "tp": 55,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.9821,
           "tp_items": [
             "type=contains from=playground to=ty-playground",
             "type=contains from=playground to=ruff-playground",
             "type=contains from=playground to=shared",
-            "type=builds from=Dockerfile to=(root)",
             "type=contains from=(root) to=mdtest",
             "type=contains from=(root) to=ruff",
             "type=contains from=(root) to=ruff_annotate_snippets",
@@ -523,10 +521,10 @@
             "type=contains from=(root) to=ty_vendored",
             "type=contains from=(root) to=ty_wasm"
           ],
-          "fp_items": [
-            "type=builds from=(root) to=ruff"
-          ],
-          "fn_items": []
+          "fp_items": [],
+          "fn_items": [
+            "type=builds from=Dockerfile to=(root)"
+          ]
         },
         {
           "question": "coverage",
@@ -921,16 +919,16 @@
         },
         {
           "question": "edges",
-          "tp": 0,
+          "tp": 1,
           "fp": 0,
-          "fn": 1,
-          "precision": null,
-          "recall": 0.0,
-          "tp_items": [],
-          "fp_items": [],
-          "fn_items": [
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "tp_items": [
             "type=depends_on_local from=wrappers to=(root)"
-          ]
+          ],
+          "fp_items": [],
+          "fn_items": []
         },
         {
           "question": "coverage",
@@ -952,6 +950,52 @@
       ]
     }
   ],
+  "repo_inputs": [
+    {
+      "repo": "aws-sam-java-rest",
+      "status": "evaluated",
+      "detail": ""
+    },
+    {
+      "repo": "loki",
+      "status": "evaluated",
+      "detail": ""
+    },
+    {
+      "repo": "mastodon",
+      "status": "evaluated",
+      "detail": ""
+    },
+    {
+      "repo": "ruff",
+      "status": "evaluated",
+      "detail": ""
+    },
+    {
+      "repo": "spring-petclinic",
+      "status": "evaluated",
+      "detail": ""
+    },
+    {
+      "repo": "superset",
+      "status": "evaluated",
+      "detail": ""
+    },
+    {
+      "repo": "terraform-aws-vpc",
+      "status": "evaluated",
+      "detail": ""
+    }
+  ],
+  "expected_repo_count": 7,
+  "evaluated_repo_count": 7,
+  "input_complete": true,
+  "metric_scope": {
+    "description": "This run is regression evidence for the supplied labels over the selected repositories, not an independent accuracy estimate; initially blind repository sets have since informed development.",
+    "scoring_modifies_labels": false,
+    "required_repo_count": 7,
+    "evaluated_repo_count": 7
+  },
   "totals": {
     "components": {
       "tp": 15,
@@ -968,11 +1012,11 @@
       "recall": 1.0
     },
     "interfaces": {
-      "tp": 46,
+      "tp": 47,
       "fp": 0,
-      "fn": 1,
+      "fn": 0,
       "precision": 1.0,
-      "recall": 0.9787
+      "recall": 1.0
     },
     "capabilities": {
       "tp": 46,
@@ -983,9 +1027,9 @@
     },
     "edges": {
       "tp": 216,
-      "fp": 1,
+      "fp": 0,
       "fn": 4,
-      "precision": 0.9954,
+      "precision": 1.0,
       "recall": 0.9818
     },
     "coverage": {
@@ -1017,5 +1061,7 @@
       "precision": 0.9,
       "recall": 0.8
     }
-  }
+  },
+  "gate_status": "passed",
+  "failures": []
 }

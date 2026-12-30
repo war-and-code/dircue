@@ -18,6 +18,14 @@ import (
 	"github.com/war-and-code/dircue/internal/profile"
 )
 
+// A native build file can own a directory in the absence of a package
+// manifest. An empty ID records competing owners at the same priority.
+type projectOwner struct {
+	id       string
+	native   bool
+	goBinary string
+}
+
 type Detector struct {
 	mu           sync.Mutex
 	maxBytes     int64
@@ -27,8 +35,7 @@ type Detector struct {
 	selected     int
 	inspected    int
 	omissions    map[string]int
-	projects     map[string]string // projectID → root dir
-	projectNames map[string]string // projectID → module/package name base (for binary naming)
+	owners       map[string]projectOwner // normalized directory → owner
 }
 
 var _ profile.Detector = (*Detector)(nil)
@@ -47,7 +54,7 @@ func New(options Options) *Detector {
 	} else if maxObs > MaxObservations {
 		maxObs = MaxObservations
 	}
-	return &Detector{maxBytes: maxBytes, maxObs: maxObs, omissions: map[string]int{}, projects: map[string]string{}, projectNames: map[string]string{}}
+	return &Detector{maxBytes: maxBytes, maxObs: maxObs, omissions: map[string]int{}, owners: map[string]projectOwner{}}
 }
 
 func (d *Detector) Name() string { return DetectorName }
@@ -184,23 +191,16 @@ func (d *Detector) Finish(ctx context.Context) (*Report, error) {
 	for i := range out {
 		out[i].Properties = cloneMap(out[i].Properties)
 		if out[i].ProjectID == "" {
-			if id := owningProject(out[i].Path, d.projects); id != "" {
+			if id := d.owningProject(out[i].Path); id != "" {
 				out[i].ProjectID = id
 				out[i].ProjectAttribution = "directory_containment"
 			}
 		}
-		// For Go binaries whose main.go sits at the project root (as opposed
-		// to under cmd/<name>/), goBinaryName() returns the directory name,
-		// which is often "." → falls back to "main". Replace with the module
-		// path base so the name is stable across different checkout paths.
-		if out[i].Kind == KindInterface && out[i].Properties["interface_kind"] == "binary" {
-			if name, ok := d.projectNames[out[i].ProjectID]; ok && name != "" && name != "." {
-				// Only rename when the binary's source file sits at the project root.
-				obsDir := strings.Trim(path.Dir(out[i].Path), "./")
-				projRoot := strings.Trim(d.projects[out[i].ProjectID], "./")
-				if obsDir == projRoot {
-					out[i].Name = name
-				}
+		// Only Go source observations borrow a module name. A binary
+		// declared by another manifest already carries its own identity.
+		if out[i].Basis == "code_syntax" && out[i].Properties["interface_kind"] == "binary" {
+			if owner := d.owners[path.Dir(out[i].Path)]; owner.goBinary != "" && owner.id == out[i].ProjectID {
+				out[i].Name = owner.goBinary
 			}
 		}
 	}
@@ -1033,26 +1033,17 @@ func declarationState(state string) string {
 	return "partial"
 }
 
-func owningProject(filename string, projects map[string]string) string {
-	bestID := ""
-	bestLength, ambiguous := -1, false
-	for id, root := range projects {
-		root = strings.Trim(strings.TrimSpace(strings.ReplaceAll(root, "\\", "/")), "/")
-		if root == "." {
-			root = ""
+func (d *Detector) owningProject(filename string) string {
+	// Observations have clean, repository-relative paths. Stop even at
+	// an ambiguous root so an ancestor cannot claim the observation.
+	for dir := path.Dir(filename); ; {
+		if owner, ok := d.owners[dir]; ok {
+			return owner.id
 		}
-		if root != "" && filename != root && !strings.HasPrefix(filename, root+"/") {
-			continue
-		}
-		if len(root) > bestLength {
-			bestID = id
-			bestLength, ambiguous = len(root), false
-		} else if len(root) == bestLength && id != bestID {
-			ambiguous = true
+		if i := strings.LastIndexByte(dir, '/'); i >= 0 {
+			dir = dir[:i]
+		} else {
+			return d.owners["."].id
 		}
 	}
-	if ambiguous {
-		return ""
-	}
-	return bestID
 }
