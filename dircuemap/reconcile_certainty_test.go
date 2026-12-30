@@ -153,6 +153,10 @@ func TestReconcileUnseenDeclarations(t *testing.T) {
 		{"maven_parent", "pom.xml", map[string]string{"pom.xml": "<project><parent>" + parentGAV + "<relativePath/></parent><artifactId>app</artifactId></project>"}, true},
 		{"gradle_if", "build.gradle", gradle("dependencies {\n if (x) {\n  implementation 'org.example:lib:1'\n }\n}\n"), true},
 		{"gradle_each", "build.gradle", gradle("dependencies {\n ['a'].each { implementation \"org.example:$it:1\" }\n}\n"), true},
+		{"gradle_list", "build.gradle", gradle("dependencies {\n implementation 'org.example:lib:1', 'org.example:other:1'\n}\n"), true},
+		{"gradle_bundle", "build.gradle", gradle("dependencies {\n implementation libs.bundles.all\n}\n"), true},
+		{"gradle_map", "build.gradle", gradle("dependencies {\n implementation group: 'org.example', name: 'lib', version: '1'\n}\n"), false},
+		{"gradle_project", "build.gradle", gradle("dependencies {\n implementation project(':lib')\n}\n"), false},
 		{"gradle_after_evaluate", "build.gradle", gradle("afterEvaluate {\n dependencies {\n  implementation 'org.example:lib:1'\n }\n}\n"), true},
 		{"gradle_empty", "build.gradle", gradle(""), false},
 	} {
