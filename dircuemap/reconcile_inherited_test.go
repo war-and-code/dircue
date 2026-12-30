@@ -56,14 +56,16 @@ func TestReconcileMavenInheritedScope(t *testing.T) {
 			out := reconcile(t, s, []dircuemap.ReportAttachment{empty, present}, opts)
 			for _, r := range out.Reports {
 				want := "indeterminate"
-				if tc.reason == "" {
+				reason := tc.reason
+				if reason == "" {
 					want = "missing_from_report"
-					if r.SHA256 == evidenceHash(present.Data) {
-						want = "supported_match"
-					}
 				}
-				if len(r.Comparisons) != 1 || r.Comparisons[0].Status != want || r.Comparisons[0].DeclaredScope != tc.scope || r.Comparisons[0].Reason != tc.reason {
-					t.Errorf("want %s %s %s, got %+v", want, tc.scope, tc.reason, r.Comparisons)
+				// An unknown scope cannot contradict an observed package.
+				if (reason == "" || reason == unknown) && r.SHA256 == evidenceHash(present.Data) {
+					want, reason = "supported_match", ""
+				}
+				if len(r.Comparisons) != 1 || r.Comparisons[0].Status != want || r.Comparisons[0].DeclaredScope != tc.scope || r.Comparisons[0].Reason != reason {
+					t.Errorf("want %s %s %s, got %+v", want, tc.scope, reason, r.Comparisons)
 				}
 			}
 		})
@@ -199,21 +201,28 @@ func TestReconcileMavenInheritedDeclarationUncertainty(t *testing.T) {
 				"pom.xml": "<project>" + parentGAV + "<properties><v>1</v></properties><dependencies>" + tc.parentDep + "</dependencies></project>",
 				member:    "<project><parent>" + parentGAV + "</parent><artifactId>app</artifactId><properties><v>2</v></properties>" + tc.childDeps + "</project>",
 			}, snapshotOptions())
-			a := cyclone(lib, "")
-			b := bind(s, a, member)
-			b.Scope = "runtime"
-			out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{b}})
-			seen := 0
-			for _, row := range out.Reports[0].Comparisons {
-				if row.MemberID == member {
-					seen++
-					if row.Reason != tc.reason || (row.Status == "supported_match") != (tc.reason == "") {
-						t.Errorf("unexpected inheritance: %+v", row)
+			for _, components := range []string{lib, ""} {
+				a := cyclone(components, "")
+				b := bind(s, a, member)
+				b.Scope = "runtime"
+				out := reconcile(t, s, []dircuemap.ReportAttachment{a}, dircuemap.ReconcileOptions{Bindings: []dircuemap.ReportBinding{b}})
+				definite, reason, seen := "supported_match", tc.reason, 0
+				if components == "" {
+					definite = "missing_from_report"
+				} else if reason == "maven_inherited_scope_unknown" {
+					reason = "" // Scope matters only when the package is absent.
+				}
+				for _, row := range out.Reports[0].Comparisons {
+					if row.MemberID == member {
+						seen++
+						if row.Reason != reason || (row.Status == definite) != (reason == "") {
+							t.Errorf("unexpected inheritance: %+v", row)
+						}
 					}
 				}
-			}
-			if seen != 1 {
-				t.Fatalf("got %d declarations for the child", seen)
+				if seen != 1 {
+					t.Fatalf("got %d declarations for the child", seen)
+				}
 			}
 		})
 	}

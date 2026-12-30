@@ -3,8 +3,10 @@ package offlinebom
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -538,7 +540,7 @@ func TestCycloneDX17AndOpaqueComponents(t *testing.T) {
 func TestStrictCompositionAndScope(t *testing.T) {
 	for _, value := range []string{`null`, `{}`, `[null]`, `[{}]`, `[{"Aggregate":"complete"}]`,
 		`[{"aggregate":"complete","Aggregate":"incomplete"}]`, `[{"aggregate":true}]`,
-		`[{"aggregate":"unknown","dependencies":[{}]}]`, `[{"aggregate":"password=SECRET"}]`} {
+		`[{"aggregate":"unknown","dependencies":[{}]}]`, `[{"aggregate":""}]`} {
 		body := strings.TrimSuffix(cdx("[]", "", ""), "}") + `,"compositions":` + value + "}"
 		if _, err := Decode("cyclonedx-json", []byte(body), generous()); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid compositions accepted: %s", value)
@@ -549,6 +551,19 @@ func TestStrictCompositionAndScope(t *testing.T) {
 		if _, err := Decode("cyclonedx-json", []byte(body), generous()); !errors.Is(err, ErrInvalid) {
 			t.Errorf("invalid scope accepted: %s", value)
 		}
+	}
+}
+
+// A later revision can add a value. It must limit the report, not reject it.
+func TestUnknownCompositionAggregate(t *testing.T) {
+	body := strings.TrimSuffix(cdx(`[{"type":"library","name":"a","purl":"pkg:npm/a@1"}]`, "", ""), "}") + `,"compositions":[{"aggregate":"complete"},{"aggregate":"password=SECRET"}]}`
+	r := decode(t, body)
+	if len(r.Components) != 1 || !reflect.DeepEqual(r.CompositionAggregates, []string{"complete"}) ||
+		!slices.Contains(r.Reasons, "composition_incomplete") || !slices.Contains(r.Reasons, "unsupported_composition_aggregate") {
+		t.Fatalf("unexpected composition evidence: %+v", r)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", r), "SECRET") {
+		t.Fatal("aggregate text retained")
 	}
 }
 
@@ -563,8 +578,8 @@ func TestSyft16SchemaCompatibility(t *testing.T) {
 		if version == "16.1.10" {
 			reasons = []string{}
 		}
-		if !reflect.DeepEqual(r.Reasons, reasons) {
-			t.Errorf("schema %s: reasons %v", version, r.Reasons)
+		if !reflect.DeepEqual(r.Reasons, reasons) || r.UntestedRevision == strings.HasPrefix(version, "16.1.") {
+			t.Errorf("schema %s: reasons %v, untested revision %v", version, r.Reasons, r.UntestedRevision)
 		}
 	}
 	for _, version := range []string{"15.1.10", "17.0.0", "16.", "16.1", "16.1.0-rc", "16.2.00", "16.1.2.3", "16.1." + strings.Repeat("2", 130)} {

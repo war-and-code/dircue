@@ -345,9 +345,9 @@ func (run *reconciliationRun) indexDeclarations(s *savedSnapshot) {
 		rows, reasons := rules.ForUnit(u, &run.work)
 		run.declarations[id] = rows
 		run.incomplete[id] = coverage.Coverage != "complete" || coverage.Compatibility != "comparable" ||
-			r.OmittedManifests > 0 || len(reasons) > 0 ||
+			r.OmittedManifests > 0 || slices.ContainsFunc(reasons, func(r string) bool { return r != reconcilerules.UnseenDeclarations }) ||
 			u.Fingerprint.RuleSet != mapdoc.ResolutionFingerprintRuleSet || u.Coverage.LocalMembership != "complete" ||
-			(u.Fingerprint.Status != "complete" || u.Coverage.LocalInputs != "complete") && !onlyExternalParent(u)
+			(u.Fingerprint.Status != "complete" || u.Coverage.LocalInputs != "complete") && !onlyMavenContext(u)
 		for _, reason := range reasons {
 			run.result.limit(reason)
 		}
@@ -356,8 +356,10 @@ func (run *reconciliationRun) indexDeclarations(s *savedSnapshot) {
 
 // An unavailable parent prevents fingerprint reuse, but does not erase a
 // child's explicitly scoped dependency. The Maven rule separately qualifies
-// dependencies that need inherited scope. No other input gap is waived.
-func onlyExternalParent(u *mapdoc.ResolutionUnit) bool {
+// dependencies that need inherited scope. Maven arguments and settings are
+// waived too, because they qualify each property-based declaration instead.
+// An extension can run code. No other input gap is waived.
+func onlyMavenContext(u *mapdoc.ResolutionUnit) bool {
 	if u.Ecosystem != "maven" || len(u.ReasonCodes) == 0 {
 		return false
 	}
@@ -376,8 +378,9 @@ func onlyExternalParent(u *mapdoc.ResolutionUnit) bool {
 			observed[ref.Reason] = true
 		}
 	}
+	extension := slices.ContainsFunc(u.Conditions, func(c mapdoc.ResolutionCondition) bool { return c.Code == "maven_extensions" })
 	for _, code := range u.ReasonCodes {
-		if !observed[code] {
+		if !observed[code] && (code != "maven_config_uninspected" || extension) {
 			return false
 		}
 	}

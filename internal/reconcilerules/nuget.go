@@ -13,6 +13,9 @@ type nugetEvidence struct {
 	locks                      map[lockTarget]lockEvidence
 }
 
+// anyRuntime indexes every group of a framework. It is not a valid runtime ID.
+const anyRuntime = "*"
+
 type lockTarget struct{ framework, runtime string }
 type lockEvidence struct {
 	stale, multiple bool
@@ -33,7 +36,8 @@ func (e *nugetEvidence) observe(l mapdoc.NuGetLink) {
 		e.locks = make(map[lockTarget]lockEvidence)
 	}
 	framework, runtime, _ := strings.Cut(l.TargetGroup, "/")
-	for _, key := range []lockTarget{{}, {framework, ""}, {framework, runtime}} {
+	keys := []lockTarget{{}, {framework, anyRuntime}, {framework, runtime}}
+	for _, key := range keys {
 		s := e.locks[key]
 		s.stale = s.stale || l.State == "different"
 		if l.Resolved != "" {
@@ -50,9 +54,18 @@ func (d Direct) LockReason(observed, framework, runtime string) string {
 	if d.nuget == nil {
 		return ""
 	}
-	s, ok := d.nuget.locks[lockTarget{framework, runtime}]
-	if !ok {
-		s = d.nuget.locks[lockTarget{}]
+	// Without a runtime, every group of the framework must agree. With one,
+	// its own group applies first and then the framework's shared group.
+	keys := []lockTarget{{framework, anyRuntime}, {}}
+	if runtime != "" {
+		keys = []lockTarget{{framework, runtime}, {framework, ""}, {}}
+	}
+	var s lockEvidence
+	for _, key := range keys {
+		if found, ok := d.nuget.locks[key]; ok {
+			s = found
+			break
+		}
 	}
 	if s.stale {
 		return "nuget_lock_request_differs"

@@ -24,6 +24,8 @@ type rootState struct {
 type analysis struct {
 	input           *reportInput
 	absenceBlocked  bool
+	inventoryGap    bool // The report lost components, so no comparison is safe.
+	graphGap        bool // The graph is ambiguous or has no usable root.
 	report          *ReconciledReport
 	links           []componentLinks
 	components      []ComponentEvidence
@@ -100,20 +102,28 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 	if slices.Contains(run.result.Reasons, "inherited_declarations_unreconciled") {
 		r.limit("inherited_declarations_unreconciled")
 	}
+	a.absenceBlocked = b.UntestedRevision
 	for _, reason := range b.Reasons {
-		if reason == "composition_incomplete" || reason == "unsupported_component_type" {
-			a.absenceBlocked = true
-		}
 		r.limit(reason)
-		if reason == "inventory_missing" || reason == "report_schema_unavailable" {
+		switch reason {
+		case "unsupported_component_type":
+			a.absenceBlocked = true
+		case "composition_incomplete":
+			// Listed components remain valid evidence of presence.
+			a.absenceBlocked = true
+			r.InventoryCoverage = "partial"
+		case "inventory_missing", "report_schema_unavailable":
+			a.inventoryGap = true
 			r.InventoryCoverage = "partial"
 		}
 	}
 	if b.OmittedComponents > 0 {
+		a.inventoryGap = true
 		r.InventoryCoverage = "partial"
 		r.AttributionCoverage = "partial"
 	}
 	if b.HasGraph && (b.OmittedComponents+b.OmittedEdges+b.UnresolvedRefs+b.DuplicateRefs > 0) {
+		a.graphGap = true
 		r.GraphCoverage = "partial"
 	}
 	refs := map[string][]int{}
@@ -143,7 +153,12 @@ func (run *reconciliationRun) attribute(in *reportInput) *analysis {
 		if c.Conflict {
 			r.ConflictingIdentities++
 		}
-		if b.HasGraph && (c.Adjacency == "missing" || c.Adjacency == "ambiguous") {
+		if b.HasGraph && c.Adjacency == "ambiguous" {
+			a.graphGap = true
+			r.GraphCoverage = "partial"
+		} else if b.HasGraph && c.Adjacency == "missing" && !nonPackage(c.Kind) {
+			// Its dependencies are unknown, but a listed component can't hide
+			// another one that the inventory leaves out.
 			r.GraphCoverage = "partial"
 		}
 		l := &a.links[i]
@@ -271,7 +286,8 @@ func (a *analysis) requiresEdge(ecosystem string) bool {
 
 func nonPackage(kind string) bool {
 	switch kind {
-	case "file", "device", "device-driver", "data", "machine-learning-model", "cryptographic-asset":
+	case "file", "device", "device-driver", "data", "machine-learning-model", "cryptographic-asset",
+		"container", "firmware", "operating-system", "platform":
 		return true
 	}
 	return false
@@ -307,6 +323,9 @@ func (run *reconciliationRun) traverse(a *analysis, i int, s subject, basis, id 
 	root := RootEvidence{ReportSHA256: r.SHA256, UnitID: s.unit, MemberID: s.member, TargetID: s.target, BindingID: id, Component: i, Basis: basis, Adjacency: b.Components[i].Adjacency, Complete: complete}
 	if run.keep(r, root) {
 		r.RootedUnits = append(r.RootedUnits, root)
+	}
+	if c := b.Components[i]; b.HasGraph && (c.Conflict || c.Adjacency == "missing" || c.Adjacency == "ambiguous") {
+		a.graphGap = true
 	}
 	if !complete && b.HasGraph {
 		r.GraphCoverage = "partial"
@@ -385,6 +404,7 @@ func (run *reconciliationRun) describe(a *analysis) {
 	allRootsComplete := a.roots > 0 && a.complete == a.roots
 	counts := map[string]int{}
 	if r.HasDependenciesGraph && a.roots == 0 {
+		a.graphGap = true
 		r.GraphCoverage = "partial"
 		r.limit("graph_root_unknown")
 	}

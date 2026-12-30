@@ -16,8 +16,12 @@ import (
 // Direct is a source declaration. Reason qualifies its static interpretation;
 // even an unqualified declaration establishes neither package presence nor a
 // direct edge in a separately supplied report.
+//
+// AbsenceReason qualifies only a missing package. It records an unknown that
+// observing the package makes irrelevant, such as an inherited scope.
 type Direct struct {
 	Member, RuleSet, Ecosystem, Key, Coordinate, Version, VersionSource, Scope, Reason string
+	AbsenceReason                                                                      string
 	Frameworks, Runtimes                                                               []string
 	nuget                                                                              *nugetEvidence
 }
@@ -48,7 +52,11 @@ func New(r *declarations.Report, facts *manifestfacts.Report) *Index {
 	}
 	x.partial = r.Coverage.OmittedFiles > 0 || r.Coverage.OmittedDiagnostics > 0
 	for _, d := range r.Diagnostics {
-		if d.Code != "unsupported-package-manager-semantics" {
+		switch d.Code {
+		case "unsupported-package-manager-semantics", "unsupported-npm-field":
+			// Neither drops a declaration. The resolution unit records which
+			// packages an override names.
+		default:
 			x.diagnostics[d.Path] = true
 		}
 	}
@@ -96,6 +104,9 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 	if x.partial {
 		reasons = append(reasons, "declaration_retention_incomplete")
 	}
+	if x.diagnostics["."] || slices.ContainsFunc(u.ReasonCodes, unreadDeclarations) || slices.ContainsFunc(u.ExternalReferences, externalParent) {
+		reasons = append(reasons, UnseenDeclarations)
+	}
 	inputs := map[string]mapdoc.ResolutionInput{}
 	replacement := false
 	var legacy, shared []string
@@ -108,12 +119,19 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			reasons = append(reasons, "ambiguous_unit_inputs")
 		}
 		inputs[in.Path] = in
+		if x.diagnostics[in.Path] {
+			// A dropped declaration leaves no row to carry its qualification.
+			reasons = append(reasons, UnseenDeclarations)
+		}
 		if slices.Contains(in.Roles, "legacy-packages") {
 			legacy = append(legacy, in.Path)
 		}
 		if u.Ecosystem == "nuget" && slices.Contains(in.Roles, "manifest-or-import") {
 			if sharedBuildInput(in.Path) {
 				shared = append(shared, in.Path)
+			} else if _, read := x.projects[in.Path]; !read && !strings.EqualFold(path.Base(in.Path), "Directory.Packages.props") {
+				// An imported file can add references, and none are read here.
+				reasons = append(reasons, "inherited_declarations_unreconciled")
 			}
 			if strings.EqualFold(path.Base(in.Path), "Directory.Packages.props") {
 				centralInput = true
@@ -189,7 +207,13 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 		out = append(out, d)
 	}
 	var inheritance mavenInheritance
+	var literal map[string]bool
 	if u.Ecosystem == "maven" {
+		if conditions.mavenProperties {
+			if literal, ok = literalMaven(u, remaining); !ok {
+				return finish(out, append(reasons, "declaration_work_limit"))
+			}
+		}
 		inheritance, ok = inheritanceIndex(u, remaining)
 		if !ok {
 			return finish(out, append(reasons, "declaration_work_limit"))
@@ -268,6 +292,22 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 			}
 			reqs = append(reqs, declarations.Requirement{Kind: ref.Kind, Value: ref.Value, State: ref.State, Condition: ref.Condition, Evidence: ref.Evidence})
 		}
+		optional := map[string]string{}
+		for _, req := range reqs {
+			if !charge(remaining) {
+				return finish(out, append(reasons, "declaration_work_limit"))
+			}
+			switch {
+			case req.Kind == "npm-dependency" && req.Condition == "optionalDependencies":
+				if d, _ := parse(member, req); d.Key != "" {
+					optional[d.Key] = req.Value
+				}
+			case req.Kind == "python-tool-dependencies",
+				req.Kind == "python-dynamic-field" && (req.Value == "dependencies" || req.Value == "optional-dependencies"):
+				// Another tool supplies these. No row can represent them.
+				reasons = append(reasons, UnseenDeclarations)
+			}
+		}
 		for _, req := range reqs {
 			if !charge(remaining) {
 				return finish(out, append(reasons, "declaration_work_limit"))
@@ -284,8 +324,19 @@ func (x *Index) ForUnit(u *mapdoc.ResolutionUnit, remaining *int) ([]Direct, []s
 				continue
 			}
 			d.RuleSet = ruleSet(u.Ecosystem)
+			if value, ok := optional[d.Key]; ok && d.Scope == "dependencies" {
+				// npm lets an optional entry replace a regular one.
+				if value == req.Value {
+					d.AbsenceReason = "optional_or_peer_dependency"
+				} else {
+					d.Reason = first(d.Reason, "optional_or_peer_dependency")
+				}
+			}
 			if u.Ecosystem == "maven" {
 				scopes.apply(&d, req)
+				if conditions.mavenProperties && !literal[req.Evidence+"\x00"+d.Key] {
+					d.Reason = first(d.Reason, "maven_config_uninspected")
+				}
 				if req.Evidence != member {
 					// A value expanded in the parent can be overridden by the
 					// child. The saved display value alone cannot prove a pin.
@@ -459,6 +510,23 @@ func finish(out []Direct, reasons []string) ([]Direct, []string) {
 	slices.Sort(reasons)
 	return out, slices.Compact(reasons)
 }
+
+// UnseenDeclarations qualifies coverage when a unit can declare packages that
+// have no row. It says nothing about the declarations that do have one, so it
+// does not prevent their absence from being established.
+const UnseenDeclarations = "incomplete_static_declarations"
+
+// These units include an input or script whose declarations were not read.
+func unreadDeclarations(reason string) bool {
+	switch reason {
+	case "input_missing", "input_uninspected", "gradle_build_logic_unresolved", "gradle_buildsrc_uninspected", "gradle_build_syntax_unsupported", "gradle_dependency_unresolved":
+		return true
+	}
+	return false
+}
+
+// Unlike an imported BOM, a parent can add direct dependencies.
+func externalParent(r mapdoc.ResolutionExternalReference) bool { return r.Kind == "parent" }
 
 func supported(s string) bool {
 	return slices.Contains([]string{"maven", "nuget", "gradle", "npm", "pnpm", "yarn", "bun", "go", "python", "cargo"}, s)

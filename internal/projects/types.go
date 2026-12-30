@@ -4,21 +4,22 @@ package projects
 // Requirement preserves a declared value and the condition attached to it.
 // State is declared, conditional, or unresolved; it never asserts tool availability.
 type Requirement struct {
-	Kind                string                     `json:"kind"`
-	Value               string                     `json:"value"`
-	State               string                     `json:"state"`
-	Evidence            string                     `json:"evidence"`
-	Condition           string                     `json:"condition,omitempty"`
-	Maven               *MavenDependencyQualifiers `json:"maven,omitempty"`
-	MavenVersionPresent bool                       `json:"-"` // Distinguishes an empty element from an absent version.
-	MavenLiteralVersion string                     `json:"-"` // Bounded literal version for local evidence.
-	MavenGroupUncertain bool                       `json:"-"` // Interpolation cannot establish a single group ID.
-	PotentialBOM        bool                       `json:"-"` // Managed dependency may be an import after interpolation.
-	ScopeUncertain      bool                       `json:"-"` // Maven scope may resolve to test.
-	TestOnly            bool                       `json:"-"` // Maven test scope, including locally interpolated properties.
-	SystemScope         bool                       `json:"-"` // The declared scope resolves to system.
-	PotentialSystem     bool                       `json:"-"` // A dependency may use a local system artifact.
-	unresolvedProperty  bool
+	Kind                  string                     `json:"kind"`
+	Value                 string                     `json:"value"`
+	State                 string                     `json:"state"`
+	Evidence              string                     `json:"evidence"`
+	Condition             string                     `json:"condition,omitempty"`
+	Maven                 *MavenDependencyQualifiers `json:"maven,omitempty"`
+	MavenVersionPresent   bool                       `json:"-"` // Distinguishes an empty element from an absent version.
+	MavenLiteralVersion   string                     `json:"-"` // Bounded literal version for local evidence.
+	MavenGroupUncertain   bool                       `json:"-"` // Interpolation cannot establish a single group ID.
+	MavenIdentityProperty bool                       `json:"-"` // The group or artifact ID is written with a property.
+	PotentialBOM          bool                       `json:"-"` // Managed dependency may be an import after interpolation.
+	ScopeUncertain        bool                       `json:"-"` // Maven scope may resolve to test.
+	TestOnly              bool                       `json:"-"` // Maven test scope, including locally interpolated properties.
+	SystemScope           bool                       `json:"-"` // The declared scope resolves to system.
+	PotentialSystem       bool                       `json:"-"` // A dependency may use a local system artifact.
+	unresolvedProperty    bool
 }
 
 // TextFields lists every retained requirement string for parser and report limits.
