@@ -143,6 +143,7 @@ func TestRegistriesGitUsesSelectedTreeDespiteDirtyFiles(t *testing.T) {
 
 func TestRegistriesLexicalAdmissionAndWorkerDeterminism(t *testing.T) {
 	opts := registryOptions()
+	opts.RegistryMaxConfigurations = 64
 	files := map[string]string{}
 	var paths []string
 	for i := range 70 {
