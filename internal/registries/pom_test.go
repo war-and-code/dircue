@@ -117,3 +117,14 @@ func TestPOMStandardRepositoryMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestMavenCredentialLikeLabels(t *testing.T) {
+	c := mustParse(t, "settings.xml", `<settings><profiles><profile><id>ghp_CANARY_PROFILE</id><repositories><repository><id>ghp_CANARY_ID</id><url>https://example.test/</url></repository></repositories></profile><profile><id>corporate</id></profile></profiles></settings>`)
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "CANARY") || !strings.Contains(string(data), "corporate") || !strings.Contains(string(data), "https://example.test") {
+		t.Fatal("sensitive registry label retained or ordinary declaration lost")
+	}
+}

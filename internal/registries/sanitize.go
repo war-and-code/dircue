@@ -11,6 +11,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/war-and-code/dircue/internal/versiontext"
 )
 
 var patternOnce sync.Once
@@ -85,7 +87,7 @@ func label(value, kind string) *Label {
 	if kind == "pattern" {
 		pattern = packagePattern
 	}
-	if len(value) <= 130 && pattern.MatchString(value) {
+	if len(value) <= 130 && pattern.MatchString(value) && !versiontext.Credential(value) {
 		l.Status = "qualified_identifier"
 		l.Value = value
 	}
