@@ -235,10 +235,7 @@ func parseGemspec(name string, content []byte) *Document {
 		AddDiagnostic(d, "missing-ruby-gem-name", "A static .name= assignment was not found; gemspec was not executed.")
 	}
 	if m := gemVersionRE.FindSubmatch(content); m != nil {
-		ver := string(m[1])
-		if len(ver) <= MaxStringBytes {
-			d.Project.Version = ver
-		}
+		setProjectVersion(d, string(m[1]))
 	}
 	return d
 }

@@ -55,3 +55,50 @@ func TestSnapshotWithholdsCredentialBearingVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotWithholdsAdditionalProjectVersions(t *testing.T) {
+	data := saveFixture(t, map[string]string{
+		"php/composer.json":       `{"name":"vendor/app","version":"password=SECRET_PHP"}`,
+		"deno/deno.json":          `{"name":"@demo/app","version":"token=SECRET_DENO"}`,
+		"julia/Project.toml":      "name = 'Example'\nversion = 'password=SECRET_JULIA'\n",
+		"scala/build.sbt":         "name := \"app\"\nversion := \"password=SECRET_SCALA\"\n",
+		"dart/pubspec.yaml":       "name: demo\nversion: ghp_SECRET_DART\n",
+		"ruby/app.gemspec":        "s.name = 'ruby'\ns.version = 'ghp_SECRET_RUBY'\n",
+		"elixir/mix.exs":          `[app: :demo, version: "ghp_SECRET_ELIXIR"]`,
+		"python/Pipfile":          "[requires]\npython_version='ghp_SECRET_PIPFILE'\n",
+		"python/requirements.txt": "lib==1; password=SECRET_MARKER\nnormal==1; python_version == '3.12'\n",
+		"ordinary/composer.json":  `{"name":"vendor/library","version":"3.1.4-beta.2"}`,
+	}, snapshotOptions())
+	if bytes.Contains(data, []byte("SECRET_")) {
+		t.Fatal("version or marker exposed through snapshot evidence")
+	}
+	for _, want := range []string{"version-withheld", "unsupported-python-marker", "3.1.4-beta.2", "python_version == '3.12'"} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}
+
+func TestSnapshotWithholdsNuGetSDKDetails(t *testing.T) {
+	opts := snapshotOptions()
+	opts.Lockfiles = true
+	opts.Projects = true
+	const lock = `{"version":1,"dependencies":{"net8.0":{}}}`
+	data := saveFixture(t, map[string]string{
+		"override/App.csproj":         `<Project Sdk="Microsoft.NET.Sdk"/>`,
+		"override/global.json":        `{"msbuild-sdks":{"Microsoft.NET.Sdk":"password=SECRET_GLOBAL"}}`,
+		"override/packages.lock.json": lock,
+		"version/App.csproj":          `<Project Sdk="Microsoft.NET.Sdk/ghp_SECRET_SDK"/>`,
+		"version/packages.lock.json":  lock,
+		"ordinary/App.csproj":         `<Project Sdk="Demo.Sdk/1.2.3"/>`,
+		"ordinary/packages.lock.json": lock,
+	}, opts)
+	if bytes.Contains(data, []byte("SECRET_")) {
+		t.Fatal("SDK diagnostics exposed a version")
+	}
+	for _, want := range []string{"nuget-msbuild-input-unmodeled", "global.json selects project SDK Microsoft.NET.Sdk", "Demo.Sdk/1.2.3"} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}

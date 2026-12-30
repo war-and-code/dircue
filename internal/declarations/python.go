@@ -21,7 +21,9 @@ var pythonNameSeparators = regexp.MustCompile(`[-_.]+`)
 var pythonDependencyName = regexp.MustCompile(`^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(.*)$`)
 var pythonVersion = regexp.MustCompile(`^[A-Za-z0-9.!+_-]+$`)
 var pythonRequires = regexp.MustCompile(`^[0-9<>=!~*., ()]+$`)
-var pythonMarkerText = regexp.MustCompile(`^[A-Za-z0-9_ .'"<>=!~()*+-]+$`)
+
+// Keep comparison operators but reject bare assignments in marker text.
+var pythonMarkerText = regexp.MustCompile(`^(?:[A-Za-z0-9_ .'"<>!~()*+-]|[=<>!~]=|===)+$`)
 var pythonScriptName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 var pythonEntrypoint = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?::[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)?$`)
 
@@ -494,7 +496,11 @@ func ParsePipfile(name string, content []byte) *Document {
 	}
 	if requires, ok := raw["requires"].(map[string]any); ok {
 		if pv, ok := requires["python_version"].(string); ok && pythonVersion.MatchString(pv) {
-			AddRequirement(d, Requirement{Kind: "python-requires-python", Value: pv, State: "declared", Evidence: name})
+			if versiontext.Withhold(pv) {
+				AddDiagnostic(d, "version-withheld", "A Python version contains credential-like text and was withheld.")
+			} else {
+				AddRequirement(d, Requirement{Kind: "python-requires-python", Value: pv, State: "declared", Evidence: name})
+			}
 		}
 	}
 	return d

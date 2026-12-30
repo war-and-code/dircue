@@ -35,10 +35,7 @@ func parseCabal(name string, content []byte) *Document {
 		AddDiagnostic(d, "missing-haskell-package-name", "A static name: field was not found in *.cabal.")
 	}
 	if m := cabalVersionRE.FindSubmatch(content); m != nil {
-		ver := strings.TrimSpace(string(m[1]))
-		if len(ver) <= MaxStringBytes {
-			d.Project.Version = ver
-		}
+		setProjectVersion(d, strings.TrimSpace(string(m[1])))
 	}
 	return d
 }

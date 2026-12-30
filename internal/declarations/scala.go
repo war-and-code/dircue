@@ -25,10 +25,7 @@ func ParseScala(name string, content []byte) *Document {
 		AddDiagnostic(d, "missing-scala-project-name", "A static name := \"Literal\" was not found in build.sbt; the file was not executed.")
 	}
 	if m := sbtVersionRE.FindSubmatch(content); m != nil {
-		ver := string(m[1])
-		if len(ver) <= MaxStringBytes {
-			d.Project.Version = ver
-		}
+		setProjectVersion(d, string(m[1]))
 	}
 	return d
 }

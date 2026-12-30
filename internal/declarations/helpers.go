@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/war-and-code/dircue/v2/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
@@ -15,6 +16,19 @@ import (
 
 func NewDocument(name, kind string) *Document {
 	return &Document{Project: &Project{ID: name, Root: path.Dir(name), Kind: kind, Requirements: []Requirement{}, References: []Reference{}, Interfaces: []Interface{}}, Diagnostics: []Diagnostic{}, Parsed: true}
+}
+
+// setProjectVersion screens metadata that does not go through a dependency
+// parser. The project version is also exposed on the corresponding map node.
+func setProjectVersion(d *Document, value string) {
+	if len(value) > MaxStringBytes {
+		return
+	}
+	if versiontext.Withhold(value) {
+		AddDiagnostic(d, "version-withheld", "A project version contains an assignment or credential-like text and was withheld.")
+		return
+	}
+	d.Project.Version = value
 }
 
 func AddDiagnostic(d *Document, code, message string) {

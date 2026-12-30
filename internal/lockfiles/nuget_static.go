@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 )
 
@@ -143,6 +144,15 @@ func nugetMSBuildStructuralCaseMismatch(name string) bool {
 	return false
 }
 
+// SDK identities in diagnostics can carry a version after the name.
+func nugetSDKDetail(sdk string) string {
+	name, version, _ := strings.Cut(sdk, "/")
+	if versiontext.Withhold(version) {
+		return name + "/[value-withheld]"
+	}
+	return sdk
+}
+
 // IsNuGetModeledSDK lists project SDKs bundled with the .NET SDK whose props
 // and targets import Microsoft.Common.props and Microsoft.Common.targets and
 // never assign NuGetLockFilePath (SDK 10.0.401 Sdks directory). Other SDKs
@@ -247,6 +257,9 @@ func parseNuGetMSBuildSDKOverrides(data []byte) (map[string]string, bool) {
 		key := strings.ToLower(name)
 		if _, duplicate := out[key]; duplicate {
 			return nil, false
+		}
+		if versiontext.Withhold(version) {
+			version = "[value-withheld]"
 		}
 		out[key] = version
 	}
@@ -658,7 +671,7 @@ func (w *nugetWalker) evaluate(manifest string) (*nugetEval, error) {
 		if IsNuGetModeledSDK(sdk) {
 			modeledSDKs = append(modeledSDKs, sdk)
 		} else {
-			e.addUnmodeled(manifest, "project SDK "+sdk)
+			e.addUnmodeled(manifest, "project SDK "+nugetSDKDetail(sdk))
 		}
 	}
 	if err := w.nugetGlobalSDKOverride(e, manifest, modeledSDKs); err != nil {
@@ -888,7 +901,7 @@ func (w *nugetWalker) walkFile(e *nugetEval, name string, possible bool) error {
 	for key, value := range parsed.root.attrs {
 		switch {
 		case key == "sdk":
-			e.addUnmodeled(name, "imported file declares SDK "+value)
+			e.addUnmodeled(name, "imported file declares SDK "+nugetSDKDetail(value))
 		case !nugetRootAttributes[key]:
 			e.addInvalid(name, "unrecognized Project attribute "+key)
 		}
@@ -933,7 +946,7 @@ func (w *nugetWalker) topLevel(e *nugetEval, file string, nodes []*nugetMSNode, 
 			}
 		case "Sdk":
 			if !isProject {
-				e.addUnmodeled(file, "imported file declares SDK "+child.attrs["name"])
+				e.addUnmodeled(file, "imported file declares SDK "+nugetSDKDetail(child.attrs["name"]))
 			}
 		case "ItemDefinitionGroup", "UsingTask", "ProjectExtensions":
 		default:
@@ -1282,7 +1295,7 @@ func (w *nugetWalker) importElement(e *nugetEval, file string, node *nugetMSNode
 		case modeled && isProject && !conditional && marker == "sdk.targets":
 			return w.targetsPhase(e)
 		default:
-			e.addUnmodeled(file, "Import "+project+" from SDK "+sdk)
+			e.addUnmodeled(file, "Import "+project+" from SDK "+nugetSDKDetail(sdk))
 			return nil
 		}
 	}

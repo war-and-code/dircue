@@ -33,8 +33,8 @@ func ParseDeno(name string, content []byte) *Document {
 		d.Project.Name = n
 		AddRequirement(d, Requirement{Kind: "deno-package-name", Value: n, State: "declared", Evidence: name})
 	}
-	if v, ok := raw["version"].(string); ok && len(v) <= MaxStringBytes {
-		d.Project.Version = v
+	if v, ok := raw["version"].(string); ok {
+		setProjectVersion(d, v)
 	}
 	return d
 }
