@@ -24,6 +24,17 @@ class MeasurementWorkflowTests(unittest.TestCase):
                 self.assertNotRegex(script, r"\$\{\{\s*inputs\.", name)
         self.assertNotIn("|| true", (WORKFLOWS / "mutation.yml").read_text())
 
+    def test_compatibility_lists_schema_families(self):
+        docs = (ROOT / "docs/COMPATIBILITY.md").read_text()
+        families = next(line for line in docs.splitlines() if "**JSON schema families.**" in line)
+        for schema in (ROOT / "schema").glob("*.schema.json"):
+            self.assertIn("`" + schema.name.removesuffix(".schema.json") + "`", families)
+
+    def test_event_ci_checks_module_tidiness(self):
+        workflow = (WORKFLOWS / "ci.yml").read_text()
+        job = workflow.split("  test:\n", 1)[1].split("\n  counter-regression:", 1)[0]
+        self.assertIn("run: go mod tidy -diff\n", job)
+
     def test_full_ci_exercises_mutations_and_real_cli_benchmark(self):
         text = (WORKFLOWS / "ci.yml").read_text()
         self.assertIn("tests/mutation/topology.py --output", text)

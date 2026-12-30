@@ -90,6 +90,9 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
+      - name: Verify module requirements
+        if: runner.os == 'Linux'
+        run: go mod tidy -diff
       - run: go vet ./...
       - name: Keep network transports out of the linked binary
         run: sh scripts/check-linked-deps.sh
