@@ -23,6 +23,7 @@
       "repository_url": "https://github.com/torvalds/linux",
       "revision": "fe2ec83746e501645709761605c2464a44fd2929",
       "raw_url_template": "https://raw.githubusercontent.com/torvalds/linux/{revision}/{path}",
+      "blob_url_template": "https://api.github.com/repos/torvalds/linux/git/blobs/{git_oid}",
       "repository_license": {
         "spdx": "GPL-2.0-only",
         "path": "COPYING",

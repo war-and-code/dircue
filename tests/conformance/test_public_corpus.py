@@ -28,6 +28,23 @@ class PublicCorpusTests(unittest.TestCase):
             public.download_blob("test", 3)
         self.assertEqual(fetch.call_count, 3)
 
+    @patch("public.time.sleep")
+    @patch("public.urllib.request.urlopen")
+    def test_throttled_raw_download_uses_pinned_blob_and_verifies_content(self, fetch, sleep):
+        manifest = json.loads((Path(__file__).parent / 'public_corpus.json').read_text())
+        spec = next(c for c in manifest['corpora'] if c['id'] == 'linux-kernel-slice')
+        first = spec['files'][0]
+        fetch.side_effect = [HTTPError("test", 429, "busy", {}, None), BytesIO(b"x" * first['bytes'])]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, 'SHA-256'):
+                public.materialize_blobs(spec, Path(tmp), None)
+            self.assertFalse((Path(tmp) / first['path']).exists())
+        sleep.assert_called_once_with(5)
+        self.assertEqual(fetch.call_count, 2)
+        request = fetch.call_args.args[0]
+        self.assertEqual(request.full_url, 'https://api.github.com/repos/torvalds/linux/git/blobs/' + first['git_oid'])
+        self.assertEqual(request.get_header('Accept'), 'application/vnd.github.raw+json')
+
     @patch("public.urllib.request.urlopen")
     def test_blob_permanent_error_or_long_backoff_stops(self, fetch):
         for code in (404, 429):
