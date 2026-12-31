@@ -5,14 +5,14 @@ reports have no file locations, Syft lists paths relative to the scanned
 directory and often no edges, and all of them change serialNumber and timestamp
 on every run. Nothing here is real tool output.
 
-The graph-edge oracle (`reachable_purl_edges`) and official CycloneDX JSON
-Schema validator (`validate_official_cyclonedx`) are independent of
-`sbom_slices.py` production code.
+The graph-edge oracle (`reachable_purl_edges`) is independent of `sbom_slices.py`
+production code. Official CycloneDX JSON Schema validation (`validate_official_cyclonedx`)
+cross-checks with `jsonschema` + `referencing` when installed, and otherwise delegates
+to `sbom_slices.validate_official_cyclonedx`.
 """
 from __future__ import annotations
 
 from collections import deque
-import functools
 import importlib.util
 import io
 import itertools
@@ -30,6 +30,7 @@ import uuid
 import zipfile
 
 import orchestrate as O
+import sbom_slices as S
 
 REPO = Path(__file__).resolve().parents[3]
 DESCRIPTORS = Path(__file__).resolve().parent / "descriptors"
@@ -83,10 +84,14 @@ def package_lock(name: str, deps: dict[str, str]) -> str:
     return json.dumps({"name": name, "version": "1.0.0", "lockfileVersion": 3, "packages": packages}) + "\n"
 
 
-def csproj(refs: dict[str, str], frameworks: str = "net8.0") -> str:
+def csproj(refs: dict[str, str], frameworks: str = "net8.0", runtimes: str = "") -> str:
     tag = "TargetFrameworks" if ";" in frameworks else "TargetFramework"
+    rt_xml = ""
+    if runtimes:
+        rtag = "RuntimeIdentifiers" if ";" in runtimes else "RuntimeIdentifier"
+        rt_xml = f"<{rtag}>{runtimes}</{rtag}>"
     body = "".join(f'<PackageReference Include="{n}" Version="{v}" />' for n, v in refs.items())
-    return f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><{tag}>{frameworks}</{tag}></PropertyGroup><ItemGroup>{body}</ItemGroup></Project>\n'
+    return f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><{tag}>{frameworks}</{tag}>{rt_xml}</PropertyGroup><ItemGroup>{body}</ItemGroup></Project>\n'
 
 
 def write_jar(path: Path, artifact: str, version: str, tail: bytes = b"") -> None:
@@ -255,135 +260,11 @@ def subject_claims(doc: dict, key: str) -> tuple[str, str]:
 # Official CycloneDX Draft-7 Schema Validator (offline, resolves external $refs)
 
 
-@functools.lru_cache(maxsize=8)
-def _load_schema_bundle(schemas_dir: str) -> dict[str, dict]:
-    folder = Path(schemas_dir)
-    bundle: dict[str, dict] = {}
-    for sf in sorted(folder.glob("*.json")):
-        data = json.loads(sf.read_text(encoding="utf-8"))
-        bundle[sf.name] = data
-        if data.get("$id"):
-            bundle[data["$id"]] = data
-        bundle[f"http://cyclonedx.org/schema/{sf.name}"] = data
-    return bundle
-
-
-def _resolve_ref(ref: str, current_doc: dict, bundle: dict[str, dict]) -> tuple[dict, dict]:
-    if ref.startswith("#"):
-        target_doc, pointer = current_doc, ref[1:]
-    else:
-        file_part, _, pointer = ref.partition("#")
-        target_doc = bundle.get(file_part) or bundle.get(file_part.rsplit("/", 1)[-1])
-        if target_doc is None:
-            raise KeyError(f"unresolved schema $ref: {ref}")
-    node: object = target_doc
-    if pointer:
-        for part in pointer.lstrip("/").split("/"):
-            part = part.replace("~1", "/").replace("~0", "~")
-            node = node[part]  # type: ignore[index]
-    return node, target_doc  # type: ignore[return-value]
-
-
-def _stdlib_schema_errors(value, schema, current_doc: dict, bundle: dict[str, dict], path: str = "$") -> list[str]:
-    if isinstance(schema, bool):
-        return [] if schema else [f"{path}: disallowed"]
-    if "$ref" in schema:
-        resolved, next_doc = _resolve_ref(schema["$ref"], current_doc, bundle)
-        return _stdlib_schema_errors(value, resolved, next_doc, bundle, path)
-    types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "boolean": bool, "null": type(None)}
-    if wanted := schema.get("type"):
-        allowed = [wanted] if isinstance(wanted, str) else wanted
-        ok = any((isinstance(value, types[t]) and (t not in ("integer", "number") or not isinstance(value, bool))) for t in allowed)
-        if not ok:
-            return [f"{path}: expected {wanted}"]
-    errors: list[str] = []
-    if "enum" in schema and value not in schema["enum"]:
-        errors.append(f"{path}: {value!r} is not in enum")
-    if "const" in schema and value != schema["const"]:
-        errors.append(f"{path}: {value!r} != {schema['const']!r}")
-    if isinstance(value, str):
-        if "minLength" in schema and len(value) < schema["minLength"]:
-            errors.append(f"{path}: shorter than minLength")
-        if "maxLength" in schema and len(value) > schema["maxLength"]:
-            errors.append(f"{path}: longer than maxLength")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
-            errors.append(f"{path}: {value!r} fails pattern")
-        if schema.get("format") == "uri" and not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value):
-            errors.append(f"{path}: {value!r} is not a URI")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if "minimum" in schema and value < schema["minimum"]:
-            errors.append(f"{path}: below minimum")
-        if "maximum" in schema and value > schema["maximum"]:
-            errors.append(f"{path}: above maximum")
-    if isinstance(value, list):
-        if "minItems" in schema and len(value) < schema["minItems"]:
-            errors.append(f"{path}: fewer than minItems")
-        if "maxItems" in schema and len(value) > schema["maxItems"]:
-            errors.append(f"{path}: more than maxItems")
-        if schema.get("uniqueItems") and len({json.dumps(v, sort_keys=True) for v in value}) != len(value):
-            errors.append(f"{path}: items repeat")
-        item_schema = schema.get("items", True)
-        if isinstance(item_schema, (dict, bool)):
-            for n, item in enumerate(value):
-                errors += _stdlib_schema_errors(item, item_schema, current_doc, bundle, f"{path}[{n}]")
-        elif isinstance(item_schema, list):
-            for n, item in enumerate(value):
-                if n < len(item_schema):
-                    errors += _stdlib_schema_errors(item, item_schema[n], current_doc, bundle, f"{path}[{n}]")
-                else:
-                    addl = schema.get("additionalItems", True)
-                    if addl is False:
-                        errors.append(f"{path}[{n}]: additional item disallowed")
-                    elif isinstance(addl, dict):
-                        errors += _stdlib_schema_errors(item, addl, current_doc, bundle, f"{path}[{n}]")
-    if isinstance(value, dict):
-        if "minProperties" in schema and len(value) < schema["minProperties"]:
-            errors.append(f"{path}: fewer than minProperties")
-        known = schema.get("properties", {})
-        patterns = schema.get("patternProperties", {})
-        for req in schema.get("required", []):
-            if req not in value:
-                errors.append(f"{path}: required property {req} is missing")
-        for name, item in value.items():
-            matched = False
-            if name in known:
-                matched = True
-                errors += _stdlib_schema_errors(item, known[name], current_doc, bundle, f"{path}.{name}")
-            for pat, sub in patterns.items():
-                if re.search(pat, name):
-                    matched = True
-                    errors += _stdlib_schema_errors(item, sub, current_doc, bundle, f"{path}.{name}")
-            if not matched:
-                addl = schema.get("additionalProperties", True)
-                if addl is False:
-                    errors.append(f"{path}: additional property {name} is not allowed")
-                elif isinstance(addl, dict):
-                    errors += _stdlib_schema_errors(item, addl, current_doc, bundle, f"{path}.{name}")
-    for part in schema.get("allOf", []):
-        errors += _stdlib_schema_errors(value, part, current_doc, bundle, path)
-    if "anyOf" in schema:
-        if all(_stdlib_schema_errors(value, part, current_doc, bundle, path) for part in schema["anyOf"]):
-            errors.append(f"{path}: matches no anyOf branch")
-    if "oneOf" in schema:
-        matched_branches = sum(1 for part in schema["oneOf"] if not _stdlib_schema_errors(value, part, current_doc, bundle, path))
-        if matched_branches != 1:
-            errors.append(f"{path}: matched {matched_branches} oneOf branches (expected exactly 1)")
-    if "not" in schema and not _stdlib_schema_errors(value, schema["not"], current_doc, bundle, path):
-        errors.append(f"{path}: matched disallowed 'not' schema")
-    if "if" in schema:
-        if not _stdlib_schema_errors(value, schema["if"], current_doc, bundle, path):
-            if "then" in schema:
-                errors += _stdlib_schema_errors(value, schema["then"], current_doc, bundle, path)
-        elif "else" in schema:
-            errors += _stdlib_schema_errors(value, schema["else"], current_doc, bundle, path)
-    return errors
-
-
 def validate_official_cyclonedx(doc: dict, schemas_dir: Path | None = None) -> list[str]:
     """Validate a CycloneDX 1.5, 1.6, or 1.7 document offline against the bundled official schemas.
 
-    Uses `jsonschema` + `referencing` when installed, and falls back to the full-`$ref`,
-    exact-`oneOf` standard-library Draft-7 validator above so offline CI validates every schema.
+    Cross-checks using `jsonschema` + `referencing` when installed, and otherwise delegates
+    directly to `sbom_slices.validate_official_cyclonedx` (no duplicated validator).
     """
     folder = Path(os.environ.get("CYCLONEDX_SCHEMAS") or schemas_dir or SCHEMAS_DIR)
     spec = str(doc.get("specVersion") or "")
@@ -391,18 +272,19 @@ def validate_official_cyclonedx(doc: dict, schemas_dir: Path | None = None) -> l
     schema_path = folder / sname
     if not schema_path.is_file():
         return [f"missing official schema {sname} in {folder}"]
-    bundle = _load_schema_bundle(str(folder.resolve()))
-    schema = bundle[sname]
     if importlib.util.find_spec("jsonschema") is not None and importlib.util.find_spec("referencing") is not None:
         import jsonschema
         from referencing import Registry, Resource
 
+        bundle = S._load_schema_bundle(str(folder.resolve()))
+        schema = bundle[sname]
         resources = [(k, Resource.from_contents(v)) for k, v in bundle.items()]
         fc = jsonschema.FormatChecker()
         fc.checks("uri")(lambda val: isinstance(val, str) and bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", val)))
+        fc.checks("date-time")(lambda val: isinstance(val, str) and S.is_valid_rfc3339(val))
         validator = jsonschema.Draft7Validator(schema, registry=Registry().with_resources(resources), format_checker=fc)
         return [f"{list(e.path)}: {e.message}" for e in validator.iter_errors(doc)]
-    return _stdlib_schema_errors(doc, schema, schema, bundle)
+    return S.validate_official_cyclonedx(doc, folder)
 
 
 class ExampleTest(unittest.TestCase):

@@ -49,14 +49,21 @@ def shared_report(*reports: tuple[str, dict]) -> tuple[dict, dict[str, str]]:
 
 
 class HarmonizerTest(ExampleTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self._out_seq = 0
+
     def attach(self, doc: dict, snapshot: Path, *units: str, name: str = "baseline", **known) -> H.BaselineAttachment:
         path = self.dir / f"{name}.cdx.json"
         path.write_bytes(cdx_bytes(doc))
         return H.BaselineAttachment(**{"path": path, "unit_ids": list(units), "snapshot_sha256": S.sha256_bytes(snapshot.read_bytes()), "coverage": "complete", "tool": "t", "tool_version": "1.0.0", **known})
 
-    def update(self, base: Path, head: Path, baselines: list[H.BaselineAttachment], fresh=None, out: str = "out", **options) -> dict:
+    def update(self, base: Path, head: Path, baselines: list[H.BaselineAttachment], fresh=None, out: str | None = None, **options) -> dict:
         """Run the harmonizer. `fresh` maps a subject ID or path to a report, a result, or nothing."""
         self.calls: list[str] = []
+        if out is None:
+            self._out_seq += 1
+            out = f"out-{self._out_seq}"
 
         def generate(action: str, subject: str, details: dict) -> O.GeneratorResult | None:
             self.calls.append(details.get("path") or subject)
@@ -111,7 +118,7 @@ class HarmonizerTest(ExampleTest):
         base, head = self.snapshot(files, "base"), self.snapshot({**files, "README.md": "two"}, "head")
         item = self.attach(resolved_bom("api:1.0.0", {"api:1.0.0": ["core:1.0.0"], "core:1.0.0": []}), base, "maven:api/pom.xml")
         remove_tree(self.repo)
-        res = self.update(base, head, [item])
+        res = self.update(base, head, [item], out="out")
         self.assertTrue(res["verbatim_reuse"])
         self.assertEqual((self.dir / "out" / "harmonized.cdx.json").read_bytes(), item.path.read_bytes())
         self.assertEqual((self.calls, res["post_merge_reconciliation"]["summary"]["unique_matches"]), ([], 1))
@@ -856,14 +863,14 @@ class HarmonizerTest(ExampleTest):
         files_a = {
             "reactor/pom.xml": parent, "reactor/svc-a/pom.xml": mod("svc-a"), "reactor/svc-b/pom.xml": mod("svc-b"),
             "web/package.json": package_json("web", {"chalk": "5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"}),
-            "dotnet/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0"),
+            "dotnet/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0"),
             "vendor/ext.jar": self.jar("ext", "1.0.0"),
         }
         files_b = {
             **{k: v for k, v in files_a.items() if k not in ("web/package.json", "web/package-lock.json", "vendor/ext.jar")},
-            "dotnet/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net9.0"),
+            "dotnet/App.csproj": csproj({"LibA": "[2.0.0]"}, "net8.0;net9.0"),
         }
-        files_c = {**files_b, "dotnet/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0")}
+        files_c = {**files_b, "dotnet/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0")}
 
         ctx_a = self.dir / "ctx-a.json"
         ctx_b = self.dir / "ctx-b.json"
@@ -901,12 +908,15 @@ class HarmonizerTest(ExampleTest):
         # Prime cache with A's dotnet slices so C's revert can hit cache!
         cache = S.FingerprintCache(cache_dir)
         snap_a_doc = json.loads(snap_a.read_bytes())
+        snap_a_sha = S.sha256_bytes(snap_a.read_bytes())
         for fw, n in (("net8.0", "8"), ("net9.0", "9")):
             subj = O.subject_for_unit(snap_a_doc, S.snapshot_units(snap_a_doc)[dn_unit], "all", fw)
-            slc = S.make_slice(subj, dn_doc("1.0.0", n), result("t", dn_doc("1.0.0", n), scope="all", framework=fw, has_resolved_graph=True, tool_digest=tool_sha), report_sha256="d" * 64)
+            raw_dn = cdx_bytes(dn_doc("1.0.0", n))
+            slc = S.make_slice(subj, dn_doc("1.0.0", n), result("t", dn_doc("1.0.0", n), scope="all", framework=fw, has_resolved_graph=True, tool_digest=tool_sha), report_sha256=S.sha256_bytes(raw_dn))
+            slc.provenance["origin_snapshot_sha256"] = snap_a_sha
             ck = S.unit_cache_key(snap_a_doc, S.snapshot_units(snap_a_doc)[dn_unit], tool="t", tool_digest=tool_sha, scope="all", framework=fw, freshness_bucket="2026-W52")
             if ck:
-                cache.store(ck, slc, tool_digest=tool_sha, freshness_bucket="2026-W52")
+                self.assertTrue(cache.store(ck, slc, tool_digest=tool_sha, freshness_bucket="2026-W52", raw_report_bytes=raw_dn))
 
         fresh_b = {
             rx_unit: result("t", rx_doc, has_resolved_graph=True, tool_digest=tool_sha),
@@ -956,11 +966,11 @@ class HarmonizerTest(ExampleTest):
 
     def test_failed_framework_persists_and_recovers_plus_add_remove_rename_astra_2(self) -> None:
         unit = "nuget:app/App.csproj"
-        snap_a = self.snapshot({"app/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0")}, "snap-a")
-        snap_b = self.snapshot({"app/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net9.0")}, "snap-b")
-        snap_c = self.snapshot({"app/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net9.0"), "README.md": "docs"}, "snap-c")
-        snap_rename = self.snapshot({"app/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net10.0")}, "snap-rename")
-        snap_shrink = self.snapshot({"app/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0")}, "snap-shrink")
+        snap_a = self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0")}, "snap-a")
+        snap_b = self.snapshot({"app/App.csproj": csproj({"LibA": "[2.0.0]"}, "net8.0;net9.0")}, "snap-b")
+        snap_c = self.snapshot({"app/App.csproj": csproj({"LibA": "[2.0.0]"}, "net8.0;net9.0"), "README.md": "docs"}, "snap-c")
+        snap_rename = self.snapshot({"app/App.csproj": csproj({"LibA": "[2.0.0]"}, "net8.0;net10.0")}, "snap-rename")
+        snap_shrink = self.snapshot({"app/App.csproj": csproj({"LibA": "[2.0.0]"}, "net8.0")}, "snap-shrink")
 
         def dn(ver: str, fw: str) -> dict:
             tag = fw.replace("net", "").replace(".0", "")
@@ -992,7 +1002,7 @@ class HarmonizerTest(ExampleTest):
 
         res_c_ok = self.update(b_snap, snap_c, b_items, {unit: gen_c}, out="bundle-c-ok")
         self.assertEqual(asked_fws, ["net9.0"])
-        self.assertEqual(coverage(res_c_ok["harmonized_sbom"]), "complete")
+        self.assertEqual(res_c_ok["gaps"], [])
         self.assertEqual(set(res_c_ok["slices"]), {f"{unit};scope=all;framework=net8.0", f"{unit};scope=all;framework=net9.0"})
 
         # Rename: net8.0;net9.0 -> net8.0;net10.0 requests net8.0 and net10.0 (NOT net9.0!).
@@ -1227,15 +1237,15 @@ class HarmonizerTest(ExampleTest):
         files_a = {
             "reactor/pom.xml": parent, "reactor/svc-a/pom.xml": mod("svc-a"), "reactor/svc-b/pom.xml": mod("svc-b"),
             "reactor/vendor/big.jar": self.jar("big", "1.0.0", b"B" * 8192 + b"1"),
-            "dotnet/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0"),
+            "dotnet/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0"),
             "web/package.json": package_json("web", {"chalk": "5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"}),
         }
         files_b = {
             **{k: v for k, v in files_a.items() if not k.startswith("web/")},
             "reactor/vendor/big.jar": self.jar("big", "2.0.0", b"B" * 8192 + b"2"),
-            "dotnet/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net9.0"),
+            "dotnet/App.csproj": csproj({"LibA": "[2.0.0]"}, "net8.0;net9.0"),
         }
-        files_c = {**files_b, "dotnet/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0"), "web/package.json": files_a["web/package.json"], "web/package-lock.json": files_a["web/package-lock.json"]}
+        files_c = {**files_b, "dotnet/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0"), "web/package.json": files_a["web/package.json"], "web/package-lock.json": files_a["web/package-lock.json"]}
         ctx_a = self.dir / "g-ctx-a.json"
         ctx_b = self.dir / "g-ctx-b.json"
         ctx_a.write_text(json.dumps([{"kind": "member", "id": "reactor/svc-a/pom.xml", "scope": "runtime", "sha256": "1" * 64}, {"kind": "member", "id": "reactor/svc-b/pom.xml", "scope": "runtime", "sha256": "1" * 64}]), encoding="utf-8")
@@ -1300,15 +1310,27 @@ class HarmonizerTest(ExampleTest):
                 self.assertTrue(rep["original_report_path"], rep)
                 self.assertEqual(S.sha256_bytes((bdir / rep["original_report_path"]).read_bytes()), rep["original_report_sha256"])
         remove_tree(self.repo)
-        for bdir in (moved_b, self.dir / "gate-c"):
-            self.assertGreater(O.audit_bundle(self.binary, bdir)["summary"]["unique_matches"], 0)
+        audit_b = O.audit_bundle(self.binary, moved_b)
+        self.assertGreater(len(audit_b["reports"][0]["comparisons"]), 0)
+        self.assertEqual(audit_b["reports"][0]["source_status"], "matched_assertion")
+        audit_c = O.audit_bundle(self.binary, self.dir / "gate-c")
+        self.assertGreater(audit_c["summary"]["unique_matches"], 0)
+        self.assertEqual(audit_c["reports"][0]["source_status"], "matched_assertion")
 
-        # Independent fresh run at C -> compare BOTH scoped vertices AND directed edges!
+        # Independent fresh runs at BOTH B and C -> compare scoped vertices, directed edges, coverage, AND archive subject!
+        fresh_b = self.update(snap_b, snap_b, [], gen_b, out="gate-fresh-b", freshness_bucket="2026-W52")
+        self.assertEqual(coverage(res_b["harmonized_sbom"]), coverage(fresh_b["harmonized_sbom"]))
+        self.assertEqual(component_purls(res_b["harmonized_sbom"]), component_purls(fresh_b["harmonized_sbom"]))
+        for root_key in (f"{rx_unit};scope=runtime", f"{dn_unit};scope=all;framework=net8.0"):
+            self.assertEqual(reachable_purl_vertices(res_b["harmonized_sbom"], root_key), reachable_purl_vertices(fresh_b["harmonized_sbom"], root_key))
+            self.assertEqual(reachable_purl_edges(res_b["harmonized_sbom"], root_key), reachable_purl_edges(fresh_b["harmonized_sbom"], root_key))
         fresh_c = self.update(
             snap_c, snap_c, [],
             {**gen_a, "reactor/vendor/big.jar": result("syft", jar_doc("2.0.0"), scope="all", scan_root="reactor/vendor", tool_digest=tool_sha)},
             out="gate-fresh-c", freshness_bucket="2026-W52",
         )
+        self.assertEqual(coverage(res_c["harmonized_sbom"]), coverage(fresh_c["harmonized_sbom"]))
+        self.assertEqual(component_purls(res_c["harmonized_sbom"]), component_purls(fresh_c["harmonized_sbom"]))
         for root_key in (f"{rx_unit};scope=runtime", f"{dn_unit};scope=all;framework=net8.0", f"{dn_unit};scope=all;framework=net9.0", f"{web_unit};scope=runtime"):
             self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], root_key), reachable_purl_vertices(fresh_c["harmonized_sbom"], root_key))
             self.assertEqual(reachable_purl_edges(res_c["harmonized_sbom"], root_key), reachable_purl_edges(fresh_c["harmonized_sbom"], root_key))
@@ -1328,6 +1350,207 @@ class HarmonizerTest(ExampleTest):
                 dep["dependsOn"] = []
         self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], k8), reachable_purl_vertices(mutated, k8))
         self.assertNotEqual(reachable_purl_edges(res_c["harmonized_sbom"], k8), reachable_purl_edges(mutated, k8))
+
+    # Round 4 adversarial regressions (Astra R4 #1, #2, #3, #5, #6)
+
+    def test_unmapped_root_refs_and_shared_escaping_location_disable_verbatim_r4_1(self) -> None:
+        api, web, gone = "maven:api/pom.xml", "maven:web/pom.xml", "maven:gone/pom.xml"
+        files = {f"{n}/pom.xml": pom(n, [(f"{n}lib", "1.0.0")]) for n in ("api", "web")}
+        base = self.snapshot(files, "r4-1-base")
+        doc, roots = shared_report(
+            (api, resolved_bom("api:1.0.0", {"api:1.0.0": ["apilib:1.0.0"], "apilib:1.0.0": []})),
+            (web, resolved_bom("web:1.0.0", {"web:1.0.0": ["weblib:1.0.0"], "weblib:1.0.0": []})),
+            (gone, resolved_bom("gone:1.0.0", {"gone:1.0.0": ["gonelib:1.0.0"], "gonelib:1.0.0": []})),
+        )
+        doc["compositions"] = [{"aggregate": "complete"}]
+        # Bind ONLY api and web in unit_ids, keep all 3 in root_refs -> MUST NOT take verbatim shortcut!
+        item = self.attach(doc, base, api, web, name="r4-extra-root", root_refs=roots)
+        res = self.update(base, base, [item], out="r4-extra-out")
+        self.assertFalse(res["verbatim_reuse"])
+        self.assertIn("baseline_components_without_owner:2", res["gaps"])
+        self.assertNotIn("pkg:maven/org.example/gone@1.0.0?type=jar", component_purls(res["harmonized_sbom"]))
+        self.assertNotIn("pkg:maven/org.example/gonelib@1.0.0?type=jar", component_purls(res["harmonized_sbom"]))
+        self.assertEqual(coverage(res["harmonized_sbom"]), "incomplete")
+
+        # Conflicting alias mapping (unit_id and member_id pointing to two different refs) is refused.
+        conflict_item = self.attach(doc, base, api, web, name="r4-conflict-root", root_refs={api: roots[api], "api/pom.xml": roots[web], web: roots[web]})
+        res_conf = self.update(base, base, [conflict_item], out="r4-conflict-out")
+        self.assertFalse(res_conf["verbatim_reuse"])
+        self.assertDecision(res_conf, api, "disclose_unresolved", "conflicting_baseline_root_refs")
+
+        # Shared 2-root doc with an escaping ../escape.xml occurrence on api MUST NOT pass verbatim as complete!
+        doc_esc, roots_esc = shared_report(
+            (api, resolved_bom("api:1.0.0", {"api:1.0.0": ["apilib:1.0.0"], "apilib:1.0.0": []})),
+            (web, resolved_bom("web:1.0.0", {"web:1.0.0": ["weblib:1.0.0"], "weblib:1.0.0": []})),
+        )
+        next(c for c in doc_esc["components"] if c["name"] == "apilib")["evidence"] = {"occurrences": [{"location": "../escape.xml"}]}
+        doc_esc["compositions"] = [{"aggregate": "complete"}]
+        esc_item = self.attach(doc_esc, base, api, web, name="r4-esc-root", root_refs=roots_esc)
+        res_esc = self.update(base, base, [esc_item], out="r4-esc-out")
+        self.assertFalse(res_esc["verbatim_reuse"])
+        self.assertNotEqual(coverage(res_esc["harmonized_sbom"]), "complete")
+        self.assertDecision(res_esc, api, "disclose_unresolved", "baseline_unusable:location_outside_repository")
+
+    def test_shared_configuration_plan_stock_syft_and_runtime_changes_r4_2(self) -> None:
+        # 1. Stock Syft CLI on net8.0;net9.0 retains 1 unqualified slice; 2 README-only harmonizer runs make 0 calls!
+        files = {"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0"), "README.md": "v1"}
+        counter = self.dir / "r4_syft_cnt.txt"
+        script = self.dir / "r4_syft_dn.py"
+        script.write_text(
+            "import json, pathlib, sys\n"
+            "ctr = pathlib.Path(sys.argv[1])\n"
+            "ctr.write_text(str(int(ctr.read_text()) + 1 if ctr.exists() else 1))\n"
+            "out = pathlib.Path(next(a for a in sys.argv if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
+            "doc = {'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'metadata':{'component':{'type':'file','bom-ref':'r','name':'app'}},'components':[{'type':'library','bom-ref':'c','name':'LibA','version':'1.0.0','purl':'pkg:nuget/LibA@1.0.0','properties':[{'name':'syft:location:0:path','value':'/app/App.csproj'}]}]}\n"
+            "out.write_text(json.dumps(doc), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        syft_bin = write_launcher(self.dir, "syft", sys.executable, script, counter)
+        self.commit(files)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(O.main(["--dircue", str(self.binary), "--tool", f"syft={syft_bin}", "--out", str(self.dir / "dn-b1"), str(self.repo)]), 0)
+        self.assertEqual(int(counter.read_text()), 1)
+        self.assertEqual(len(O.read_bundle(self.dir / "dn-b1")["reports"]), 1)
+
+        # README change #1 -> 0 new Syft runs, keeps 1 unqualified slice + unresolved net8.0/net9.0!
+        self.commit({**files, "README.md": "v2"})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(H.main(["--dircue", str(self.binary), "--base", str(self.dir / "dn-b1"), "--tool", f"syft={syft_bin}", "--out", str(self.dir / "dn-b2"), str(self.repo)]), 0)
+        self.assertEqual(int(counter.read_text()), 1)
+        b2 = O.read_bundle(self.dir / "dn-b2")
+        self.assertEqual(len(b2["reports"]), 1)
+        self.assertEqual(b2["reports"][0]["root_ref"], "nuget:app/App.csproj;scope=all")
+        self.assertIn("unresolved:nuget:app/App.csproj;framework=net8.0", b2["unresolved"])
+        self.assertIn("unresolved:nuget:app/App.csproj;framework=net9.0", b2["unresolved"])
+
+        # README change #2 -> STILL 0 new Syft runs!
+        self.commit({**files, "README.md": "v3"})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(H.main(["--dircue", str(self.binary), "--base", str(self.dir / "dn-b2"), "--tool", f"syft={syft_bin}", "--out", str(self.dir / "dn-b3"), str(self.repo)]), 0)
+        self.assertEqual(int(counter.read_text()), 1)
+        self.assertEqual(len(O.read_bundle(self.dir / "dn-b3")["reports"]), 1)
+
+        # 2. Runtime additions and replacements in .NET RuntimeIdentifiers!
+        unit = "nuget:app/App.csproj"
+        s_x64 = self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0", "linux-x64")}, "rt-x64")
+        s_both = self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0", "linux-x64;linux-arm64")}, "rt-both")
+        s_arm = self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0", "linux-arm64")}, "rt-arm")
+        dn_rt = lambda rt: resolved_bom("App:1.0.0", {"App:1.0.0": ["LibA:1.0.0"], "LibA:1.0.0": [f"Native-{rt}:1.0.0"], f"Native-{rt}:1.0.0": []}, NUGET)
+        item_x64 = self.attach(dn_rt("linux-x64"), s_x64, unit, name="rt-b1", scope="all", framework="net8.0", runtime="linux-x64")
+
+        asked_add: list[tuple[str, str]] = []
+        res_both = self.update(
+            s_x64, s_both, [item_x64],
+            {unit: lambda d: (asked_add.append((d["framework"], d["runtime"])), result("t", dn_rt(d["runtime"]), scope="all", framework=d["framework"], runtime=d["runtime"], has_resolved_graph=True))[1]},
+            out="rt-add-out",
+        )
+        self.assertEqual(set(asked_add), {("net8.0", "linux-x64"), ("net8.0", "linux-arm64")})
+        self.assertEqual(set(res_both["slices"]), {f"{unit};scope=all;framework=net8.0;runtime=linux-x64", f"{unit};scope=all;framework=net8.0;runtime=linux-arm64"})
+
+        # Replace linux-x64 with linux-arm64 only -> requests ONLY linux-arm64 and retires linux-x64!
+        b_snap, b_items = H.baselines_from_bundle(self.dir / "rt-add-out")
+        asked_rep: list[tuple[str, str]] = []
+        res_arm = self.update(
+            b_snap, s_arm, b_items,
+            {unit: lambda d: (asked_rep.append((d["framework"], d["runtime"])), result("t", dn_rt(d["runtime"]), scope="all", framework=d["framework"], runtime=d["runtime"], has_resolved_graph=True))[1]},
+            out="rt-rep-out",
+        )
+        self.assertEqual(asked_rep, [("net8.0", "linux-arm64")])
+        self.assertEqual(set(res_arm["slices"]), {f"{unit};scope=all;framework=net8.0;runtime=linux-arm64"})
+        self.assertIn("pkg:nuget/Native-linux-arm64@1.0.0", component_purls(res_arm["harmonized_sbom"]))
+        self.assertNotIn("pkg:nuget/Native-linux-x64@1.0.0", component_purls(res_arm["harmonized_sbom"]))
+
+    def test_capped_target_inventory_invalidates_directory_baseline_r4_3(self) -> None:
+        unit = "maven:api/pom.xml"
+        lim = {"extra_args": ["--target-rows", "1"]}
+        base = self.snapshot({"api/pom.xml": pom("api", [("core", "1.0.0")]), "api/vendor/y.jar": self.jar("y", "1.0.0")}, "cap-base", **lim)
+        head = self.snapshot({"api/pom.xml": pom("api", [("core", "1.0.0")]), "api/vendor/y.jar": self.jar("y", "2.0.0")}, "cap-head", **lim)
+        old_doc = syft_bom("/scan", [("pkg:maven/org.example/core@1.0.0", "/pom.xml"), ("pkg:maven/org.example/y@1.0.0", "/vendor/y.jar")])
+        new_doc = syft_bom("/scan", [("pkg:maven/org.example/core@1.0.0", "/pom.xml"), ("pkg:maven/org.example/y@2.0.0", "/vendor/y.jar")])
+        item = self.attach(old_doc, base, unit, name="cap-api", tool="syft", scan_root="api", coverage="unknown")
+        res = self.update(base, head, [item], {unit: result("syft", new_doc, scan_root="api")}, out="cap-out", repo_root=self.repo)
+        self.assertDecision(res, unit, "regenerate_unit", "nested_targets_omitted_unverified")
+        self.assertIn("pkg:maven/org.example/y@2.0.0", component_purls(res["harmonized_sbom"]))
+        self.assertNotIn("pkg:maven/org.example/y@1.0.0", component_purls(res["harmonized_sbom"]))
+
+    def test_reactor_member_and_archive_child_exclusion_in_harmonizer_r4_5(self) -> None:
+        parent = '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId><artifactId>root</artifactId><version>1.0.0</version><packaging>pom</packaging><modules><module>examples/demo</module></modules></project>\n'
+        child = '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><parent><groupId>org.example</groupId><artifactId>root</artifactId><version>1.0.0</version></parent><artifactId>demo</artifactId><dependencies><dependency><groupId>org.example</groupId><artifactId>d</artifactId><version>1.0.0</version></dependency></dependencies></project>\n'
+        snap = self.snapshot({"pom.xml": parent, "examples/demo/pom.xml": child, "examples/demo/a.zip": archive("nested/inner.jar")}, "rx-h-snap")
+        res = self.update(snap, snap, [], out="rx-h-out", exclude_paths={"examples/demo": "example reactor module and archive"})
+        self.assertEqual(self.calls, [])
+        self.assertDecision(res, "maven:pom.xml", "exclude_by_policy")
+        self.assertDecision(res, "examples/demo/a.zip", "exclude_by_policy")
+        self.assertDecision(res, "nested/inner.jar", "exclude_by_policy")
+        self.assertFalse(any(g.startswith("unresolved:") for g in res["gaps"]), res["gaps"])
+
+    def test_malformed_cache_sidecar_fields_and_nonempty_library_out_r4_6(self) -> None:
+        unit = "maven:api/pom.xml"
+        cache_dir = self.dir / "r4-cache"
+        self.commit({"api/pom.xml": pom("api", [("lib", "1.0.0")])})
+        doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        syft_script = self.dir / "r4_cache_syft.py"
+        syft_script.write_text(
+            "import json, pathlib, sys\n"
+            "out = pathlib.Path(next(a for a in sys.argv if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
+            "out.write_text(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        doc_p = self.dir / "r4_cache_doc.json"
+        doc_p.write_text(json.dumps(syft_bom("/scan", [("pkg:maven/org.example/lib@1.0.0", "/api/pom.xml")])), encoding="utf-8")
+        syft_bin = write_launcher(self.dir, "syft", sys.executable, syft_script, doc_p)
+        res_w = O.run_pipeline(self.binary, self.repo, self.dir / "r4-warm", ALL_TIERS, O.RunnerCapabilities(tools={"syft"}), commands={"syft": [str(syft_bin)]}, cache_dir=cache_dir)
+        meta_path = next(cache_dir.glob("*.meta.json"))
+        orig_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        cache_key = meta_path.name.removesuffix(".meta.json")
+        tool_digest = res_w["handoff"]["reports"][0]["generation_record"]["tool_digest"]
+        snap_p = self.dir / "r4-warm" / "snapshot.json"
+        snap_d = json.loads(snap_p.read_bytes())
+        u = S.snapshot_units(snap_d)[unit]
+
+        # Positive control: intact cache entry hits cleanly with verified raw original!
+        cache = S.FingerprintCache(cache_dir)
+        u_paths = S.unit_paths(u, snap_d)
+        self.assertIsNotNone(cache.lookup(cache_key, O.subject_for_unit(snap_d, u), expected_paths=u_paths))
+
+        # Corrupt ONE sidecar field per trial -> every trial MUST be a clean miss with a recorded reason (ZERO TypeError!).
+        trials = (
+            ("extra-int", lambda m: m["provenance"].__setitem__("extra_input_digests", [1])),
+            ("argv-int", lambda m: m["provenance"].__setitem__("normalized_argv", 1)),
+            ("no-raw-flag", lambda m: m.__setitem__("has_raw_original", False)),
+            ("bad-schema", lambda m: m.__setitem__("schema", "v99")),
+            ("bad-origin-sha", lambda m: m["provenance"].__setitem__("origin_snapshot_sha256", "bad")),
+        )
+        for label, mutate in trials:
+            with self.subTest(corrupt=label):
+                bad_meta = json.loads(json.dumps(orig_meta))
+                mutate(bad_meta)
+                meta_path.write_text(json.dumps(bad_meta), encoding="utf-8")
+                self.assertIsNone(cache.lookup(cache_key, O.subject_for_unit(snap_d, u), expected_paths=u_paths))
+                self.assertTrue(cache.last_miss_reason, label)
+                res_m = self.update(
+                    snap_p, snap_p, [],
+                    {unit: result("syft", doc, tool_digest=tool_digest)},
+                    out=f"r4-miss-{label}", cache_dir=cache_dir, cache_read_only=True,
+                    cache_tool="syft", cache_tool_digest=tool_digest,
+                )
+                self.assertDecision(res_m, unit, "regenerate_unit")
+                self.assertTrue(O.read_bundle(self.dir / f"r4-miss-{label}")["reports"][0]["original_report_path"])
+        meta_path.write_text(json.dumps(orig_meta), encoding="utf-8")
+
+        # Incomplete writer (no raw_report_bytes or bad origin_snapshot_sha256) declines writing!
+        slc = S.make_slice(O.subject_for_unit(snap_d, u), doc, result("t", doc, tool_digest="a" * 64), report_sha256=S.sha256_bytes(b"{}"))
+        slc.provenance["origin_snapshot_sha256"] = "d" * 64
+        self.assertFalse(cache.store("c" * 64, slc, tool_digest="a" * 64, raw_report_bytes=b""))
+        slc.provenance["origin_snapshot_sha256"] = "bad"
+        self.assertFalse(cache.store("c" * 64, slc, tool_digest="a" * 64, raw_report_bytes=b"{}"))
+
+        # Library H.harmonize() defaults to require_empty_out=True and rejects non-empty out_dir!
+        nonempty = self.dir / "nonempty-out"
+        nonempty.mkdir()
+        (nonempty / "stale.json").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "must be empty"):
+            H.harmonize(self.binary, snap_p, snap_p, [], nonempty, lambda *_: None)
 
 
 if __name__ == "__main__":
