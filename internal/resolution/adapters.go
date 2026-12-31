@@ -281,6 +281,9 @@ func buildAdapterGroup(group string, files []AdapterFile, shared map[string]Adap
 		if fact, ok := facts[f.Path]; ok && f.Status == "complete" {
 			f.PythonFacts = &fact
 		}
+		// The digest above covers the original bytes. Package managers accept
+		// one leading byte order mark, and Windows editors often write it.
+		f.Data = trimBOM(f.Data)
 		a.files[f.Path] = f
 	}
 	var plans []*adapterPlan

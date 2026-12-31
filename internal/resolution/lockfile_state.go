@@ -298,6 +298,10 @@ func (a *adapterInventory) nodeManagerAbove(dir string) string {
 	return "npm"
 }
 
+// yarnLockOff matches the classic options that stop Yarn from writing a
+// lockfile. Classic Yarn has no option that moves it.
+var yarnLockOff = regexp.MustCompile(`(?m)^[ \t]*"?--([a-z]+\.)?(no|pure)-lockfile"?([ \t]+"?true"?)?[ \t\r]*$`)
+
 // nodeLockSettings applies committed settings that turn a lockfile off, rename
 // it or split it across workspace members. It reports a split.
 func (a *adapterInventory) nodeLockSettings(p *adapterPlan, e *lockEvidence, pkg nodePackage) bool {
@@ -312,8 +316,8 @@ func (a *adapterInventory) nodeLockSettings(p *adapterPlan, e *lockEvidence, pkg
 		if text, ok := a.text(path.Join(root, ".yarnrc.yml")); ok && strings.Contains(text, "lockfileFilename") {
 			e.doubt("lockfile_location_configured")
 		}
-		if text, ok := a.text(path.Join(root, ".yarnrc")); ok && strings.Contains(text, "lockfile") {
-			e.doubt("lockfile_location_configured")
+		if text, ok := a.text(path.Join(root, ".yarnrc")); ok && yarnLockOff.MatchString(text) {
+			e.note("disabled_by_setting")
 		}
 	case "pnpm":
 		workspace, readable := a.yamlMapping(path.Join(root, "pnpm-workspace.yaml"))
@@ -756,7 +760,7 @@ func (a *adapterInventory) mixLock(p *adapterPlan) lockEvidence {
 		needs = programFact([]byte(text), mixPackage, "#", []string{`"""`, "'''"})
 	}
 	e.slots = []lockSlot{p.slot(p.unit.Root, needs, "mix.lock")}
-	if strings.Contains(text, "lockfile:") || strings.Contains(text, ":lockfile") {
+	if code := uncommented(text, "#"); strings.Contains(code, "lockfile:") || strings.Contains(code, ":lockfile") {
 		e.doubt("lockfile_location_configured")
 	}
 	if a.above("mix", p.unit.Root, func(dir string) bool { return a.has(path.Join(dir, "mix.exs")) }) {
@@ -856,14 +860,13 @@ func (a *adapterInventory) nugetLock(p *adapterPlan) lockEvidence {
 		if !roles["manifest-or-import"] || nugetProject(target) && target != name {
 			continue
 		}
-		text, _ := a.text(target)
-		// A comment could hide any later line.
-		text, _, _ = strings.Cut(text, "<!--")
+		original, _ := a.text(target)
+		text := uncommentedXML(original)
 		if nugetPackageReference.MatchString(text) {
 			needs = dependenciesDeclared
 		}
 		enabled = enabled || nugetLockEnabled.MatchString(text)
-		if strings.Contains(string(a.files[target].Data), "NuGetLockFilePath") {
+		if strings.Contains(text, "NuGetLockFilePath") || strings.Contains(original, "<![CDATA[") {
 			e.doubt("lockfile_location_configured")
 		}
 	}

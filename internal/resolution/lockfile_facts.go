@@ -1,6 +1,7 @@
 package resolution
 
 import (
+	"bytes"
 	"path"
 	"regexp"
 	"slices"
@@ -115,6 +116,40 @@ func without(doc map[string]any, section string, platform func(string) bool) map
 		}
 	}
 	return map[string]any{section: kept}
+}
+
+func trimBOM(data []byte) []byte { return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")) }
+
+// uncommented blanks the lines that only hold a comment.
+func uncommented(text, comment string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), comment) {
+			lines[i] = ""
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// uncommentedXML drops comments. Comment markers inside CDATA are plain text,
+// so a document with a CDATA section keeps only the part before the first one.
+func uncommentedXML(text string) string {
+	if strings.Contains(text, "<![CDATA[") {
+		text, _, _ = strings.Cut(text, "<!--")
+		return text
+	}
+	var b strings.Builder
+	for {
+		before, rest, found := strings.Cut(text, "<!--")
+		b.WriteString(before)
+		if !found {
+			return b.String()
+		}
+		if _, text, found = strings.Cut(rest, "-->"); !found {
+			return b.String()
+		}
+		b.WriteByte(' ')
+	}
 }
 
 // programFact scans source text without evaluating it. A line that declares a

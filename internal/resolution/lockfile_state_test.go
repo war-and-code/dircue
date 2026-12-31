@@ -79,6 +79,8 @@ func TestLockfileStates(t *testing.T) {
 			"q/package.json": npmDeps, "q/pnpm-workspace.yaml": "packages: ['pkgs/*']\nlockfile-dir: ../locks\n",
 			"r/package.json": npmDeps, "r/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
 			"s/package.json": `{"packageManager":"yarn@3.6.0","dependencies":{"a":"1"}}`, "s/.yarnrc.yml": "lockfileFilename: other.lock\n",
+			"yc/package.json": `{"packageManager":"yarn@1.22.0","dependencies":{"a":"1"}}`, "yc/.yarnrc": "# the lockfile is yarn.lock\n--install.frozen-lockfile true\n",
+			"yd/package.json": `{"packageManager":"yarn@1.22.0","dependencies":{"a":"1"}}`, "yd/.yarnrc": "--install.pure-lockfile true\r\n",
 			"u/package.json": `{"packageManager":"bun@1.2.0","dependencies":{"a":"1"}}`,
 			"w/package.json": `{"workspaces":["../bad["],"dependencies":{"a":"1"}}`, "w/x/package.json": npmDeps,
 			"m/lerna.json": "{}", "m/packages/a/package.json": npmDeps,
@@ -88,6 +90,8 @@ func TestLockfileStates(t *testing.T) {
 			"pnpm:p/package.json":           "pnpm default observed =p/pkgs/a/pnpm-lock.yaml >p/pkgs/b/pnpm-lock.yaml ?members_without_lockfile",
 			"pnpm:q/package.json":           "pnpm default indeterminate >q/pnpm-lock.yaml ?lockfile_location_configured",
 			"pnpm:r/package.json":           "pnpm default observed =r/pnpm-lock.yaml",
+			"yarn:yc/package.json":          "yarn default missing >yc/yarn.lock",
+			"yarn:yd/package.json":          "yarn default missing >yd/yarn.lock ?disabled_by_setting",
 			"yarn:s/package.json":           "yarn default indeterminate >s/yarn.lock ?lockfile_location_configured",
 			"bun:u/package.json":            "bun default missing >u/bun.lock",
 			"npm:w/package.json":            "npm default missing >w/package-lock.json ?package_manager_assumed",
@@ -175,6 +179,13 @@ func TestLockfileStates(t *testing.T) {
 			"pub:k/pubspec.yaml":                "pub default indeterminate >k/pubspec.lock ?ancestor_workspace_uninspected",
 			"composer:l/vendor/x/composer.json": "composer default indeterminate >l/vendor/x/composer.lock ?vendored_source",
 		}},
+		{"byte order mark", map[string]string{
+			"a/package.json": "\ufeff{\"packageManager\":\"npm@10.0.0\",\"dependencies\":{\"x\":\"1\"}}", "b/composer.json": "\ufeff{\"require\":{\"a/b\":\"1\"}}",
+			"c/Cargo.toml": "\ufeff[package]\nname='c'\nversion='1.0.0'\n[dependencies]\nserde='1'\n", "d/deno.json": "\ufeff{\"imports\":{\"a\":\"jsr:@a/b@1\"}}",
+		}, map[string]string{
+			"npm:a/package.json": "npm default missing >a/package-lock.json", "composer:b/composer.json": "composer default missing >b/composer.lock",
+			"cargo:c/Cargo.toml": "cargo default missing >c/Cargo.lock", "deno:d/deno.json": "deno default missing >d/deno.lock",
+		}},
 		{"members scanned alone", map[string]string{
 			"a/package.json": `{"dependencies":{"b":"workspace:*"}}`, "b/package.json": `{"packageManager":"pnpm@9.0.0","dependencies":{"b":"catalog:"}}`,
 			"c/Cargo.toml":     "[package]\nname='c'\nversion.workspace=true\n[dependencies]\nserde='1'\n",
@@ -196,12 +207,14 @@ func TestLockfileStates(t *testing.T) {
 		{"mix", map[string]string{
 			"a/mix.exs": `[{:jason, "~> 1.4"}]`, "b/mix.exs": "[]", "b/apps/c/mix.exs": `[lockfile: "../../mix.lock", deps: [{:jason, "~> 1.4"}]]`,
 			"d/mix.exs": `[{:local, path: "../a"}]`, "e/mix.exs": `[{:repo, git: "https://example.org/x"}]`, "e/mix.lock": "%{}",
+			"f/mix.exs": "# set :lockfile to move it\n[{:jason, \"~> 1.4\"}]\n",
 		}, map[string]string{
 			"mix:a/mix.exs":        "mix default missing >a/mix.lock",
 			"mix:b/mix.exs":        "mix default indeterminate >b/mix.lock ?dependencies_unknown",
 			"mix:b/apps/c/mix.exs": "mix default indeterminate >b/apps/c/mix.lock ?ancestor_project,lockfile_location_configured",
 			"mix:d/mix.exs":        "mix default missing >d/mix.lock",
 			"mix:e/mix.exs":        "mix default observed =e/mix.lock",
+			"mix:f/mix.exs":        "mix default missing >f/mix.lock",
 		}},
 		{"infrastructure", map[string]string{
 			"a/main.tf": "terraform {\n  backend \"s3\" {}\n}\nresource \"aws_s3_bucket\" \"x\" {}\n", "b/main.tf": "resource \"aws_s3_bucket\" \"x\" {}\n",
@@ -247,6 +260,9 @@ func TestLockfileStates(t *testing.T) {
 			"c/C.csproj": `<Project><PropertyGroup><NuGetLockFilePath>x.json</NuGetLockFilePath></PropertyGroup><ItemGroup><PackageReference Include="X" Version="1.0.0" /></ItemGroup></Project>`,
 			"d/D.csproj": `<Project><!-- <PackageReference Include="X" /> --></Project>`,
 			"e/E.csproj": `<Project/>`, "e/packages.config": `<packages><package id="X" version="1.0.0" /></packages>`,
+			"g/G.csproj": "\ufeff<Project><!-- NuGetLockFilePath is not set --><ItemGroup><!-- a --><PackageReference Include=\"X\" Version=\"1.0.0\" /></ItemGroup></Project>",
+			"h/H.csproj": `<Project><!-- <PackageReference Include="X" /> <!-- --><A/><!-- <PackageReference Include="X" /></Project>`,
+			"i/I.csproj": `<Project><A><![CDATA[<!-- ]]></A><ItemGroup><PackageReference Include="X" Version="1.0.0" /></ItemGroup><!-- --></Project>`,
 			"f/F.csproj": `<Project/>`, "f/packages.lock.json": `{"version":1,"dependencies":{}}`,
 		}, map[string]string{
 			"nuget:a/A.csproj": "nuget opt_in missing >a/packages.lock.json ?locking_not_enabled",
@@ -254,6 +270,9 @@ func TestLockfileStates(t *testing.T) {
 			"nuget:c/C.csproj": "nuget opt_in indeterminate >c/packages.lock.json ?lockfile_location_configured,locking_not_enabled",
 			"nuget:d/D.csproj": "nuget opt_in indeterminate >d/packages.lock.json ?dependencies_unknown,locking_not_enabled",
 			"nuget:e/E.csproj": "nuget none not_applicable ?lockfile_not_supported,packages_config_lists_versions",
+			"nuget:g/G.csproj": "nuget opt_in missing >g/packages.lock.json ?locking_not_enabled",
+			"nuget:h/H.csproj": "nuget opt_in indeterminate >h/packages.lock.json ?dependencies_unknown,locking_not_enabled",
+			"nuget:i/I.csproj": "nuget opt_in indeterminate >i/packages.lock.json ?dependencies_unknown,lockfile_location_configured,locking_not_enabled",
 			"nuget:f/F.csproj": "nuget opt_in observed =f/packages.lock.json",
 		}},
 		{"without lockfiles", map[string]string{"a/go.mod": "module example.org/a\n", "a/go.sum": "", "b/build.sbt": "", "c/flyway.conf": ""}, map[string]string{

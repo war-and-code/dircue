@@ -113,15 +113,6 @@ func locks(expected string, others ...string) []Lock {
 	return out
 }
 
-// generic is locks for names that other tools also use.
-func generic(expected string, others ...string) []Lock {
-	out := locks(expected, others...)
-	for i := range out {
-		out[i].Generic = true
-	}
-	return out
-}
-
 func line(pattern string) *regexp.Regexp { return regexp.MustCompile(pattern) }
 
 // Role says why a path was selected.
