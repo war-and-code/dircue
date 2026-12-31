@@ -22,7 +22,7 @@ With `--resolution-units`, `resolution_units.unassigned` lists the files that be
 | --- | --- |
 | `unowned_lockfile` | A known lockfile without a manifest that claims it. |
 | `unrecognized_lockfile_name` | A name such as `tool.lock` or `tool-lock.json` that no supported package manager uses. The repository may use one that dircue does not know. The name alone does not prove that the file is a lockfile. |
-| `unmodeled_manifest` | A Gradle version catalog without a build. |
+| `unmodeled_manifest` | A Gradle version catalog without a build, or a `packages.config` without a C#, F# or Visual Basic project. |
 | `adapter_manifest_uninspected` | A manifest that could not be read or grouped. |
 
 [Supported package managers](PACKAGE_MANAGERS.md) lists every recognized manifest and lockfile name. The inventory does not recognize `project.assets.json`, `app.deps.json`, `app.nuspec`, `docker-compose.yml` or `.github/workflows/ci.yml` as standalone resolution inputs. Other observers can still identify those files.

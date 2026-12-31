@@ -140,8 +140,30 @@ func TestLockfileModuleRefinesUnits(t *testing.T) {
 	}
 }
 
+func TestEveryPackageUnitAnswersForItsLockfile(t *testing.T) {
+	s, err := dircuemap.ReadSnapshot(saveFixture(t, map[string]string{
+		"java/pom.xml": `<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>`,
+		"gradle/build.gradle": "dependencies { implementation 'a:b:1' }\n", "go/go.mod": "module example.org/a\ngo 1.23\n", "py/requirements.txt": "requests==2.31.0\n",
+		"php/composer.json": "{}", "ruby/Gemfile": "gem 'rake'\n", "tf/main.tf": "", "nix/flake.nix": "{}", "sql/flyway.conf": "", "scala/build.sbt": "", "swift/Package.swift": "",
+	}, snapshotOptions()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Map.ResolutionUnits.Units) != 11 {
+		t.Fatalf("found %d units", len(s.Map.ResolutionUnits.Units))
+	}
+	for _, u := range s.Map.ResolutionUnits.Units {
+		if (u.Lockfile == nil) != (u.Ecosystem == "flyway") {
+			t.Errorf("%s: %+v", u.ID, u.Lockfile)
+		}
+	}
+	if l := unitLockfile(t, s, "maven:java/pom.xml"); l.State != "not_applicable" || l.Support != "none" || !slices.Equal(l.Reasons, []string{"lockfile_not_supported"}) {
+		t.Fatal(l)
+	}
+}
+
 func TestUnrecognizedLockfileNameIsReported(t *testing.T) {
-	s, err := dircuemap.ReadSnapshot(saveFixture(t, map[string]string{"tool/future.lock": "x", "tool/versions": "x", "tool/Manifest.toml": "x"}, snapshotOptions()))
+	s, err := dircuemap.ReadSnapshot(saveFixture(t, map[string]string{"tool/future.lock": "x", "tool/versions": "x", "tool/Manifest.toml": "x", "site/packages.config": "<packages/>"}, snapshotOptions()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +171,7 @@ func TestUnrecognizedLockfileNameIsReported(t *testing.T) {
 	for _, u := range s.Map.ResolutionUnits.Unassigned {
 		got = append(got, u.Path+" "+u.Reason)
 	}
-	if strings.Join(got, "\n") != "tool/future.lock unrecognized_lockfile_name" {
+	if strings.Join(got, "\n") != "site/packages.config unmodeled_manifest\ntool/future.lock unrecognized_lockfile_name" {
 		t.Fatal(got)
 	}
 }

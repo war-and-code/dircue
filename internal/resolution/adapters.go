@@ -141,6 +141,7 @@ func IsAdapterInput(p string) bool { return AdapterGroup(p) != "" }
 func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) {
 	for i := range r.Units {
 		r.Units[i].AdapterVersion = resolutionrules.Legacy
+		r.Units[i].Lockfile = (&lockEvidence{manager: "maven", support: ecosystems.None}).observation()
 		if limits.SourceIncomplete && r.Units[i].MavenManagement != nil {
 			m := r.Units[i].MavenManagement
 			m.Status = "partial"
@@ -366,7 +367,7 @@ func buildAdapterGroup(group string, files []AdapterFile, shared map[string]Adap
 			unassigned = append(unassigned, Unassigned{Path: f.Path, Reason: "competing_roots"})
 		case assigned[f.Path] || inputOwned[f.Path] || a.ignored[f.Path] || ecosystems.RoleOf(f.Path) == ecosystems.Companion && group == "catalog":
 			continue
-		case IsAdapterLock(f.Path):
+		case IsAdapterLock(f.Path) || strings.EqualFold(path.Base(f.Path), "packages.config"):
 			if len(f.Path)+160 > a.textRemaining {
 				truncated = true
 				continue
@@ -397,7 +398,8 @@ func buildAdapterGroup(group string, files []AdapterFile, shared map[string]Adap
 // The input was observed but no retained unit owns it. Preserve only
 // whole-file identities, independent of optional target inspection.
 func unownedInput(name string, f AdapterFile) Unassigned {
-	u := Unassigned{Path: name, Reason: "unmodeled_manifest"} // A version catalog without a build.
+	// A version catalog without a build, or packages.config without a project.
+	u := Unassigned{Path: name, Reason: "unmodeled_manifest"}
 	if IsAdapterLock(name) {
 		u.Reason = "unowned_lockfile"
 	}
