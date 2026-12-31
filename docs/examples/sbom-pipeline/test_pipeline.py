@@ -429,7 +429,7 @@ class PipelineTest(ExampleTest):
         # Astra #1: An unobserved lockfile basename (e.g. package-lock.json in a Maven directory) MUST NOT be admitted.
         self.assertEqual(issues("services/api/package-lock.json", expected_paths={"services/api/pom.xml"}), ["wrong_target_output"])
         # A standalone file is only itself or what is inside it.
-        jar = {"expected_paths": {"lib/a.jar"}, "same_directory": False}
+        jar = {"expected_paths": {"lib/a.jar"}}
         self.assertEqual([issues(p, **jar) for p in ("lib/a.jar", "lib/a.jar:inner/b.jar", "lib/b.jar")], [[], [], ["wrong_target_output"]])
 
     def test_static_report_with_edges_keeps_them_and_stays_unknown(self) -> None:
@@ -1775,6 +1775,338 @@ class PipelineTest(ExampleTest):
             O._raw_git_blob_export(self.repo, tree_oid, self.dir / "exp-file-cap", max_file_bytes=512)
         with self.assertRaisesRegex(RuntimeError, "total export byte limit"):
             O._raw_git_blob_export(self.repo, tree_oid, self.dir / "exp-total-cap", max_total_bytes=1024)
+
+    # Round 5 adversarial regressions (Astra R5 #1–#10 & Gate)
+
+    def test_cache_tamper_producer_exit_extra_cannot_pass_require_complete_and_lockfile_distinction_r5_1(self) -> None:
+        # 1. Tampering sidecar producer/exit_code/extra_input_digests/caller_claims_resolved MUST NEVER pass --require-complete!
+        files = {WEB: package_json("web", {"chalk": "5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"})}
+        self.commit(files)
+        syft_script = self.dir / "r5_syft.py"
+        syft_script.write_text(
+            "import json, pathlib, sys\n"
+            "out = pathlib.Path(next(a for a in sys.argv if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
+            "doc = {'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'metadata':{'component':{'type':'file','bom-ref':'r','name':'web'}},'components':[{'type':'library','bom-ref':'c','name':'chalk','version':'5.3.0','purl':'pkg:npm/chalk@5.3.0','properties':[{'name':'syft:location:0:path','value':'/web/package-lock.json'}]}]}\n"
+            "out.write_text(json.dumps(doc), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        syft_bin = write_launcher(self.dir, "syft", sys.executable, syft_script)
+        cache_dir = self.dir / "r5-cache"
+        with redirect_stdout(io.StringIO()):
+            code_warm = O.main(["--dircue", str(self.binary), "--tool", f"syft={syft_bin}", "--cache-dir", str(cache_dir), "--require-complete", "--out", str(self.dir / "r5-warm"), str(self.repo)])
+        self.assertEqual(code_warm, 3)
+
+        meta_path = next(cache_dir.glob("*.meta.json"))
+        orig_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        for label, mutate, ro in (
+            ("producer-complete-ro", lambda m: m.__setitem__("producer", {"inventory": "complete", "graph": "complete"}), True),
+            ("producer-complete-rw", lambda m: m.__setitem__("producer", {"inventory": "complete", "graph": "complete"}), False),
+            ("bad-exit-127", lambda m: m["provenance"].__setitem__("exit_code", 127), True),
+            ("bad-extra-input", lambda m: m["provenance"].__setitem__("extra_input_digests", [["unit_git_tree", "bad"]]), True),
+            ("flip-resolved-true", lambda m: m.__setitem__("caller_claims_resolved", True), True),
+        ):
+            with self.subTest(tamper=label):
+                bad = json.loads(json.dumps(orig_meta))
+                mutate(bad)
+                meta_path.write_text(json.dumps(bad), encoding="utf-8")
+                buf = io.StringIO()
+                cli = ["--dircue", str(self.binary), "--tool", f"syft={syft_bin}", "--cache-dir", str(cache_dir), "--require-complete", "--out", str(self.dir / f"r5-{label}"), str(self.repo)]
+                if ro:
+                    cli.insert(-1, "--cache-read-only")
+                with redirect_stdout(buf):
+                    exit_code = O.main(cli)
+                self.assertEqual(exit_code, 3)
+                self.assertNotEqual(json.loads(buf.getvalue())["coverage"], "complete")
+                meta_path.write_text(json.dumps(orig_meta), encoding="utf-8")
+
+        # 2. Lockfile distinction: npm ^1.2.0 with missing installed OR installed 2.0.0 refused for cdxgen,
+        #    while valid 1.2.1 control is eligible and content-keyed static syft remains available.
+        tool_sha = "a" * 64
+        for label, pkgs, want_cdxgen in (
+            ("missing-installed", {"": {"name": "w", "version": "1.0.0", "dependencies": {"lib": "^1.2.0"}}}, False),
+            ("out-of-range-200", {"": {"name": "w", "version": "1.0.0", "dependencies": {"lib": "^1.2.0"}}, "node_modules/lib": {"version": "2.0.0"}}, False),
+            ("transitive-mismatch", {"": {"name": "w", "version": "1.0.0", "dependencies": {"lib": "^1.2.0"}}, "node_modules/lib": {"version": "1.2.1", "dependencies": {"sub": "^3.0.0"}}, "node_modules/sub": {"version": "4.0.0"}}, False),
+            ("valid-121", {"": {"name": "w", "version": "1.0.0", "dependencies": {"lib": "^1.2.0"}}, "node_modules/lib": {"version": "1.2.1", "dependencies": {"sub": "^3.0.0"}}, "node_modules/sub": {"version": "3.1.0"}}, True),
+        ):
+            with self.subTest(npm_lock=label):
+                s = json.loads(self.snapshot({
+                    WEB: package_json("w", {"lib": "^1.2.0"}),
+                    "web/package-lock.json": json.dumps({"name": "w", "version": "1.0.0", "lockfileVersion": 3, "packages": pkgs}) + "\n",
+                }, f"r5-lock-{label}").read_bytes())
+                unit = S.snapshot_units(s)["npm:" + WEB]
+                cdx_key = S.unit_cache_key(s, unit, tool="cdxgen", tool_digest=tool_sha, repo_root=self.repo)
+                syft_key = S.unit_cache_key(s, unit, tool="syft", tool_digest=tool_sha, repo_root=self.repo, content_keyed_static=True)
+                self.assertEqual(cdx_key is not None, want_cdxgen)
+                self.assertIsNotNone(syft_key)
+                # Without repo_root, declaration-table-only lockfile cannot verify installed graph for cdxgen!
+                self.assertIsNone(S.unit_cache_key(s, unit, tool="cdxgen", tool_digest=tool_sha, repo_root=None))
+
+        # 3. Default routing on a real Cargo.lock without profile.lockfiles.contexts[] match (Finding #10).
+        cargo_snap = self.snapshot({
+            "Cargo.toml": '[package]\nname = "rs"\nversion = "0.1.0"\n\n[dependencies]\nfoo = "1.2.3"\n',
+            "Cargo.lock": 'version = 3\n\n[[package]]\nname = "rs"\nversion = "0.1.0"\ndependencies = ["foo"]\n\n[[package]]\nname = "foo"\nversion = "1.2.3"\n',
+        }, "r5-cargo-lock")
+        cargo_doc = json.loads(cargo_snap.read_bytes())
+        cargo_planner = O.Planner(cargo_doc, O.route_snapshot(self.binary, cargo_snap, ALL_TIERS), build_runner())
+        self.assertEqual(cargo_planner.order("cargo:Cargo.toml"), ["cdxgen", "syft"])
+
+    def test_scope_only_explicit_configurations_never_drop_missing_scope_r5_2(self) -> None:
+        self.commit({API: pom("api", [("http-core", "2.4.1")])})
+        rt_cb = lambda tool, *_: result(tool, resolved_bom("api:1.0.0", API_GRAPH), scope="runtime", has_resolved_graph=True)
+
+        # Request ONLY scope="all" while callback returns scope="runtime" -> MUST NOT be complete!
+        res_all = self.pipeline(rt_cb, build_runner(), out="r5-scope-all", explicit_configurations={f"maven:{API}": [("all", "", "")]})
+        self.assertEqual(coverage(res_all["merged_sbom"]), "incomplete")
+        self.assertIn(f"unresolved:maven:{API};scope=all", res_all["handoff"]["unresolved"])
+        self.assertEqual([(c["scope"], c["status"], c["policy"]) for c in res_all["handoff"]["required_configurations"]], [("all", "unresolved", "explicit")])
+
+        # Request BOTH runtime and all -> runtime handled, all unresolved, coverage incomplete!
+        res_both = self.pipeline(rt_cb, build_runner(), out="r5-scope-both", explicit_configurations={f"maven:{API}": [("runtime", "", ""), ("all", "", "")]})
+        self.assertEqual(coverage(res_both["merged_sbom"]), "incomplete")
+        self.assertIn(f"unresolved:maven:{API};scope=all", res_both["handoff"]["unresolved"])
+        self.assertEqual({(c["scope"], c["status"]) for c in res_both["handoff"]["required_configurations"]}, {("runtime", "handled"), ("all", "unresolved")})
+
+    def test_root_ecosystem_mismatch_and_dotnet_unverified_root_r5_3(self) -> None:
+        # 1. npm project api@1.0.0 receiving nuget/golang/pypi root PURLs MUST be rejected with wrong_root_identity!
+        self.commit({WEB: package_json("api", {"chalk": "5.3.0"}), "web/package-lock.json": package_lock("api", {"chalk": "5.3.0"})})
+        for idx, purl_fmt in enumerate(("pkg:nuget/{}@{}", "pkg:golang/{}@{}", "pkg:pypi/{}@{}")):
+            with self.subTest(purl=purl_fmt):
+                bad_doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["chalk:5.3.0"], "chalk:5.3.0": []}, purl_fmt)
+                bad_doc["components"][0]["purl"] = "pkg:npm/chalk@5.3.0"
+                res = self.pipeline(lambda tool, *_: result(tool, bad_doc, has_resolved_graph=True), build_runner(), out=f"r5-eco-{idx}")
+                self.assertEqual(self.assertRow(res, "npm:" + WEB, status="failed")["attempted_generators"][0]["issues"], ["wrong_root_identity"])
+                self.assertNotEqual(coverage(res["merged_sbom"]), "complete")
+
+        # 2. .NET project with PackageId=App/Version=1.0.0 receiving Other@9.0.0 -> LibA without snapshot root identity
+        #    MUST preserve root_identity_unverified doubt and NEVER claim complete!
+        dn_proj = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><PackageId>App</PackageId><Version>1.0.0</Version></PropertyGroup><ItemGroup><PackageReference Include="LibA" Version="1.0.0" /></ItemGroup></Project>\n'
+        self.commit({"app/App.csproj": dn_proj})
+        wrong_dn = resolved_bom("Other:9.0.0", {"Other:9.0.0": ["LibA:1.0.0"], "LibA:1.0.0": []}, "pkg:nuget/{}@{}")
+        res_dn = self.pipeline(lambda tool, *_: result(tool, wrong_dn, scope="all", has_resolved_graph=True), build_runner(), out="r5-dn-root")
+        self.assertNotEqual(coverage(res_dn["merged_sbom"]), "complete")
+        self.assertIn("root_identity_unverified", self.assertRow(res_dn, "nuget:app/App.csproj")["doubts"])
+
+    def test_network_policy_validation_all_proxy_query_and_go_pass_env_r5_4(self) -> None:
+        self.commit({
+            API: pom("api", [("http-core", "2.4.1")], "<repositories><repository><id>priv</id><url>https://maven.example.com/repo</url></repository></repositories>"),
+            "go/go.mod": "module example.org/g\n\ngo 1.24\n",
+        })
+        snap_p = self.dir / "r5-net.json"
+        snap = json.loads(O.capture_snapshot(self.binary, self.repo, snap_p)[1])
+        routes = O.route_snapshot(self.binary, snap_p, ALL_TIERS)
+
+        # 1. Invalid osv_setup and invalid Setup C maven_registry rejected consistently!
+        bad_caps = O.RunnerCapabilities(tools={"osv-scanner"}, allow_network_resolvers=True, private_feeds_accessible=True, osv_setup="B_typo")
+        with self.assertRaisesRegex(ValueError, "unsupported osv_setup"):
+            O.Planner(snap, routes, bad_caps, spec_version="1.7")
+        with self.assertRaisesRegex(ValueError, "unsupported osv_setup"):
+            O.run_pipeline(self.binary, self.repo, self.dir / "r5-bad-setup", ALL_TIERS, bad_caps, spec_version="1.7")
+        for bad_reg in ("https://repo.maven.apache.org/maven2", " https://maven.example.com/repo ", "https://u:p@maven.example.com/repo", "https://maven.example.com/repo?token=CANARY"):
+            with self.subTest(bad_reg=bad_reg):
+                c = O.RunnerCapabilities(tools={"osv-scanner"}, allow_network_resolvers=True, private_feeds_accessible=True, osv_setup="C", maven_registry=bad_reg)
+                with self.assertRaises(ValueError):
+                    O.Planner(snap, routes, c, spec_version="1.7")
+                with self.assertRaises(ValueError):
+                    O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / f"r5-reg-{abs(hash(bad_reg))}", caps=c)
+
+        # 2. ALL_PROXY (and lowercase all_proxy) with credentials, query-bearing HTTPS_PROXY, and --pass-env GOPROXY scoping!
+        probe = self.dir / "r5_env_probe.py"
+        probe_log = self.dir / "r5_env_log.json"
+        probe.write_text(
+            "import json, os, pathlib, sys\n"
+            "log = pathlib.Path(sys.argv[1])\n"
+            "rows = json.loads(log.read_text()) if log.exists() else []\n"
+            "rows.append({'env': dict(os.environ)})\n"
+            "log.write_text(json.dumps(rows))\n"
+            "for a in sys.argv[2:]:\n"
+            "    if 'report-' in a:\n"
+            "        p = pathlib.Path(a.split('=')[-1])\n"
+            "        if '-DoutputDirectory=' in a: p.mkdir(parents=True, exist_ok=True); p = p / 'bom.json'\n"
+            "        p.write_text(json.dumps({'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'components':[]}))\n"
+            "        break\n",
+            encoding="utf-8",
+        )
+        cmd = [sys.executable, str(probe), str(probe_log)]
+        for var, val in (("ALL_PROXY", "http://u:CANARY1@proxy.invalid:8080"), ("all_proxy", "http://u:CANARY2@proxy.invalid:8080"), ("HTTPS_PROXY", "http://proxy.invalid:8080?token=CANARY3")):
+            with self.subTest(proxy_var=var):
+                os.environ[var] = val
+                try:
+                    runner = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / f"r5-p-{var}", commands={"syft": cmd, "cyclonedx-maven-plugin": cmd})
+                    self.assertEqual(runner("cyclonedx-maven-plugin", f"maven:{API}", "services/api", "maven", "unit").exit_code, 126)
+                    self.assertEqual(runner("syft", f"maven:{API}", "services/api", "maven", "unit").exit_code, 0)
+                    last_env = json.loads(probe_log.read_text(encoding="utf-8"))[-1]["env"]
+                    self.assertNotIn(var, last_env)
+                finally:
+                    os.environ.pop(var, None)
+
+        # Explicit pass_env=["GOPROXY"] stays strictly in Go tools, NEVER leaking to syft or Maven!
+        os.environ["GOPROXY"] = "https://u:CANARY4@mirror.invalid,direct"
+        self.addCleanup(os.environ.pop, "GOPROXY", None)
+        probe_log_go = self.dir / "r5_go_log.json"
+        cmd_go = [sys.executable, str(probe), str(probe_log_go)]
+        r_go = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / "r5-go-pass", pass_env=["GOPROXY"], commands={"syft": cmd_go, "cyclonedx-maven-plugin": cmd_go, "cyclonedx-gomod": cmd_go})
+        self.assertEqual(r_go("syft", f"maven:{API}", "services/api", "maven", "unit").exit_code, 0)
+        self.assertEqual(r_go("cyclonedx-maven-plugin", f"maven:{API}", "services/api", "maven", "unit").exit_code, 0)
+        self.assertEqual(r_go("cyclonedx-gomod", "go:go/go.mod", "go", "go", "unit").exit_code, 0)
+        calls_go = json.loads(probe_log_go.read_text(encoding="utf-8"))
+        self.assertNotIn("GOPROXY", calls_go[0]["env"])  # syft
+        self.assertNotIn("GOPROXY", calls_go[1]["env"])  # maven
+        self.assertEqual(calls_go[2]["env"].get("GOPROXY"), "https://u:CANARY4@mirror.invalid,direct")  # cyclonedx-gomod
+
+    def test_excluded_go_source_input_and_capped_unassigned_exclusion_r5_5(self) -> None:
+        demo = HERE / "fixtures" / "polyglot-demo" / "cmd" / "orders"
+        go_files = {
+            "go.mod": (demo / "go.mod").read_bytes(),
+            "go.sum": (demo / "go.sum").read_bytes(),
+            "tools/main.go": (demo / "main.go").read_bytes(),
+            "tools/side.jar": self.jar("side", "1.0.0"),
+        }
+        self.commit(go_files)
+        go_bom = json.loads((HERE / "pinned-outputs/cyclonedx-gomod-1.12.0-orders.cdx.json").read_text(encoding="utf-8"))
+        for label, excl in (("subtree-tools", {"tools": "excluded tools"}), ("input-gosum", {"go.sum": "excluded sum"})):
+            with self.subTest(exclude=label):
+                called: list[str] = []
+                res = self.pipeline(
+                    lambda tool, subj, *_: (called.append(subj), result(tool, go_bom, scope="all", has_resolved_graph=True))[1],
+                    build_runner(exclude_paths=excl), out=f"r5-go-{label}",
+                )
+                self.assertNotIn("go:go.mod", called)
+                if label == "subtree-tools":
+                    self.assertEqual(called, [])
+                self.assertRow(res, "go:go.mod", status="excluded_by_policy")
+                self.assertNotEqual(coverage(res["merged_sbom"]), "complete")
+                self.assertIn("excluded_by_policy:go:go.mod", res["handoff"]["unresolved"])
+
+        # Assert actual exported tree physically omits excluded standalone target files when exporting for non-excluded unit!
+        snap_ex = json.loads(O.capture_snapshot(self.binary, self.repo, self.dir / "r5-go-ex.json")[1])
+        exp_dir = self.dir / "r5-exported-check"
+        O._raw_git_blob_export(self.repo, snap_ex["map"]["source"]["tree"], exp_dir, exclude_paths={"tools/side.jar": "excluded jar"})
+        self.assertTrue((exp_dir / "go.mod").is_file())
+        self.assertFalse((exp_dir / "tools" / "side.jar").exists())
+
+        # Capped --target-rows 1 with --exclude vcpkg.json records caller exclusion on unassigned fallback AND preserves target omission!
+        self.commit({"a.jar": self.jar("a", "1.0.0"), "vcpkg.json": '{"name":"n"}\n'})
+        res_cap = self.pipeline(self.generators, build_runner(exclude_paths={"vcpkg.json": "native out of scope"}), out="r5-cap-excl", extra_snapshot_args=["--target-rows", "1"])
+        self.assertRow(res_cap, "unassigned:vcpkg.json", status="excluded_by_policy", rationale="native out of scope")
+        self.assertIn("excluded_by_policy:vcpkg.json", res_cap["handoff"]["unresolved"])
+        self.assertIn("target_enumeration_incomplete", res_cap["handoff"]["unresolved"])
+
+    def test_typed_ref_sets_archive_only_occurrences_and_rfc3339_offset_r5_6(self) -> None:
+        # 1. Separate reference sets: metadata supplier bom-ref CANNOT be target of provides or compositions.dependencies,
+        #    and compositions.vulnerabilities MUST reference an actual vulnerability bom-ref!
+        base = resolved_bom("api:1.0.0", API_GRAPH)
+        base["components"][0]["supplier"] = {"name": "Example Supplier", "bom-ref": "supp"}
+        p_supp = json.loads(json.dumps(base))
+        p_supp["dependencies"][0]["provides"] = ["supp"]
+        self.assertEqual(S.validate_report(cdx_bytes(p_supp))[1], ["dangling_dependency_target"])
+        c_supp = json.loads(json.dumps(base))
+        c_supp["compositions"] = [{"aggregate": "complete", "dependencies": ["supp"]}]
+        self.assertEqual(S.validate_report(cdx_bytes(c_supp))[1], ["dangling_composition_ref"])
+        c_vuln = json.loads(json.dumps(base))
+        c_vuln["compositions"] = [{"aggregate": "complete", "vulnerabilities": ["missing-vuln-id"]}]
+        self.assertEqual(S.validate_report(cdx_bytes(c_vuln))[1], ["dangling_composition_ref"])
+
+        # 2. Archive member chains are ONLY permitted under observed archives, NEVER under pom.xml!
+        for bad_occ in ("/pom.xml:some/other.jar", "/pom.xml!/x/y", "/pom.xml:../bad"):
+            with self.subTest(bad_occ=bad_occ):
+                bad_doc = resolved_bom("api:1.0.0", API_GRAPH)
+                bad_doc["components"][0]["evidence"] = {"occurrences": [{"location": bad_occ}]}
+                res = self.one_unit(bad_doc, out=f"r5-occ-{abs(hash(bad_occ))}", scan_root="services/api")
+                self.assertNotEqual(coverage(res["merged_sbom"]), "complete")
+                self.assertNotIn("some/other.jar", json.dumps(res["merged_sbom"]))
+                self.assertNotIn("!/x/y", json.dumps(res["merged_sbom"]))
+                self.assertNotIn("../bad", json.dumps(res["merged_sbom"]))
+
+        # 3. RFC 3339 timezone offset minutes must be 00-59!
+        self.assertFalse(S.is_valid_rfc3339("2026-01-01T00:00:00+02:99"))
+        self.assertFalse(S.is_valid_rfc3339("2026-01-01T00:00:00+00:60"))
+        self.assertFalse(S.is_valid_rfc3339("2026-01-01T00:00:00+24:00"))
+        self.assertTrue(S.is_valid_rfc3339("2026-01-01T00:00:00+02:30"))
+
+    def test_camel_case_basic_quoted_secrets_and_purl_qualifier_sanitization_r5_7(self) -> None:
+        doc = resolved_bom("api:1.0.0", API_GRAPH)
+        doc["components"][0]["properties"] = [
+            {"name": "accessToken", "value": "CANARY1"},
+            {"name": "clientSecret", "value": "CANARY2"},
+            {"name": "dbPassword", "value": "CANARY3"},
+            {"name": "note1", "value": "Authorization: Basic CANARY4"},
+            {"name": "note2", "value": 'token="CANARY5"'},
+        ]
+        # Transitive Maven dependency with percent-encoded credential-bearing repository_url in BOTH purl and bom-ref!
+        secret_ref = "pkg:maven/org.example/extra@1.0.0?repository_url=https%3A%2F%2Fu%3ACANARY6%40repo.invalid"
+        doc["components"].append({"type": "library", "bom-ref": secret_ref, "name": "extra", "version": "1.0.0", "purl": secret_ref})
+        doc["dependencies"].append({"ref": secret_ref, "dependsOn": []})
+        next(d for d in doc["dependencies"] if d["ref"].endswith("codec-base@1.8.0?type=jar"))["dependsOn"].append(secret_ref)
+        res = self.one_unit(doc, out="r5-secrets")
+        merged = res["merged_sbom"]
+        self.assertEqual(S.document_problems(merged), [])
+        self.assertEqual(validate_official_cyclonedx(merged), [])
+        self.assertFalse(S.contains_sensitive_text(merged))
+        self.assertNotEqual(coverage(merged), "complete")
+        for fname in ("merged.cdx.json", O.BUNDLE, res["handoff"]["reports"][0]["path"]):
+            raw_text = (self.dir / "r5-secrets" / fname).read_text(encoding="utf-8")
+            for n in range(1, 7):
+                self.assertNotIn(f"CANARY{n}", raw_text, f"CANARY{n} leaked in {fname}")
+        # Control: valid scoped npm PURL is NOT stripped or flagged as sensitive!
+        self.assertEqual(S._sanitize_purl("pkg:npm/%40acme/api@1.0.0"), ("pkg:npm/%40acme/api@1.0.0", False))
+        self.assertFalse(S.contains_sensitive_text({"purl": "pkg:npm/%40acme/api@1.0.0"}))
+
+    def test_flat_uuid_mountpoint_determinism_win_launcher_and_missing_code_input_r5_8(self) -> None:
+        # 1. Flat UUID component with BuildRoot host path produces identical pkg-<hash>-1 across two mount points!
+        def flat_doc(prefix: str) -> dict:
+            return {
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                "components": [{
+                    "type": "library", "bom-ref": "11111111-2222-4333-8444-555555555555",
+                    "name": "http-core", "version": "2.4.1", "purl": "pkg:maven/org.example/http-core@2.4.1",
+                    "properties": [{"name": "BuildRoot", "value": f"{prefix}/config.txt"}],
+                }],
+            }
+        sa = S.make_slice(S.Subject(f"maven:{API}"), flat_doc("/tmp/mount-alpha"), O.GeneratorResult("osv-scanner", "2.8.1", 0, checkout="/tmp/mount-alpha"))
+        sb = S.make_slice(S.Subject(f"maven:{API}"), flat_doc("/tmp/mount-beta"), O.GeneratorResult("osv-scanner", "2.8.1", 0, checkout="/tmp/mount-beta"))
+        self.assertEqual(sa.components[0]["bom-ref"], sb.components[0]["bom-ref"])
+        self.assertEqual(S.json_bytes(S.subject_document(sa)), S.json_bytes(S.subject_document(sb)))
+
+        # 2. Launcher parsing chosen by launcher format (both #! POSIX single-quoted AND @ Windows .cmd double-quoted)!
+        self.commit({API: pom("api", [("http-core", "2.4.1")])})
+        snap = json.loads(O.capture_snapshot(self.binary, self.repo, self.dir / "r5-wrap.json")[1])
+        wrapper = self.dir / "r5_wrap.py"
+        wrapper.write_text("# v1\n", encoding="utf-8")
+        posix_l = self.dir / "r5-syft.sh"
+        posix_l.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{wrapper}' \"$@\"\n", encoding="utf-8")
+        posix_l.chmod(0o755)
+        win_l = self.dir / "r5-syft.cmd"
+        win_l.write_text(f'@"{sys.executable}" "{wrapper}" %*\n', encoding="utf-8")
+        win_l.chmod(0o755)
+        r = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / "r5-w")
+        dp1, dw1 = r._composite_tool_digest("syft", str(posix_l), "1.58.0"), r._composite_tool_digest("syft", str(win_l), "1.58.0")
+        wrapper.write_text("# v2\n", encoding="utf-8")
+        dp2, dw2 = r._composite_tool_digest("syft", str(posix_l), "1.58.0"), r._composite_tool_digest("syft", str(win_l), "1.58.0")
+        self.assertNotEqual(dp1, dp2)
+        self.assertNotEqual(dw1, dw2)
+
+        # 3. Missing declared tool_code_inputs raises FileNotFoundError instead of silently matching no inputs!
+        with self.assertRaises(FileNotFoundError):
+            O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / "r5-missing-in", tool_code_inputs={"syft": [self.dir / "does-not-exist.py"]})
+
+    def test_export_limit_cleans_up_partial_tree_and_returns_bounded_error_r5_9(self) -> None:
+        self.commit({API: pom("api", [("http-core", "2.4.1")]), "big.bin": b"B" * 1234})
+        snap = json.loads(O.capture_snapshot(self.binary, self.repo, self.dir / "r5-exp-snap.json")[1])
+        work = self.dir / "r5-exp-work"
+        with mock.patch.object(O, "MAX_EXPORT_FILE_BYTES", 512):
+            # Direct CommandRunner returns bounded exit_code=125 and leaves ZERO partial tree-* dirs!
+            runner = O.CommandRunner(self.repo, snap, ALL_TIERS, work, commands={"syft": [sys.executable, "-c", "pass"]})
+            res_cmd = runner("syft", f"maven:{API}", "services/api", "maven", "unit")
+            self.assertEqual(res_cmd.exit_code, 125)
+            self.assertIn("export_limit_exceeded", res_cmd.error)
+            self.assertEqual([p.name for p in work.iterdir() if p.name.startswith("tree-")], [])
+            # Full run_pipeline completes cleanly with bundle.json instead of crashing after snapshot.json!
+            res_pipe = O.run_pipeline(
+                self.binary, self.repo, self.dir / "r5-exp-out", ALL_TIERS,
+                O.RunnerCapabilities(tools={"syft"}), commands={"syft": [sys.executable, "-c", "pass"]},
+            )
+            self.assertTrue((self.dir / "r5-exp-out" / O.BUNDLE).is_file())
+            self.assertRow(res_pipe, f"maven:{API}", status="failed")
 
 
 def git_files(repo: Path) -> set[str]:

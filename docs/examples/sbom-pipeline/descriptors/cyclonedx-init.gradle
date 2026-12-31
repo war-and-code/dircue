@@ -2,15 +2,17 @@
 // (requires Gradle 8.4+) without modifying repository build scripts.
 //
 // Usage (inside an isolated, pre-warmed Phase 2 offline build runner):
+//   GRADLE_RO_DEP_CACHE=/cache/gradle/caches \
 //   gradle --no-daemon --offline \
-//     --project-dir "$SCRATCH_COPY/$UNIT_ROOT" \
+//     --project-dir "$SCRATCH_TREE_P2/$UNIT_ROOT" \
 //     --init-script docs/examples/sbom-pipeline/descriptors/cyclonedx-init.gradle \
 //     -PcyclonedxOutput="$REPORT_PATH" \
 //     cyclonedxBom
 //
-// Pin org.cyclonedx:cyclonedx-gradle-plugin:3.6.1 in your runner's offline
-// Gradle cache (GRADLE_RO_DEP_CACHE) or internal mirror before disabling
-// network egress.
+// Pre-seed org.cyclonedx:cyclonedx-gradle-plugin:3.6.1 and subproject configurations
+// in Phase 1 with GRADLE_USER_HOME=/cache/gradle and this --init-script, remove
+// *.lock and gc.properties under /cache/gradle/caches/modules-2, and point Phase 2's
+// GRADLE_RO_DEP_CACHE at /cache/gradle/caches (the parent of modules-2).
 //
 // Note: In cyclonedx-gradle-plugin 3.6.1, configuration filters
 // (includeConfigs / skipConfigs) belong on per-project cyclonedxDirectBom

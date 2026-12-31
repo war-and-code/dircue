@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sbom_slices import (  # noqa: E402
     MAX_REPORT_BYTES, Check, DircueError, FingerprintCache, GeneratorResult, Slice, Subject, accept_report, assemble, audit_slices,
-    clean_path, combine, contains_sensitive_text, default_unit_scope, dircue_json, expected_root_identities, foreign_paths,
+    clean_path, combine, contains_sensitive_text, default_unit_scope, dircue_json, document_problems, expected_root_identities, foreign_paths,
     json_bytes, make_slice, plan_unit_configurations, population_gaps, reconcile, redact_url_text, run_dircue, saved_contexts,
     settle, sha256_bytes, sha256_file, sha256_text, snapshot_units, subject_document, unit_cache_key, unit_paths,
     validate_timestamp, _all_nodes_recursive, _locations, _unit_has_verified_lockfile,
@@ -78,25 +78,54 @@ TOOLS = {
     "osv-scanner": Tool("resolver", resolves=False, needs_sdk=False, output_spec_version="1.7", ok_exit_codes=(0, 1), requires_network_resolver=True, supports_configurations=False),
     # cyclonedx-gomod filters modules using Go source imports (go mod why), so .go edits change its output.
     "cyclonedx-gomod": Tool("resolver", resolves=True, needs_sdk=True, output_spec_version="1.6", reads_source_files=True, supports_configurations=False),
-    "cyclonedx-maven-plugin": Tool("build", resolves=True, needs_sdk=True, output_spec_version="1.6", supports_configurations=True),
+    # Bundled CLI descriptors do not pass or attest per-(framework, runtime) pairs; custom adapters can opt in.
+    "cyclonedx-maven-plugin": Tool("build", resolves=True, needs_sdk=True, output_spec_version="1.6", supports_configurations=False),
     # cdxgen falls back to reading manifests when a build fails, so it is not trusted to have resolved everything.
-    "cdxgen": Tool("build", resolves=False, needs_sdk=True, output_spec_version="1.6", supports_configurations=True),
+    "cdxgen": Tool("build", resolves=False, needs_sdk=True, output_spec_version="1.6", supports_configurations=False),
 }
-_UNKNOWN_TOOL = Tool("build", supports_configurations=True)
+_UNKNOWN_TOOL = Tool("build", supports_configurations=False)
 _GO_ENV_TOOLS = {"cyclonedx-gomod", "cdxgen"}
 _SDK = {"maven": "java", "gradle": "java", "nuget": "dotnet", "npm": "node", "pnpm": "node", "yarn": "node", "bun": "node", "python": "python", "go": "go", "cargo": "rust"}
 _PUBLIC_HOSTS = {
-    "registry.npmjs.org", "registry.yarnpkg.com", "repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org", "dl.google.com",
-    "maven.google.com", "api.nuget.org", "www.nuget.org", "pypi.org", "files.pythonhosted.org", "index.crates.io", "static.crates.io",
-    "crates.io", "github.com", "proxy.golang.org",
+    "registry.npmjs.org", "registry.yarnpkg.com", "repo.maven.apache.org", "repo1.maven.org", "central.sonatype.com",
+    "plugins.gradle.org", "dl.google.com", "maven.google.com", "api.nuget.org", "www.nuget.org", "pypi.org",
+    "files.pythonhosted.org", "index.crates.io", "static.crates.io", "crates.io", "github.com", "proxy.golang.org",
 }
 _REGISTRY_FAMILY = {"pnpm": "npm", "yarn": "npm", "bun": "npm", "gradle": "maven"}
 # Settled by the caller's own policy, not by dircue.
 _CALLER_PREREQUISITES = {"tool_available", "external_inputs"}
 _PRIVACY_GO_ENV = ("GOPRIVATE", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GOSUMDB", "GOTOOLCHAIN")
-_PROXY_URL_ENV = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
+_PROXY_URL_ENV = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
 _NO_PROXY_ENV = ("NO_PROXY", "no_proxy")
 OSV_SETUPS = ("A", "B", "C", "D")
+
+
+def validate_maven_registry(url: str) -> str:
+    """Validate an internal Setup C Maven mirror URL: no whitespace, credentials, queries, or public origins."""
+    if not isinstance(url, str) or not url or url.strip() != url or any(ch.isspace() for ch in url):
+        raise ValueError(f"invalid Setup C maven_registry URL: {url!r}")
+    if "@" in url or "?" in url or "#" in url:
+        raise ValueError(f"Setup C maven_registry must not contain credentials, query parameters, or fragments: {url!r}")
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise ValueError(f"invalid Setup C maven_registry URL: {url!r}") from exc
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"Setup C maven_registry must be an http(s) URL with a hostname: {url!r}")
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise ValueError(f"Setup C maven_registry must not contain credentials or query parameters: {url!r}")
+    if parts.hostname.lower() in _PUBLIC_HOSTS:
+        raise ValueError(f"Setup C maven_registry must be an approved internal mirror, not public registry {parts.hostname!r}")
+    return url
+
+
+def validate_network_policy(caps: RunnerCapabilities) -> None:
+    """Validate osv_setup and Setup C maven_registry consistently across CLI and library entry points."""
+    setup = (caps.osv_setup or "A").strip().upper()
+    if setup not in OSV_SETUPS:
+        raise ValueError(f"unsupported osv_setup {caps.osv_setup!r}; expected one of {', '.join(OSV_SETUPS)}")
+    if caps.maven_registry:
+        validate_maven_registry(caps.maven_registry)
 
 
 @dataclass
@@ -156,8 +185,15 @@ def exclusion_reason(exclude_paths: dict[str, str], path: str) -> str | None:
     return best[1] if best is not None else None
 
 
-def unit_exclusion_reason(exclude_paths: dict[str, str], unit: dict[str, Any]) -> str | None:
-    """Check both the unit root AND every unit member so excluding a reactor module explicitly excludes the affected unit."""
+def unit_exclusion_reason(
+    exclude_paths: dict[str, str],
+    unit: dict[str, Any],
+    snapshot: dict[str, Any] | None = None,
+    units: dict[str, dict[str, Any]] | None = None,
+) -> str | None:
+    """Check unit root, members, recorded non-member inputs (e.g. go.sum), and non-isolated source subtrees."""
+    if not exclude_paths:
+        return None
     direct = exclusion_reason(exclude_paths, unit["root"])
     if direct is not None:
         return direct
@@ -170,11 +206,60 @@ def unit_exclusion_reason(exclude_paths: dict[str, str], unit: dict[str, Any]) -
             d_reason = exclusion_reason(exclude_paths, m_dir)
             if d_reason is not None:
                 return f"member_excluded:{member}:{d_reason}"
+    # Check recorded non-member inputs (e.g. go.sum, lockfiles, parent POMs, configs).
+    members_set = set(unit.get("members") or [])
+    for inp in sorted(unit_paths(unit, snapshot) - members_set):
+        i_reason = exclusion_reason(exclude_paths, inp)
+        if i_reason is not None:
+            return f"input_excluded:{inp}:{i_reason}"
+    # Check whether an excluded path sits strictly inside this unit's directory and belongs to this unit's
+    # scan scope (i.e. NOT another nested unit's root and NOT solely a standalone target artifact).
+    unit_norm = _norm_rel(unit["root"])
+    prefix = "" if not unit_norm else unit_norm + "/"
+    other_roots = {
+        _norm_rel(u["root"])
+        for uid, u in (units or (snapshot_units(snapshot) if snapshot else {})).items()
+        if uid != unit["id"] and _norm_rel(u["root"])
+    }
+    standalone_paths = {
+        _norm_rel(e.get("path") or "")
+        for e in ((snapshot or {}).get("targets") or {}).get("entries") or []
+        if e.get("path") and e.get("kind") not in ("manifest", "container_definition") and not e.get("parent_archive")
+    }
+    unassigned_paths = {
+        _norm_rel(item.get("path") or "")
+        for item in (((snapshot or {}).get("map") or {}).get("resolution_units") or {}).get("unassigned") or []
+        if item.get("path")
+    }
+    other_scoped = other_roots | standalone_paths | unassigned_paths
+    for raw_excl, reason in sorted(exclude_paths.items()):
+        excl = _norm_rel(raw_excl, strict=True)
+        if not excl or excl == unit_norm:
+            continue
+        if prefix and not excl.startswith(prefix):
+            continue
+        # If excl is AT or strictly INSIDE another nested unit root, or matches an exact standalone/unassigned file,
+        # handle it at that distinct subject (and omit it during export / pass --exclude to syft) rather than excluding
+        # this parent unit. Never skip when excl is a broader parent directory (e.g. tools/ containing tools/main.go
+        # alongside tools/vendor.jar).
+        if any(excl == o or excl.startswith(o + "/") for o in other_roots if o):
+            continue
+        if excl in (standalone_paths | unassigned_paths):
+            continue
+        return f"subtree_excluded_not_isolatable:{excl}:{reason}"
     return None
 
 
-def cfg_label(subject_id: str, framework: str = "", runtime: str = "") -> str:
-    return ";".join(x for x in (subject_id, f"framework={framework}" if framework else "", f"runtime={runtime}" if runtime else "") if x)
+def cfg_label(subject_id: str, framework: str = "", runtime: str = "", scope: str = "") -> str:
+    return ";".join(
+        x for x in (
+            subject_id,
+            f"scope={scope}" if scope else "",
+            f"framework={framework}" if framework else "",
+            f"runtime={runtime}" if runtime else "",
+        )
+        if x
+    )
 
 
 # Stage 1: profile
@@ -361,6 +446,7 @@ class Planner:
     descriptor_spec_versions: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        validate_network_policy(self.caps)
         self.units = snapshot_units(self.snapshot)
         self.proposals: dict[str, dict[str, dict[str, Any]]] = {}
         for proposal in self.routes.get("proposals") or []:
@@ -421,13 +507,20 @@ class Planner:
         if meta.requires_network_resolver:
             if not self.caps.allow_network_resolvers:
                 return "network_resolvers_not_allowed"
-            setup = (self.caps.osv_setup or "A").upper()
+            setup = (self.caps.osv_setup or "A").strip().upper()
+            if setup not in OSV_SETUPS:
+                return "invalid_osv_setup"
             if setup == "A":
                 return "osv_setup_offline"
             if setup == "D" and not self.caps.allow_public_lookups:
                 return "public_lookups_not_allowed"
-            if setup == "C" and not self.caps.maven_registry:
-                return "maven_registry_not_configured"
+            if setup == "C":
+                if not self.caps.maven_registry:
+                    return "maven_registry_not_configured"
+                try:
+                    validate_maven_registry(self.caps.maven_registry)
+                except ValueError:
+                    return "invalid_maven_registry"
             # Public Setups B and D are blocked whenever the unit is private OR registry/namespace evidence is incomplete!
             block_reason = _unit_public_lookup_block_reason(self.snapshot, unit)
             if block_reason:
@@ -596,18 +689,27 @@ def _single_url_has_credentials(value: str) -> bool:
     raw = value.strip()
     if not raw or raw.lower() in ("direct", "off"):
         return False
-    if "@" in raw:
+    if "@" in raw or "?" in raw or "#" in raw:
+        return True
+    if redact_url_text(raw) != raw:
         return True
     probe = raw if ("://" in raw or raw.startswith("//")) else f"http://{raw}"
     try:
         parts = urlsplit(probe)
     except ValueError:
         return True
-    return parts.username is not None or parts.password is not None or "@" in parts.path or "@" in parts.query
+    return (
+        parts.username is not None
+        or parts.password is not None
+        or bool(parts.query)
+        or bool(parts.fragment)
+        or "@" in parts.path
+        or "@" in parts.query
+    )
 
 
 def _has_url_credentials(value: str, *, allow_list: bool = False) -> bool:
-    """Detect embedded credentials across scheme://, //host, scheme-less user:pass@host, and GOPROXY lists."""
+    """Detect embedded credentials or query/fragment tokens across scheme://, //host, scheme-less user:pass@host, and GOPROXY lists."""
     entries = re.split(r"[,|]", value) if allow_list else [value]
     return any(_single_url_has_credentials(item) for item in entries if item.strip())
 
@@ -617,13 +719,17 @@ def _raw_git_blob_export(
     tree_oid: str,
     folder: Path,
     *,
-    max_file_bytes: int = MAX_EXPORT_FILE_BYTES,
-    max_total_bytes: int = MAX_EXPORT_TOTAL_BYTES,
+    max_file_bytes: int | None = None,
+    max_total_bytes: int | None = None,
+    exclude_paths: dict[str, str] | None = None,
 ) -> None:
     """Stream exact raw Git tree blob bytes directly from Git ODB with bounded memory and strict framing checks.
 
     Bypasses .gitattributes CRLF and smudge filters completely so scanned bytes equal dircue's hashed Git blobs.
+    Omits any repository-relative paths excluded by caller policy so excluded inputs are absent from the exported tree.
     """
+    file_limit = MAX_EXPORT_FILE_BYTES if max_file_bytes is None else max_file_bytes
+    total_limit = MAX_EXPORT_TOTAL_BYTES if max_total_bytes is None else max_total_bytes
     ls = subprocess.run(
         ["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", tree_oid],
         capture_output=True, check=True,
@@ -641,6 +747,8 @@ def _raw_git_blob_export(
         rel = rel_bytes.decode("utf-8", errors="surrogateescape")
         cleaned = clean_path(rel)
         if not cleaned:
+            continue
+        if exclude_paths and exclusion_reason(exclude_paths, cleaned) is not None:
             continue
         entries.append((mode, oid, cleaned))
     if not entries:
@@ -664,11 +772,11 @@ def _raw_git_blob_export(
                 if len(parts) != 3 or parts[0] != expected_oid or parts[1] != "blob":
                     raise RuntimeError(f"unexpected git cat-file header for {expected_oid}: {parts!r}")
                 size = int(parts[2])
-                if size < 0 or size > max_file_bytes:
-                    raise RuntimeError(f"blob {cleaned} exceeds export per-file limit ({size} > {max_file_bytes})")
+                if size < 0 or size > file_limit:
+                    raise RuntimeError(f"blob {cleaned} exceeds export per-file limit ({size} > {file_limit})")
                 total_written += size
-                if total_written > max_total_bytes:
-                    raise RuntimeError(f"exported tree exceeds total export byte limit ({total_written} > {max_total_bytes})")
+                if total_written > total_limit:
+                    raise RuntimeError(f"exported tree exceeds total export byte limit ({total_written} > {total_limit})")
 
                 target = folder / cleaned
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -746,11 +854,16 @@ class CommandRunner:
     ) -> None:
         self.repo, self.snapshot, self.work, self.timeout = repo.resolve(), snapshot, work.resolve(), timeout
         self.caps = caps or RunnerCapabilities()
+        validate_network_policy(self.caps)
         self.templates = json.loads(descriptor.read_text(encoding="utf-8"))["descriptors"]
         self.templates_by_id = {t["id"]: t for t in self.templates if "id" in t}
         self.routes = routes or {}
         self.commands = commands or {}
         self.tool_code_inputs = {k: [Path(p) for p in v] for k, v in (tool_code_inputs or {}).items()}
+        for tool_name, paths in self.tool_code_inputs.items():
+            for declared_p in paths:
+                if not declared_p.is_file():
+                    raise FileNotFoundError(f"declared tool_code_inputs file not found for {tool_name}: {declared_p}")
         self.work.mkdir(parents=True, exist_ok=True)
         self.explicit_tool_home = tool_home.resolve() if tool_home is not None else None
         if self.explicit_tool_home is not None:
@@ -760,7 +873,10 @@ class CommandRunner:
         self.osv_config = self.work / "osv-empty.toml"
         self.osv_config.write_text("# Locked empty config so repo-local osv-scanner.toml is ignored.\n", encoding="utf-8")
         explicit_pass = set(pass_env)
-        keep = {"PATH", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", *_NO_PROXY_ENV, *explicit_pass}
+        # Never place Go-scoped env vars or proxy URL vars in shared base_env even when passed via --pass-env:
+        # Go vars stay scoped strictly to _GO_ENV_TOOLS and proxy vars are checked uniformly below.
+        scoped_pass = explicit_pass - set(_PRIVACY_GO_ENV) - set(_PROXY_URL_ENV)
+        keep = {"PATH", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", *_NO_PROXY_ENV, *scoped_pass}
         self.base_env = {name: os.environ[name] for name in keep if name in os.environ}
         self.go_env: dict[str, str] = {}
         self.blocked_proxy_vars: list[str] = []
@@ -804,10 +920,24 @@ class CommandRunner:
     def _export(self) -> Path:
         folder = Path(tempfile.mkdtemp(prefix="tree-", dir=self.work)).resolve()
         source = (self.snapshot.get("map") or {}).get("source") or {}
-        if source.get("mode") == "git":
-            _raw_git_blob_export(self.repo, source["tree"], folder)
-        else:
-            shutil.copytree(self.repo, folder, symlinks=True, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
+        try:
+            if source.get("mode") == "git":
+                _raw_git_blob_export(self.repo, source["tree"], folder, exclude_paths=self.caps.exclude_paths or None)
+            else:
+                def _ignore(cur_dir: str, names: list[str]) -> set[str]:
+                    ignored = {n for n in names if n == ".git"}
+                    if self.caps.exclude_paths:
+                        rel_dir = Path(cur_dir).resolve().relative_to(self.repo).as_posix()
+                        rel_dir = "" if rel_dir == "." else rel_dir
+                        for n in names:
+                            rel_p = f"{rel_dir}/{n}" if rel_dir else n
+                            if exclusion_reason(self.caps.exclude_paths, rel_p) is not None:
+                                ignored.add(n)
+                    return ignored
+                shutil.copytree(self.repo, folder, symlinks=True, dirs_exist_ok=True, ignore=_ignore)
+        except BaseException:
+            _remove_dir_quiet(folder)
+            raise
         return folder
 
     def _adjusted_template_argv(self, template: dict[str, Any], path: str, kind: str) -> list[str]:
@@ -890,10 +1020,12 @@ class CommandRunner:
         ]
         file_parts: list[list[str]] = []
         seen_paths: set[str] = {resolved_exe}
-        # 1. Explicit caller-declared code inputs (recommended for production wrapper scripts/JARs/images).
+        # 1. Explicit caller-declared code inputs (fail fast if any declared input is missing!).
         for explicit_p in sorted(self.tool_code_inputs.get(tool, []), key=str):
+            if not explicit_p.is_file():
+                raise FileNotFoundError(f"declared tool_code_inputs file not found for {tool}: {explicit_p}")
             rp = str(explicit_p.resolve())
-            if explicit_p.is_file() and rp not in seen_paths:
+            if rp not in seen_paths:
                 seen_paths.add(rp)
                 file_parts.append(["explicit:" + explicit_p.name, self._file_sha256(rp)])
         # 2. Code/executable command prefix arguments (e.g., [python3, wrapper.py]).
@@ -906,23 +1038,26 @@ class CommandRunner:
                     file_parts.append([p.name, self._file_sha256(rp)])
             else:
                 file_parts.append(["arg", redact_url_text(str(arg))])
-        # 3. Best-effort shlex inspection of tiny launcher scripts (handles single-quoted, double-quoted, and bare paths).
+        # 3. Best-effort shlex inspection of tiny launcher scripts selected by LAUNCHER FORMAT (not host OS!).
         exe_path = Path(resolved_exe)
         try:
             if exe_path.stat().st_size <= 4096:
                 raw_text = exe_path.read_bytes()
-                if raw_text.startswith((b"#!", b"@")):
+                is_posix_launcher = raw_text.startswith(b"#!")
+                is_win_launcher = raw_text.startswith(b"@") or exe_path.suffix.lower() in (".cmd", ".bat")
+                if is_posix_launcher or is_win_launcher:
                     text = raw_text.decode("utf-8", errors="ignore")
                     for line in text.splitlines():
                         line = line.strip().lstrip("@")
-                        if not line or line.startswith("#"):
+                        if not line or line.startswith("#") or (is_win_launcher and line.lower().startswith("rem ")):
                             continue
                         try:
-                            tokens = shlex.split(line, posix=os.name != "nt")
+                            tokens = shlex.split(line, posix=is_posix_launcher)
                         except ValueError:
                             tokens = re.findall(r"['\"]([^'\"]+)['\"]", line)
                         for tok in tokens:
-                            tp = Path(tok)
+                            cleaned_tok = tok.strip("\"'") if not is_posix_launcher else tok
+                            tp = Path(cleaned_tok)
                             if tp.is_file() and self._is_code_payload(tp):
                                 rp = str(tp.resolve())
                                 if rp not in seen_paths:
@@ -948,6 +1083,7 @@ class CommandRunner:
         return digest, tuple(redact_url_text(a) for a in norm_argv), self.caps.osv_setup.upper() if tool == "osv-scanner" else ""
 
     def __call__(self, tool: str, subject_id: str, path: str, ecosystem: str, kind: str) -> GeneratorResult:
+        validate_network_policy(self.caps)
         template = self._template_for(tool, subject_id, ecosystem, kind)
         if template is None:
             return GeneratorResult(tool, "unknown", 127, error="no descriptor for this tool", raw_exit_code=127)
@@ -957,7 +1093,10 @@ class CommandRunner:
             return GeneratorResult(tool, template["tool_version"], 126, error="credential_bearing_proxy_refused", raw_exit_code=126)
         self.runs += 1
         static = meta.kind == "static"
-        checkout = self.shared if static and self.shared else self._export()
+        try:
+            checkout = self.shared if static and self.shared else self._export()
+        except RuntimeError as exc:
+            return GeneratorResult(tool, template["tool_version"], 125, error=f"export_limit_exceeded:{exc}", raw_exit_code=125)
         if static:
             self.shared = checkout
         attempt_cwd = Path(tempfile.mkdtemp(prefix="cwd-", dir=self.work)).resolve()
@@ -1158,7 +1297,11 @@ def write_bundle(
     reports = []
     for piece in sorted(pieces, key=lambda p: p.subject.key):
         subject = piece.subject
-        raw = json_bytes(subject_document(piece, spec_version=spec_version, timestamp=timestamp))
+        subj_doc = subject_document(piece, spec_version=spec_version, timestamp=timestamp)
+        subj_probs = document_problems(subj_doc)
+        if "sensitive_text_present" in subj_probs:
+            raise ValueError(f"subject SBOM for {subject.key} contains unredacted sensitive text")
+        raw = json_bytes(subj_doc)
         path = f"subjects/{file_name(subject)}"
         (out_dir / path).write_bytes(raw)
         orig_sha = piece.report_sha256
@@ -1282,6 +1425,7 @@ def run_pipeline(
 ) -> dict[str, Any]:
     """Run every stage. Without `invoke_generator`, run the descriptor's own commands."""
     validate_timestamp(timestamp)
+    validate_network_policy(caps)
     if caps.exclude_paths:
         validate_exclude_paths(caps.exclude_paths)
     other_disjoint = [cache_dir] if cache_dir is not None else []
@@ -1328,12 +1472,14 @@ def run_pipeline(
                 norm_argv = tuple(piece.provenance.get("normalized_argv") or ())
                 osv_setup = piece.provenance.get("osv_setup", "")
                 extras = unit_extra_input_digests(repo_root, snapshot, unit, piece.tool)
+                is_static_tool = TOOLS.get(piece.tool, _UNKNOWN_TOOL).kind == "static"
                 ck = unit_cache_key(
                     snapshot, unit, tool=piece.tool, tool_digest=tool_digest,
                     normalized_argv=norm_argv, osv_setup=osv_setup,
                     scope=piece.subject.scope, framework=piece.subject.framework, runtime=piece.subject.runtime,
                     context_sha256=piece.subject.context_sha256, member_contexts=piece.subject.member_contexts,
                     extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=mat_mode,
+                    repo_root=repo_root, content_keyed_static=is_static_tool,
                 )
                 if ck:
                     cache.store(
@@ -1404,11 +1550,14 @@ def _generate(
         if raw_bytes is not None:
             raw_reports[piece.report_sha256] = raw_bytes
 
-    def rec_req(subject_id: str, subject_kind: str, scope: str, fw: str, rt: str, st: str) -> None:
-        req_configs_out.append({"subject_id": subject_id, "subject_kind": subject_kind, "scope": scope, "framework": fw, "runtime": rt, "status": st})
+    def rec_req(subject_id: str, subject_kind: str, scope: str, fw: str, rt: str, st: str, policy: str = "declared") -> None:
+        req_configs_out.append({
+            "subject_id": subject_id, "subject_kind": subject_kind, "scope": scope,
+            "framework": fw, "runtime": rt, "status": st, "policy": policy,
+        })
 
     for unit_id, unit in sorted(units.items()):
-        excluded = unit_exclusion_reason(caps.exclude_paths, unit)
+        excluded = unit_exclusion_reason(caps.exclude_paths, unit, snapshot, units)
         if excluded is not None:
             accounting.append({"subject_id": unit_id, "subject_kind": "unit", "status": "excluded_by_policy", "rationale": excluded, "by_caller": True, "overlapping_routes": planner.routed(unit_id), "attempted_generators": []})
             rec_req(unit_id, "unit", "", "", "", "excluded")
@@ -1418,22 +1567,34 @@ def _generate(
         exp_roots = expected_root_identities(snapshot, unit)
         explicit_for_unit = explicit_configurations.get(unit_id) if explicit_configurations else None
         wanted_cfgs, _ = plan_unit_configurations(snapshot, unit, explicit_configs=explicit_for_unit)
-        multi_cfg = any(fw or rt for _, fw, rt in wanted_cfgs)
+        def_scope = default_unit_scope(unit["ecosystem"])
+        cfg_policy = "explicit" if explicit_for_unit is not None else "declared"
+        needs_cfg_accounting = (
+            explicit_for_unit is not None
+            or len(wanted_cfgs) > 1
+            or any(fw or rt or (sc and sc != def_scope) for sc, fw, rt in wanted_cfgs)
+        )
 
-        def cache_lookup(tool_name: str, unit: dict[str, Any] = unit, exp_paths: set[str] = exp_paths, for_paths: set[str] = for_paths, exp_roots: set[tuple[str, str, str]] = exp_roots) -> tuple[Slice, bytes | None] | None:
+        def cache_lookup(tool_name: str, unit: dict[str, Any] = unit, exp_paths: set[str] = exp_paths, for_paths: set[str] = for_paths, exp_roots: set[tuple[str, str, str]] = exp_roots, wanted_cfgs: list[tuple[str, str, str]] = wanted_cfgs) -> tuple[Slice, bytes | None] | None:
             if cache is None or cmd_runner is None:
                 return None
             tdigest, norm_argv, osv_setup = cmd_runner.tool_identity(tool_name, unit["id"], unit["root"], unit["ecosystem"], "unit")
             if not tdigest:
                 return None
-            subj = subject_for_unit(snapshot, unit)
+            if len(wanted_cfgs) == 1:
+                req_sc, req_fw, req_rt = wanted_cfgs[0]
+                subj = subject_for_unit(snapshot, unit, req_sc or None, req_fw, req_rt)
+            else:
+                subj = subject_for_unit(snapshot, unit)
             extras = unit_extra_input_digests(repo_root, snapshot, unit, tool_name)
+            tmeta = TOOLS.get(tool_name, _UNKNOWN_TOOL)
             ck = unit_cache_key(
                 snapshot, unit, tool=tool_name, tool_digest=tdigest,
                 normalized_argv=norm_argv, osv_setup=osv_setup,
                 scope=subj.scope, framework=subj.framework, runtime=subj.runtime,
                 context_sha256=subj.context_sha256, member_contexts=subj.member_contexts,
                 extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=mat_mode,
+                repo_root=repo_root, content_keyed_static=(tmeta.kind == "static"),
             )
             if not ck:
                 return None
@@ -1441,6 +1602,8 @@ def _generate(
                 ck, subj, expected_paths=exp_paths, foreign_paths=for_paths, max_spec_version=spec_version,
                 expected_roots=exp_roots, expected_tool=tool_name, expected_tool_digest=tdigest,
                 expected_argv=norm_argv, expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
+                expected_extra_input_digests=extras, accepted_exit_codes=tmeta.ok_exit_codes,
+                expected_materialization_mode=mat_mode, expected_resolved=(False if tmeta.kind == "static" else None),
             )
             if hit is None:
                 return None
@@ -1476,25 +1639,31 @@ def _generate(
         accounting.append(row)
         if piece is not None:
             keep(piece, accepted_raw)
-        if not multi_cfg:
+        if not needs_cfg_accounting:
             if piece is not None:
-                rec_req(unit_id, "unit", piece.subject.scope, piece.subject.framework, piece.subject.runtime, "handled")
+                rec_req(unit_id, "unit", piece.subject.scope, piece.subject.framework, piece.subject.runtime, "handled", cfg_policy)
             else:
-                rec_req(unit_id, "unit", default_unit_scope(unit["ecosystem"]), "", "", "unresolved")
+                rec_req(unit_id, "unit", def_scope, "", "", "unresolved", cfg_policy)
         else:
-            # Multi-configuration unit (e.g. net8.0;net9.0 or linux-x64;linux-arm64):
-            # Preserve any unqualified static slice once without fabricating qualified claims, and disclose
-            # every required configuration not explicitly covered by a matching slice!
+            # Check ALL three requested dimensions (scope, framework, runtime) against the accepted slice.
+            # Uncovered scopes/frameworks/runtimes are explicitly disclosed as unresolved so coverage never falsely reads complete.
             for req_scope, req_fw, req_rt in wanted_cfgs:
-                eff_scope = req_scope or default_unit_scope(unit["ecosystem"])
-                covered = piece is not None and piece.subject.framework == req_fw and piece.subject.runtime == req_rt and (not req_scope or piece.subject.scope == req_scope)
+                eff_scope = req_scope or def_scope
+                covered = (
+                    piece is not None
+                    and piece.subject.scope == eff_scope
+                    and piece.subject.framework == req_fw
+                    and piece.subject.runtime == req_rt
+                )
                 if covered:
-                    rec_req(unit_id, "unit", eff_scope, req_fw, req_rt, "handled")
+                    rec_req(unit_id, "unit", eff_scope, req_fw, req_rt, "handled", cfg_policy)
                 else:
-                    rec_req(unit_id, "unit", eff_scope, req_fw, req_rt, "unresolved")
+                    rec_req(unit_id, "unit", eff_scope, req_fw, req_rt, "unresolved", cfg_policy)
+                    lbl_scope = eff_scope if not req_fw and not req_rt else ""
                     accounting.append({
-                        "subject_id": cfg_label(unit_id, req_fw, req_rt),
+                        "subject_id": cfg_label(unit_id, req_fw, req_rt, scope=lbl_scope),
                         "subject_kind": "unit",
+                        "scope": eff_scope,
                         "framework": req_fw,
                         "runtime": req_rt,
                         "status": "unresolved",
@@ -1596,7 +1765,11 @@ def _generate(
     seen = {row.get("path") for row in accounting}
     for item in sorted(((snapshot.get("map") or {}).get("resolution_units") or {}).get("unassigned") or [], key=lambda i: i["path"]):
         if item["path"] not in seen:
-            accounting.append({"subject_id": f"unassigned:{item['path']}", "path": item["path"], "subject_kind": item["reason"], "status": "unresolved", "population_gaps": [item["reason"]], "attempted_generators": []})
+            excl_u = exclusion_reason(caps.exclude_paths, item["path"])
+            if excl_u is not None:
+                accounting.append({"subject_id": f"unassigned:{item['path']}", "path": item["path"], "subject_kind": item["reason"], "status": "excluded_by_policy", "rationale": excl_u, "by_caller": True, "attempted_generators": []})
+            else:
+                accounting.append({"subject_id": f"unassigned:{item['path']}", "path": item["path"], "subject_kind": item["reason"], "status": "unresolved", "population_gaps": [item["reason"]], "attempted_generators": []})
     return accounting, pieces, raw_reports, runs, req_configs_out
 
 
@@ -1661,6 +1834,7 @@ def generator_options(args: argparse.Namespace) -> tuple[Path, RunnerCapabilitie
         maven_registry=args.maven_registry,
         private_feeds_accessible=args.private_feeds_accessible,
     )
+    validate_network_policy(caps)
     raw_excludes = {path: reason or "excluded by the caller" for path, reason in (item.partition("=")[::2] for item in args.exclude)}
     caps.exclude_paths = validate_exclude_paths(raw_excludes)
     return Path(found).resolve(), caps, {"commands": {name: [path] for name, path in tools.items() if path}, "timeout": args.timeout, "pass_env": args.pass_env, "tool_home": args.tool_home}

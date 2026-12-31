@@ -258,7 +258,8 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
         def paths_of(subject_id: str) -> tuple[set[str], set[str]]:
             return (unit_paths(units[subject_id], snapshot), foreign_paths(subject_id, units, snapshot)) if subject_id in units else ({files[subject_id]}, set())
 
-        if len(ids) == 1:
+        is_multi_root_doc = len(ids) > 1 or bool(unmapped_aliases) or len(item.root_refs) > 1
+        if len(ids) == 1 and not is_multi_root_doc:
             sid = ids[0]
             if sid in root_conflicts:
                 continue
@@ -276,7 +277,7 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
             gen_rec.setdefault("original_report_sha256", orig_sha)
             add(subject, make_slice(
                 subject, doc, replace(result, root_ref="" if root == meta_ref else root),
-                report_sha256=orig_sha, expected_paths=expected, foreign_paths=foreign, provenance=gen_rec,
+                report_sha256=orig_sha, expected_paths=expected, provenance=gen_rec,
             ))
             continue
 
@@ -328,7 +329,7 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
             gen_rec_copy = {**gen_rec, "original_report_sha256": orig_sha}
             add(subject, make_slice(
                 subject, doc, replace(result, root_ref=root),
-                report_sha256=orig_sha, expected_paths=expected, foreign_paths=foreign, kept=mine, provenance=gen_rec_copy,
+                report_sha256=orig_sha, expected_paths=expected, kept=mine, provenance=gen_rec_copy,
             ))
         # Components and services not owned by any admitted subject cannot be kept or dropped silently.
         rest = [c for n, c in enumerate(doc["components"]) if n not in owned] + list(doc.get("services") or [])
@@ -496,7 +497,7 @@ def harmonize(
     gaps = population_gaps(head)
     seen_all = {kind: not any(g.startswith(names) for g in gaps) for kind, names in (("units", ("unit_inventory", "manifests_omitted")), ("targets", ("target",)))}
 
-    def record_req(subject_id: str, subject_kind: str, scope: str, framework: str, runtime: str, status: str) -> None:
+    def record_req(subject_id: str, subject_kind: str, scope: str, framework: str, runtime: str, status: str, policy: str = "declared") -> None:
         required_configs_out.append({
             "subject_id": subject_id,
             "subject_kind": subject_kind,
@@ -504,6 +505,7 @@ def harmonize(
             "framework": framework,
             "runtime": runtime,
             "status": status,
+            "policy": policy,
         })
 
     def decide(subject_id: str, action: str, reasons: Iterable[str], **more: Any) -> None:
@@ -588,6 +590,10 @@ def harmonize(
                             reasons.append("generator_arguments_changed")
                         elif exp_setup != old_setup:
                             reasons.append("generator_setup_changed")
+            tmeta = orchestrate.TOOLS.get(piece.tool, orchestrate._UNKNOWN_TOOL)
+            if head_unit is not None and not (tmeta.kind == "static" and not piece.resolved):
+                if has_moving_version(head_unit, head, repo_root=repo_root):
+                    reasons.append("moving_or_floating_version")
             check = base_checks.get(piece.subject.key, Check())
             if check.missing or check.conflicts or check.root_missing or check.context_mismatch:
                 reasons.append("baseline_contradicts_its_snapshot")
@@ -604,8 +610,6 @@ def harmonize(
                     val = str(ref.get("value") or "")
                     if val.endswith("-SNAPSHOT"):
                         reasons.append(f"moving_version:{val}")
-                if has_moving_version(head_unit, head):
-                    reasons.append("moving_or_floating_version")
             return reasons
 
         def reuse(old_list: list[Slice]) -> None:
@@ -688,19 +692,25 @@ def harmonize(
             pieces.extend(fresh)
             return fresh, failures
 
+        persisted_policy_by_unit: dict[str, str] = {}
+        for req in required_configurations or []:
+            if isinstance(req, dict) and req.get("subject_kind") == "unit" and req.get("policy") == "explicit":
+                persisted_policy_by_unit[str(req.get("subject_id") or "")] = "explicit"
+
         cache = FingerprintCache(cache_dir, read_only=cache_read_only) if cache_dir is not None else None
         for change in _changes_by_id(changes.get("resolution_units") or {}, "units", [*head_units, *base_units]):
             unit_id, status, unit, old = change["id"], change["status"], head_units.get(change["id"]), saved.for_subject(change["id"])
             if unit is None:
                 gone(unit_id, "retire_removed_unit", "unit_removed", seen_all["units"])
                 continue
-            excl_unit = orchestrate.unit_exclusion_reason(excluded, unit)
+            excl_unit = orchestrate.unit_exclusion_reason(excluded, unit, head, head_units)
             if excl_unit is not None:
                 exclude(unit_id, excl_unit)
                 record_req(unit_id, "unit", "", "", "", "excluded")
                 continue
 
             explicit_for_unit = explicit_configurations.get(unit_id) if explicit_configurations else None
+            unit_policy = "explicit" if explicit_for_unit is not None else persisted_policy_by_unit.get(unit_id, "declared")
             # Separate any unqualified static fallback slice (framework=="" and runtime=="") when multi-config applies.
             qualified_old = [p for p in old if p.subject.framework or p.subject.runtime]
             unqualified_old = [p for p in old if not p.subject.framework and not p.subject.runtime]
@@ -709,6 +719,7 @@ def harmonize(
                 existing_configs=[(p.subject.scope, p.subject.framework, p.subject.runtime) for p in qualified_old or old],
                 persisted_configs=persisted_by_unit.get(unit_id, []),
                 explicit_configs=explicit_for_unit,
+                persisted_policy=unit_policy,
             )
             if retired_cfgs:
                 retired_or_removed = True
@@ -719,44 +730,9 @@ def harmonize(
                 delta = change.get("dependency_delta") or {}
                 unit_reasons += [f"unit_{status}", *(f"structural:{s['code']}" for s in delta.get("structural_changes") or [])]
 
-            # Unqualified-only CLI path (e.g. stock Syft on a multi-framework .NET project):
-            # Match orchestrate.py exactly: keep or generate ONE unqualified static slice (never running twice
-            # and rejecting with framework_mismatch) while disclosing every required configuration as unresolved!
-            if multi_cfg and unit_resolver is not None and unit_supports_configurations is not None and not unit_supports_configurations(unit):
-                unq_reasons = list(unit_reasons)
-                if not unqualified_old:
-                    if not unq_reasons:
-                        unq_reasons.append("no_baseline_for_subject")
-                else:
-                    for p in unqualified_old:
-                        unq_reasons += slice_reuse_reasons(unit_id, p)
-                if not unq_reasons:
-                    reuse(unqualified_old)
-                    avoided += len(unqualified_old)
-                    decide(unit_id, "carry_forward_unit", ["unit_unchanged"])
-                else:
-                    piece, raw_b, outcome, errs, used_runs = unit_resolver(unit, "", "", "")
-                    runs += used_runs
-                    if piece is not None:
-                        pieces.append(piece)
-                        if raw_b is not None:
-                            raw_reports[piece.report_sha256] = raw_b
-                        if outcome == "cache_hit_unit":
-                            avoided += 1
-                            cache_hits += 1
-                            decide(unit_id, "cache_hit_unit", ["complete_fingerprint_cache_hit"])
-                        else:
-                            decide(unit_id, "regenerate_unit", unq_reasons)
-                    else:
-                        give_up(unit_id, [*unq_reasons, *errs])
-                for req_scope, req_fw, req_rt in wanted_cfgs:
-                    eff_scope = req_scope or default_unit_scope(unit["ecosystem"])
-                    record_req(unit_id, "unit", eff_scope, req_fw, req_rt, "unresolved")
-                    give_up(orchestrate.cfg_label(unit_id, req_fw, req_rt), ["configuration_not_resolved"])
-                continue
-
-            # Evaluate each required configuration independently so partial failures from an earlier run
-            # are never forgotten while already-valid unchanged sibling configurations can still carry forward.
+            # Evaluate reusable qualified/exact baseline slices FIRST so an authoritative baseline on a lighter
+            # runner (e.g. saved net8.0 + net9.0 carried forward on a Syft-only PR runner) is NEVER replaced by
+            # weaker static evidence or discarded when unchanged!
             carried_cfgs: list[Slice] = []
             need_cfgs: list[tuple[tuple[str, str, str], list[str]]] = []
             for cfg in wanted_cfgs:
@@ -782,10 +758,50 @@ def harmonize(
                 reuse(carried_cfgs)
                 avoided += len(carried_cfgs)
                 for p in carried_cfgs:
-                    record_req(unit_id, "unit", p.subject.scope, p.subject.framework, p.subject.runtime, "handled")
+                    record_req(unit_id, "unit", p.subject.scope, p.subject.framework, p.subject.runtime, "handled", unit_policy)
 
             if not need_cfgs:
                 decide(unit_id, "carry_forward_unit", ["unit_unchanged"])
+                continue
+
+            # Unqualified-only CLI path (when no eligible tool on this runner can select/attest (framework, runtime)):
+            # Only entered when at least one required configuration could NOT be carried forward. Preserves any
+            # carried qualified slices; if none survived, carries or runs ONE unqualified fallback without looping.
+            if multi_cfg and unit_resolver is not None and unit_supports_configurations is not None and not unit_supports_configurations(unit):
+                if not carried_cfgs:
+                    unq_reasons = list(unit_reasons)
+                    if not unqualified_old:
+                        if not unq_reasons:
+                            unq_reasons.append("no_baseline_for_subject")
+                    else:
+                        for p in unqualified_old:
+                            unq_reasons += slice_reuse_reasons(unit_id, p)
+                    if not unq_reasons:
+                        reuse(unqualified_old)
+                        avoided += len(unqualified_old)
+                        decide(unit_id, "carry_forward_unit", ["unit_unchanged"])
+                    else:
+                        piece, raw_b, outcome, errs, used_runs = unit_resolver(unit, "", "", "")
+                        runs += used_runs
+                        if piece is not None:
+                            pieces.append(piece)
+                            if raw_b is not None:
+                                raw_reports[piece.report_sha256] = raw_b
+                            if outcome == "cache_hit_unit":
+                                avoided += 1
+                                cache_hits += 1
+                                decide(unit_id, "cache_hit_unit", ["complete_fingerprint_cache_hit"])
+                            else:
+                                decide(unit_id, "regenerate_unit", unq_reasons)
+                        else:
+                            give_up(unit_id, [*unq_reasons, *errs])
+                else:
+                    decide(unit_id, "carry_forward_unit", ["unit_unchanged"])
+                for (req_scope, req_fw, req_rt), _ in need_cfgs:
+                    eff_scope = req_scope or default_unit_scope(unit["ecosystem"])
+                    record_req(unit_id, "unit", eff_scope, req_fw, req_rt, "unresolved", unit_policy)
+                    lbl_scope = eff_scope if not req_fw and not req_rt else ""
+                    give_up(orchestrate.cfg_label(unit_id, req_fw, req_rt, scope=lbl_scope), ["configuration_not_resolved"])
                 continue
 
             all_need_reasons = sorted({r for _, rs in need_cfgs for r in rs})
@@ -806,7 +822,7 @@ def harmonize(
                         pieces.append(piece)
                         if raw_b is not None:
                             raw_reports[piece.report_sha256] = raw_b
-                        record_req(unit_id, "unit", piece.subject.scope, piece.subject.framework, piece.subject.runtime, "handled")
+                        record_req(unit_id, "unit", piece.subject.scope, piece.subject.framework, piece.subject.runtime, "handled", unit_policy)
                         if outcome == "cache_hit_unit":
                             avoided += 1
                             cache_hits += 1
@@ -814,7 +830,7 @@ def harmonize(
                         else:
                             resolved_fresh.append(piece)
                     else:
-                        record_req(unit_id, "unit", cfg_scope or default_unit_scope(unit["ecosystem"]), cfg_fw, cfg_rt, "unresolved")
+                        record_req(unit_id, "unit", cfg_scope or default_unit_scope(unit["ecosystem"]), cfg_fw, cfg_rt, "unresolved", unit_policy)
                         resolver_failures.append((cfg, [*cfg_reasons, *errs]))
                 if resolved_cache and not resolved_fresh and not carried_cfgs and not resolver_failures:
                     decide(unit_id, "cache_hit_unit", ["complete_fingerprint_cache_hit"])
@@ -827,7 +843,8 @@ def harmonize(
                         decide(unit_id, "regenerate_unit", all_need_reasons)
                 any_ok = bool(carried_cfgs or resolved_fresh or resolved_cache)
                 for (cfg_scope, cfg_fw, cfg_rt), errs in resolver_failures:
-                    label = orchestrate.cfg_label(unit_id, cfg_fw, cfg_rt) if (any_ok or len(wanted_cfgs) > 1) else unit_id
+                    lbl_scope = cfg_scope if (cfg_scope and not cfg_fw and not cfg_rt and (any_ok or len(wanted_cfgs) > 1 or explicit_for_unit is not None)) else ""
+                    label = orchestrate.cfg_label(unit_id, cfg_fw, cfg_rt, scope=lbl_scope) if (any_ok or len(wanted_cfgs) > 1 or explicit_for_unit is not None) else unit_id
                     give_up(label, errs)
                 continue
 
@@ -844,12 +861,14 @@ def harmonize(
                             continue
                         subj = orchestrate.subject_for_unit(head, unit, cfg_scope or None, cfg_fw, cfg_rt)
                         extras = orchestrate.unit_extra_input_digests(repo_root, head, unit, tool_name)
+                        tmeta = orchestrate.TOOLS.get(tool_name, orchestrate._UNKNOWN_TOOL)
                         ck = unit_cache_key(
                             head, unit, tool=tool_name, tool_digest=tdigest,
                             normalized_argv=norm_argv, osv_setup=osv_setup,
                             scope=subj.scope, framework=subj.framework, runtime=subj.runtime,
                             context_sha256=subj.context_sha256, member_contexts=subj.member_contexts,
                             extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=head_mat_mode,
+                            repo_root=repo_root, content_keyed_static=(tmeta.kind == "static"),
                         )
                         if not ck:
                             continue
@@ -858,6 +877,9 @@ def harmonize(
                             expected_roots=exp_roots, expected_tool=tool_name, expected_tool_digest=tdigest,
                             expected_argv=norm_argv if norm_argv else None,
                             expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
+                            expected_extra_input_digests=extras, accepted_exit_codes=tmeta.ok_exit_codes,
+                            expected_materialization_mode=head_mat_mode if head_mat_mode else None,
+                            expected_resolved=(False if tmeta.kind == "static" else None),
                         )
                         if lookup_res is None:
                             continue
@@ -872,7 +894,7 @@ def harmonize(
                         pieces.append(c_piece)
                         raw_reports[c_piece.report_sha256] = c_raw
                         hit_slices.append(c_piece)
-                        record_req(unit_id, "unit", c_piece.subject.scope, c_piece.subject.framework, c_piece.subject.runtime, "handled")
+                        record_req(unit_id, "unit", c_piece.subject.scope, c_piece.subject.framework, c_piece.subject.runtime, "handled", unit_policy)
                     else:
                         still_needed.append((cfg, cfg_reasons))
             else:
@@ -899,19 +921,21 @@ def harmonize(
             if fresh_slices:
                 decide(unit_id, "regenerate_unit", all_need_reasons)
                 for piece in fresh_slices:
-                    record_req(unit_id, "unit", piece.subject.scope, piece.subject.framework, piece.subject.runtime, "handled")
+                    record_req(unit_id, "unit", piece.subject.scope, piece.subject.framework, piece.subject.runtime, "handled", unit_policy)
                 if cache is not None and not cache.read_only and freshness_ok:
                     for piece in fresh_slices:
                         tdigest = piece.provenance.get("tool_digest") or cache_tool_digest
                         norm_argv = tuple(piece.provenance.get("normalized_argv") or ())
                         osv_setup = str(piece.provenance.get("osv_setup") or "")
                         extras = orchestrate.unit_extra_input_digests(repo_root, head, unit, piece.tool)
+                        tmeta = orchestrate.TOOLS.get(piece.tool, orchestrate._UNKNOWN_TOOL)
                         ck = unit_cache_key(
                             head, unit, tool=piece.tool, tool_digest=tdigest,
                             normalized_argv=norm_argv, osv_setup=osv_setup,
                             scope=piece.subject.scope, framework=piece.subject.framework, runtime=piece.subject.runtime,
                             context_sha256=piece.subject.context_sha256, member_contexts=piece.subject.member_contexts,
                             extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=head_mat_mode,
+                            repo_root=repo_root, content_keyed_static=(tmeta.kind == "static"),
                         )
                         if ck:
                             cache.store(
@@ -921,8 +945,10 @@ def harmonize(
                             )
             any_ok = bool(carried_cfgs or hit_slices or fresh_slices)
             for (cfg_scope, cfg_fw, cfg_rt), errs in failures:
-                record_req(unit_id, "unit", cfg_scope or default_unit_scope(unit["ecosystem"]), cfg_fw, cfg_rt, "unresolved")
-                label = orchestrate.cfg_label(unit_id, cfg_fw, cfg_rt) if any_ok else unit_id
+                eff_scope = cfg_scope or default_unit_scope(unit["ecosystem"])
+                record_req(unit_id, "unit", eff_scope, cfg_fw, cfg_rt, "unresolved", unit_policy)
+                lbl_scope = eff_scope if (not cfg_fw and not cfg_rt and (any_ok or len(wanted_cfgs) > 1 or explicit_for_unit is not None)) else ""
+                label = orchestrate.cfg_label(unit_id, cfg_fw, cfg_rt, scope=lbl_scope) if (any_ok or len(wanted_cfgs) > 1 or explicit_for_unit is not None) else unit_id
                 give_up(label, [*all_need_reasons, *errs])
 
         settled = {d["subject_id"]: d["action"] for d in decisions}
@@ -1022,7 +1048,11 @@ def harmonize(
         named = {d.get("path") for d in decisions}
         for item in ((head.get("map") or {}).get("resolution_units") or {}).get("unassigned") or []:
             if item["path"] not in named:
-                give_up(f"unassigned:{item['path']}", [item["reason"]], path=item["path"])
+                excl_u = orchestrate.exclusion_reason(excluded, item["path"])
+                if excl_u is not None:
+                    exclude(f"unassigned:{item['path']}", excl_u, path=item["path"])
+                else:
+                    give_up(f"unassigned:{item['path']}", [item["reason"]], path=item["path"])
 
         # Components no admitted subject owns (including extra unmapped roots) cannot be kept or dropped quietly.
         reused_from = {id(saved.source[key]) for key in reused}
@@ -1230,12 +1260,14 @@ def pipeline_unit_resolver(
                 return None
             subj = orchestrate.subject_for_unit(snapshot, unit, cfg_scope or None, cfg_fw, cfg_rt)
             extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, tool_name)
+            tmeta = orchestrate.TOOLS.get(tool_name, orchestrate._UNKNOWN_TOOL)
             ck = unit_cache_key(
                 snapshot, unit, tool=tool_name, tool_digest=tdigest,
                 normalized_argv=norm_argv, osv_setup=osv_setup,
                 scope=subj.scope, framework=subj.framework, runtime=subj.runtime,
                 context_sha256=subj.context_sha256, member_contexts=subj.member_contexts,
                 extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=mat_mode,
+                repo_root=repo_root, content_keyed_static=(tmeta.kind == "static"),
             )
             if not ck:
                 return None
@@ -1243,6 +1275,8 @@ def pipeline_unit_resolver(
                 ck, subj, expected_paths=exp_paths, foreign_paths=for_paths, max_spec_version=spec_version,
                 expected_roots=exp_roots, expected_tool=tool_name, expected_tool_digest=tdigest,
                 expected_argv=norm_argv, expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
+                expected_extra_input_digests=extras, accepted_exit_codes=tmeta.ok_exit_codes,
+                expected_materialization_mode=mat_mode, expected_resolved=(False if tmeta.kind == "static" else None),
             )
             if hit is None:
                 return None
@@ -1292,12 +1326,14 @@ def pipeline_unit_resolver(
             norm_argv = tuple(piece.provenance.get("normalized_argv") or ())
             osv_setup = str(piece.provenance.get("osv_setup") or "")
             extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, piece.tool)
+            tmeta = orchestrate.TOOLS.get(piece.tool, orchestrate._UNKNOWN_TOOL)
             ck = unit_cache_key(
                 snapshot, unit, tool=piece.tool, tool_digest=tdigest,
                 normalized_argv=norm_argv, osv_setup=osv_setup,
                 scope=piece.subject.scope, framework=piece.subject.framework, runtime=piece.subject.runtime,
                 context_sha256=piece.subject.context_sha256, member_contexts=piece.subject.member_contexts,
                 extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=mat_mode,
+                repo_root=repo_root, content_keyed_static=(tmeta.kind == "static"),
             )
             if ck:
                 cache.store(

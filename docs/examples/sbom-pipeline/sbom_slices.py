@@ -28,7 +28,7 @@ import re
 import subprocess
 import tempfile
 from typing import Any, Callable, Iterable
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 import uuid
 
 
@@ -67,15 +67,39 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _GIT_OID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _URI_FORMAT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _RFC3339_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$"
 )
 # Match scheme:// URLs AND protocol-relative //host/path URLs.
 _ANY_URL_RE = re.compile(r"(?:\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>]+|(?<![a-zA-Z0-9+.:/-])//[^\s\"'<>]+)")
-_SECRET_KV_RE = re.compile(r"(?i)\b(token|api[_-]?key|secret|password|passwd|credential)\s*[:=]\s*[^\s,;\"'<>]+")
-_BEARER_RE = re.compile(r"(?i)\bbearer(?:\s+|[:=]\s*)[^\s,;\"'<>]+")
+_SECRET_KV_RE = re.compile(
+    r"(?i)\b(access[_-]?token|client[_-]?secret|api[_-]?key|private[_-]?key|db[_-]?password|token|secret|password|passwd|credential|authorization)\s*[:=]\s*(?:\"[^\"]+\"|'[^']+'|[^\s,;\"'<>]+)"
+)
+_AUTH_SCHEME_RE = re.compile(
+    r"(?i)\b(?:authorization\s*[:=]\s*)?(bearer|basic|digest)(?:\s+|[:=]\s*)(?:\"[^\"]+\"|'[^']+'|[^\s,;\"'<>]+)"
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SENSITIVE_PROP_NAME_RE = re.compile(
     r"(?i)(?:^|[:_./-])(password|passwd|secret|token|api[_-]?key|credential|credentials|auth|authorization|bearer|private[_-]?key)(?:$|[:_./-])"
 )
+_ECOSYSTEM_PURL_TYPES = {
+    "maven": {"maven"},
+    "gradle": {"maven"},
+    "npm": {"npm"},
+    "pnpm": {"npm"},
+    "yarn": {"npm"},
+    "bun": {"npm"},
+    "go": {"golang"},
+    "nuget": {"nuget"},
+    "dotnet": {"nuget"},
+    "python": {"pypi"},
+    "python-uv": {"pypi"},
+    "cargo": {"cargo"},
+}
+_ARCHIVE_SUFFIXES = (
+    ".jar", ".war", ".ear", ".zip", ".tar", ".tgz", ".gz", ".bz2", ".xz",
+    ".whl", ".nupkg", ".apk", ".rpm", ".deb", ".egg", ".gem", ".crate",
+)
+_WEAKEN_CLAIMS = {"incomplete", "unknown"}
 PROPERTY = "dircue:example:"
 DOCUMENT_REF = "repository"
 ROOT = ""  # a slice's own name for its root component
@@ -132,9 +156,16 @@ def default_unit_scope(ecosystem: str) -> str:
 
 
 def is_valid_rfc3339(value: Any) -> bool:
-    """Return whether value is a valid RFC 3339 / ISO 8601 date-time string with explicit timezone."""
-    if not isinstance(value, str) or not _RFC3339_RE.fullmatch(value):
+    """Return whether value is a valid RFC 3339 date-time string with explicit timezone (offset minutes 00-59)."""
+    if not isinstance(value, str):
         return False
+    m = _RFC3339_RE.fullmatch(value)
+    if not m:
+        return False
+    if m.group(7) is not None:
+        tz_h, tz_m = int(m.group(8)), int(m.group(9))
+        if tz_h > 23 or tz_m > 59:
+            return False
     try:
         iso = value[:-1] + "+00:00" if value[-1] in ("Z", "z") else value
         dt = datetime.fromisoformat(iso)
@@ -152,20 +183,16 @@ def validate_timestamp(timestamp: str | None) -> str | None:
 
 
 def redact_url_text(text: str) -> str:
-    """Strip userinfo, query/fragment, ambiguous '@' URLs, Bearer tokens, and secret KV pairs without altering PURLs."""
+    """Strip userinfo, query/fragment, ambiguous '@' URLs, Bearer/Basic/Digest tokens, and secret KV pairs."""
     def _clean(match: re.Match[str]) -> str:
         raw = match.group(0)
         try:
             parts = urlsplit(raw)
         except ValueError:
             return "[redacted-url]"
-        # If '@' appears anywhere after the authority (in path, query, or fragment), the URL may be an
-        # ambiguous credential-prefix form (e.g. https://canary.dot/extra/token@public.invalid/src).
-        # Withhold the entire URL rather than leaving the prefix as a hostname.
         if "@" in parts.path or "@" in parts.query or "@" in parts.fragment:
             return "[redacted-ambiguous-url]"
         if not parts.netloc:
-            # Empty-authority URLs (e.g. file:///test?ApiToken=CANARY) still strip query and fragment.
             return urlunsplit((parts.scheme, "", parts.path, "", ""))
         host = parts.hostname or ""
         if ":" in host and not host.startswith("["):
@@ -178,8 +205,13 @@ def redact_url_text(text: str) -> str:
         return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
     cleaned = _ANY_URL_RE.sub(_clean, text)
-    cleaned = _BEARER_RE.sub("Bearer [redacted]", cleaned)
+    cleaned = _AUTH_SCHEME_RE.sub(lambda m: f"{m.group(1)} [redacted]", cleaned)
     return _SECRET_KV_RE.sub(lambda m: f"{m.group(1)}=[redacted]", cleaned)
+
+
+def _is_sensitive_name(name: str) -> bool:
+    norm = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", name)
+    return bool(_SENSITIVE_PROP_NAME_RE.search(norm))
 
 
 def _is_sensitive_property(entry: dict[str, Any]) -> bool:
@@ -187,23 +219,78 @@ def _is_sensitive_property(entry: dict[str, Any]) -> bool:
     val = entry.get("value")
     return (
         isinstance(name, str)
-        and bool(_SENSITIVE_PROP_NAME_RE.search(name))
+        and _is_sensitive_name(name)
         and isinstance(val, str)
         and bool(val)
         and val != "[redacted]"
     )
 
 
+def _sanitize_purl(purl: str) -> tuple[str, bool]:
+    """Strip credential-bearing or sensitive PURL qualifiers (e.g. repository_url with userinfo/query) without breaking valid PURLs.
+
+    Returns (sanitized_purl_or_empty_if_whole_purl_unsafe, was_modified).
+    Valid scoped npm PURLs such as pkg:npm/%40acme/api@1.0.0 pass through untouched.
+    """
+    if not purl.startswith("pkg:"):
+        return purl, False
+    head, hash_sep, subpath = purl.partition("#")
+    base, q_sep, query = head.partition("?")
+    decoded_base = unquote(base)
+    if "://" in decoded_base or redact_url_text(decoded_base) != decoded_base:
+        return "", True
+    modified = False
+    clean_subpath = subpath
+    if hash_sep:
+        dec_sub = unquote(subpath)
+        if "://" in dec_sub or redact_url_text(dec_sub) != dec_sub:
+            clean_subpath = ""
+            hash_sep = ""
+            modified = True
+    kept_quals: list[str] = []
+    if q_sep:
+        for pair in query.split("&"):
+            if not pair:
+                continue
+            k, eq, v = pair.partition("=")
+            dec_v = unquote(v)
+            if _is_sensitive_name(k) or redact_url_text(dec_v) != dec_v or ("@" in dec_v and ("://" in dec_v or ":" in dec_v.split("@", 1)[0])):
+                modified = True
+                continue
+            kept_quals.append(pair)
+    out = base
+    if kept_quals:
+        out += "?" + "&".join(kept_quals)
+    if hash_sep and clean_subpath:
+        out += "#" + clean_subpath
+    return out, modified
+
+
+def _purl_has_sensitive_content(purl: str) -> bool:
+    _, modified = _sanitize_purl(purl)
+    return modified
+
+
 def contains_sensitive_text(value: Any) -> bool:
-    """Whether a document contains unredacted URL credentials/queries, secret KV/Bearer patterns, or sensitive properties."""
+    """Whether a document contains unredacted URL credentials/queries, secret KV/auth patterns, sensitive properties, or sensitive PURLs."""
     if isinstance(value, str):
+        if value.startswith("pkg:"):
+            return _purl_has_sensitive_content(value)
+        if "#pkg:" in value:
+            prefix, _, rest = value.partition("#pkg:")
+            return redact_url_text(prefix) != prefix or _purl_has_sensitive_content("pkg:" + rest)
         return redact_url_text(value) != value
     if isinstance(value, list):
         return any(contains_sensitive_text(item) for item in value)
     if isinstance(value, dict):
         if _is_sensitive_property(value):
             return True
-        return any(contains_sensitive_text(v) for k, v in value.items() if k != "purl")
+        for k, v in value.items():
+            if k == "purl" and isinstance(v, str):
+                if _purl_has_sensitive_content(v):
+                    return True
+            elif contains_sensitive_text(v):
+                return True
     return False
 
 
@@ -488,7 +575,9 @@ class Slice:
 
 def clean_path(path: str) -> str | None:
     """Return a repository-relative path, or None for one that is absolute or leaves the tree."""
-    if not path or path.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", path) or ".." in path.split("/"):
+    if not path or path.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", path):
+        return None
+    if any(".." in part.split("/") for part in re.split(r"!/|:", path)):
         return None
     cleaned = posixpath.normpath(path)
     return None if cleaned == "." else cleaned
@@ -532,13 +621,37 @@ def _locations(component: dict[str, Any]) -> list[str]:
     return [loc for loc in found if isinstance(loc, str) and loc]
 
 
-def _path_in_expected(path: str, expected: set[str]) -> bool:
-    return path in expected or path.split(":", 1)[0] in expected or path.split("!/", 1)[0] in expected
+def _is_archive_path(path: str) -> bool:
+    return path.lower().endswith(_ARCHIVE_SUFFIXES)
 
 
-def _match_paths(paths: set[str], expected: set[str]) -> bool:
-    """Match reported locations strictly against observed manifests, observed lockfiles, or archive paths."""
-    return any(_path_in_expected(p, expected) for p in paths)
+def _split_archive_chain(path: str) -> tuple[str, list[str]] | None:
+    if "!/" not in path and ":" not in path:
+        return None
+    raw_parts: list[str] = []
+    for chunk in path.split("!/"):
+        raw_parts.extend(chunk.split(":"))
+    if len(raw_parts) < 2:
+        return None
+    return raw_parts[0], raw_parts[1:]
+
+
+def _path_in_expected(path: str, expected: set[str], archive_paths: set[str] | None = None) -> bool:
+    if path in expected:
+        return True
+    split = _split_archive_chain(path)
+    if split is None:
+        return False
+    base, members = split
+    allowed_archives = archive_paths if archive_paths is not None else {p for p in expected if _is_archive_path(p)}
+    if base not in allowed_archives:
+        return False
+    return all(bool(seg) and clean_path(seg) is not None for seg in members)
+
+
+def _match_paths(paths: set[str], expected: set[str], archive_paths: set[str] | None = None) -> bool:
+    """Match reported locations strictly against observed manifests, observed lockfiles, or observed archive paths."""
+    return any(_path_in_expected(p, expected, archive_paths) for p in paths)
 
 
 # Reading reports
@@ -568,7 +681,7 @@ def _all_nodes_recursive(roots: Iterable[Any]) -> list[dict[str, Any]]:
 
 
 def _collect_refs(value: Any, found: Counter[str]) -> None:
-    """Collect all document-wide bom-refs for uniqueness and dangling-reference checks."""
+    """Collect all document-wide bom-refs for uniqueness checks."""
     if isinstance(value, dict):
         if isinstance(value.get("bom-ref"), str):
             found[value["bom-ref"]] += 1
@@ -577,6 +690,41 @@ def _collect_refs(value: Any, found: Counter[str]) -> None:
     elif isinstance(value, list):
         for item in value:
             _collect_refs(item, found)
+
+
+def _collect_graph_node_refs(doc: dict[str, Any]) -> set[str]:
+    """Collect ONLY bom-refs of graph nodes (metadata.component, recursive components[], recursive services[])."""
+    refs: set[str] = set()
+    stack: list[dict[str, Any]] = []
+    root = (doc.get("metadata") or {}).get("component")
+    if isinstance(root, dict):
+        stack.append(root)
+    for item in doc.get("components") or []:
+        if isinstance(item, dict):
+            stack.append(item)
+    for item in doc.get("services") or []:
+        if isinstance(item, dict):
+            stack.append(item)
+    while stack:
+        node = stack.pop()
+        bref = node.get("bom-ref")
+        if isinstance(bref, str) and bref:
+            refs.add(bref)
+        for child in node.get("components") or []:
+            if isinstance(child, dict):
+                stack.append(child)
+        for child in node.get("services") or []:
+            if isinstance(child, dict):
+                stack.append(child)
+    return refs
+
+
+def _collect_vulnerability_refs(doc: dict[str, Any]) -> set[str]:
+    refs: set[str] = set()
+    for vuln in doc.get("vulnerabilities") or []:
+        if isinstance(vuln, dict) and isinstance(vuln.get("bom-ref"), str) and vuln["bom-ref"]:
+            refs.add(vuln["bom-ref"])
+    return refs
 
 
 def _is_shallow(value: Any, levels: int = MAX_NESTING) -> bool:
@@ -693,6 +841,7 @@ def validate_node_locations(
     *,
     expected_paths: Iterable[str] | None = None,
     foreign_paths: Iterable[str] = (),
+    archive_paths: Iterable[str] | None = None,
     scan_root: str | None = None,
     checkout: str = "",
 ) -> list[str]:
@@ -700,6 +849,7 @@ def validate_node_locations(
     expected, foreign = set(expected_paths or ()), set(foreign_paths)
     if not expected:
         return []
+    archives = set(archive_paths) if archive_paths is not None else {p for p in expected if _is_archive_path(p)}
     all_nodes = _all_nodes_recursive(nodes)
     per_node: list[set[str]] = []
     invalid_found = False
@@ -716,7 +866,7 @@ def validate_node_locations(
     issues: list[str] = []
     if invalid_found and not located:
         issues.append("location_outside_repository")
-    elif located and not _match_paths(located, expected):
+    elif located and not _match_paths(located, expected, archives):
         issues.append("wrong_target_output")
     elif any(paths and paths <= foreign - expected for paths in per_node):
         issues.append("includes_other_subjects")
@@ -728,14 +878,13 @@ def validate_report(
     *,
     expected_paths: Iterable[str] | None = None,
     foreign_paths: Iterable[str] = (),
-    same_directory: bool = False,  # retained for signature compatibility; unused
+    archive_paths: Iterable[str] | None = None,
     scan_root: str | None = None,
     checkout: str = "",
     max_spec_version: str = "1.7",
     enforce_official_schema: bool = True,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Reject output that is unusable, fails official CycloneDX schema, or describes something else."""
-    del same_directory
     if not raw.strip():
         return None, ["empty_output"]
     if len(raw) > MAX_REPORT_BYTES:
@@ -755,7 +904,10 @@ def validate_report(
     sections = [doc[name] for name in ("components", "services", "dependencies", "compositions") if name in doc]
     if not isinstance(doc.get("metadata") or {}, dict) or any(s is None or not _is_list_of(dict, s) for s in sections) or not _is_shallow(doc):
         return None, ["malformed_document"]
-    lists = [(e, ("dependsOn", "provides")) for e in doc.get("dependencies") or []] + [(c, ("assemblies", "dependencies")) for c in doc.get("compositions") or []]
+    lists = (
+        [(e, ("dependsOn", "provides")) for e in doc.get("dependencies") or []]
+        + [(c, ("assemblies", "dependencies", "vulnerabilities")) for c in doc.get("compositions") or []]
+    )
     if any(not _is_text(entry, "ref", "aggregate") or not _is_list_of(str, entry.get(name)) for entry, names in lists for name in names):
         return None, ["malformed_document"]
     if any(entry.get("aggregate") not in _AGGREGATE_TYPES for entry in doc.get("compositions") or []):
@@ -767,32 +919,38 @@ def validate_report(
         return None, ["malformed_component"]
 
     issues: list[str] = []
-    # Check bom-ref uniqueness across the ENTIRE document (including metadata.supplier, compositions, etc.).
+    # 1. Document-wide bom-ref uniqueness (metadata, supplier, compositions, vulnerabilities, components, services).
     doc_refs: Counter[str] = Counter()
     _collect_refs(doc, doc_refs)
     if any(count > 1 for count in doc_refs.values()):
         issues.append("duplicate_bom_ref")
     if "" in doc_refs:
         issues.append("empty_bom_ref")
-    # Dependency references must target graph/node refs; composition targets must resolve within document refs.
-    node_refs: Counter[str] = Counter()
-    _collect_refs([_nodes(doc)], node_refs)
+    # 2. Separate typed reference sets: graph nodes ONLY (never supplier/license/occurrence refs) vs vulnerabilities.
+    graph_refs = _collect_graph_node_refs(doc)
+    vuln_refs = _collect_vulnerability_refs(doc)
     edges = doc.get("dependencies") or []
     if any(count > 1 for count in Counter(e.get("ref") for e in edges).values()):
         issues.append("duplicate_dependency_entry")
-    if any(e.get("ref") not in node_refs for e in edges):
+    if any(e.get("ref") not in graph_refs for e in edges):
         issues.append("dangling_dependency_ref")
-    if any(child not in node_refs for e in edges for name in ("dependsOn", "provides") for child in e.get(name) or []):
+    if any(child not in graph_refs for e in edges for name in ("dependsOn", "provides") for child in e.get(name) or []):
         issues.append("dangling_dependency_target")
     for comp in doc.get("compositions") or []:
         for field_name in ("assemblies", "dependencies"):
-            if any(ref not in doc_refs for ref in comp.get(field_name) or []):
+            if any(ref not in graph_refs for ref in comp.get(field_name) or []):
                 if "dangling_composition_ref" not in issues:
                     issues.append("dangling_composition_ref")
+        if any(ref not in vuln_refs for ref in comp.get("vulnerabilities") or []):
+            if "dangling_composition_ref" not in issues:
+                issues.append("dangling_composition_ref")
     if enforce_official_schema and not issues and validate_official_cyclonedx(doc):
         issues.append("official_schema_invalid")
 
-    issues += validate_node_locations(_nodes(doc), expected_paths=expected_paths, foreign_paths=foreign_paths, scan_root=scan_root, checkout=checkout)
+    issues += validate_node_locations(
+        _nodes(doc), expected_paths=expected_paths, foreign_paths=foreign_paths,
+        archive_paths=archive_paths, scan_root=scan_root, checkout=checkout,
+    )
     return (None if issues else doc), issues
 
 
@@ -813,7 +971,9 @@ def _map_refs(value: Any, rename: Callable[[str], str], hide: Callable[[str], st
         elif isinstance(item, list) and (name in _REFERENCE_LISTS or name.endswith("RefArray")):
             out[name] = [rename(x) if isinstance(x, str) else _map_refs(x, rename, hide) for x in item]
         elif name == "purl" and isinstance(item, str):
-            out[name] = item  # do not run URL redaction on valid pkg: PURLs
+            clean_p, _ = _sanitize_purl(item)
+            if clean_p:
+                out[name] = clean_p
         else:
             out[name] = _map_refs(item, rename, hide)
     return out
@@ -852,7 +1012,13 @@ def _producer_claims(doc: dict[str, Any], kept: set[str] | None) -> dict[str, st
     return claims
 
 
-def _describe_locations(component: dict[str, Any], scan_root: str | None, checkout: str, expected: set[str]) -> tuple[bool, bool]:
+def _describe_locations(
+    component: dict[str, Any],
+    scan_root: str | None,
+    checkout: str,
+    expected: set[str],
+    archive_paths: set[str] | None = None,
+) -> tuple[bool, bool]:
     """Rebase locations for THIS component ONLY (no recursion — caller traverses children once).
 
     Returns (dropped_outside_repo, withheld_unobserved_location).
@@ -866,7 +1032,7 @@ def _describe_locations(component: dict[str, Any], scan_root: str | None, checko
         if path is None:
             dropped_outside = True
             continue
-        if expected and not _path_in_expected(path, expected):
+        if expected and not _path_in_expected(path, expected, archive_paths):
             withheld_unobserved = True
             continue
         kept.append({**occurrence, "location": path})
@@ -877,7 +1043,7 @@ def _describe_locations(component: dict[str, Any], scan_root: str | None, checko
             if path is None:
                 dropped_outside = True
                 continue
-            if expected and not _path_in_expected(path, expected):
+            if expected and not _path_in_expected(path, expected, archive_paths):
                 withheld_unobserved = True
                 continue
             entry = {**entry, "value": path}
@@ -903,14 +1069,28 @@ def _normalize_component_fields(
     not_carried: list[str],
     expected: set[str],
     unobserved_found: list[bool],
+    archive_paths: set[str] | None = None,
+    sensitive_purl_found: list[bool] | None = None,
 ) -> dict[str, Any]:
-    """Single-pass normalization: Maven group:artifact, location rebasing, recursive signature stripping, and identity cleanup."""
+    """Single-pass normalization: PURL sanitization, Maven group:artifact, location rebasing, recursive signature stripping, and identity cleanup."""
+    raw_purl = body.get("purl")
+    if isinstance(raw_purl, str) and raw_purl:
+        clean_p, purl_changed = _sanitize_purl(raw_purl)
+        if purl_changed:
+            if clean_p:
+                body["purl"] = clean_p
+                not_carried.append("sensitive_purl_qualifier_withheld")
+            else:
+                body.pop("purl", None)
+                not_carried.append("sensitive_purl_withheld")
+            if sensitive_purl_found is not None:
+                sensitive_purl_found.append(True)
     purl = str(body.get("purl") or "")
     if purl.startswith("pkg:maven/") and not body.get("group") and isinstance(body.get("name"), str) and ":" in body["name"]:
         group, artifact = body["name"].split(":", 1)
         if purl.startswith(f"pkg:maven/{group}/{artifact}@") or purl == f"pkg:maven/{group}/{artifact}":
             body["group"], body["name"] = group, artifact
-    dropped_outside, withheld_unobserved = _describe_locations(body, scan_root, checkout, expected)
+    dropped_outside, withheld_unobserved = _describe_locations(body, scan_root, checkout, expected, archive_paths)
     if dropped_outside:
         not_carried.append("location_outside_repository")
     if withheld_unobserved:
@@ -924,18 +1104,22 @@ def _normalize_component_fields(
             not_carried.append("evidence.identity.tools")
     for child in body.get("components") or []:
         if isinstance(child, dict):
-            _normalize_component_fields(child, scan_root, checkout, hide, not_carried, expected, unobserved_found)
+            _normalize_component_fields(child, scan_root, checkout, hide, not_carried, expected, unobserved_found, archive_paths, sensitive_purl_found)
     return body
 
 
-def _canonical_component_id(body: dict[str, Any]) -> str:
-    """Deterministic identity for unnamed components or flat inventories with volatile UUID refs."""
-    basis = {k: v for k, v in body.items() if k != "bom-ref"}
+def _canonical_component_id(body: dict[str, Any], hide: Callable[[str], str] = str) -> str:
+    """Deterministic identity for unnamed components or flat inventories with volatile UUID refs.
+
+    Normalizes host paths and redacts sensitive properties BEFORE deriving the digest so moving
+    a checkout between mount points yields identical component reference suffixes.
+    """
+    basis = _map_refs({k: v for k, v in body.items() if k != "bom-ref"}, lambda ref: ref, hide)
     return sha256_bytes(json_bytes(basis))[:16]
 
 
 def _build_injective_names(refs: Iterable[str], subject_key: str, hide: Callable[[str], str], root_orig: str | None) -> dict[str, str]:
-    """Map every distinct original bom-ref to a strictly unique local bom-ref."""
+    """Map every distinct original bom-ref to a strictly unique, sanitized local bom-ref."""
     names: dict[str, str] = {}
     used: set[str] = {ROOT}
     if root_orig is not None:
@@ -943,7 +1127,16 @@ def _build_injective_names(refs: Iterable[str], subject_key: str, hide: Callable
     for ref in sorted(set(refs)):
         if ref == root_orig:
             continue
-        candidate = ref[len(subject_key) + 1:] if ref.startswith(subject_key + "#") else hide(ref)
+        raw_cand = ref[len(subject_key) + 1:] if ref.startswith(subject_key + "#") else ref
+        if raw_cand.startswith("pkg:"):
+            sanitized, _ = _sanitize_purl(raw_cand)
+            candidate = sanitized or f"pkg-ref-{sha256_text(ref)[:12]}"
+        elif "#pkg:" in raw_cand:
+            pre, _, rest = raw_cand.partition("#pkg:")
+            sanitized, _ = _sanitize_purl("pkg:" + rest)
+            candidate = f"{hide(pre)}#{sanitized}" if sanitized else f"{hide(pre)}#pkg-ref-{sha256_text(ref)[:12]}"
+        else:
+            candidate = hide(raw_cand)
         if not candidate or candidate in used:
             candidate = f"{candidate or 'ref'}-{sha256_text(ref)[:8]}"
         while candidate in used:
@@ -1041,11 +1234,14 @@ def plan_unit_configurations(
     existing_configs: Iterable[tuple[str, str, str]] = (),
     persisted_configs: Iterable[tuple[str, str, str]] = (),
     explicit_configs: Iterable[tuple[str, str, str]] | None = None,
+    persisted_policy: str = "declared",
 ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
     """Shared head configuration planner used identically by full pipeline, incremental harmonizer, and cache lookups.
 
     Returns (wanted_configs, retired_configs) as sorted lists of (scope, framework, runtime) tuples.
-    Caller-supplied `explicit_configs` always take precedence without assuming a Cartesian product.
+    Caller-supplied `explicit_configs` always supersede persisted requirements without assuming a Cartesian product;
+    when `persisted_policy == "explicit"` and `explicit_configs is None`, persisted explicit pairs are preserved
+    (retiring any dimension removed from head declarations) rather than re-expanding into omitted cross-pairs.
     """
     default_scope = default_unit_scope(str(unit.get("ecosystem") or ""))
     known: set[tuple[str, str, str]] = set()
@@ -1062,6 +1258,19 @@ def plan_unit_configurations(
 
     declared_fws = expected_unit_frameworks(snapshot, unit)
     declared_rts = expected_unit_runtimes(snapshot, unit)
+
+    if persisted_policy == "explicit" and known:
+        kept_exp: set[tuple[str, str, str]] = set()
+        retired_exp: set[tuple[str, str, str]] = set()
+        for s, fw, rt in known:
+            fw_ok = not fw or not declared_fws or fw in declared_fws
+            rt_ok = not rt or not declared_rts or rt in declared_rts
+            if fw_ok and rt_ok:
+                kept_exp.add((s or default_scope, fw, rt))
+            else:
+                retired_exp.add((s, fw, rt))
+        if kept_exp:
+            return sorted(kept_exp), sorted(retired_exp)
 
     uses_fw = len(declared_fws) > 1 or (len(declared_fws) == 1 and any(fw for _, fw, _ in known))
     uses_rt = len(declared_rts) > 1 or (len(declared_rts) == 1 and any(rt for _, _, rt in known))
@@ -1085,8 +1294,9 @@ def plan_unit_configurations(
         else:
             retired_set.add((s, fw, rt))
 
-    # Ensure every newly declared or missing active framework and runtime is covered without blind Cartesian expansion
-    # when only one dimension is multi-valued or when existing pairs already anchor one dimension.
+    # Ensure every newly declared or missing active framework and runtime is covered without blind Cartesian expansion.
+    # If existing/persisted pairs already cover every active framework and every active runtime (e.g. explicit pair policy
+    # (net8.0, linux-x64) + (net9.0, linux-arm64)), NEVER fabricate cross-pairs!
     wanted_set: set[tuple[str, str, str]] = set(kept)
     if uses_fw and not uses_rt:
         for fw in active_fws:
@@ -1099,24 +1309,45 @@ def plan_unit_configurations(
                 if not any(c[1] == fw and c[2] == rt for c in wanted_set):
                     wanted_set.add((default_scope, fw, rt))
     else:
-        # Both frameworks and runtimes are active: keep existing valid pairs and cover any missing fw or rt.
-        for fw in active_fws:
-            for rt in active_rts:
-                if not any(c[1] == fw and c[2] == rt for c in wanted_set):
+        covered_fws = {c[1] for c in wanted_set if c[1]}
+        covered_rts = {c[2] for c in wanted_set if c[2]}
+        missing_fws = [fw for fw in active_fws if fw not in covered_fws]
+        missing_rts = [rt for rt in active_rts if rt not in covered_rts]
+        if not wanted_set:
+            for fw in active_fws:
+                for rt in active_rts:
+                    wanted_set.add((default_scope, fw, rt))
+        else:
+            anchor_rts = sorted(covered_rts) or active_rts
+            for fw in missing_fws:
+                for rt in anchor_rts:
+                    wanted_set.add((default_scope, fw, rt))
+            anchor_fws = sorted(covered_fws) or active_fws
+            for rt in missing_rts:
+                for fw in anchor_fws:
                     wanted_set.add((default_scope, fw, rt))
 
     return sorted(wanted_set), sorted(retired_set)
 
 
 def _check_root_identity(root: dict[str, Any], subject: Subject, expected_roots: set[tuple[str, str, str]]) -> str:
-    """Classify root identity against declared (group, name, literal_version): 'match', 'unverified', or 'mismatch'.
+    """Classify root identity against declared (ecosystem, group, name, literal_version): 'match', 'unverified', or 'mismatch'.
 
-    Normalizes scoped npm names (@scope/name vs group=@scope, name=name) and rejects contradictory PURLs immediately.
+    Checks PURL ecosystem family compatibility even before coordinate matching, normalizes scoped npm names,
+    rejects contradictory PURLs immediately, and returns 'unverified' when no expected_roots can be established.
     """
+    r_purl = str(root.get("purl") or "")
+    # Always verify ecosystem PURL type compatibility when a PURL is present on a unit root.
+    eco = subject.id.split(":", 1)[0].lower() if subject.kind == "unit" and ":" in subject.id else ""
+    if r_purl.startswith("pkg:") and eco in _ECOSYSTEM_PURL_TYPES:
+        purl_type = r_purl[4:].split("/", 1)[0].lower()
+        if purl_type not in _ECOSYSTEM_PURL_TYPES[eco]:
+            return "mismatch"
+
     if not expected_roots:
-        return "match"
+        return "unverified"
     if root.get("type") == "file" or (
-        not root.get("purl")
+        not r_purl
         and not root.get("group")
         and (_HOST_PATH.match(str(root.get("name") or "")) or root.get("name") == subject.id)
     ):
@@ -1124,7 +1355,6 @@ def _check_root_identity(root: dict[str, Any], subject: Subject, expected_roots:
     r_group = str(root.get("group") or "")
     r_name = str(root.get("name") or "")
     r_ver = str(root.get("version") or "")
-    r_purl = str(root.get("purl") or "")
 
     # Normalize scoped npm name "@scope/pkg" into (group="@scope", name="pkg").
     if not r_group and r_name.startswith("@") and "/" in r_name:
@@ -1175,13 +1405,34 @@ def _check_root_identity(root: dict[str, Any], subject: Subject, expected_roots:
         if r_ver and pver and r_ver != pver:
             return "mismatch"
         r_group, r_name, r_ver = pscope, pname, r_ver or pver
+    elif r_purl.startswith(("pkg:nuget/", "pkg:pypi/", "pkg:cargo/")):
+        ptype, _, rest = r_purl[4:].partition("/")
+        body = rest.split("?", 1)[0]
+        pname, _, pver = body.partition("@")
+        norm = (
+            (lambda s: re.sub(r"[-_.]+", "-", s.lower())) if ptype == "pypi"
+            else (lambda s: s.lower().replace("_", "-")) if ptype == "cargo"
+            else (lambda s: s.lower())
+        )
+        if r_name and norm(r_name) != norm(pname):
+            return "mismatch"
+        if r_ver and pver and r_ver != pver:
+            return "mismatch"
+        r_name, r_ver = pname, r_ver or pver
 
     unverified_match = False
     for exp_group, exp_name, exp_ver in expected_roots:
         if exp_group:
             group_ok = (r_group == exp_group and r_name == exp_name) or (not r_group and r_name == f"{exp_group}:{exp_name}")
         else:
-            group_ok = (not r_group and r_name == exp_name)
+            if eco in ("nuget", "dotnet"):
+                group_ok = not r_group and r_name.lower() == exp_name.lower()
+            elif eco in ("python", "python-uv"):
+                group_ok = not r_group and re.sub(r"[-_.]+", "-", r_name.lower()) == re.sub(r"[-_.]+", "-", exp_name.lower())
+            elif eco == "cargo":
+                group_ok = not r_group and r_name.lower().replace("_", "-") == exp_name.lower().replace("_", "-")
+            else:
+                group_ok = (not r_group and r_name == exp_name)
         if not group_ok:
             continue
         if exp_ver and r_ver and r_ver != exp_ver:
@@ -1200,7 +1451,7 @@ def make_slice(
     *,
     report_sha256: str = "",
     expected_paths: Iterable[str] = (),
-    foreign_paths: Iterable[str] = (),
+    archive_paths: Iterable[str] | None = None,
     kept: set[int] | None = None,
     provenance: dict[str, Any] | None = None,
 ) -> Slice:
@@ -1209,7 +1460,6 @@ def make_slice(
     `kept` selects component positions when a report covers several subjects. The
     root is then the component named by `result.root_ref`.
     """
-    del foreign_paths
     meta = (doc.get("metadata") or {}).get("component")
     components = [c for n, c in enumerate(doc["components"]) if kept is None or n in kept]
     root = next((c for c in components if result.root_ref and c.get("bom-ref") == result.root_ref), None)
@@ -1220,8 +1470,10 @@ def make_slice(
 
     hide = _path_hider(result.checkout, result.home)
     expected = set(expected_paths)
+    archives = set(archive_paths) if archive_paths is not None else {p for p in expected if _is_archive_path(p)}
     not_carried = sorted(set(doc) & {"annotations", "declarations", "definitions", "externalReferences", "formulation", "signature", "vulnerabilities"})
     unobserved_found: list[bool] = []
+    sensitive_purl_found: list[bool] = []
     raw_edges = list(doc.get("dependencies") or [])
     is_flat = not raw_edges
 
@@ -1231,16 +1483,16 @@ def make_slice(
     flat_used: Counter[str] = Counter()
     for component in components:
         copied = json.loads(json.dumps(component))
-        _normalize_component_fields(copied, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found)
+        _normalize_component_fields(copied, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found, archives, sensitive_purl_found)
         orig_ref = copied.get("bom-ref")
         if orig_ref is None:
-            digest = _canonical_component_id(copied)
+            digest = _canonical_component_id(copied, hide)
             unnamed[digest] += 1
             orig_ref = f"unnamed-{digest}-{unnamed[digest]}"
             copied["bom-ref"] = orig_ref
         elif is_flat:
             if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", orig_ref):
-                digest = _canonical_component_id(copied)
+                digest = _canonical_component_id(copied, hide)
                 flat_used[digest] += 1
                 flat_canonical[orig_ref] = f"pkg-{digest}-{flat_used[digest]}"
         bodies.append(copied)
@@ -1249,13 +1501,13 @@ def make_slice(
     if kept is None:
         for svc in doc.get("services") or []:
             copied = json.loads(json.dumps(svc))
-            _normalize_component_fields(copied, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found)
+            _normalize_component_fields(copied, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found, archives, sensitive_purl_found)
             services.append(copied)
 
     root_copy = None
     if root is not None:
         root_copy = json.loads(json.dumps(root))
-        _normalize_component_fields(root_copy, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found)
+        _normalize_component_fields(root_copy, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found, archives, sensitive_purl_found)
 
     found: Counter[str] = Counter()
     _collect_refs([root_copy or {}, bodies, services], found)
@@ -1314,7 +1566,11 @@ def make_slice(
     if cross_slice_lost:
         not_carried.extend(cross_slice_lost)
 
-    extra_doubts = ["unobserved_location_withheld"] if unobserved_found else []
+    extra_doubts: list[str] = []
+    if unobserved_found:
+        extra_doubts.append("unobserved_location_withheld")
+    if sensitive_purl_found:
+        extra_doubts.append("sensitive_purl_qualifier_withheld")
     piece = Slice(
         subject=subject, tool=result.tool, tool_version=result.tool_version, report_sha256=report_sha256,
         spec_version=doc["specVersion"], root=body, components=[finalize_node(c) for c in bodies], services=[finalize_node(s) for s in services],
@@ -1327,7 +1583,7 @@ def make_slice(
     piece.not_carried = sorted({*not_carried, *recorded["not-carried"]})
     piece.components.sort(key=lambda c: c["bom-ref"])
     paths = {loc for node in _all_nodes_recursive([piece.root, *piece.components, *piece.services]) for loc in _locations(node)}
-    piece.located = bool(expected) and _match_paths(paths, expected)
+    piece.located = bool(expected) and _match_paths(paths, expected, archives)
     return piece
 
 
@@ -1391,15 +1647,16 @@ def graph_is_closed(piece: Slice) -> bool:
 
 
 def document_problems(doc: dict[str, Any]) -> list[str]:
-    """Check document-wide references, sensitive-text leakage, and official schema validity in finished output."""
+    """Check document-wide uniqueness, typed reference targets, sensitive-text leakage, and official schema validity."""
     doc_refs: Counter[str] = Counter()
     _collect_refs(doc, doc_refs)
-    node_refs: Counter[str] = Counter()
-    _collect_refs([_nodes(doc)], node_refs)
+    graph_refs = _collect_graph_node_refs(doc)
+    vuln_refs = _collect_vulnerability_refs(doc)
     problems = [f"duplicate:{ref}" for ref, count in doc_refs.items() if count > 1]
     used = [(e["ref"], [*(e.get("dependsOn") or []), *(e.get("provides") or [])]) for e in doc.get("dependencies") or []]
-    problems += [f"dangling:{ref}" for owner, children in used for ref in [owner, *children] if ref not in node_refs]
-    problems += [f"dangling:{ref}" for c in doc.get("compositions") or [] for name in ("assemblies", "dependencies") for ref in c.get(name) or [] if ref not in doc_refs]
+    problems += [f"dangling:{ref}" for owner, children in used for ref in [owner, *children] if ref not in graph_refs]
+    problems += [f"dangling:{ref}" for c in doc.get("compositions") or [] for name in ("assemblies", "dependencies") for ref in c.get(name) or [] if ref not in graph_refs]
+    problems += [f"dangling:{ref}" for c in doc.get("compositions") or [] for ref in c.get("vulnerabilities") or [] if ref not in vuln_refs]
     if validate_official_cyclonedx(doc):
         problems.append("official_schema_invalid")
     if contains_sensitive_text(doc):
@@ -1583,8 +1840,19 @@ def audit_slices(binary: Path, snapshot: Path, pieces: list[Slice], work_dir: Pa
     return checks
 
 
+def _weaken_claim(computed: str, producer_claim: str | None) -> str:
+    """Producer metadata may reduce confidence ONLY (incomplete > unknown > complete); never upgrade."""
+    if producer_claim not in _WEAKEN_CLAIMS:
+        return computed
+    if computed == "incomplete" or producer_claim == "incomplete":
+        return "incomplete"
+    if computed == "unknown" or producer_claim == "unknown":
+        return "unknown"
+    return computed
+
+
 def settle(piece: Slice, check: Check) -> Slice:
-    """Decide what may be claimed. Anything not established stays unknown. Idempotent across repeated audits."""
+    """Decide what may be claimed from current evidence. Producer metadata may weaken only. Idempotent."""
     existing_graph_only = set(piece.gaps) & _GRAPH_ONLY_GAPS
     inv_gaps = {
         *(set(piece.gaps) - _GRAPH_ONLY_GAPS),
@@ -1608,28 +1876,23 @@ def settle(piece: Slice, check: Check) -> Slice:
     supported = piece.resolved and not piece.doubts
     closed = graph_is_closed(piece)
 
-    if inv_gaps:
-        piece.inventory = "incomplete"
-    else:
-        piece.inventory = piece.producer.get("inventory") or ("complete" if supported else "unknown")
+    calc_inv = "incomplete" if inv_gaps else ("complete" if supported else "unknown")
+    piece.inventory = _weaken_claim(calc_inv, piece.producer.get("inventory"))
 
-    if inv_gaps or (graph_gaps and piece.resolved):
-        piece.graph = "incomplete"
-    elif piece.producer.get("graph"):
-        piece.graph = piece.producer["graph"]
-    elif piece.resolved and not closed:
-        piece.graph = "incomplete"
+    if inv_gaps or (graph_gaps and piece.resolved) or (piece.resolved and not closed):
+        calc_graph = "incomplete"
     elif supported and closed:
-        piece.graph = "complete"
+        calc_graph = "complete"
     else:
-        piece.graph = "unknown"
+        calc_graph = "unknown"
+    piece.graph = _weaken_claim(calc_graph, piece.producer.get("graph"))
     return piece
 
 
 def admit_slice_root(piece: Slice, expected_roots: set[tuple[str, str, str]] | None) -> list[str]:
     """Common root-identity admission check applied identically to fresh, cached, and baseline slices."""
-    if piece.subject.kind == "unit" and expected_roots:
-        verdict = _check_root_identity(piece.root, piece.subject, expected_roots)
+    if piece.subject.kind == "unit":
+        verdict = _check_root_identity(piece.root, piece.subject, expected_roots or set())
         if verdict == "mismatch":
             return ["wrong_root_identity"]
         if verdict == "unverified" and piece.resolved and "root_identity_unverified" not in piece.doubts:
@@ -1646,6 +1909,7 @@ def accept_report(
     *,
     expected_paths: Iterable[str],
     foreign_paths: Iterable[str] = (),
+    archive_paths: Iterable[str] | None = None,
     max_spec_version: str = "1.7",
     expected_roots: set[tuple[str, str, str]] | None = None,
     provenance: dict[str, Any] | None = None,
@@ -1655,13 +1919,14 @@ def accept_report(
         return None, ["nonzero_exit"]
     doc, issues = validate_report(
         result.output_bytes, expected_paths=expected_paths, foreign_paths=foreign_paths,
-        scan_root=result.scan_root, checkout=result.checkout, max_spec_version=max_spec_version,
+        archive_paths=archive_paths, scan_root=result.scan_root, checkout=result.checkout,
+        max_spec_version=max_spec_version,
     )
     if doc is None:
         return None, issues
     piece = make_slice(
         subject, doc, result, report_sha256=sha256_bytes(result.output_bytes),
-        expected_paths=expected_paths, foreign_paths=foreign_paths, provenance=provenance,
+        expected_paths=expected_paths, archive_paths=archive_paths, provenance=provenance,
     )
     root_issues = admit_slice_root(piece, expected_roots)
     if root_issues:
@@ -1911,12 +2176,13 @@ def population_gaps(snapshot: dict[str, Any]) -> list[str]:
 # Content-addressed SBOM cache keyed on dircue's complete unit fingerprint
 
 
-def _member_has_verified_lockfile(snapshot: dict[str, Any], unit: dict[str, Any], member_id: str) -> bool:
-    """Whether dircue positively verified a matching lockfile for this specific member in profile.lockfiles.
+def _member_has_lockfile_declaration_match(snapshot: dict[str, Any], member_id: str) -> bool:
+    """Whether dircue positively matched a lockfile's declaration table for this member in profile.lockfiles.
 
-    Presence of an unparsed lockfile-role file (such as an unverified Cargo.lock) is NOT proof of a verified lock.
+    Note: dircue's npm/NuGet lockfile checks compare root declaration tables or direct presence only;
+    they do NOT validate the full installed package graph. Presence of an unparsed lockfile-role file
+    (such as Cargo.lock) is NOT a verified lockfile context.
     """
-    del unit
     contexts = [
         c for c in ((snapshot.get("profile") or {}).get("lockfiles") or {}).get("contexts") or []
         if c.get("manifest_path") == member_id or c.get("project_id") == member_id
@@ -1932,11 +2198,166 @@ def _member_has_verified_lockfile(snapshot: dict[str, Any], unit: dict[str, Any]
 
 
 def _unit_has_verified_lockfile(snapshot: dict[str, Any], unit: dict[str, Any]) -> bool:
-    """Whether every member of this unit has a verified matching lockfile."""
+    """Whether every member of this unit has a positive declaration-table lockfile match in profile.lockfiles."""
     members = list(unit.get("members") or [])
     if not members:
         return False
-    return all(_member_has_verified_lockfile(snapshot, unit, m) for m in members)
+    return all(_member_has_lockfile_declaration_match(snapshot, m) for m in members)
+
+
+def _parse_semver(version: str) -> tuple[int, int, int, str] | None:
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", version.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or ""
+
+
+def _semver_satisfies(installed: str, spec: str) -> bool:
+    """Strict offline semver check for npm lockfile installed entries against declared ranges."""
+    iv = _parse_semver(installed)
+    if iv is None:
+        return False
+    imaj, imin, ipat, ipre = iv
+    itup = (imaj, imin, ipat)
+    s = spec.strip()
+    if not s or "||" in s:
+        return False
+    for clause in s.split():
+        if clause.startswith("^"):
+            base = _parse_semver(clause[1:])
+            if base is None:
+                return False
+            bmaj, bmin, bpat, bpre = base
+            btup = (bmaj, bmin, bpat)
+            if ipre and (itup != btup or not bpre):
+                return False
+            if bmaj > 0:
+                if not (btup <= itup < (bmaj + 1, 0, 0)):
+                    return False
+            elif bmin > 0:
+                if not (btup <= itup < (0, bmin + 1, 0)):
+                    return False
+            else:
+                if itup != btup:
+                    return False
+        elif clause.startswith("~"):
+            base = _parse_semver(clause[1:])
+            if base is None:
+                return False
+            bmaj, bmin, bpat, bpre = base
+            btup = (bmaj, bmin, bpat)
+            if ipre and (itup != btup or not bpre):
+                return False
+            if not (btup <= itup < (bmaj, bmin + 1, 0)):
+                return False
+        elif clause.startswith((">=", "<=", ">", "<", "=")):
+            op = clause[:2] if clause[:2] in (">=", "<=") else clause[0]
+            base = _parse_semver(clause[len(op):])
+            if base is None:
+                return False
+            btup = base[:3]
+            if ipre and itup != btup:
+                return False
+            if op == ">=" and not (itup >= btup):
+                return False
+            if op == "<=" and not (itup <= btup):
+                return False
+            if op == ">" and not (itup > btup):
+                return False
+            if op == "<" and not (itup < btup):
+                return False
+            if op == "=" and not (itup == btup and ipre == base[3]):
+                return False
+        else:
+            base = _parse_semver(clause)
+            if base is None or (itup != base[:3] or ipre != base[3]):
+                return False
+    return True
+
+
+def _resolve_npm_hoisted(packages: dict[str, Any], pkg_path: str, dep_name: str) -> dict[str, Any] | None:
+    """Resolve dep_name from pkg_path following npm node_modules hoisting up to root."""
+    cur = pkg_path
+    while True:
+        cand = f"{cur}/node_modules/{dep_name}" if cur else f"node_modules/{dep_name}"
+        entry = packages.get(cand)
+        if isinstance(entry, dict):
+            return entry
+        if not cur:
+            return None
+        idx = cur.rfind("/node_modules/")
+        cur = cur[:idx] if idx >= 0 else ""
+
+
+def _verify_npm_lockfile_blob(repo_root: Path, tree_oid: str, lockfile_path: str) -> bool:
+    """Verify from the committed Git blob that an npm lockfile v2/v3 has installed entries satisfying all declared and transitive deps."""
+    done = subprocess.run(
+        ["git", "-C", str(repo_root), "show", f"{tree_oid}:{lockfile_path}"],
+        capture_output=True, check=False,
+    )
+    if done.returncode != 0 or len(done.stdout) > MAX_REPORT_BYTES:
+        return False
+    try:
+        lock = json.loads(done.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(lock, dict) or lock.get("lockfileVersion") not in (2, 3):
+        return False
+    packages = lock.get("packages")
+    if not isinstance(packages, dict) or not isinstance(packages.get(""), dict):
+        return False
+    for pkg_path, pkg_obj in packages.items():
+        if not isinstance(pkg_path, str) or not isinstance(pkg_obj, dict):
+            return False
+        if pkg_path != "":
+            ver = pkg_obj.get("version")
+            if not isinstance(ver, str) or _parse_semver(ver) is None:
+                return False
+        tables = ("dependencies", "devDependencies", "optionalDependencies") if pkg_path == "" else ("dependencies",)
+        for table_name in tables:
+            table = pkg_obj.get(table_name)
+            if table is None:
+                continue
+            if not isinstance(table, dict):
+                return False
+            for dep_name, dep_spec in table.items():
+                if not isinstance(dep_name, str) or not isinstance(dep_spec, str):
+                    return False
+                inst = _resolve_npm_hoisted(packages, pkg_path, dep_name)
+                if not isinstance(inst, dict) or not isinstance(inst.get("version"), str):
+                    return False
+                if not _semver_satisfies(inst["version"], dep_spec):
+                    return False
+    return True
+
+
+def _member_has_verified_lockfile_resolution(snapshot: dict[str, Any], member_id: str, repo_root: Path | None = None) -> bool:
+    """Whether a resolving tool can rely on an immutable lockfile graph for this member.
+
+    Distinguishes dircue's declaration-table match from verified installed-graph evidence:
+    for npm, reads the committed Git lockfile blob (when repo_root is provided) and confirms every
+    declared package has an installed entry satisfying its declared semver range.
+    """
+    if not _member_has_lockfile_declaration_match(snapshot, member_id):
+        return False
+    contexts = [
+        c for c in ((snapshot.get("profile") or {}).get("lockfiles") or {}).get("contexts") or []
+        if c.get("manifest_path") == member_id or c.get("project_id") == member_id
+    ]
+    source = (snapshot.get("map") or {}).get("source") or {}
+    tree_oid = str(source.get("tree") or "")
+    for ctx in contexts:
+        eco = str(ctx.get("ecosystem") or "")
+        lock_path = str(ctx.get("lockfile_path") or "")
+        if eco == "npm":
+            if repo_root is None or source.get("mode") != "git" or not tree_oid or not lock_path:
+                return False
+            if not _verify_npm_lockfile_blob(repo_root, tree_oid, lock_path):
+                return False
+        else:
+            # NuGet's lockfile check explicitly notes it does not validate requested/resolved versions.
+            return False
+    return True
 
 
 def _is_exact_pin_unlocked(spec: str, ecosystem: str) -> bool:
@@ -1968,14 +2389,17 @@ def _is_exact_pin_unlocked(spec: str, ecosystem: str) -> bool:
     return True
 
 
-def has_moving_version(unit: dict[str, Any], snapshot: dict[str, Any] | None = None) -> bool:
-    """Whether any member of the unit declares an unpinned/floating/moving dependency."""
+def has_moving_version(unit: dict[str, Any], snapshot: dict[str, Any] | None = None, *, repo_root: Path | None = None) -> bool:
+    """Whether any member of the unit declares an unpinned/floating/moving dependency for resolving tools."""
     eco = str(unit.get("ecosystem") or "")
     for cond in unit.get("conditions") or []:
         code = cond.get("code") if isinstance(cond, dict) else str(cond)
         if code in ("maven_version_range", "floating_version", "nuget_floating_version"):
             return True
-    unit_locked = snapshot is not None and _unit_has_verified_lockfile(snapshot, unit)
+    members = list(unit.get("members") or [])
+    unit_locked = snapshot is not None and bool(members) and all(
+        _member_has_verified_lockfile_resolution(snapshot, m, repo_root=repo_root) for m in members
+    )
     for ref in unit.get("external_references") or []:
         val = str(ref.get("value") or "")
         version_part = val.rsplit(":", 1)[-1] if eco in ("maven", "gradle") and ":" in val else val.rsplit("@", 1)[-1] if "@" in val else val
@@ -1993,13 +2417,13 @@ def has_moving_version(unit: dict[str, Any], snapshot: dict[str, Any] | None = N
         if not _is_exact_pin_unlocked(ver, "gradle"):
             return True
     if snapshot is not None:
-        members = set(unit.get("members") or [])
+        member_set = set(members)
         for section in ((snapshot.get("profile") or {}).get("declarations") or {}, (snapshot.get("profile") or {}).get("projects") or {}):
             for proj in section.get("projects") or []:
                 pid = str(proj.get("id") or "")
-                if pid not in members:
+                if pid not in member_set:
                     continue
-                member_locked = _member_has_verified_lockfile(snapshot, unit, pid)
+                member_locked = _member_has_verified_lockfile_resolution(snapshot, pid, repo_root=repo_root)
                 for req in [*(proj.get("requirements") or []), *(proj.get("references") or [])]:
                     kind = str(req.get("kind") or "")
                     if "dependency" not in kind and "package-reference" not in kind and "requirement" not in kind:
@@ -2042,12 +2466,15 @@ def unit_cache_key(
     extra_input_digests: Iterable[tuple[str, str]] = (),
     freshness_bucket: str = "",
     materialization_mode: str = "raw-git-tree-blobs-v1",
+    repo_root: Path | None = None,
+    content_keyed_static: bool = False,
 ) -> str | None:
     """Derive a content-addressed cache key strictly from a complete dircue unit fingerprint.
 
-    Returns None whenever tool identity is missing, the fingerprint is incomplete,
-    any extra input digest is unverified, ancestor inputs were uninspected, or a
-    floating/moving version could resolve differently without local file edits.
+    When `content_keyed_static=True` (strictly local file inspection such as offline syft, never claiming
+    resolved=True), caches purely on local file bytes (`unit.fingerprint` + verified `extra_input_digests`)
+    under an isolated `static-content-v1` namespace.
+    For resolving/build tools (`content_keyed_static=False`), refuses any moving/unverified version specs.
     """
     if not tool or not tool_digest:
         return None
@@ -2061,14 +2488,15 @@ def unit_cache_key(
         return None
     if cov.get("local_membership") != "complete" or cov.get("local_inputs") != "complete":
         return None
-    if has_moving_version(unit, snapshot):
+    if not content_keyed_static and has_moving_version(unit, snapshot, repo_root=repo_root):
         return None
     extras_list = sorted((str(k), str(v)) for k, v in extra_input_digests)
     if any(v.startswith("unverified:") or not v for _, v in extras_list):
         return None
     res_units = (snapshot.get("map") or {}).get("resolution_units") or {}
     payload = {
-        "schema": "dircue-unit-cache-key-v3",
+        "schema": "dircue-unit-cache-key-v4",
+        "cache_mode": "static-content-v1" if content_keyed_static else "resolved-v1",
         "unit_id": unit["id"],
         "fingerprint_algorithm": fp.get("algorithm") or "sha256",
         "fingerprint_digest": fp["digest"],
@@ -2118,8 +2546,15 @@ def _valid_str_pairs(value: Any) -> list[tuple[str, str]] | None:
     return out
 
 
-def _validate_cache_provenance(prov: Any, meta: dict[str, Any]) -> str | None:
-    """Validate nested provenance fields in a cache sidecar. Returns error reason or None."""
+def _validate_cache_provenance(
+    prov: Any,
+    meta: dict[str, Any],
+    *,
+    expected_extra_input_digests: Iterable[tuple[str, str]] | None = None,
+    accepted_exit_codes: Iterable[int] | None = (0,),
+    expected_materialization_mode: str | None = None,
+) -> str | None:
+    """Validate nested provenance fields in a cache sidecar against expected runtime inputs. Returns error reason or None."""
     if not isinstance(prov, dict):
         return "invalid_provenance_type"
     origin_snap = prov.get("origin_snapshot_sha256")
@@ -2128,17 +2563,30 @@ def _validate_cache_provenance(prov: Any, meta: dict[str, Any]) -> str | None:
     origin_tree = prov.get("origin_source_tree", "")
     if not isinstance(origin_tree, str) or (origin_tree and not _GIT_OID_RE.fullmatch(origin_tree)):
         return "invalid_origin_source_tree"
-    if _valid_str_pairs(prov.get("extra_input_digests")) is None:
+    prov_extras = _valid_str_pairs(prov.get("extra_input_digests"))
+    if prov_extras is None:
         return "invalid_extra_input_digests"
+    if expected_extra_input_digests is not None and sorted(prov_extras) != sorted((str(k), str(v)) for k, v in expected_extra_input_digests):
+        return "extra_input_digests_mismatch"
     if not _is_list_of(str, prov.get("normalized_argv")):
         return "invalid_provenance_normalized_argv"
     exit_code = prov.get("exit_code", 0)
     if isinstance(exit_code, bool) or not isinstance(exit_code, int):
         return "invalid_provenance_exit_code"
-    for key in ("tool", "tool_version", "descriptor_tool_version", "tool_digest", "osv_setup", "freshness_bucket", "materialization_mode"):
+    if accepted_exit_codes is not None and exit_code not in set(accepted_exit_codes):
+        return "unaccepted_exit_code"
+    for key in ("tool", "tool_version", "descriptor_tool_version", "tool_digest", "osv_setup", "freshness_bucket", "materialization_mode", "original_report_sha256"):
         val = prov.get(key)
         if val is not None and not isinstance(val, str):
             return f"invalid_provenance_{key}"
+    if "tool" in prov and prov["tool"] != meta.get("tool"):
+        return "mismatched_provenance_tool"
+    if "tool_version" in prov and prov["tool_version"] != meta.get("tool_version"):
+        return "mismatched_provenance_tool_version"
+    if "original_report_sha256" in prov and prov["original_report_sha256"] != meta.get("original_report_sha256"):
+        return "mismatched_provenance_original_report_sha256"
+    if expected_materialization_mode is not None and prov.get("materialization_mode", "") != expected_materialization_mode:
+        return "materialization_mode_mismatch"
     for key in ("tool_digest", "osv_setup", "freshness_bucket"):
         if key in prov and prov[key] != meta.get(key, ""):
             return f"mismatched_provenance_{key}"
@@ -2195,11 +2643,15 @@ class FingerprintCache:
         prov = {
             **dict(piece.provenance),
             "origin_snapshot_sha256": origin_snap,
+            "original_report_sha256": piece.report_sha256,
+            "tool": piece.tool,
+            "tool_version": piece.tool_version,
             "tool_digest": eff_tdigest,
             "normalized_argv": eff_argv,
             "osv_setup": eff_osv,
             "freshness_bucket": freshness_bucket,
         }
+        clean_producer = {k: v for k, v in piece.producer.items() if k in ("inventory", "graph") and v in _WEAKEN_CLAIMS}
         _atomic_write(self._raw_path(cache_key), raw_report_bytes)
         _atomic_write(self._entry_path(cache_key), norm_bytes)
         meta = {
@@ -2223,7 +2675,7 @@ class FingerprintCache:
             "caller_claims_resolved": bool(piece.resolved),
             "gaps": list(piece.gaps),
             "doubts": list(piece.doubts),
-            "producer": dict(piece.producer),
+            "producer": clean_producer,
             "provenance": prov,
         }
         _atomic_write(self._meta_path(cache_key), json_bytes(meta))
@@ -2243,6 +2695,10 @@ class FingerprintCache:
         expected_argv: Iterable[str] | None = None,
         expected_osv_setup: str | None = None,
         expected_freshness_bucket: str | None = None,
+        expected_extra_input_digests: Iterable[tuple[str, str]] | None = None,
+        accepted_exit_codes: Iterable[int] | None = (0,),
+        expected_materialization_mode: str | None = None,
+        expected_resolved: bool | None = None,
     ) -> tuple[Slice, bytes] | None:
         self.last_miss_reason = ""
 
@@ -2287,10 +2743,16 @@ class FingerprintCache:
             return miss("invalid_freshness_bucket")
         if not isinstance(meta.get("caller_claims_resolved"), bool):
             return miss("invalid_caller_claims_resolved")
+        if expected_resolved is not None and meta["caller_claims_resolved"] != expected_resolved:
+            return miss("caller_claims_resolved_mismatch")
         if meta.get("has_raw_original") is not True:
             return miss("missing_paired_raw_original")
         if not _is_list_of(str, meta.get("normalized_argv")) or not _is_list_of(str, meta.get("gaps")) or not _is_list_of(str, meta.get("doubts")):
             return miss("invalid_list_fields")
+        producer = meta.get("producer")
+        if producer is not None:
+            if not isinstance(producer, dict) or any(k not in ("inventory", "graph") or v not in _WEAKEN_CLAIMS for k, v in producer.items()):
+                return miss("invalid_producer_claims")
         if expected_tool and meta.get("tool") != expected_tool:
             return miss("tool_mismatch")
         if expected_tool_digest and meta.get("tool_digest") != expected_tool_digest:
@@ -2304,7 +2766,12 @@ class FingerprintCache:
         orig_sha = meta.get("original_report_sha256")
         if not isinstance(orig_sha, str) or not _SHA256_RE.fullmatch(orig_sha):
             return miss("invalid_original_report_sha256")
-        prov_err = _validate_cache_provenance(meta.get("provenance"), meta)
+        prov_err = _validate_cache_provenance(
+            meta.get("provenance"), meta,
+            expected_extra_input_digests=expected_extra_input_digests,
+            accepted_exit_codes=accepted_exit_codes,
+            expected_materialization_mode=expected_materialization_mode,
+        )
         if prov_err is not None:
             return miss(prov_err)
         if not raw_file.is_file():
@@ -2333,11 +2800,13 @@ class FingerprintCache:
         )
         piece = make_slice(
             subject, doc, res, report_sha256=orig_sha,
-            expected_paths=expected_paths, foreign_paths=foreign_paths, provenance=meta["provenance"],
+            expected_paths=expected_paths, provenance=meta["provenance"],
         )
         if admit_slice_root(piece, expected_roots):
             return miss("wrong_root_identity")
-        producer = meta.get("producer")
-        if isinstance(producer, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in producer.items()):
-            piece.producer = {**piece.producer, **producer}
+        if isinstance(producer, dict):
+            # Merge only valid weakening claims (incomplete beats unknown).
+            for dim, val in producer.items():
+                if piece.producer.get(dim) != "incomplete":
+                    piece.producer[dim] = val
         return piece, raw_bytes

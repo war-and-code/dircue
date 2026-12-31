@@ -466,10 +466,12 @@ class HarmonizerTest(ExampleTest):
         self.assertDecision(res_mismatch, f"{unit};framework=net9.0", "disclose_unresolved", "framework_mismatch")
         self.assertIn(f"{unit};scope=all;framework=net8.0", res_mismatch["slices"])
         self.assertNotIn(f"{unit};scope=all;framework=net9.0", res_mismatch["slices"])
-        # Substituting win-x64 for requested linux-x64 is also rejected.
+        # Substituting win-x64 for requested linux-x64 is also rejected (disclosed under its qualified config label).
         rt_items = [self.attach(report("1.0.0", "Shim:8"), base, unit, name="rt", scope="all", framework="net8.0", runtime="linux-x64")]
         bad_rt = {unit: lambda d: result("t", report("2.0.0", "Shim:8"), scope="all", framework="net8.0", runtime="win-x64", has_resolved_graph=True)}
-        self.assertDecision(self.update(base, head, rt_items, bad_rt, out="rt-mismatch"), unit, "disclose_unresolved", "runtime_mismatch")
+        res_rt = self.update(base, head, rt_items, bad_rt, out="rt-mismatch")
+        self.assertDecision(res_rt, f"{unit};framework=net8.0;runtime=linux-x64", "disclose_unresolved", "runtime_mismatch")
+        self.assertDecision(res_rt, f"{unit};framework=net9.0", "disclose_unresolved", "framework_mismatch")
 
     # Files that no project owns
 
@@ -914,6 +916,7 @@ class HarmonizerTest(ExampleTest):
             raw_dn = cdx_bytes(dn_doc("1.0.0", n))
             slc = S.make_slice(subj, dn_doc("1.0.0", n), result("t", dn_doc("1.0.0", n), scope="all", framework=fw, has_resolved_graph=True, tool_digest=tool_sha), report_sha256=S.sha256_bytes(raw_dn))
             slc.provenance["origin_snapshot_sha256"] = snap_a_sha
+            slc.provenance["materialization_mode"] = "raw-git-tree-blobs-v1"
             ck = S.unit_cache_key(snap_a_doc, S.snapshot_units(snap_a_doc)[dn_unit], tool="t", tool_digest=tool_sha, scope="all", framework=fw, freshness_bucket="2026-W52")
             if ck:
                 self.assertTrue(cache.store(ck, slc, tool_digest=tool_sha, freshness_bucket="2026-W52", raw_report_bytes=raw_dn))
@@ -1184,9 +1187,9 @@ class HarmonizerTest(ExampleTest):
             "packages": {"": {"name": "web", "version": "1.0.0", "dependencies": {"chalk": "^5.3.0"}}, "node_modules/chalk": {"version": "5.3.0"}},
         }) + "\n"
         s_locked = json.loads(self.snapshot({"web/package.json": package_json("web", {"chalk": "^5.3.0"}), "web/package-lock.json": matching_lock}, "ok-locked").read_bytes())
-        self.assertIsNotNone(S.unit_cache_key(s_locked, S.snapshot_units(s_locked)["npm:web/package.json"], tool="t", tool_digest=tool_sha))
+        self.assertIsNotNone(S.unit_cache_key(s_locked, S.snapshot_units(s_locked)["npm:web/package.json"], tool="t", tool_digest=tool_sha, repo_root=self.repo))
         s_stale = json.loads(self.snapshot({"web/package.json": package_json("web", {"chalk": "^5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"})}, "stale-lock").read_bytes())
-        self.assertIsNone(S.unit_cache_key(s_stale, S.snapshot_units(s_stale)["npm:web/package.json"], tool="t", tool_digest=tool_sha))
+        self.assertIsNone(S.unit_cache_key(s_stale, S.snapshot_units(s_stale)["npm:web/package.json"], tool="t", tool_digest=tool_sha, repo_root=self.repo))
 
         # Standalone JAR scanner upgrade (syft 1.0.0 -> 2.0.0) triggers rescan (NOT verbatim carry!).
         jar_snap = self.snapshot({"vendor/plugin.jar": self.jar("plugin", "1.0.0")}, "jar-up")
@@ -1317,11 +1320,39 @@ class HarmonizerTest(ExampleTest):
         self.assertGreater(audit_c["summary"]["unique_matches"], 0)
         self.assertEqual(audit_c["reports"][0]["source_status"], "matched_assertion")
 
-        # Independent fresh runs at BOTH B and C -> compare scoped vertices, directed edges, coverage, AND archive subject!
+        # Independent verification at B and C:
+        #   1) Fixed expected scoped vertices AND directed edges (independent of harmonizer code!)
+        #   2) Direct archive subject check (reactor/vendor/big.jar by its own subject root bom-ref & occurrence)
+        #   3) Independent fresh harmonizer AND orchestrate.run_pipeline full-generation reference!
+        expected_b_edges = {
+            f"{rx_unit};scope=runtime": {("pkg:maven/org.example/reactor@1.0.0?type=jar", "pkg:maven/org.example/core@1.0.0?type=jar")},
+            f"{dn_unit};scope=all;framework=net8.0": {("pkg:nuget/App@1.0.0", "pkg:nuget/LibA@2.0.0"), ("pkg:nuget/LibA@2.0.0", "pkg:nuget/Shim@8")},
+        }
+        for root_key, want_edges in expected_b_edges.items():
+            self.assertEqual(reachable_purl_edges(res_b["harmonized_sbom"], root_key), want_edges)
+        big_jar_id_b = next(e["id"] for e in json.loads(snap_b.read_bytes())["targets"]["entries"] if e["path"] == "reactor/vendor/big.jar")
+        self.assertIn(f"{big_jar_id_b};scope=all", res_b["slices"])
+        big_comp_b = next(c for c in res_b["harmonized_sbom"]["components"] if c.get("bom-ref", "").startswith(f"{big_jar_id_b};scope=all#"))
+        self.assertEqual(big_comp_b["purl"], "pkg:maven/org.example/big@2.0.0")
+        self.assertEqual(big_comp_b["evidence"]["occurrences"], [{"location": "reactor/vendor/big.jar"}])
+
+        expected_c_edges = {
+            f"{rx_unit};scope=runtime": {("pkg:maven/org.example/reactor@1.0.0?type=jar", "pkg:maven/org.example/core@1.0.0?type=jar")},
+            f"{dn_unit};scope=all;framework=net8.0": {("pkg:nuget/App@1.0.0", "pkg:nuget/LibA@1.0.0"), ("pkg:nuget/LibA@1.0.0", "pkg:nuget/Shim@8")},
+            f"{dn_unit};scope=all;framework=net9.0": {("pkg:nuget/App@1.0.0", "pkg:nuget/LibA@1.0.0"), ("pkg:nuget/LibA@1.0.0", "pkg:nuget/Shim@9")},
+            f"{web_unit};scope=runtime": {("pkg:npm/web@1.0.0", "pkg:npm/chalk@5.3.0")},
+        }
+        for root_key, want_edges in expected_c_edges.items():
+            self.assertEqual(reachable_purl_edges(res_c["harmonized_sbom"], root_key), want_edges)
+        big_jar_id_c = next(e["id"] for e in json.loads(snap_c.read_bytes())["targets"]["entries"] if e["path"] == "reactor/vendor/big.jar")
+        self.assertIn(f"{big_jar_id_c};scope=all", res_c["slices"])
+        big_comp_c = next(c for c in res_c["harmonized_sbom"]["components"] if c.get("bom-ref", "").startswith(f"{big_jar_id_c};scope=all#"))
+        self.assertEqual(big_comp_c["purl"], "pkg:maven/org.example/big@2.0.0")
+        self.assertEqual(big_comp_c["evidence"]["occurrences"], [{"location": "reactor/vendor/big.jar"}])
+
         fresh_b = self.update(snap_b, snap_b, [], gen_b, out="gate-fresh-b", freshness_bucket="2026-W52")
         self.assertEqual(coverage(res_b["harmonized_sbom"]), coverage(fresh_b["harmonized_sbom"]))
-        self.assertEqual(component_purls(res_b["harmonized_sbom"]), component_purls(fresh_b["harmonized_sbom"]))
-        for root_key in (f"{rx_unit};scope=runtime", f"{dn_unit};scope=all;framework=net8.0"):
+        for root_key in expected_b_edges:
             self.assertEqual(reachable_purl_vertices(res_b["harmonized_sbom"], root_key), reachable_purl_vertices(fresh_b["harmonized_sbom"], root_key))
             self.assertEqual(reachable_purl_edges(res_b["harmonized_sbom"], root_key), reachable_purl_edges(fresh_b["harmonized_sbom"], root_key))
         fresh_c = self.update(
@@ -1330,10 +1361,26 @@ class HarmonizerTest(ExampleTest):
             out="gate-fresh-c", freshness_bucket="2026-W52",
         )
         self.assertEqual(coverage(res_c["harmonized_sbom"]), coverage(fresh_c["harmonized_sbom"]))
-        self.assertEqual(component_purls(res_c["harmonized_sbom"]), component_purls(fresh_c["harmonized_sbom"]))
-        for root_key in (f"{rx_unit};scope=runtime", f"{dn_unit};scope=all;framework=net8.0", f"{dn_unit};scope=all;framework=net9.0", f"{web_unit};scope=runtime"):
+        for root_key in expected_c_edges:
             self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], root_key), reachable_purl_vertices(fresh_c["harmonized_sbom"], root_key))
             self.assertEqual(reachable_purl_edges(res_c["harmonized_sbom"], root_key), reachable_purl_edges(fresh_c["harmonized_sbom"], root_key))
+
+        # Independent full-pipeline reference (orchestrate.run_pipeline, separate from harmonize.py!) on C's web + reactor + big.jar!
+        self.commit(files_c)
+        pipe_c = O.run_pipeline(
+            self.binary, self.repo, self.dir / "gate-pipe-c", ALL_TIERS, build_runner(),
+            lambda tool, subj, path, eco, kind: (
+                result(tool, rx_doc, has_resolved_graph=True) if subj == rx_unit
+                else result(tool, web_doc, has_resolved_graph=True) if subj == web_unit
+                else result(tool, dn_doc("1.0.0", "8"), scope="all", framework="net8.0", has_resolved_graph=True) if subj == dn_unit
+                else result("syft", jar_doc("2.0.0"), scope="all", scan_root="reactor/vendor")
+            ),
+            context_file=ctx_b, extra_snapshot_args=["--target-file-bytes", "4096"],
+        )
+        for root_key in (f"{rx_unit};scope=runtime", f"{web_unit};scope=runtime", f"{dn_unit};scope=all;framework=net8.0"):
+            self.assertEqual(reachable_purl_edges(res_c["harmonized_sbom"], root_key), reachable_purl_edges(pipe_c["merged_sbom"], root_key))
+        pipe_big = next(c for c in pipe_c["merged_sbom"]["components"] if c.get("bom-ref", "").startswith(f"{big_jar_id_c};scope=all#"))
+        self.assertEqual(pipe_big["purl"], "pkg:maven/org.example/big@2.0.0")
 
         # Negative control: mutate one directed edge (App -> Shim:8 -> LibA instead of App -> LibA -> Shim:8)
         # while keeping the EXACT same vertex set -> prove edge oracle catches it while vertex oracle alone would not!
@@ -1551,6 +1598,174 @@ class HarmonizerTest(ExampleTest):
         (nonempty / "stale.json").write_text("{}", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "must be empty"):
             H.harmonize(self.binary, snap_p, snap_p, [], nonempty, lambda *_: None)
+
+    # Round 5 adversarial regressions (Astra R5 #2, #3, #5 & Gate)
+
+    def test_single_surviving_admitted_root_sheds_foreign_shared_graph_r5_3(self) -> None:
+        api, gone = "maven:api/pom.xml", "maven:gone/pom.xml"
+        base = self.snapshot({"api/pom.xml": pom("api", [("apilib", "1.0.0")])}, "r5-single-base")
+        doc, roots = shared_report(
+            (api, resolved_bom("api:1.0.0", {"api:1.0.0": ["apilib:1.0.0"], "apilib:1.0.0": []})),
+            (gone, resolved_bom("gone:1.0.0", {"gone:1.0.0": ["gonelib:1.0.0"], "gonelib:1.0.0": []})),
+        )
+        # Admit ONLY api while root_refs maps BOTH api and gone -> MUST shed gone & gonelib and disclose leftover!
+        item = self.attach(doc, base, api, name="r5-single-shared", root_refs=roots)
+        res = self.update(base, base, [item], out="r5-single-out")
+        self.assertFalse(res["verbatim_reuse"])
+        self.assertIn("baseline_components_without_owner:2", res["gaps"])
+        self.assertEqual(component_purls(res["harmonized_sbom"]), purls("api:1.0.0", "apilib:1.0.0"))
+        self.assertNotIn("pkg:maven/org.example/gone@1.0.0?type=jar", component_purls(res["harmonized_sbom"]))
+        self.assertNotIn("pkg:maven/org.example/gonelib@1.0.0?type=jar", component_purls(res["harmonized_sbom"]))
+        self.assertEqual(coverage(res["harmonized_sbom"]), "incomplete")
+
+    def test_runner_transitions_qualified_static_cdxgen_and_explicit_pair_policy_r5_2(self) -> None:
+        unit = "nuget:app/App.csproj"
+        files_v1 = {"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0"), "README.md": "v1"}
+        files_v2 = {**files_v1, "README.md": "v2"}
+
+        # 1. Qualified -> Static: Save two authoritative net8.0 & net9.0 graphs with distinct native deps,
+        #    change ONLY README, run Syft-only incremental CLI -> 0 Syft calls, BOTH native deps preserved!
+        snap_q1 = self.snapshot(files_v1, "r5-q1")
+        dn_q = lambda n: resolved_bom("App:1.0.0", {"App:1.0.0": ["LibA:1.0.0"], "LibA:1.0.0": [f"Native{n}:1.0.0"], f"Native{n}:1.0.0": []}, NUGET)
+        self.update(
+            snap_q1, snap_q1, [],
+            {unit: lambda d: result("dotnet-CycloneDX", dn_q(d["framework"][3]), scope="all", framework=d["framework"], has_resolved_graph=True)},
+            out="r5-auth-bundle",
+        )
+        counter = self.dir / "r5_tr_cnt.txt"
+        syft_script = self.dir / "r5_tr_syft.py"
+        syft_script.write_text(
+            "import json, pathlib, sys\n"
+            "ctr = pathlib.Path(sys.argv[1])\n"
+            "ctr.write_text(str(int(ctr.read_text()) + 1 if ctr.exists() else 1))\n"
+            "out = pathlib.Path(next(a for a in sys.argv if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
+            "doc = {'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'metadata':{'component':{'type':'file','bom-ref':'r','name':'app'}},'components':[{'type':'library','bom-ref':'c','name':'LibA','version':'1.0.0','purl':'pkg:nuget/LibA@1.0.0','properties':[{'name':'syft:location:0:path','value':'/app/App.csproj'}]}]}\n"
+            "out.write_text(json.dumps(doc), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        syft_bin = write_launcher(self.dir, "syft", sys.executable, syft_script, counter)
+        self.commit(files_v2)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(H.main(["--dircue", str(self.binary), "--base", str(self.dir / "r5-auth-bundle"), "--tool", f"syft={syft_bin}", "--out", str(self.dir / "r5-q-to-static"), str(self.repo)]), 0)
+        self.assertFalse(counter.exists(), "Syft must NOT run when authoritative qualified baselines are unchanged!")
+        q2s_doc = json.loads((self.dir / "r5-q-to-static" / "harmonized.cdx.json").read_text(encoding="utf-8"))
+        self.assertIn("pkg:nuget/Native8@1.0.0", component_purls(q2s_doc))
+        self.assertIn("pkg:nuget/Native9@1.0.0", component_purls(q2s_doc))
+        self.assertEqual(O.read_bundle(self.dir / "r5-q-to-static")["unresolved"], [])
+
+        # 2. Build-enabled fallback (syft + cdxgen, --sdk dotnet --allow-build-execution):
+        #    Full CLI retains 1 unqualified cdxgen report + 2 unresolved frameworks; README-only incremental CLI makes 0 calls!
+        cdx_cnt = self.dir / "r5_cdx_cnt.txt"
+        cdx_script = self.dir / "r5_cdx_stub.py"
+        cdx_script.write_text(
+            "import json, pathlib, sys\n"
+            "ctr = pathlib.Path(sys.argv[1])\n"
+            "ctr.write_text(str(int(ctr.read_text()) + 1 if ctr.exists() else 1))\n"
+            "args = sys.argv[2:]\n"
+            "out = pathlib.Path(args[args.index('--output') + 1])\n"
+            "doc = {'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'metadata':{'component':{'type':'application','bom-ref':'pkg:nuget/App@1.0.0','name':'App','version':'1.0.0','purl':'pkg:nuget/App@1.0.0'}},'components':[{'type':'library','bom-ref':'pkg:nuget/LibA@1.0.0','name':'LibA','version':'1.0.0','purl':'pkg:nuget/LibA@1.0.0'}]}\n"
+            "out.write_text(json.dumps(doc), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        cdx_bin = write_launcher(self.dir, "cdxgen", sys.executable, cdx_script, cdx_cnt)
+        self.commit(files_v1)
+        common_cdx = ["--dircue", str(self.binary), "--tool", f"syft={syft_bin}", "--tool", f"cdxgen={cdx_bin}", "--sdk", "dotnet", "--allow-build-execution"]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(O.main([*common_cdx, "--out", str(self.dir / "r5-cdx-base"), str(self.repo)]), 0)
+        self.assertEqual(int(cdx_cnt.read_text()), 1)
+        self.assertEqual(len(O.read_bundle(self.dir / "r5-cdx-base")["reports"]), 1)
+        self.commit(files_v2)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(H.main([*common_cdx, "--base", str(self.dir / "r5-cdx-base"), "--out", str(self.dir / "r5-cdx-inc"), str(self.repo)]), 0)
+        self.assertEqual(int(cdx_cnt.read_text()), 1)  # ZERO extra calls!
+        self.assertEqual(len(O.read_bundle(self.dir / "r5-cdx-inc")["reports"]), 1)
+
+        # 3. Static -> Qualified transition: reload unqualified bundle on a configuration-capable library runner -> produces BOTH net8.0 and net9.0!
+        s_snap, s_items = H.baselines_from_bundle(self.dir / "r5-cdx-inc")
+        s_reqs = H.bundle_required_configurations(self.dir / "r5-cdx-inc")
+        res_s2q = self.update(
+            s_snap, s_snap, s_items,
+            {unit: lambda d: result("dotnet-CycloneDX", dn_q(d["framework"][3]), scope="all", framework=d["framework"], has_resolved_graph=True)},
+            out="r5-static-to-q", required_configurations=s_reqs,
+        )
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(set(res_s2q["slices"]), {f"{unit};scope=all;framework=net8.0", f"{unit};scope=all;framework=net9.0"})
+        self.assertIn("pkg:nuget/Native8@1.0.0", component_purls(res_s2q["harmonized_sbom"]))
+        self.assertIn("pkg:nuget/Native9@1.0.0", component_purls(res_s2q["harmonized_sbom"]))
+
+        # 3b. Unchanged Qualified -> Qualified transition: reload qualified bundle after README edit -> 0 calls, both configs intact!
+        snap_q2 = self.snapshot(files_v2, "r5-q2")
+        q2q_snap, q2q_items = H.baselines_from_bundle(self.dir / "r5-static-to-q")
+        q2q_reqs = H.bundle_required_configurations(self.dir / "r5-static-to-q")
+        res_q2q = self.update(q2q_snap, snap_q2, q2q_items, {}, out="r5-q-to-q", required_configurations=q2q_reqs)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(set(res_q2q["slices"]), {f"{unit};scope=all;framework=net8.0", f"{unit};scope=all;framework=net9.0"})
+        self.assertEqual(res_q2q["unresolved_cases"], [])
+
+        # 3c. Partial failure -> recovery: net8.0 succeeds, net9.0 fails -> reload on README edit retries ONLY net9.0 (1 call) -> reload again (0 calls)!
+        res_pf = self.update(
+            snap_q1, snap_q1, [],
+            {unit: lambda d: result("dotnet-CycloneDX", dn_q("8"), scope="all", framework="net8.0", has_resolved_graph=True) if d["framework"] == "net8.0" else None},
+            out="r5-pf-1",
+        )
+        self.assertEqual(set(res_pf["slices"]), {f"{unit};scope=all;framework=net8.0"})
+        self.assertEqual({(r["framework"], r["status"]) for r in res_pf["required_configurations"]}, {("net8.0", "handled"), ("net9.0", "unresolved")})
+        pf_snap, pf_items = H.baselines_from_bundle(self.dir / "r5-pf-1")
+        pf_reqs = H.bundle_required_configurations(self.dir / "r5-pf-1")
+        res_rec = self.update(
+            pf_snap, snap_q2, pf_items,
+            {unit: lambda d: result("dotnet-CycloneDX", dn_q(d["framework"][3]), scope="all", framework=d["framework"], has_resolved_graph=True)},
+            out="r5-pf-2", required_configurations=pf_reqs,
+        )
+        self.assertEqual(self.calls, [unit])  # ONLY net9.0 invoked (1 call)!
+        self.assertEqual(set(res_rec["slices"]), {f"{unit};scope=all;framework=net8.0", f"{unit};scope=all;framework=net9.0"})
+        self.assertEqual(res_rec["unresolved_cases"], [])
+        rec_snap, rec_items = H.baselines_from_bundle(self.dir / "r5-pf-2")
+        res_rec2 = self.update(rec_snap, snap_q2, rec_items, {}, out="r5-pf-3", required_configurations=H.bundle_required_configurations(self.dir / "r5-pf-2"))
+        self.assertEqual(self.calls, [])
+
+        # 4. Explicit two-pair policy (net8.0/linux-x64 + net9.0/linux-arm64) MUST NOT expand into cross-pairs on reload,
+        #    and a new explicit policy cleanly supersedes persisted requirements (even a strict 1-pair subset)!
+        snap_pair = self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0", "linux-x64;linux-arm64")}, "r5-pair")
+        dn_pr = lambda fw, rt: resolved_bom("App:1.0.0", {"App:1.0.0": ["LibA:1.0.0"], "LibA:1.0.0": [f"N-{fw}-{rt}:1.0.0"], f"N-{fw}-{rt}:1.0.0": []}, NUGET)
+        pair_policy = [("all", "net8.0", "linux-x64"), ("all", "net9.0", "linux-arm64")]
+        res_p1 = self.update(
+            snap_pair, snap_pair, [],
+            {unit: lambda d: result("t", dn_pr(d["framework"], d["runtime"]), scope="all", framework=d["framework"], runtime=d["runtime"], has_resolved_graph=True)},
+            out="r5-pair-b1", explicit_configurations={unit: pair_policy},
+        )
+        self.assertEqual(set(res_p1["slices"]), {f"{unit};scope=all;framework=net8.0;runtime=linux-x64", f"{unit};scope=all;framework=net9.0;runtime=linux-arm64"})
+        # Reload without repeating explicit_configurations -> ZERO calls, ZERO cross-pairs fabricated!
+        p1_snap, p1_items = H.baselines_from_bundle(self.dir / "r5-pair-b1")
+        p1_reqs = H.bundle_required_configurations(self.dir / "r5-pair-b1")
+        res_p2 = self.update(p1_snap, snap_pair, p1_items, {}, out="r5-pair-b2", required_configurations=p1_reqs)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(set(res_p2["slices"]), {f"{unit};scope=all;framework=net8.0;runtime=linux-x64", f"{unit};scope=all;framework=net9.0;runtime=linux-arm64"})
+        # Supersede with a strict 1-pair explicit policy [(all, net8.0, linux-arm64)] -> replaces persisted requirements cleanly AND stays 1-pair on next reload!
+        res_p3 = self.update(
+            p1_snap, snap_pair, p1_items,
+            {unit: lambda d: result("t", dn_pr(d["framework"], d["runtime"]), scope="all", framework=d["framework"], runtime=d["runtime"], has_resolved_graph=True)},
+            out="r5-pair-b3", required_configurations=p1_reqs, explicit_configurations={unit: [("all", "net8.0", "linux-arm64")]},
+        )
+        self.assertEqual(set(res_p3["slices"]), {f"{unit};scope=all;framework=net8.0;runtime=linux-arm64"})
+        p3_snap, p3_items = H.baselines_from_bundle(self.dir / "r5-pair-b3")
+        res_p4 = self.update(p3_snap, snap_pair, p3_items, {}, out="r5-pair-b4", required_configurations=H.bundle_required_configurations(self.dir / "r5-pair-b3"))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(set(res_p4["slices"]), {f"{unit};scope=all;framework=net8.0;runtime=linux-arm64"})
+
+    def test_excluded_go_source_and_capped_unassigned_in_harmonizer_r5_5(self) -> None:
+        demo = HERE.parent / "sbom-pipeline" / "fixtures" / "polyglot-demo" / "cmd" / "orders"
+        snap_go = self.snapshot({"go.mod": (demo / "go.mod").read_bytes(), "go.sum": (demo / "go.sum").read_bytes(), "tools/main.go": (demo / "main.go").read_bytes()}, "r5-h-go")
+        for label, excl in (("tools", {"tools": "no tools"}), ("gosum", {"go.sum": "no sum"})):
+            with self.subTest(label=label):
+                res = self.update(snap_go, snap_go, [], out=f"r5-h-go-{label}", exclude_paths=excl)
+                self.assertEqual(self.calls, [])
+                self.assertDecision(res, "go:go.mod", "exclude_by_policy")
+        snap_cap = self.snapshot({"a.jar": self.jar("a", "1.0.0"), "vcpkg.json": '{"name":"n"}\n'}, "r5-h-cap", extra_args=["--target-rows", "1"])
+        res_cap = self.update(snap_cap, snap_cap, [], out="r5-h-cap-out", exclude_paths={"vcpkg.json": "excluded native"})
+        self.assertDecision(res_cap, "unassigned:vcpkg.json", "exclude_by_policy", "excluded native")
+        self.assertIn("excluded_by_policy:vcpkg.json", res_cap["gaps"])
+        self.assertIn("target_enumeration_incomplete", res_cap["gaps"])
 
 
 if __name__ == "__main__":
