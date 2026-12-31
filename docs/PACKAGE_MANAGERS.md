@@ -97,6 +97,7 @@ Dircue says where the projects are and what each one is missing. It does not res
 - **godep and govendor**: The manifest records exact revisions.
 - **Liquibase**: Migration inputs, not packages.
 - **mise**: Tool versions, not libraries.
+- **NuGet**: The [project inventory](PROJECTS.md) lists `.sqlproj`, `.wixproj` and `.vcxproj` files, but they do not become units. A `packages.config` or lockfile next to one appears under `unassigned`.
 - **Other pyproject.toml tools**: Hatch, Flit, Setuptools and others. The manifest does not name the tool that would write a lockfile.
 - **pip**: A fully pinned file can serve as a lockfile, but its content does not show that it is complete.
 - **Pixi**: Also read from `[tool.pixi]` in `pyproject.toml`.

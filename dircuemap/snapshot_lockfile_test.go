@@ -142,7 +142,7 @@ func TestLockfileModuleRefinesUnits(t *testing.T) {
 
 func TestEveryPackageUnitAnswersForItsLockfile(t *testing.T) {
 	s, err := dircuemap.ReadSnapshot(saveFixture(t, map[string]string{
-		"java/pom.xml": `<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>`,
+		"java/pom.xml":        `<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>`,
 		"gradle/build.gradle": "dependencies { implementation 'a:b:1' }\n", "go/go.mod": "module example.org/a\ngo 1.23\n", "py/requirements.txt": "requests==2.31.0\n",
 		"php/composer.json": "{}", "ruby/Gemfile": "gem 'rake'\n", "tf/main.tf": "", "nix/flake.nix": "{}", "sql/flyway.conf": "", "scala/build.sbt": "", "swift/Package.swift": "",
 	}, snapshotOptions()))
