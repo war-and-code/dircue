@@ -93,31 +93,70 @@ func TestCacheBoundsAndPrunePreserveForeignFiles(t *testing.T) {
 	}
 }
 
-func TestCacheUnavailablePathsAndNonregularEntries(t *testing.T) {
+func TestMissingCacheInventory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := filepath.Join("new", "cache")
+	s := New(dir)
+	want := Stats{Complete: true}
+	if stats := s.Stats(); stats != want {
+		t.Fatalf("missing cache: %+v", stats)
+	}
+	if stats, err := s.Prune(0); err != nil || stats != want {
+		t.Fatalf("prune missing cache: %+v %v", stats, err)
+	}
+	if _, err := os.Stat("new"); !os.IsNotExist(err) {
+		t.Fatalf("inventory created a directory: %v", err)
+	}
+}
+
+func TestCacheUnavailablePaths(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "file")
 	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s := New(filepath.Join(blocker, "child"))
+	for _, p := range []string{blocker, filepath.Join(blocker, "child"), filepath.Join(blocker, "child", "cache")} {
+		checkUnavailable(t, p)
+	}
+}
+
+func checkUnavailable(t *testing.T, p string) {
+	t.Helper()
+	s := New(p)
 	if s.Stats().Complete {
-		t.Fatal("unreadable inventory claimed complete")
+		t.Fatalf("unreadable inventory %q claimed complete", p)
 	}
 	if _, err := s.Prune(0); err == nil {
-		t.Fatal("unreadable inventory pruned")
+		t.Fatalf("unreadable inventory %q pruned", p)
 	}
 	s.Put(Key{Observer: "x"}, "value")
 	var v string
 	if s.Get(Key{Observer: "x"}, &v) {
-		t.Fatal("unavailable cache hit")
+		t.Fatalf("unavailable cache %q hit", p)
 	}
-	s = New(dir)
+}
+
+func TestCacheDanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(filepath.Join(dir, "absent"), link); err != nil {
+		t.Skip(err)
+	}
+	checkUnavailable(t, link)
+	checkUnavailable(t, filepath.Join(link, "child"))
+}
+
+func TestCacheNonregularEntries(t *testing.T) {
+	s := New(t.TempDir())
+	var v string
 	k := Key{Observer: "symlink"}
 	file := filepath.Join(s.dir, relativeName(k))
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+	s.Put(k, "value")
+	target := filepath.Join(s.dir, "target")
+	if err := os.Rename(file, target); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(blocker, file); err != nil {
+	if err := os.Symlink(target, file); err != nil {
 		t.Skip(err)
 	}
 	if s.Get(k, &v) {

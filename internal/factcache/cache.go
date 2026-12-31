@@ -280,13 +280,36 @@ type item struct {
 	size, modified int64
 }
 
+// Windows can report "path not found" when an ancestor is a regular
+// file. Only an absent path below a directory represents an empty cache.
+// Lstat keeps a dangling link from looking like a missing component.
+func missingCacheDir(dir string, openErr error) bool {
+	if !os.IsNotExist(openErr) {
+		return false
+	}
+	for current := dir; ; {
+		info, err := os.Lstat(current)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				info, err = os.Stat(current)
+			}
+			return current != dir && err == nil && info.IsDir()
+		}
+		parent := filepath.Dir(current)
+		if !os.IsNotExist(err) || parent == current {
+			return false
+		}
+		current = parent
+	}
+}
+
 func (s *Store) Stats() Stats {
 	if s == nil {
 		return Stats{Complete: true}
 	}
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {
-		return Stats{Complete: os.IsNotExist(err)}
+		return Stats{Complete: missingCacheDir(s.dir, err)}
 	}
 	defer root.Close()
 	stats, _ := inspect(root, nil)
@@ -370,7 +393,7 @@ func (s *Store) Prune(maxBytes int64) (Stats, error) {
 	}
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if missingCacheDir(s.dir, err) {
 			return Stats{Complete: true}, nil
 		}
 		return Stats{}, err
