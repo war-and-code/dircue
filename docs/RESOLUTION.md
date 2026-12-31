@@ -12,33 +12,20 @@ The Go equivalent sets `ResolutionUnits` on [the map options](GO_API.md). The de
 
 ## Reading the inventory
 
-The `multi-ecosystem-local-inputs-v2` rule set supports Maven, Gradle, npm, pnpm, Yarn, Bun, NuGet, Go, Python, Ruby, Pub, Cargo, Composer, Swift, Mix, sbt, Terraform/OpenTofu, Helm, dbt, Flyway and Liquibase. Check the rule set and `inventory_complete` before interpreting an empty inventory. For example, v2 enumerates [Cargo workspaces and lockfiles](CARGO_RESOLUTION.md) with or without a namespace rule. Earlier inventories cannot establish Cargo absence.
+The `multi-ecosystem-local-inputs-v2` rule set supports Maven, Gradle, npm, pnpm, Yarn, Bun, NuGet, Go, Python, Ruby, Pub, Cargo, Composer, Swift, Mix, sbt, Terraform/OpenTofu, Helm, dbt, Flyway and Liquibase with their own ownership rules. Since 2.0.0 the other entries in [supported package managers](PACKAGE_MANAGERS.md) form one unit for each directory. Check the rule set and `inventory_complete` before interpreting an empty inventory. For example, v2 enumerates [Cargo workspaces and lockfiles](CARGO_RESOLUTION.md) with or without a namespace rule. Earlier inventories cannot establish Cargo absence.
 
 See [Gradle inputs and solution groups](GRADLE_SOLUTION_INVENTORY.md), [Composer](COMPOSER_RESOLUTION.md) and [additional inputs](ADDITIONAL_RESOLUTION_INPUTS.md) for the supported forms. Some adapters always report partial coverage because evaluating build logic would require running inspected code.
 
-With `--resolution-units`, an unclaimed lockfile appears in
-`resolution_units.unassigned` with reason `unowned_lockfile`. A recognized
-manifest without a model uses `unmodeled_manifest`. Both carry `sha256` on a
-complete read. Saved snapshot comparison can detect a byte change even without
-`--targets`. Missing digests leave identity unverified. These entries establish
-neither a project owner nor a resolved package graph.
+With `--resolution-units`, `resolution_units.unassigned` lists the files that belong to no unit. Each entry carries `sha256` on a complete read, so saved snapshot comparison can detect a byte change even without `--targets`. A missing digest leaves identity unverified. These entries establish neither a project owner nor a resolved package graph.
 
-Recognized names include the following.
+| Reason | Meaning |
+| --- | --- |
+| `unowned_lockfile` | A known lockfile without a manifest that claims it. |
+| `unrecognized_lockfile_name` | A name such as `tool.lock` or `tool-lock.json` that no supported package manager uses. The repository may use one that dircue does not know. The name alone does not prove that the file is a lockfile. |
+| `unmodeled_manifest` | A Gradle version catalog without a build. |
+| `adapter_manifest_uninspected` | A manifest that could not be read or grouped. |
 
-- Locks include `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`,
-  `pnpm-lock.yaml`, `bun.lock`, `deno.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`,
-  `uv.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml`, `conda-lock.yml`,
-  `conda-lock.yaml`, `gradle.lockfile`, `maven_install.json`, `packages.lock.json`,
-  `paket.lock`, `Gemfile.lock`, `composer.lock`, `mix.lock`, `pubspec.lock`, `Podfile.lock`,
-  `Package.resolved`, `conan.lock`, `renv.lock`, `Chart.lock`, `.terraform.lock.hcl`
-  and `flake.lock`.
-- Other inputs include `environment.yml`, `environment.yaml`, `Podfile`, `conanfile.txt`,
-  `conanfile.py`, `vcpkg.json`, `ivy.xml`, `paket.dependencies`, `bower.json` and
-  unclaimed Gradle catalogs such as `libs.versions.toml`.
-
-The resolution inventory does not recognize `project.assets.json`, `app.deps.json`,
-`app.nuspec`, `flake.nix`, `docker-compose.yml` or `.github/workflows/ci.yml` as
-standalone resolution inputs. Other observers can still identify those files.
+[Supported package managers](PACKAGE_MANAGERS.md) lists every recognized manifest and lockfile name. The inventory does not recognize `project.assets.json`, `app.deps.json`, `app.nuspec`, `docker-compose.yml` or `.github/workflows/ci.yml` as standalone resolution inputs. Other observers can still identify those files.
 
 A semicolon-separated NuGet item list requires MSBuild evaluation.
 `nuget-id-list-withheld` marks the omitted list and qualifies link coverage.
@@ -49,6 +36,61 @@ For Maven, the inventory uses the following ownership rules. Each root has an ID
 For example, if A and B share a local parent POM, editing that parent changes both fingerprints. Editing a README leaves them alone. A BOM imported by coordinate alone stays visible even if its contents are unavailable. External input coverage remains unknown. Only selected `pom.xml` files contribute bytes to `maven-local-inputs-v1`. Registry state, settings, profile activation, plugin behavior and resolver versions are outside the digest. A match establishes equality of the observed local inputs under the stated rules.
 
 Read `inventory_complete`, `unassigned`, unit coverage and reason codes before using a result. A missing, capped, ambiguous or changing input can prevent a complete fingerprint. An uninspected system-scoped JAR or a possible BOM import with unresolved qualifiers leaves the affected unit partial. A skipped subtree qualifies the inventory when it could contain a selected manifest. Installed npm contents under `node_modules` are excluded from declaration selection. The reader uses the same bytes as the declaration parser. It never runs a build or follows a manifest symlink. A live directory cannot provide an atomic snapshot. Select a Git revision when you need repeatable input.
+
+## Lockfile state
+
+Since 2.0.0 each unit has a `lockfile` object. It says whether the package manager supports a lockfile, whether the selected source contains one and, if not, where it would be. Flyway and Liquibase units omit it because migrations are not packages.
+
+```json
+"lockfile": {
+  "manager": "poetry",
+  "support": "default",
+  "state": "missing",
+  "expected_paths": ["services/api/poetry.lock"],
+  "paths": [],
+  "reasons": []
+}
+```
+
+| Field | Values |
+| --- | --- |
+| `manager` | The package manager, which can be more specific than the unit's ecosystem. `unknown` means that the project does not name one. |
+| `support` | `default` when normal use writes a lockfile, `opt_in` when the project or a separate command has to ask for it, `none` when the manager has no lockfile, and `unknown` with an unknown manager. |
+| `state` | `observed`, `missing`, `indeterminate` or `not_applicable`. |
+| `expected_paths` | Where the manager would write a lockfile that is absent. With an unknown manager, one path for each likely tool. |
+| `paths` | Observed lockfiles. Each one is also an input of the unit. |
+| `reasons` | Codes that qualify the state. Later releases can add more, so treat an unfamiliar code as a qualification. |
+
+`missing` is the only state that says a lockfile could exist and does not. It requires a declared dependency, a manager that supports lockfiles and no sign that the lockfile is elsewhere. `indeterminate` means that dircue cannot tell. Never read it as `missing` or as a pass. `not_applicable` covers managers without lockfiles, such as Maven and Go, and projects without declared dependencies.
+
+An observed lockfile is present. Its content can still be stale or invalid. A workspace has one unit, so its members never appear as separate missing lockfiles. With separate lockfiles for each member, `state` is `observed` when any member has one, and `members_without_lockfile` and `expected_paths` name the others.
+
+| Reason | Effect |
+| --- | --- |
+| `disabled_by_setting`, `locking_enabled`, `locking_not_enabled` | Explain an absent lockfile. |
+| `package_manager_assumed` | No Node project file names a manager. Dircue uses the enclosing project's manager or npm. |
+| `members_without_lockfile` | Some members of an observed unit have no lockfile. |
+| `no_declared_dependencies`, `lockfile_not_supported`, `packages_config_lists_versions` | No lockfile is expected. |
+| `dependencies_unknown` | The manifest is a program, uses dynamic dependencies or could not be read. |
+| `package_manager_unknown`, `several_package_managers`, `other_manager_lockfile`, `other_manager_project` | More than one tool could own the project. |
+| `lockfile_location_configured`, `lockfile_settings_uninspected`, `rush_configuration_unresolved` | A setting can move or rename the lockfile. |
+| `ancestor_workspace_uninspected`, `ancestor_project`, `monorepo_tool_unevaluated`, `nested_lockfiles`, `workspace_root_unobserved`, `possible_owner_elsewhere`, `root_module_unconfirmed`, `competing_roots` | Another project can hold the lockfile. |
+| `build_logic_uninspected` | Convention code can enable locking or move the lockfile. |
+| `vendored_source` | The project sits below a directory such as `vendor` or `third_party`. |
+| `inventory_incomplete`, `adapter_limit`, `git_subtree_ancestor_inputs_uninspected` | Not every relevant file was read. |
+| `expected_paths_truncated` | The list of expected paths is shortened. |
+| `lockfile_association_unresolved` | The npm and NuGet [lockfile module](LOCKFILES.md) could not tie the file to the project. |
+
+List each project that could commit a lockfile and has none:
+
+```sh
+dircue map --resolution-units --json . |
+  jq -r '.resolution_units.units[] | select(.lockfile.state == "missing") | [.id, .lockfile.support, .lockfile.expected_paths[]] | @tsv'
+```
+
+Select a Git revision to ask what is committed. A directory scan also sees untracked and ignored files, so a lockfile that exists only on disk counts as observed there. Scan from the repository root. A directory scan of one workspace member cannot see the lockfile above it.
+
+Dircue does not install packages or generate lockfiles. The same page shows which other tools read each package manager, so you can pass a unit's `root` and `paths` to one of them.
 
 ## Maven lookup and uncertainty
 
@@ -145,7 +187,7 @@ Unit IDs combine the ecosystem and the selected root manifest path. A file can c
 | `nuget-local-inputs-v1` | Each C#, F# or VB project retains a separate restore unit. Literal project references bring their own applicable inputs. The reader follows selected `.props` and `.targets` imports, nearest automatic files, ancestor NuGet configs and conventional locks. | Conditions, redirects, dynamic imports, imported project references, competing lock owners and case ambiguity can leave a unit partial. Target frameworks remain in project bytes. The inventory does not predict a restore result for each framework. |
 | `go-local-inputs-v1` | A standalone `go.mod` or literal `go.work` use members supply the applicable `go.sum` and `go.work.sum`. A local replacement contributes its target `go.mod`. | Replacement-only modules do not supply their own checksums or further replacement rules. Missing or out-of-tree targets, duplicate module identities and competing workspaces limit coverage. |
 | `python-local-inputs-v1` | Requirements environments follow literal includes and constraints. Explicit uv workspace members and exclusions group selected pyprojects. Local source packages contribute selected build metadata. Pipfile owns its own Pipfile.lock. | Markers and extras remain in hashed declarations. Unevaluated `setup.py`, `setup.cfg`, Pipfile and unmodeled configuration stay partial. Conditional sources and overlapping environments cannot establish a single resolved environment. |
-| `ruby-local-inputs-v1` | Gemfiles and standalone gemspecs remain separately attributable. A Gemfile includes its lock and can reference local gemspecs or a literal `eval_gemfile` target. | The reader follows only a small whole-file grammar of simple calls and comments. Ruby remains unevaluated, so the inventory exposes individual input hashes and withholds a complete unit fingerprint. |
+| `ruby-local-inputs-v1` | Gemfiles, `gems.rb` files and standalone gemspecs remain separately attributable. A Gemfile includes its lock and can reference local gemspecs or a literal `eval_gemfile` target. | The reader follows only a small whole-file grammar of simple calls and comments. Ruby remains unevaluated, so the inventory exposes individual input hashes and withholds a complete unit fingerprint. |
 | `pub-local-inputs-v1` | A standalone pubspec or a literal workspace with `resolution: workspace` members owns its lock. Local path dependency manifests and selected override files contribute. | Glob patterns, repeated package names, missing member resolution, invalid lock structure, nested locks and unevaluated overrides stay partial. |
 
 Uncertain ancestor membership in a Node, Go or uv workspace prevents unclaimed descendants from establishing independent complete fingerprints. For Node packages the reader also checks member and ancestor `.npmrc` files. Unmodeled configuration redirects, classic `.yarnrc`, Bun locks and `rush.json` qualify the affected unit. The Go adapter includes selected `vendor/modules.txt` files for the workspace and its main modules.
@@ -162,7 +204,7 @@ The project-specific `packages.<project>.lock.json` takes precedence over `packa
 
 A file with a `.txt` or `.in` suffix is a standalone candidate if its basename starts with `requirements` or `constraints`, or if its immediate directory is `requirements`. Other selected text files are read by this adapter only through reachable `-r` or `-c` links, including transitive links. The reader also recognizes the corresponding long options. Short options can use equals signs, as in `-r=base.txt` and `-c=constraints.txt`.
 
-A pyproject can own adjacent `uv.toml`, `uv.lock`, `poetry.lock`, `setup.cfg` and `setup.py`. The reader retains `pdm.lock` and `pylock.toml` as evidence with unmodeled lock semantics. A referenced local source can contribute its pyproject and adjacent setup files to several environments. Its own package lock does not govern the importer. Nested uv workspace roots retain their separate claims. Setting `tool.uv.managed` to false prevents automatic uv ownership.
+A pyproject can own adjacent `uv.toml`, `uv.lock`, `poetry.lock`, `setup.cfg` and `setup.py`. The reader retains `pdm.lock`, `pixi.lock`, `requirements.lock`, `pylock.toml` and `pylock.<name>.toml` as evidence with unmodeled lock semantics. A referenced local source can contribute its pyproject and adjacent setup files to several environments. Its own package lock does not govern the importer. Nested uv workspace roots retain their separate claims. Setting `tool.uv.managed` to false prevents automatic uv ownership.
 
 ### Limits and cost
 
