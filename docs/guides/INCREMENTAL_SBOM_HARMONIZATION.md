@@ -36,14 +36,24 @@ python3 docs/examples/sbom-harmonizer/harmonize.py \
   --out /tmp/sbom-pr-a \
   /tmp/polyglot-demo
 
-# Scenario B: Pull request updates web/package.json and web/package-lock.json (chalk 5.3.0 -> 5.4.1).
+# Scenario B: Pull request updates web/package.json and web/package-lock.json (chalk 5.3.0 -> 5.4.1),
+# updating both the version/tarball URL and chalk@5.4.1's real npm registry SHA-512 integrity hash.
 # cmd/orders (Go) and services/api (Maven) carry forward whole from /tmp/sbom-base;
 # only web/ is regenerated whole and re-audited against HEAD.
 python3 -c '
-import pathlib
-for f in ("web/package.json", "web/package-lock.json"):
-    p = pathlib.Path("/tmp/polyglot-demo") / f
-    p.write_text(p.read_text().replace("5.3.0", "5.4.1"))
+import json, pathlib
+root = pathlib.Path("/tmp/polyglot-demo/web")
+pkg = json.loads((root / "package.json").read_text())
+pkg["dependencies"]["chalk"] = "5.4.1"
+(root / "package.json").write_text(json.dumps(pkg, indent=2) + "\n")
+lock = json.loads((root / "package-lock.json").read_text())
+lock["packages"][""]["dependencies"]["chalk"] = "5.4.1"
+lock["packages"]["node_modules/chalk"].update({
+    "version": "5.4.1",
+    "resolved": "https://registry.npmjs.org/chalk/-/chalk-5.4.1.tgz",
+    "integrity": "sha512-zgVZuo2WcZgfUEmsn6eO3kINexW8RAE4maiQ8QNs8CtpPCSyMiYsULR3HQYkm3w8FIA3SberyMJMSldGsW+U3w==",
+})
+(root / "package-lock.json").write_text(json.dumps(lock, indent=2) + "\n")
 '
 git -C /tmp/polyglot-demo add web && git -C /tmp/polyglot-demo commit -m "bump chalk"
 
@@ -105,11 +115,13 @@ python3 docs/examples/sbom-pipeline/orchestrate.py \
   --rev "$HEAD_REV" --tool syft --out /tmp/pr-diff-head /tmp/polyglot-demo
 ```
 
+- **Full and incremental policy parity:** Both `orchestrate.py` and `harmonize.py` share the exact same ordered per-tool loop (`orchestrate.run_unit`): for each eligible generator in planner order, check the fingerprint cache for **that** tool first and run **that** tool on miss before falling back to a weaker tool's cache or scan. An incremental run with a working higher-ranked generator never settles for a weaker cached fallback when a full run would invoke the higher-ranked generator.
+
 - **Platform categories and fingerprints:** When uploading SARIF results to a code-scanning platform, give the authoritative lane and the PR differential lane distinct SARIF categories and stable rule/package fingerprints so PR runs do not interfere with default-branch alert lifecycles.
 
 ### 2. Use `dircue`'s complete unit fingerprint as a content-addressed cache key
 
-`dircue`'s strongest primitive for incremental reuse is `map.resolution_units.units[].fingerprint`. Store each verified per-unit SBOM atomically (`tmp` + `os.replace`) in a content-addressed cache keyed on:
+`dircue`'s strongest primitive for incremental reuse is `map.resolution_units.units[].fingerprint`. Store each verified per-unit SBOM **paired with its verified raw original bytes** (`<key>.raw.json`) atomically (`tmp` + `os.replace`) in a content-addressed cache keyed on:
 
 ```text
 SHA-256(
@@ -117,12 +129,13 @@ SHA-256(
   + fingerprint.digest
   + fingerprint.rule_set
   + adapter_version
-  + tool + executable_or_image_sha256
+  + tool + composite_tool_digest (executable + code/wrapper payloads + descriptor version)
   + redacted_normalized_argv + osv_setup
   + scope + framework + runtime
   + unit_context_sha256 + all_member_contexts
-  + extra_input_digests (unit Git tree OID for source-reading tools; nested standalone target digests)
+  + extra_input_digests (unit Git tree OID for source-reading tools; complete nested target digests for directory scans)
   + freshness_bucket
+  + materialization_mode
 )
 ```
 
@@ -130,10 +143,12 @@ Only allow a cache write or cache hit when **all** of the following hold:
 - `unit.fingerprint.status == "complete"` and `unit.fingerprint.digest` is present.
 - `unit.coverage.local_membership == "complete"` and `unit.coverage.local_inputs == "complete"`.
 - `selection.ancestor_inputs_uninspected` is `false` and `git_subtree_ancestor_inputs_uninspected` is absent.
-- Real tool identity (`tool` + executable/image SHA-256) is known.
-- No moving or floating version is present (blocking Maven `-SNAPSHOT`, `LATEST`, `RELEASE`, version ranges like `[1,3)`, NuGet `*` wildcards, and unlocked npm/Python/Cargo ranges).
-- Every extra input read by the generator is bound: for **source-reading generators** like `cyclonedx-gomod` (which filters modules by `.go` imports beyond `go.mod`/`go.sum`), bind the unit folder's Git tree OID; for directory-scanned units containing loose standalone targets, exclude or bind those targets.
-- The caller's `freshness_bucket` matches and `--baseline-expired` is not set.
+- Real composite tool identity (`tool` + `tool_digest`) is known.
+- No moving or floating version is present. When a member lacks a verified matching lockfile, apply an **exact-pin allowlist**: block Maven `-SNAPSHOT`, `LATEST`, `RELEASE`, and ranges (`[1,3)`), NuGet `*` wildcards and ranges, npm `^`/`~`/`1.x`/`1.2`/tags (`beta`), Python single-token ranges (`requests>=2.0`), and Cargo bare versions (`foo = "1.2.3"`, which Cargo treats as `^1.2.3`).
+- Every extra input read by the generator is complete and verified (any `unverified:*` nested standalone target digest or unavailable source tree disables caching and carry-forward rather than comparing two `unverified` markers as equal).
+- `materialization_mode` matches (`raw-git-tree-blobs-v1` bypasses `.gitattributes` CRLF/smudge rewrites so scanned bytes match Git blob digests).
+- The caller's `freshness_bucket` matches **exactly** (adopting a bucket on an unbucketed baseline, dropping a bucket, or rotating buckets all invalidate reuse) and `--baseline-expired` is not set.
+- Malformed or schema-invalid cache sidecars (including parseable JSON with wrong field types or bad digest syntax) are treated cleanly as disclosed misses, never crashes.
 - **Read-only PR access:** Only trusted default-branch jobs write to the shared cache; pull-request runners pass `--cache-read-only` so an untrusted PR cannot poison cache entries.
 
 A fingerprint cache handles `A -> B -> C` history jumps, cross-branch PRs, and reverted commits without hunting for a single ancestor baseline commit, while `dircue compare` explains *why* a unit missed cache and tracks loose standalone artifacts and unassigned manifests. It also cuts external registry traffic (reducing Maven Central HTTP 429 throttling).
@@ -160,8 +175,10 @@ dircue reconcile /tmp/base-snapshot.json \
 Check these fields before trusting any baseline slice:
 - **Source proof:** Every baseline attachment must explicitly state its producing `snapshot_sha256` or `source_tree` (40-hex SHA-1 or 64-hex SHA-256 in bindings; note `dircue snapshot --source git` currently supports SHA-1 repositories). Never fill in a missing `snapshot_sha256` from the snapshot under review. Note that a matching caller assertion or bundle hash checks integrity against corruption, not producer authentication. Confirm `reports[].source_status == "matched_assertion"`.
 - **Attachment batching:** `dircue reconcile` accepts at most **32** reports, **16 MiB** per report, **64 MiB** total attachment bytes, and **1,024** bindings per invocation. Batch larger baseline sets and binary-split if `omitted_rows` or `omitted_components` is nonzero.
+- **Unified admission across fresh, cached, and baseline slices:** Saved baselines pass the identical official CycloneDX `1.5`/`1.6`/`1.7` schema gate, observed-path validation, and strict root-identity admission check (`group`, `name`, literal `version`) as fresh generator output. A wrong-project baseline sharing a direct dependency is refused with `wrong_root_identity` even on an unchanged commit.
 - **Integrity, roots, and contexts:** Inspect `reports[].conflicting_identities`, `reports[].components[].hash_conflict`, `opaque_nodes`, `unresolved_refs`, `ambiguous`, `inventory_coverage`, `graph_coverage`, `comparisons[]`, and every binding's `root_status` (`missing` or `ambiguous` refuses reuse!) and `context_status` (`mismatch` refuses reuse!). Compare **both** unit-level context digests **and** every member-level context digest (so changing the second module's profile in a Maven reactor always triggers regeneration).
-- **Generator upgrades and freshness rotation:** If the same generator upgraded (`syft` 1.58.0 -> 1.60.0), changed binary digest/arguments/`osv_setup`, or if `--freshness-bucket` rotated (or `--baseline-expired` is passed), invalidate baseline reuse so incremental output matches a fresh run.
+- **Required configuration persistence (`required_configurations`):** Persist every required `(subject_id, scope, framework, runtime)` configuration and its status (`handled`/`unresolved`/`excluded`) inside `bundle.json` separately from surviving reports, and reconcile against head snapshot declarations (such as `.NET` `TargetFrameworks`). If `net9.0` fails at commit `B` while `net8.0` succeeds, commit `C` (even a `README.md`-only edit) carries `net8.0` forward and **retries `net9.0`** (or keeps it `unresolved`) rather than silently becoming `complete` with only `net8.0`. Framework additions, removals, and renames (`net9.0 -> net10.0`) update the required configuration set automatically.
+- **Generator upgrades and freshness transitions:** Check the **actual producing tool** for both resolution units and standalone targets whenever that tool is still available on the current runner (preserving the deliberate exception for an unavailable authoritative baseline tool on a lighter PR runner). If the producing tool upgraded (`syft` 1.58.0 -> 1.60.0), changed composite binary/wrapper digest, arguments, `osv_setup`, or `materialization_mode`, or if `--freshness-bucket` changed in any direction (`"" -> bucket`, `bucket -> ""`, or `bucket1 -> bucket2`) or `--baseline-expired` is passed, invalidate baseline reuse so incremental output matches a fresh run.
 - **Spec-version compatibility:** If a baseline contains CycloneDX `1.7` slices and the update targets `--spec-version 1.6`, refuse reuse of those `1.7` slices cleanly (`baseline_spec_newer_than_target_spec`) and regenerate at `1.6` (or disclose unresolved) rather than crashing or relabeling.
 - **Conflicting baselines:** If two supplied baseline reports describe the same `(subject, scope, framework, runtime, context)` tuple, refuse both deterministically (independent of input order) and regenerate.
 
@@ -190,9 +207,9 @@ Evaluate every resolution unit, standalone target, container definition, and una
 
 | Case | Condition from `changes.json`, baseline audit, and cache | Action |
 | --- | --- | --- |
-| **1. Unchanged unit** | Baseline source proven, `status == "unchanged"`, all unit and member contexts match, no floating/moving versions, no nested standalone target changed inside a directory-scanned unit, unit source tree unchanged for source-reading tools (`cyclonedx-gomod`), same generator version/config/bucket, and baseline agrees with base snapshot (or verified complete-fingerprint cache hit). | Carry forward the unit SBOM whole (preserving its immutable `generation_record` and raw `reports/<sha>.json`), or return a single external baseline verbatim **only** when zero subjects were retired, refused, unowned, or overstated by the producer. Zero generator calls; feed into fresh downstream vulnerability analysis. |
-| **2. Added, changed, or removed unit** | Unit `added`, `changed`, or `removed` (including any structural or direct-dependency change). | **Added/changed:** replace the unit whole (checking each requested `(scope, framework, runtime)` strictly and retaining independent successful configurations if a sibling fails). **Removed:** retire only when head `inventory_complete` proves absence; otherwise disclose `unresolved`. |
-| **3. Standalone artifacts and archives** | `targets.entries[]` shows loose archives, binaries, or OCI layouts (`container_definition` and `unassigned` always stay unresolved). | Carry forward an unchanged standalone artifact **only** when proven present in the baseline **and** whole-file identity is complete (`identity_coverage == "complete"`) **and** `status == "unchanged"` (or `enclosing_archive_unchanged`). Rescan added, changed, or prefix-only `unverified` artifacts. Mark nested archive members covered **only** if the parent archive succeeded, had `membership == "complete"`, **and** its SBOM contains evidence of that child entry. |
+| **1. Unchanged unit** | Baseline source proven, `status == "unchanged"`, all required configurations present, passes unified schema/root admission, all unit and member contexts match, no floating/moving versions, no changed or `unverified` nested standalone target inside a directory-scanned unit without positive `--exclude` receipt, verified unit source tree unchanged for source-reading tools (`cyclonedx-gomod`, failing closed if `repo_root` is unavailable), same generator version/config/bucket/materialization, and baseline agrees with base snapshot (or verified complete-fingerprint cache hit). | Carry forward the unit SBOM whole (preserving its immutable `generation_record` and raw `reports/<sha>.json`), or return a single external baseline verbatim **only** when zero fresh runs and zero cache hits occurred, the delivered configuration set equals the exact reused baseline set, zero subjects were retired/refused/unowned, zero unredacted secrets or schema errors exist, and producer claims are not overstated. Zero generator calls; feed into fresh downstream vulnerability analysis. |
+| **2. Added, changed, or removed unit** | Unit `added`, `changed`, or `removed` (including any structural, direct-dependency, or target-framework change). | **Added/changed:** resolve missing/changed configurations whole using the shared ordered planner-then-cache loop (checking each requested `(scope, framework, runtime)` strictly, retaining independent successful configurations, and persisting failures in `required_configurations`). **Removed:** retire only when head `inventory_complete` proves absence; otherwise disclose `unresolved`. |
+| **3. Standalone artifacts and archives** | `targets.entries[]` shows loose archives, binaries, or OCI layouts (`container_definition` and `unassigned` always stay unresolved). | Carry forward an unchanged standalone artifact **only** when proven present in the baseline, whole-file identity is complete (`identity_coverage == "complete"`), `status == "unchanged"` (or `enclosing_archive_unchanged`), and the scanning tool has not upgraded. Rescan added, changed, or prefix-only `unverified` artifacts. Mark nested archive members covered **only** if the parent archive succeeded, had `membership == "complete"`, **and** its SBOM contains an explicit location matching both the enclosing archive and full normalized member chain (`:` or `!/`). |
 | **4. Partial, unpinned, conflicting, or capped evidence** | Incompatible scopes, `unmappable` or omitted entries (`resolution_units.omitted > 0`, `targets.omitted > 0`, `unassigned.omitted > 0`), `observed_bytes` mismatch, context or root mismatch, `git_subtree_ancestor_inputs_uninspected`, floating versions, unowned components or dropped cross-slice `provides` edges in a shared baseline, or invalid generator output on exit `0`. | Refuse narrow reuse and silent pruning. Regenerate the affected scope whole or disclose `incomplete`/`unknown` honestly in `compositions` and caller accounting. |
 
 ### Why sub-unit graph surgery fails (and why the resolution unit is the smallest safe boundary)
@@ -232,7 +249,7 @@ Follow four strict rules whenever assembling per-unit slices into a combined Cyc
 
 ## 5. Post-Merge Verification and Shadow-Rollout Discipline
 
-Audit every reused and regenerated slice individually (batched within 32 reports), assemble `harmonized.cdx.json`, and then audit those **exact delivered bytes** offline against `head-snapshot.json` (re-writing and re-auditing if final reconciliation contradicts any slice claim):
+Audit every reused and regenerated slice individually (batched within 32 reports), assemble `harmonized.cdx.json`, self-verify the written bundle via `read_bundle()`, and audit those **exact delivered bytes** offline against the bundle's `snapshot.json` (re-writing and re-auditing if final reconciliation contradicts any slice claim):
 
 ```sh
 dircue reconcile /tmp/sbom-pr-b/snapshot.json \
@@ -243,8 +260,8 @@ dircue reconcile /tmp/sbom-pr-b/snapshot.json \
 ```
 
 Separate executable checks from rollout controls:
-- **Automated post-merge checks (run on every update):**
-  - Zero duplicate or dangling `bom-ref`s across `components`, `services`, `dependencies`, and `compositions` (`document_problems`), plus full official CycloneDX `1.5`/`1.6`/`1.7` JSON Schema validation (including SPDX IDs and hash hex lengths).
+- **Automated post-merge checks (run automatically on every update):**
+  - Automatic offline official CycloneDX `1.5`/`1.6`/`1.7` JSON Schema validation (including SPDX IDs, JSF-0.82 signatures, property names, and hash hex lengths) plus zero duplicate or dangling `bom-ref`s across `components`, `services`, `dependencies`, and `compositions` (`document_problems`), cross-checked in Linux CI against pinned upstream `jsonschema` + `referencing`.
   - Zero scoped declarations present in an individual slice audit that disappeared from the combined deliverable (`lost_in_combined_document`).
   - Zero `missing_from_report`, `version_conflict`, `conflicting_identities`, `hash_conflict`, `root_status=missing`, or `context_status=mismatch` findings on any unit marked `complete`.
   - On deterministic fixtures with the same generator versions and settings, exact equality of per-root reachable vertices and directed edges (checked by an independent graph oracle) against a fresh full-generation run, and byte-for-byte identity when using deterministic tool outputs.

@@ -423,9 +423,11 @@ class PipelineTest(ExampleTest):
         def issues(location: str, **options) -> list[str]:
             return S.validate_report(cdx_bytes(syft_bom("/scan", [("pkg:nuget/a@1", location)])), **options)[1]
 
-        # Two projects can share a directory. A lockfile there may be either's, but the other project file is not.
-        shared = {"expected_paths": {"app/One.csproj"}, "foreign_paths": {"app/Two.csproj"}}
+        # Observed lockfiles are included in expected_paths by unit_paths(unit, snapshot); foreign project files are rejected.
+        shared = {"expected_paths": {"app/One.csproj", "app/packages.lock.json"}, "foreign_paths": {"app/Two.csproj"}}
         self.assertEqual([issues(p, **shared) for p in ("app/One.csproj", "app/packages.lock.json", "app/Two.csproj")], [[], [], ["wrong_target_output"]])
+        # Astra #1: An unobserved lockfile basename (e.g. package-lock.json in a Maven directory) MUST NOT be admitted.
+        self.assertEqual(issues("services/api/package-lock.json", expected_paths={"services/api/pom.xml"}), ["wrong_target_output"])
         # A standalone file is only itself or what is inside it.
         jar = {"expected_paths": {"lib/a.jar"}, "same_directory": False}
         self.assertEqual([issues(p, **jar) for p in ("lib/a.jar", "lib/a.jar:inner/b.jar", "lib/b.jar")], [[], [], ["wrong_target_output"]])
@@ -515,7 +517,9 @@ class PipelineTest(ExampleTest):
 
     def test_components_without_a_bom_ref_survive(self) -> None:
         doc = syft_bom("/scan", [("pkg:maven/org.example/http-core@2.4.1", "/pom.xml"), ("pkg:maven/org.example/b@1", "/pom.xml")])
-        doc["components"].append(dict(doc["components"][1]))  # the same package listed twice
+        second = json.loads(json.dumps(doc["components"][1]))
+        second["properties"].append({"name": "syft:package:foundBy", "value": "secondary"})
+        doc["components"].append(second)  # same PURL listed twice with distinct metadata, no bom-ref
         for component in doc["components"]:
             del component["bom-ref"]
         merged = self.one_unit(doc, scan_root="services/api", has_resolved_graph=False)["merged_sbom"]
@@ -525,9 +529,14 @@ class PipelineTest(ExampleTest):
 
     def test_paths_are_repository_relative_or_absent(self) -> None:
         self.assertEqual([S.clean_path(p) for p in ("./a/b", "a//b", ".web/x", "/etc/passwd", "../x", "a/../../x", "C:/x", "\\\\host\\x", "")], ["a/b", "a/b", ".web/x"] + [None] * 6)
-        for location, expected, issues in (("web/package-lock.json", "web/package.json", []), ("web/pom.xml", ".web/pom.xml", ["wrong_target_output"]), ("web2/pom.xml", "web/pom.xml", ["wrong_target_output"])):
+        for location, expected, issues in (
+            ("web/package-lock.json", {"web/package.json", "web/package-lock.json"}, []),
+            ("web/package-lock.json", {"web/package.json"}, ["wrong_target_output"]),
+            ("web/pom.xml", {".web/pom.xml"}, ["wrong_target_output"]),
+            ("web2/pom.xml", {"web/pom.xml"}, ["wrong_target_output"]),
+        ):
             located = syft_bom("/scan", [("pkg:npm/a@1", location)])
-            self.assertEqual(S.validate_report(cdx_bytes(located), expected_paths={expected})[1], issues)
+            self.assertEqual(S.validate_report(cdx_bytes(located), expected_paths=expected)[1], issues)
         doc = syft_bom("/tmp/build-123/services/api", [("pkg:maven/org.example/http-core@2.4.1", "/pom.xml"), ("pkg:maven/org.example/b@1", "/../../secret/x")])
         merged = self.one_unit(doc, scan_root="services/api", checkout="/tmp/build-123", has_resolved_graph=False)["merged_sbom"]
         text = json.dumps(merged)
@@ -1064,6 +1073,288 @@ class PipelineTest(ExampleTest):
         if multi_unit is not None:
             gw_planner = O.Planner(gw_doc, O.route_snapshot(self.binary, snap_gw, ALL_TIERS), build_runner())
             self.assertEqual(gw_planner.refusal(multi_unit["id"], "cyclonedx-gomod"), "multi_module_go_workspace_unsupported")
+
+    # Round 3 adversarial regressions (Astra #1, #3, #4, #5, #8, #9, #10, #12, #13)
+
+    def test_wrong_root_version_group_and_file_root_uncertainty_astra_1(self) -> None:
+        # Wrong version (api:2.0.0) and wrong group (org.other:api:1.0.0) with matching direct dependency must be rejected!
+        wrong_ver = resolved_bom("api:2.0.0", {"api:2.0.0": ["http-core:2.4.1", "foreign:1.0.0"], "http-core:2.4.1": [], "foreign:1.0.0": []})
+        res_ver = self.one_unit(wrong_ver, out="wrong-ver")
+        self.assertEqual(self.assertRow(res_ver, f"maven:{API}", status="failed")["attempted_generators"][0]["issues"], ["wrong_root_identity"])
+
+        wrong_grp = resolved_bom("api:1.0.0", {"api:1.0.0": ["http-core:2.4.1"], "http-core:2.4.1": []}, purl="pkg:maven/org.other/{}@{}?type=jar")
+        wrong_grp["components"][0]["purl"] = "pkg:maven/org.example/http-core@2.4.1?type=jar"
+        res_grp = self.one_unit(wrong_grp, out="wrong-grp")
+        self.assertEqual(self.assertRow(res_grp, f"maven:{API}", status="failed")["attempted_generators"][0]["issues"], ["wrong_root_identity"])
+
+        # Generic root without group when Maven groupId is known must be rejected (no wildcard!).
+        no_grp = resolved_bom("api:1.0.0", {"api:1.0.0": ["http-core:2.4.1"], "http-core:2.4.1": []})
+        no_grp["metadata"]["component"].pop("purl", None)
+        res_ng = self.one_unit(no_grp, out="no-grp")
+        self.assertEqual(self.assertRow(res_ng, f"maven:{API}", status="failed")["attempted_generators"][0]["issues"], ["wrong_root_identity"])
+
+        # File root claiming resolved=True preserves uncertainty (never certified complete!).
+        file_root = syft_bom("/scan", [("pkg:maven/org.example/http-core@2.4.1", "/pom.xml")])
+        file_root["dependencies"] = [{"ref": file_root["metadata"]["component"]["bom-ref"], "dependsOn": [file_root["components"][0]["bom-ref"]]}, {"ref": file_root["components"][0]["bom-ref"], "dependsOn": []}]
+        res_file = self.one_unit(file_root, out="file-root-resolved", scan_root="services/api", has_resolved_graph=True)
+        self.assertRow(res_file, f"maven:{API}", status="handled", inventory="unknown", graph="unknown")
+        self.assertIn("root_identity_unverified", self.assertRow(res_file, f"maven:{API}")["doubts"])
+
+        # Build-supplied dynamic version (${revision}) is accepted when group & artifact match!
+        dyn_pom = pom("api", [("http-core", "2.4.1")]).replace("<version>1.0.0</version>", "<version>${revision}</version>")
+        self.commit({API: dyn_pom})
+        res_dyn = self.pipeline(lambda tool, *_: result(tool, resolved_bom("api:2.5.0", {"api:2.5.0": ["http-core:2.4.1"], "http-core:2.4.1": []}), has_resolved_graph=True), out="dyn-ver")
+        self.assertRow(res_dyn, f"maven:{API}", status="handled")
+
+    def test_archive_child_evidence_requires_exact_enclosing_and_member_chain_astra_3(self) -> None:
+        self.commit({"multi.zip": archive("first/x.jar", "other/x.jar", "first/y.jar")})
+        # Parent report credits ONLY multi.zip:first/x.jar -> other/x.jar (same basename!) and first/y.jar MUST stay unresolved!
+        res = self.pipeline(
+            lambda tool, subject, path, *_: result(
+                tool,
+                syft_bom(path, [("pkg:generic/multi@1", "/multi.zip"), ("pkg:generic/x@1", "/multi.zip:first/x.jar")]),
+                scope="all", scan_root="",
+            ),
+            out="exact-member",
+        )
+        self.assertRow(res, "first/x.jar", status="excluded_by_policy")
+        self.assertRow(res, "other/x.jar", status="unresolved", population_gaps=["parent_report_lacks_child_evidence"])
+        self.assertRow(res, "first/y.jar", status="unresolved", population_gaps=["parent_report_lacks_child_evidence"])
+
+        # Explicit '!/' separator variant matches exact enclosing archive + member only, never wrong enclosing archive.
+        res_bang = self.pipeline(
+            lambda tool, subject, path, *_: result(
+                tool,
+                syft_bom(path, [("pkg:generic/multi@1", "/multi.zip"), ("pkg:generic/x@1", "/multi.zip!/first/x.jar")]),
+                scope="all", scan_root="",
+            ),
+            out="bang-sep",
+        )
+        self.assertRow(res_bang, "first/x.jar", status="excluded_by_policy")
+        self.assertRow(res_bang, "other/x.jar", status="unresolved", population_gaps=["parent_report_lacks_child_evidence"])
+
+        # Wrong enclosing archive and 3-level nested chain checks.
+        entries = {
+            "t0": {"id": "t0", "path": "outer.zip", "parent_archive": None},
+            "t1": {"id": "t1", "path": "mid.jar", "parent_archive": "t0"},
+            "t2": {"id": "t2", "path": "inner/x.jar", "parent_archive": "t1"},
+        }
+        for loc, want in (
+            ("/outer.zip:mid.jar:inner/x.jar", True),
+            ("/outer.zip!/mid.jar!/inner/x.jar", True),
+            ("/outer.zip:mid.jar:inner/x.jar:META-INF/pom.properties", True),
+            ("/wrong.zip:mid.jar:inner/x.jar", False),
+            ("/outer.zip:other.jar:inner/x.jar", False),
+            ("/outer.zip:inner/x.jar", False),
+            ("/inner/x.jar", False),
+        ):
+            with self.subTest(loc=loc):
+                slc = S.make_slice(S.Subject("t0", "target"), syft_bom("outer.zip", [("pkg:generic/x@1", loc)]), result("syft", {}, scan_root=""))
+                self.assertEqual(O._parent_slice_has_child_evidence(slc, entries["t2"], entries["t1"], entries), want)
+
+    def test_raw_git_blob_export_ignores_gitattributes_crlf_astra_4(self) -> None:
+        files = {API: pom("api", [("http-core", "2.4.1")]), ".gitattributes": "*.xml text eol=crlf\n"}
+        self.commit(files)
+        snap = json.loads(O.capture_snapshot(self.binary, self.repo, self.dir / "crlf.json")[1])
+        runner = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / "work-raw")
+        self.assertEqual(runner.materialization_mode, O.RAW_GIT_MATERIALIZATION)
+        exported = runner._export()
+        self.assertEqual((exported / API).read_bytes(), files[API].encode("utf-8"))
+        self.assertNotIn(b"\r\n", (exported / API).read_bytes())
+
+    def test_failed_higher_tool_plus_cached_fallback_writes_valid_portable_bundle_astra_5(self) -> None:
+        self.commit({API: pom("api", [("http-core", "2.4.1")])})
+        cache_dir = self.dir / "fp-cache"
+        syft_doc = syft_bom("@CWD@", [("pkg:maven/org.example/http-core@2.4.1", "/" + API)])
+        syft_script = self.dir / "syft_ok.py"
+        syft_script.write_text(
+            "import json, pathlib, sys\n"
+            "out = pathlib.Path(next(a for a in sys.argv if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
+            "out.write_text(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        doc_file = self.dir / "syft_doc.json"
+        doc_file.write_text(json.dumps(syft_doc), encoding="utf-8")
+        syft_launcher = write_launcher(self.dir, "syft", sys.executable, syft_script, doc_file)
+        fail_script = self.dir / "mvn_fail.py"
+        fail_script.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
+        mvn_launcher = write_launcher(self.dir, "mvn", sys.executable, fail_script)
+
+        # Warm cache with Syft.
+        res1 = O.run_pipeline(
+            self.binary, self.repo, self.dir / "warm", ALL_TIERS, O.RunnerCapabilities(tools={"syft"}),
+            commands={"syft": [str(syft_launcher)]}, cache_dir=cache_dir, freshness_bucket="2026-W52",
+        )
+        orig_sha = res1["handoff"]["reports"][0]["original_report_sha256"]
+        self.assertTrue((self.dir / "warm" / "reports" / f"{orig_sha}.json").is_file())
+
+        # Re-run with failing higher-ranked Maven (exit 2) + read-only cache hitting Syft fallback.
+        caps_both = O.RunnerCapabilities(tools={"cyclonedx-maven-plugin", "syft"}, sdks={"java"}, allow_build_execution=True)
+        res2 = O.run_pipeline(
+            self.binary, self.repo, self.dir / "fallback-hit", ALL_TIERS, caps_both,
+            commands={"cyclonedx-maven-plugin": [str(mvn_launcher)], "syft": [str(syft_launcher)]},
+            cache_dir=cache_dir, cache_read_only=True, freshness_bucket="2026-W52",
+        )
+        bundle2 = O.read_bundle(self.dir / "fallback-hit")
+        rep2 = bundle2["reports"][0]
+        self.assertEqual(rep2["original_report_sha256"], orig_sha)
+        self.assertEqual(rep2["original_report_path"], f"reports/{orig_sha}.json")
+        raw_bytes = (self.dir / "fallback-hit" / rep2["original_report_path"]).read_bytes()
+        self.assertGreater(len(raw_bytes), 0)
+        self.assertEqual(S.sha256_bytes(raw_bytes), orig_sha)
+        self.assertIn("cyclonedx-maven-plugin_failed", res2["handoff"]["accounting"][0]["population_gaps"])
+
+        # Direct Syft cache hit (no failing higher tool) ALSO populates portable raw original!
+        O.run_pipeline(
+            self.binary, self.repo, self.dir / "direct-hit", ALL_TIERS, O.RunnerCapabilities(tools={"syft"}),
+            commands={"syft": [str(syft_launcher)]}, cache_dir=cache_dir, cache_read_only=True, freshness_bucket="2026-W52",
+        )
+        bundle3 = O.read_bundle(self.dir / "direct-hit")
+        self.assertEqual(bundle3["reports"][0]["original_report_path"], f"reports/{orig_sha}.json")
+
+    def test_graph_closure_excludes_metadata_refs_and_requires_service_refs_astra_8(self) -> None:
+        # Unreferenced service (no bom-ref) must weaken graph from complete to incomplete!
+        unreffed_svc = resolved_bom("api:1.0.0", API_GRAPH)
+        unreffed_svc["services"] = [{"name": "worker"}]
+        res_un = self.one_unit(unreffed_svc, out="unreffed-svc")
+        self.assertEqual(subject_claims(res_un["merged_sbom"], API_KEY)[1], "incomplete")
+        self.assertNotEqual(coverage(res_un["merged_sbom"]), "complete")
+
+        # Valid bom-refs on metadata objects (license, occurrence, supplier) must NOT weaken a complete graph!
+        meta_refs = resolved_bom("api:1.0.0", API_GRAPH)
+        meta_refs["components"][0]["licenses"] = [{"license": {"id": "MIT", "bom-ref": "lic-mit"}}]
+        meta_refs["components"][0]["evidence"] = {"occurrences": [{"location": API, "bom-ref": "occ-1"}]}
+        meta_refs["components"][0]["supplier"] = {"name": "Example Org", "bom-ref": "sup-1"}
+        res_meta = self.one_unit(meta_refs, out="meta-refs")
+        self.assertEqual(subject_claims(res_meta["merged_sbom"], API_KEY), ("complete", "complete"))
+        self.assertEqual(coverage(res_meta["merged_sbom"]), "complete")
+        self.assertEqual(S.document_problems(res_meta["merged_sbom"]), [])
+        self.assertEqual(validate_official_cyclonedx(res_meta["merged_sbom"]), [])
+
+    def test_official_cyclonedx_schema_gates_runtime_delivery_astra_9(self) -> None:
+        base = resolved_bom("api:1.0.0", API_GRAPH)
+        for label, mutate in (
+            ("property-without-name", lambda d: d["components"][0].setdefault("properties", []).append({"value": "v"})),
+            ("property-null-name", lambda d: d["components"][0].setdefault("properties", []).append({"name": None, "value": "v"})),
+            ("two-license-expressions", lambda d: d["components"][0].__setitem__("licenses", [{"expression": "MIT"}, {"expression": "Apache-2.0"}])),
+        ):
+            with self.subTest(label):
+                bad = json.loads(json.dumps(base))
+                mutate(bad)
+                self.assertIsNone(S.validate_report(cdx_bytes(bad))[0])
+                self.assertTrue(S.validate_official_cyclonedx(bad))
+                self.assertTrue(validate_official_cyclonedx(bad))
+                res = self.one_unit(bad, out=f"schema-{label}")
+                self.assertNotEqual(coverage(res["merged_sbom"]), "complete")
+
+    def test_non_http_url_redaction_per_attempt_isolation_proxy_and_go_env_astra_10(self) -> None:
+        # Non-HTTP URL userinfo and ambiguous '@' path segments are redacted before delivery.
+        doc = resolved_bom("api:1.0.0", API_GRAPH)
+        doc["components"][0]["properties"] = [
+            {"name": "mirror", "value": "sftp://user:CANARY1@example.invalid/pkg"},
+            {"name": "ambiguous", "value": "https://token.dot/CANARY2@repo.example.invalid/pkg"},
+        ]
+        res = self.one_unit(doc, out="url-redact")
+        text = json.dumps(res["merged_sbom"])
+        self.assertNotIn("CANARY1", text)
+        self.assertNotIn("CANARY2", text)
+        self.assertFalse(S.contains_sensitive_text(res["merged_sbom"]))
+
+        # Per-attempt isolated cwd & HOME + credential-bearing proxy refusal + GOSUMDB/GOTOOLCHAIN preservation.
+        self.commit({API: pom("api", [("http-core", "2.4.1")])})
+        snap = json.loads(O.capture_snapshot(self.binary, self.repo, self.dir / "iso.json")[1])
+        probe = self.dir / "iso_probe.py"
+        probe_log = self.dir / "iso_log.json"
+        probe.write_text(
+            "import json, os, pathlib, sys\n"
+            "log = pathlib.Path(sys.argv[1])\n"
+            "cwd, home = pathlib.Path.cwd(), pathlib.Path(os.environ['HOME'])\n"
+            "seen_cwd = (cwd / 'marker.txt').exists()\n"
+            "seen_home = (home / 'marker.txt').exists()\n"
+            "(cwd / 'marker.txt').write_text('x'); (home / 'marker.txt').write_text('x')\n"
+            "rows = json.loads(log.read_text()) if log.exists() else []\n"
+            "rows.append({'cwd': str(cwd), 'home': str(home), 'seen_cwd': seen_cwd, 'seen_home': seen_home, 'env': dict(os.environ)})\n"
+            "log.write_text(json.dumps(rows))\n"
+            "out = pathlib.Path(next(a for a in sys.argv if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
+            "out.write_text(json.dumps({'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'components':[]}))\n",
+            encoding="utf-8",
+        )
+        os.environ["HTTPS_PROXY"] = "http://user:PROXYSECRET@proxy.example.invalid:8080"
+        os.environ["GOSUMDB"] = "off"
+        os.environ["GOTOOLCHAIN"] = "local"
+        self.addCleanup(os.environ.pop, "HTTPS_PROXY", None)
+        self.addCleanup(os.environ.pop, "GOSUMDB", None)
+        self.addCleanup(os.environ.pop, "GOTOOLCHAIN", None)
+        runner = O.CommandRunner(self.repo, snap, DESCRIPTORS / "tier1-syft.json", self.dir / "iso-work", commands={"syft": [sys.executable, str(probe), str(probe_log)]})
+        runner("syft", f"maven:{API}", "services/api", "maven", "unit")
+        runner("syft", f"maven:{API}", "services/api", "maven", "unit")
+        calls = json.loads(probe_log.read_text(encoding="utf-8"))
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0]["cwd"], calls[1]["cwd"])
+        self.assertNotEqual(calls[0]["home"], calls[1]["home"])
+        self.assertFalse(calls[1]["seen_cwd"])
+        self.assertFalse(calls[1]["seen_home"])
+        self.assertNotIn("HTTPS_PROXY", calls[0]["env"])
+        self.assertEqual(calls[0]["env"].get("GOSUMDB"), "off")
+        self.assertEqual(calls[0]["env"].get("GOTOOLCHAIN"), "local")
+
+    def test_subtree_exclude_and_single_module_go_work_astra_12(self) -> None:
+        files = {
+            API: pom("api", [("http-core", "2.4.1")]),
+            "examples/demo/package.json": package_json("demo", {"a": "1.0.0"}),
+            "examples/demo/nested/package.json": package_json("nested", {"b": "1.0.0"}),
+            "examples/demo/lib.jar": self.jar("demo-lib", "1.0.0"),
+        }
+        self.commit(files)
+        called: list[str] = []
+
+        def invoke(tool, subject, path, eco, kind):
+            called.append(path)
+            return self.generators(tool, subject, path, eco, kind)
+
+        res = self.pipeline(invoke, build_runner(exclude_paths={"examples/demo": "demo subtree"}))
+        self.assertEqual(called, ["services/api"])
+        self.assertRow(res, "npm:examples/demo/package.json", status="excluded_by_policy")
+        self.assertRow(res, "npm:examples/demo/nested/package.json", status="excluded_by_policy")
+        self.assertRow(res, "examples/demo/lib.jar", status="excluded_by_policy")
+        # Ancestor unit Syft argv explicitly excludes ./examples/demo/**!
+        snap = json.loads(O.capture_snapshot(self.binary, self.repo, self.dir / "ex-snap.json")[1])
+        runner = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / "ex-work", caps=build_runner(exclude_paths={"examples/demo": "demo"}))
+        syft_tpl = runner._template_for("syft", f"maven:{API}", "maven", "unit")
+        self.assertIn("./examples/demo/**", runner._adjusted_template_argv(syft_tpl, ".", "unit"))
+
+        # Single-module go.work at module root is allowed; multi-module and non-root go.work are refused.
+        gw_single = self.snapshot({"sub/go.work": "go 1.24\n\nuse .\n", "sub/go.mod": "module example.org/sub\n\ngo 1.24\n"}, "gw-single")
+        doc_s = json.loads(gw_single.read_bytes())
+        p_s = O.Planner(doc_s, O.route_snapshot(self.binary, gw_single, ALL_TIERS), build_runner())
+        self.assertEqual(p_s.refusal("go:sub/go.work", "cyclonedx-gomod"), "")
+        gw_offroot = self.snapshot({"go.work": "go 1.24\n\nuse ./a\n", "a/go.mod": "module example.org/a\n\ngo 1.24\n"}, "gw-offroot")
+        doc_o = json.loads(gw_offroot.read_bytes())
+        p_o = O.Planner(doc_o, O.route_snapshot(self.binary, gw_offroot, ALL_TIERS), build_runner())
+        self.assertEqual(p_o.refusal("go:go.work", "cyclonedx-gomod"), "multi_module_go_workspace_unsupported")
+
+    def test_raw_exit_code_preserved_in_generation_record_astra_13(self) -> None:
+        self.commit({API: pom("api", [("http-core", "2.4.1")])})
+        osv_doc = {
+            "bomFormat": "CycloneDX", "specVersion": "1.7", "version": 1,
+            "components": [{"bom-ref": "c1", "type": "library", "name": "org.example:http-core", "version": "2.4.1", "purl": "pkg:maven/org.example/http-core@2.4.1", "evidence": {"occurrences": [{"location": API}]}}],
+        }
+        script = self.dir / "osv_exit1.py"
+        script.write_text(
+            "import pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "out = pathlib.Path(args[args.index('--output-file') + 1])\n"
+            "out.write_text(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), encoding='utf-8')\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        doc_p = self.dir / "osv17.json"
+        doc_p.write_text(json.dumps(osv_doc), encoding="utf-8")
+        launcher = write_launcher(self.dir, "osv-scanner", sys.executable, script, doc_p)
+        caps = O.RunnerCapabilities(tools={"osv-scanner"}, allow_network_resolvers=True, osv_setup="B")
+        res = O.run_pipeline(self.binary, self.repo, self.dir / "out-exit1", ALL_TIERS, caps, spec_version="1.7", commands={"osv-scanner": [str(launcher)]})
+        self.assertEqual(res["handoff"]["reports"][0]["generation_record"]["exit_code"], 1)
+        self.assertEqual(res["handoff"]["accounting"][0]["attempted_generators"][-1]["exit_code"], 1)
 
 
 def git_files(repo: Path) -> set[str]:

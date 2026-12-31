@@ -5,11 +5,11 @@ This directory contains the runnable, offline CI-validated reference harmonizer 
 ## Contents
 
 - `harmonize.py` — zero-runtime-dependency Python reference harmonizer implementing:
-  - offline baseline intake from a saved pipeline bundle (verifying every subject and untouched `reports/<sha>.json` original), a single aggregated SBOM, or per-manifest SBOMs, with required snapshot/tree proof,
+  - offline baseline intake from a saved pipeline bundle (verifying every subject and untouched `reports/<sha256>.json` original, persisting `required_configurations` across partial failures, and enforcing the same official CycloneDX schema and root-identity admission gate as fresh intake),
   - offline `base -> head` comparison via `dircue compare` enforcing the `A -> B -> C` baseline-tree pairing rule,
-  - unified CLI and library content-addressed unit cache (`--cache-dir`, `--cache-read-only`, `FingerprintCache`) keyed on `dircue`'s complete local unit fingerprint, real tool binary SHA-256, normalized argv, full unit/member contexts, source tree OID for Go, and `freshness_bucket`,
-  - one decision per unit or standalone file and configuration: carry forward whole (preserving immutable original `generation_record` and raw reports), reuse a verified fingerprint cache hit, regenerate whole, retire when proven absent, or disclose as unresolved. An existing graph is never patched with part of a new one,
-  - batched per-slice and authoritative final `dircue reconcile` verification, injective stable `bom-ref` remapping, and honest CycloneDX `compositions`.
+  - shared ordered planner-then-cache resolution (`orchestrate.run_unit`) with `--cache-dir` / `--cache-read-only` (`FingerprintCache`) storing paired slices and raw originals, keyed on `dircue`'s complete local unit fingerprint, composite tool digest, normalized argv, full unit/member contexts, source tree OID for Go, complete nested target digests for directory scans, `materialization_mode`, and `freshness_bucket`,
+  - one decision per unit or standalone file and configuration: carry forward whole (preserving immutable original `generation_record` and raw reports), reuse a verified fingerprint cache hit, regenerate whole, retire when proven absent, or disclose as unresolved (persisting missing configurations so subsequent updates retry them). An existing graph is never patched with part of a new one,
+  - batched per-slice and authoritative final `dircue reconcile` verification, injective stable `bom-ref` remapping, honest CycloneDX `compositions`, and `read_bundle()` self-verification before returning success.
 - `test_harmonizer.py` — offline unit test suite checking these decisions against the real `dircue` v2.0.0 CLI, an independent graph-edge oracle, and the vendored official CycloneDX 1.5/1.6/1.7 schemas. No real generator runs in these tests.
 
 It shares `sbom_slices.py` and `schemas/` with [`../sbom-pipeline/`](../sbom-pipeline/), so keep the two directories side by side.

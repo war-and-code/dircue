@@ -7,10 +7,12 @@ one package can change which versions its siblings use, so an old graph is never
 patched with part of a new one.
 
 An old report is reused only when the caller says which snapshot it came from,
-dircue finds the subject unchanged since that snapshot, build contexts and tool
-identity match, and the report agrees with what the snapshot declares.
-Everything else is resolved from a verified complete-fingerprint cache or
-generated again. What cannot be generated is listed as unresolved.
+it passes the same official CycloneDX schema and root/location admission checks
+as fresh output, dircue finds the subject unchanged since that snapshot, build
+contexts and tool identity match, and the report agrees with what the snapshot
+declares. Everything else is resolved through the same ordered planner + cache
+loop as the full pipeline. What cannot be generated is listed as unresolved and
+persisted in required_configurations so later runs never forget it.
 
   python3 harmonize.py --base ../sbom-main --out ../sbom-pr --tool syft /path/to/checkout
 
@@ -34,9 +36,10 @@ sys.path.insert(0, str(HERE.parent / "sbom-pipeline"))
 import orchestrate  # noqa: E402
 from sbom_slices import (  # noqa: E402
     RECONCILE_LIMITS, ROOT, Assembled, Check, FingerprintCache, GeneratorResult, Slice, Subject, _collect_refs, _locations,
-    _rebase, accept_report, assemble, audit_slices, bindings_for, compute_reachable, dircue_json, document_problems,
-    expected_root_identities, foreign_paths, has_moving_version, json_bytes, make_slice, population_gaps, reconcile,
-    saved_contexts, settle, sha256_bytes, sha256_text, snapshot_units, unit_cache_key, unit_paths, validate_report,
+    _rebase, accept_report, admit_slice_root, assemble, audit_slices, bindings_for, compute_reachable, contains_sensitive_text,
+    default_unit_scope, dircue_json, document_problems, expected_root_identities, expected_unit_frameworks, foreign_paths,
+    has_moving_version, json_bytes, make_slice, population_gaps, reconcile, saved_contexts, settle, sha256_bytes, sha256_text,
+    snapshot_units, unit_cache_key, unit_paths, validate_official_cyclonedx, validate_report,
 )
 
 FreshSliceResult = GeneratorResult
@@ -45,6 +48,8 @@ validate_fresh_cyclonedx = validate_report
 # Called with ("regenerate_unit" or "scan_standalone_target", subject id, details). None means nothing could run.
 FreshGeneratorCallback = Callable[[str, str, dict[str, Any]], "GeneratorResult | None"]
 CacheCandidatesCallback = Callable[[dict[str, Any]], list[tuple[str, str, tuple[str, ...], str]]]
+# Ordered per-tool resolver matching orchestrate.run_unit: returns (piece, raw_bytes, outcome_tag, issues, run_count).
+UnitResolverCallback = Callable[[dict[str, Any], str, str, str], tuple[Slice | None, bytes | None, str, list[str], int]]
 
 
 @dataclass
@@ -184,7 +189,12 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
             osv_setup=str(gen_rec.get("osv_setup") or ""),
         )
 
-        def add(subject: Subject, piece: Slice) -> None:
+        def add(subject: Subject, piece: Slice) -> bool:
+            exp_roots = expected_root_identities(snapshot, units[subject.id]) if subject.id in units else None
+            root_issues = admit_slice_root(piece, exp_roots)
+            if root_issues:
+                found.refuse([subject.id], root_issues[0])
+                return False
             duplicates[subject.key] += 1
             found.pieces[subject.key] = piece
             found.source[subject.key] = item
@@ -192,6 +202,7 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
                 found.raw_originals[piece.report_sha256] = item.original_report_bytes
             elif not item.original_report_sha256:
                 found.raw_originals[piece.report_sha256] = raw
+            return True
 
         def subject_of(subject_id: str) -> Subject:
             unit = units.get(subject_id)
@@ -210,6 +221,10 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
         if len(ids) == 1:
             subject = subject_of(ids[0])
             expected, foreign = paths_of(ids[0])
+            _, path_issues = validate_report(raw, expected_paths=expected, foreign_paths=foreign, scan_root=item.scan_root, enforce_official_schema=False)
+            if path_issues:
+                found.refuse([ids[0]], f"baseline_unusable:{','.join(path_issues)}")
+                continue
             root = root_of(subject)
             if root and root not in all_refs:
                 found.refuse([ids[0]], "baseline_root_missing")
@@ -297,6 +312,20 @@ def _nested_target_snapshot(snapshot: dict[str, Any], unit: dict[str, Any]) -> l
     return out
 
 
+def _baseline_positively_excluded(piece: Slice, unit_root: str, target_path: str) -> bool:
+    """Whether a directory-scanner baseline's recorded normalized argv explicitly excluded target_path."""
+    argv = list(piece.provenance.get("normalized_argv") or ())
+    if not argv or piece.tool != "syft":
+        return False
+    prefix = "" if unit_root in ("", ".") else unit_root + "/"
+    rel = target_path[len(prefix):] if prefix and target_path.startswith(prefix) else target_path
+    want = {f"./{rel}", f"./{rel}/**"}
+    for i, tok in enumerate(argv):
+        if tok == "--exclude" and i + 1 < len(argv) and argv[i + 1] in want:
+            return True
+    return False
+
+
 def _producer_stronger_than_evaluated(doc: dict[str, Any], pieces: list[Slice]) -> bool:
     """Whether the untouched producer document asserts complete when our evaluation is weaker."""
     for comp in doc.get("compositions") or []:
@@ -304,6 +333,69 @@ def _producer_stronger_than_evaluated(doc: dict[str, Any], pieces: list[Slice]) 
             if any(p.inventory != "complete" or p.graph != "complete" for p in pieces):
                 return True
     return False
+
+
+def _load_bundle_required_configs(base_snapshot_path: Path, base_snapshot_sha: str) -> list[dict[str, Any]]:
+    """Automatically recover persisted required_configurations when base_snapshot_path comes from a bundle."""
+    bundle_path = base_snapshot_path.parent / orchestrate.BUNDLE
+    if not bundle_path.is_file():
+        return []
+    try:
+        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(bundle, dict) or (bundle.get("snapshot") or {}).get("sha256") != base_snapshot_sha:
+        return []
+    reqs = bundle.get("required_configurations")
+    return [r for r in reqs if isinstance(r, dict)] if isinstance(reqs, list) else []
+
+
+def _required_unit_configs(
+    head: dict[str, Any],
+    unit: dict[str, Any],
+    old: list[Slice],
+    persisted: list[tuple[str, str, str]],
+) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+    """Derive exact required (scope, framework, runtime) configurations for a unit at head.
+
+    Combines statically declared target frameworks (e.g. .NET TargetFrameworks),
+    persisted required configurations from the previous bundle (including failed ones),
+    and surviving baseline slices, pruning frameworks no longer declared at head.
+    """
+    default_scope = default_unit_scope(str(unit.get("ecosystem") or ""))
+    declared_fws = expected_unit_frameworks(head, unit)
+    known: set[tuple[str, str, str]] = {(p.subject.scope, p.subject.framework, p.subject.runtime) for p in old}
+    for s, fw, rt in persisted:
+        known.add((s or default_scope, fw, rt))
+
+    retired: list[tuple[str, str, str]] = []
+    if len(declared_fws) > 1:
+        wanted: set[tuple[str, str, str]] = set()
+        for fw in declared_fws:
+            matched = {c for c in known if c[1] == fw}
+            if matched:
+                wanted |= matched
+            else:
+                wanted.add((default_scope, fw, ""))
+        retired = sorted(c for c in known if c[1] and c[1] not in declared_fws)
+        return sorted(wanted), retired
+
+    if len(declared_fws) == 1:
+        uses_explicit_fw = any(fw for _, fw, _ in known)
+        if uses_explicit_fw:
+            fw = declared_fws[0]
+            matched = {c for c in known if c[1] == fw}
+            wanted = matched if matched else {(default_scope, fw, "")}
+            retired = sorted(c for c in known if c[1] and c[1] != fw)
+            return sorted(wanted), retired
+
+    if known:
+        return sorted(known), []
+    return [("", "", "")], []
+
+
+def _cfg_label(subject_id: str, framework: str, runtime: str) -> str:
+    return ";".join(x for x in (subject_id, f"framework={framework}" if framework else "", f"runtime={runtime}" if runtime else "") if x)
 
 
 def harmonize(
@@ -324,7 +416,9 @@ def harmonize(
     cache_tool: str = "",
     cache_tool_digest: str = "",
     cache_candidates: CacheCandidatesCallback | None = None,
+    unit_resolver: UnitResolverCallback | None = None,
     expected_tool_identities: Callable[[dict[str, Any], Slice], tuple[str, str, str, tuple[str, ...], str] | None] | None = None,
+    required_configurations: list[dict[str, Any]] | None = None,
     freshness_bucket: str = "",
     repo_root: Path | None = None,
     require_empty_out: bool = False,
@@ -334,33 +428,53 @@ def harmonize(
 
     `freshness_ok` is the caller's answer to a question local files cannot
     settle: could a floating version resolve differently today? `exclude_paths`
-    must repeat what the full run left out.
+    must repeat what the full run left out (segment-aware subtree matching).
     """
     started = time.monotonic()
     if require_empty_out and out_dir.exists() and any(out_dir.iterdir()):
         raise ValueError("output directory must be empty so stale subject files cannot survive")
     excluded = exclude_paths or {}
     out_dir.mkdir(parents=True, exist_ok=True)
-    base, head = (json.loads(p.read_bytes()) for p in (base_snapshot_path, head_snapshot_path))
-    head_sha = sha256_bytes(head_snapshot_path.read_bytes())
+    base_raw, head_raw = base_snapshot_path.read_bytes(), head_snapshot_path.read_bytes()
+    base, head = json.loads(base_raw), json.loads(head_raw)
+    base_sha, head_sha = sha256_bytes(base_raw), sha256_bytes(head_raw)
     head_tree = ((head.get("map") or {}).get("source") or {}).get("tree", "")
+    head_mat_mode = orchestrate.snapshot_materialization_mode(head)
     changes = compare_saved_snapshots(binary, base_snapshot_path, head_snapshot_path)
-    saved = _read_baselines(baselines, base, sha256_bytes(base_snapshot_path.read_bytes()))
+    saved = _read_baselines(baselines, base, base_sha)
     base_units, head_units = snapshot_units(base), snapshot_units(head)
     base_files, head_files = ({e["id"]: e for e in (s.get("targets") or {}).get("entries") or []} for s in (base, head))
 
+    persisted_list = required_configurations if required_configurations is not None else _load_bundle_required_configs(base_snapshot_path, base_sha)
+    persisted_by_unit: dict[str, list[tuple[str, str, str]]] = {}
+    for entry in persisted_list:
+        sid = str(entry.get("subject_id") or "")
+        if sid and entry.get("subject_kind", "unit") == "unit" and entry.get("status") != "excluded":
+            persisted_by_unit.setdefault(sid, []).append((str(entry.get("scope") or ""), str(entry.get("framework") or ""), str(entry.get("runtime") or "")))
+
     decisions: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
+    required_configs_out: list[dict[str, Any]] = []
     pieces: list[Slice] = []
     checks: dict[str, Check] = {}
     raw_reports: dict[str, bytes] = {}
     reused: set[str] = set()
     target_slices: dict[str, Slice] = {}
-    runs = avoided = 0
+    runs = avoided = cache_hits = 0
     retired_or_removed = False
     gaps = population_gaps(head)
     # What the head snapshot saw in full proves by itself that something is gone.
     seen_all = {kind: not any(g.startswith(names) for g in gaps) for kind, names in (("units", ("unit_inventory", "manifests_omitted")), ("targets", ("target",)))}
+
+    def record_req(subject_id: str, subject_kind: str, scope: str, framework: str, runtime: str, status: str) -> None:
+        required_configs_out.append({
+            "subject_id": subject_id,
+            "subject_kind": subject_kind,
+            "scope": scope,
+            "framework": framework,
+            "runtime": runtime,
+            "status": status,
+        })
 
     def decide(subject_id: str, action: str, reasons: Iterable[str], **more: Any) -> None:
         decisions.append({"subject_id": subject_id, "action": action, "reasons": sorted(set(reasons)), **more})
@@ -387,11 +501,67 @@ def harmonize(
         work = Path(scratch)
         base_checks = audit_slices(binary, base_snapshot_path, list(saved.pieces.values()), work / "base")
 
-        def reuse_reasons(subject_id: str, old: list[Slice]) -> list[str]:
-            """Every reason the saved report may not stand for this subject at head."""
+        def slice_reuse_reasons(subject_id: str, piece: Slice) -> list[str]:
+            """Every reason one saved slice may not stand at head."""
+            reasons: list[str] = []
+            head_unit = head_units.get(subject_id)
+            head_entry = head_files.get(subject_id)
+            if piece.spec_version > spec_version:
+                reasons.append("baseline_spec_newer_than_target_spec")
+            reasons += _context_reasons(piece, base, head)
+            old_bucket = str(piece.provenance.get("freshness_bucket") or "")
+            if old_bucket != freshness_bucket:
+                reasons.append("freshness_bucket_changed")
+            old_mat = str(piece.provenance.get("materialization_mode") or "")
+            if old_mat and old_mat != head_mat_mode:
+                reasons.append("materialization_mode_changed")
+            # Fail closed on nested standalone targets inside a directory-scanned unit whenever any nested target
+            # changed OR has an unverified identity without a positive exclusion receipt on the baseline.
+            if head_unit is not None and subject_id in base_units:
+                if piece.tool in ("syft", "cdxgen") or piece.tool not in orchestrate.TOOLS:
+                    base_nested = _nested_target_snapshot(base, base_units[subject_id])
+                    head_nested = _nested_target_snapshot(head, head_unit)
+                    unexcluded_base = [(p, d) for p, d in base_nested if not _baseline_positively_excluded(piece, head_unit["root"], p)]
+                    unexcluded_head = [(p, d) for p, d in head_nested if not _baseline_positively_excluded(piece, head_unit["root"], p)]
+                    if any(d.startswith("unverified:") for _, d in [*unexcluded_base, *unexcluded_head]):
+                        reasons.append("nested_standalone_target_unverified")
+                    elif unexcluded_base != unexcluded_head:
+                        reasons.append("nested_standalone_target_changed")
+            # Source-reading tools (e.g. cyclonedx-gomod) require a verified unit Git tree OID; fail closed if absent.
+            if head_unit is not None and orchestrate.TOOLS.get(piece.tool, orchestrate._UNKNOWN_TOOL).reads_source_files:
+                old_extras = dict(piece.provenance.get("extra_input_digests") or ())
+                if repo_root is None:
+                    reasons.append("source_tree_unverified")
+                else:
+                    cur_tree = orchestrate.unit_git_tree_oid(repo_root, head, head_unit["root"])
+                    if not cur_tree or old_extras.get("unit_git_tree") != cur_tree:
+                        reasons.append("unit_source_tree_changed")
+            # Check actual producing tool upgrades for BOTH units AND standalone targets.
+            subject_meta = head_unit if head_unit is not None else head_entry
+            if subject_meta is not None and expected_tool_identities is not None:
+                exp = expected_tool_identities(subject_meta, piece)
+                if exp is not None:
+                    exp_tool, exp_ver, exp_digest, exp_argv, exp_setup = exp
+                    old_digest = str(piece.provenance.get("tool_digest") or "")
+                    old_argv = tuple(piece.provenance.get("normalized_argv") or ())
+                    old_setup = str(piece.provenance.get("osv_setup") or "")
+                    if piece.tool == exp_tool:
+                        if exp_ver and piece.tool_version != exp_ver:
+                            reasons.append("generator_upgraded_or_changed")
+                        elif exp_digest and old_digest and old_digest != exp_digest:
+                            reasons.append("generator_binary_changed")
+                        elif exp_argv and old_argv and old_argv != exp_argv:
+                            reasons.append("generator_arguments_changed")
+                        elif exp_setup != old_setup:
+                            reasons.append("generator_setup_changed")
+            check = base_checks.get(piece.subject.key, Check())
+            if check.missing or check.conflicts or check.root_missing or check.context_mismatch:
+                reasons.append("baseline_contradicts_its_snapshot")
+            return reasons
+
+        def subject_reuse_reasons(subject_id: str) -> list[str]:
+            """Subject-wide reasons independent of individual configuration slices."""
             reasons = list(saved.refused.get(subject_id, []))
-            if not old and not reasons:
-                reasons.append("no_baseline_for_subject")
             if not freshness_ok:
                 reasons.append("baseline_freshness_expired")
             head_unit = head_units.get(subject_id)
@@ -402,51 +572,10 @@ def harmonize(
                         reasons.append(f"moving_version:{val}")
                 if has_moving_version(head_unit, head):
                     reasons.append("moving_or_floating_version")
-            # If any loose standalone target inside a unit directory changed/was added/deleted, directory-scanned unit
-            # baselines cannot be assumed free of that artifact unless already proven excluded.
-            if head_unit is not None and subject_id in base_units:
-                if _nested_target_snapshot(base, base_units[subject_id]) != _nested_target_snapshot(head, head_unit):
-                    if any(p.tool in ("syft", "cdxgen", "unknown") or not p.provenance.get("normalized_argv") for p in old):
-                        reasons.append("nested_standalone_target_changed")
-            for piece in old:
-                if piece.spec_version > spec_version:
-                    reasons.append("baseline_spec_newer_than_target_spec")
-                reasons += _context_reasons(piece, base, head)
-                if freshness_bucket:
-                    old_bucket = str(piece.provenance.get("freshness_bucket") or "")
-                    if old_bucket and old_bucket != freshness_bucket:
-                        reasons.append("freshness_bucket_changed")
-                # Check source-reading generators (e.g., cyclonedx-gomod) against unit folder Git tree OID.
-                if head_unit is not None and orchestrate.TOOLS.get(piece.tool, orchestrate._UNKNOWN_TOOL).reads_source_files and repo_root is not None:
-                    old_extras = dict(piece.provenance.get("extra_input_digests") or ())
-                    cur_tree = orchestrate.unit_git_tree_oid(repo_root, head, head_unit["root"])
-                    if cur_tree and old_extras.get("unit_git_tree") != cur_tree:
-                        reasons.append("unit_source_tree_changed")
-                # Check whether the SAME generator upgraded or changed binary/args/setup since baseline.
-                # Do not discard a stronger authoritative default-branch baseline just because a lighter PR runner lacks it.
-                if head_unit is not None and expected_tool_identities is not None:
-                    exp = expected_tool_identities(head_unit, piece)
-                    if exp is not None:
-                        exp_tool, exp_ver, exp_digest, exp_argv, exp_setup = exp
-                        old_digest = str(piece.provenance.get("tool_digest") or "")
-                        old_argv = tuple(piece.provenance.get("normalized_argv") or ())
-                        old_setup = str(piece.provenance.get("osv_setup") or "")
-                        if piece.tool == exp_tool:
-                            if exp_ver and piece.tool_version != exp_ver:
-                                reasons.append("generator_upgraded_or_changed")
-                            elif exp_digest and old_digest and old_digest != exp_digest:
-                                reasons.append("generator_binary_changed")
-                            elif exp_argv and old_argv and old_argv != exp_argv:
-                                reasons.append("generator_arguments_changed")
-                            elif exp_setup != old_setup:
-                                reasons.append("generator_setup_changed")
-                check = base_checks.get(piece.subject.key, Check())
-                if check.missing or check.conflicts or check.root_missing or check.context_mismatch:
-                    reasons.append("baseline_contradicts_its_snapshot")
             return reasons
 
-        def reuse(old: list[Slice]) -> None:
-            for piece in old:
+        def reuse(old_list: list[Slice]) -> None:
+            for piece in old_list:
                 unit = head_units.get(piece.subject.id)
                 if unit:
                     subj = replace(piece.subject, members=tuple(sorted(unit.get("members") or [])))
@@ -459,24 +588,23 @@ def harmonize(
                 if piece.report_sha256 in saved.raw_originals:
                     raw_reports[piece.report_sha256] = saved.raw_originals[piece.report_sha256]
 
-        def generate(
+        def generate_configs(
             action: str,
             subject_id: str,
-            old: list[Slice],
+            wanted_cfgs: list[tuple[str, str, str]],
             details: dict[str, Any],
             subject_for: Callable[[GeneratorResult], Subject],
             doubts: Iterable[str] = (),
             *,
             expected_paths: Iterable[str],
             foreign_paths: Iterable[str] = (),
-            expected_roots: set[tuple[str, str]] | None = None,
-        ) -> tuple[list[Slice], list[tuple[str, list[str]]]]:
-            """Replace the subject across all its configurations, retaining independent successes."""
+            expected_roots: set[tuple[str, str, str]] | None = None,
+        ) -> tuple[list[Slice], list[tuple[tuple[str, str, str], list[str]]]]:
+            """Generate the requested configurations via `invoke_fresh`, retaining independent successes."""
             nonlocal runs
-            wanted = [(p.subject.scope, p.subject.framework, p.subject.runtime) for p in old] or [("", "", "")]
             fresh: list[Slice] = []
-            failures: list[tuple[str, list[str]]] = []
-            for scope, framework, runtime in wanted:
+            failures: list[tuple[tuple[str, str, str], list[str]]] = []
+            for scope, framework, runtime in wanted_cfgs:
                 before_attempts = attempt_counter() if attempt_counter else None
                 result = invoke_fresh(action, subject_id, {**details, "scope": scope, "framework": framework, "runtime": runtime})
                 if attempt_counter is not None and before_attempts is not None:
@@ -484,29 +612,31 @@ def harmonize(
                     runs += delta if delta > 0 else (1 if result is not None else 0)
                 else:
                     runs += 1
-                cfg_label = ";".join(x for x in (subject_id, f"framework={framework}" if framework else "", f"runtime={runtime}" if runtime else "") if x)
                 if result is None:
-                    failures.append((cfg_label, ["generator_unavailable"]))
+                    failures.append(((scope, framework, runtime), ["generator_unavailable"]))
                     continue
                 if scope and result.scope != scope:
-                    failures.append((cfg_label, ["scope_mismatch"]))
+                    failures.append(((scope, framework, runtime), ["scope_mismatch"]))
                     continue
                 if framework and result.framework != framework:
-                    failures.append((cfg_label, ["framework_mismatch"]))
+                    failures.append(((scope, framework, runtime), ["framework_mismatch"]))
                     continue
                 if runtime and result.runtime != runtime:
-                    failures.append((cfg_label, ["runtime_mismatch"]))
+                    failures.append(((scope, framework, runtime), ["runtime_mismatch"]))
                     continue
                 result = replace(result, doubts=(*result.doubts, *doubts))
                 extras = orchestrate.unit_extra_input_digests(repo_root, head, head_units[subject_id], result.tool) if subject_id in head_units else []
                 prov = {
                     "origin_snapshot_sha256": head_sha,
                     "origin_source_tree": head_tree,
+                    "descriptor_tool_version": result.tool_version,
                     "tool_digest": result.tool_digest,
                     "normalized_argv": list(result.normalized_argv),
                     "osv_setup": result.osv_setup,
                     "extra_input_digests": [list(p) for p in extras],
                     "freshness_bucket": freshness_bucket,
+                    "materialization_mode": head_mat_mode,
+                    "exit_code": result.raw_exit_code if result.raw_exit_code is not None else result.exit_code,
                 }
                 piece, issues = accept_report(
                     binary, head_snapshot_path, work / "fresh", subject_for(result), result,
@@ -514,10 +644,10 @@ def harmonize(
                     expected_roots=expected_roots, provenance=prov,
                 )
                 if piece is None:
-                    failures.append((cfg_label, issues))
+                    failures.append(((scope, framework, runtime), issues))
                     continue
                 if any(p.subject.key == piece.subject.key for p in fresh):
-                    failures.append((cfg_label, ["configuration_generated_twice"]))
+                    failures.append(((scope, framework, runtime), ["configuration_generated_twice"]))
                     continue
                 raw_reports[piece.report_sha256] = result.output_bytes
                 fresh.append(piece)
@@ -530,70 +660,167 @@ def harmonize(
             if unit is None:
                 gone(unit_id, "retire_removed_unit", "unit_removed", seen_all["units"])
                 continue
-            if unit["root"] in excluded:
-                exclude(unit_id, excluded[unit["root"]])
+            excl_unit = orchestrate.exclusion_reason(excluded, unit["root"])
+            if excl_unit is not None:
+                exclude(unit_id, excl_unit)
+                record_req(unit_id, "unit", "", "", "", "excluded")
                 continue
-            reasons = reuse_reasons(unit_id, old)
+
+            wanted_cfgs, retired_cfgs = _required_unit_configs(head, unit, old, persisted_by_unit.get(unit_id, []))
+            if retired_cfgs:
+                retired_or_removed = True
+
+            unit_reasons = subject_reuse_reasons(unit_id)
             if status != "unchanged":
                 delta = change.get("dependency_delta") or {}
-                reasons += [f"unit_{status}", *(f"structural:{s['code']}" for s in delta.get("structural_changes") or [])]
-            if not reasons:
-                reuse(old)
-                avoided += len(old)
+                unit_reasons += [f"unit_{status}", *(f"structural:{s['code']}" for s in delta.get("structural_changes") or [])]
+
+            # Evaluate each required configuration independently so partial failures from an earlier run
+            # are never forgotten while already-valid unchanged sibling configurations can still carry forward.
+            carried_cfgs: list[Slice] = []
+            need_cfgs: list[tuple[tuple[str, str, str], list[str]]] = []
+            for cfg in wanted_cfgs:
+                cfg_scope, cfg_fw, cfg_rt = cfg
+                matching_old = [
+                    p for p in old
+                    if (not cfg_scope and not cfg_fw and not cfg_rt)
+                    or (p.subject.scope == cfg_scope and p.subject.framework == cfg_fw and p.subject.runtime == cfg_rt)
+                ]
+                cfg_reasons = list(unit_reasons)
+                if not matching_old:
+                    if not cfg_reasons:
+                        cfg_reasons.append("missing_required_configuration" if old else "no_baseline_for_subject")
+                else:
+                    for p in matching_old:
+                        cfg_reasons += slice_reuse_reasons(unit_id, p)
+                if not cfg_reasons:
+                    carried_cfgs.extend(matching_old)
+                else:
+                    need_cfgs.append((cfg, cfg_reasons))
+
+            if carried_cfgs:
+                reuse(carried_cfgs)
+                avoided += len(carried_cfgs)
+                for p in carried_cfgs:
+                    record_req(unit_id, "unit", p.subject.scope, p.subject.framework, p.subject.runtime, "handled")
+
+            if not need_cfgs:
                 decide(unit_id, "carry_forward_unit", ["unit_unchanged"])
                 continue
 
-            # Content-addressed fingerprint cache lookup in planner order (works across branches and A->B->C reverts).
-            cache_hit = False
+            all_need_reasons = sorted({r for _, rs in need_cfgs for r in rs})
+            exp_paths = unit_paths(unit, head)
+            for_paths = foreign_paths(unit_id, head_units, head)
+            exp_roots = expected_root_identities(head, unit)
+
+            # Shared ordered planner+cache path (guarantees 100% parity with orchestrate.py).
+            if unit_resolver is not None:
+                resolved_fresh: list[Slice] = []
+                resolved_cache: list[Slice] = []
+                resolver_failures: list[tuple[tuple[str, str, str], list[str]]] = []
+                for cfg, cfg_reasons in need_cfgs:
+                    cfg_scope, cfg_fw, cfg_rt = cfg
+                    piece, raw_b, outcome, errs, used_runs = unit_resolver(unit, cfg_scope, cfg_fw, cfg_rt)
+                    runs += used_runs
+                    if piece is not None:
+                        pieces.append(piece)
+                        if raw_b is not None:
+                            raw_reports[piece.report_sha256] = raw_b
+                        record_req(unit_id, "unit", piece.subject.scope, piece.subject.framework, piece.subject.runtime, "handled")
+                        if outcome == "cache_hit_unit":
+                            avoided += 1
+                            cache_hits += 1
+                            resolved_cache.append(piece)
+                        else:
+                            resolved_fresh.append(piece)
+                    else:
+                        record_req(unit_id, "unit", cfg_scope or default_unit_scope(unit["ecosystem"]), cfg_fw, cfg_rt, "unresolved")
+                        resolver_failures.append((cfg, [*cfg_reasons, *errs]))
+                if resolved_cache and not resolved_fresh and not carried_cfgs and not resolver_failures:
+                    decide(unit_id, "cache_hit_unit", ["complete_fingerprint_cache_hit"])
+                else:
+                    if carried_cfgs:
+                        decide(unit_id, "carry_forward_unit", ["unit_unchanged"])
+                    if resolved_cache:
+                        decide(unit_id, "cache_hit_unit", ["complete_fingerprint_cache_hit"])
+                    if resolved_fresh:
+                        decide(unit_id, "regenerate_unit", all_need_reasons)
+                any_ok = bool(carried_cfgs or resolved_fresh or resolved_cache)
+                for (cfg_scope, cfg_fw, cfg_rt), errs in resolver_failures:
+                    label = _cfg_label(unit_id, cfg_fw, cfg_rt) if (any_ok or len(wanted_cfgs) > 1) else unit_id
+                    give_up(label, errs)
+                continue
+
+            # Library fallback path (when caller passed cache_dir + cache_tool/cache_candidates + custom invoke_fresh).
+            still_needed: list[tuple[tuple[str, str, str], list[str]]] = []
+            hit_slices: list[Slice] = []
             if cache is not None and freshness_ok:
                 candidates = cache_candidates(unit) if cache_candidates is not None else ([(cache_tool, cache_tool_digest, (), "")] if cache_tool and cache_tool_digest else [])
-                wanted_cfgs = [(p.subject.scope, p.subject.framework, p.subject.runtime) for p in old] or [(None, "", "")]
-                exp_paths = unit_paths(unit, head)
-                for_paths = foreign_paths(unit_id, head_units, head)
-                for tool_name, tdigest, norm_argv, osv_setup in candidates:
-                    if not tool_name or not tdigest:
-                        continue
-                    hit_slices: list[Slice] = []
-                    extras = orchestrate.unit_extra_input_digests(repo_root, head, unit, tool_name)
-                    for cfg_scope, cfg_fw, cfg_rt in wanted_cfgs:
-                        subj = orchestrate.subject_for_unit(head, unit, cfg_scope, cfg_fw, cfg_rt)
+                for cfg, cfg_reasons in need_cfgs:
+                    cfg_scope, cfg_fw, cfg_rt = cfg
+                    found_hit: tuple[Slice, bytes | None] | None = None
+                    for tool_name, tdigest, norm_argv, osv_setup in candidates:
+                        if not tool_name or not tdigest:
+                            continue
+                        subj = orchestrate.subject_for_unit(head, unit, cfg_scope or None, cfg_fw, cfg_rt)
+                        extras = orchestrate.unit_extra_input_digests(repo_root, head, unit, tool_name)
                         ck = unit_cache_key(
                             head, unit, tool=tool_name, tool_digest=tdigest,
                             normalized_argv=norm_argv, osv_setup=osv_setup,
                             scope=subj.scope, framework=subj.framework, runtime=subj.runtime,
                             context_sha256=subj.context_sha256, member_contexts=subj.member_contexts,
-                            extra_input_digests=extras, freshness_bucket=freshness_bucket,
+                            extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=head_mat_mode,
                         )
                         if not ck:
-                            break
-                        cached = cache.lookup(
+                            continue
+                        lookup_res = cache.lookup(
                             ck, subj, expected_paths=exp_paths, foreign_paths=for_paths, max_spec_version=spec_version,
-                            expected_tool=tool_name, expected_tool_digest=tdigest, expected_argv=norm_argv if norm_argv else None,
+                            expected_roots=exp_roots, expected_tool=tool_name, expected_tool_digest=tdigest,
+                            expected_argv=norm_argv if norm_argv else None,
                             expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
                         )
-                        if cached is None:
-                            break
-                        c_check = audit_slices(binary, head_snapshot_path, [cached], work / "cache").get(subj.key, Check())
+                        if lookup_res is None:
+                            continue
+                        cached_piece, cached_raw = lookup_res
+                        c_check = audit_slices(binary, head_snapshot_path, [cached_piece], work / "cache").get(subj.key, Check())
                         if c_check.missing or c_check.conflicts or c_check.root_missing or c_check.context_mismatch:
-                            break
-                        hit_slices.append(settle(cached, c_check))
-                    if len(hit_slices) == len(wanted_cfgs):
-                        pieces.extend(hit_slices)
-                        avoided += len(hit_slices)
-                        decide(unit_id, "cache_hit_unit", ["complete_fingerprint_cache_hit"])
-                        cache_hit = True
+                            continue
+                        found_hit = (settle(cached_piece, c_check), cached_raw)
                         break
-            if cache_hit:
+                    if found_hit is not None:
+                        c_piece, c_raw = found_hit
+                        pieces.append(c_piece)
+                        if c_raw is not None:
+                            raw_reports[c_piece.report_sha256] = c_raw
+                        hit_slices.append(c_piece)
+                        record_req(unit_id, "unit", c_piece.subject.scope, c_piece.subject.framework, c_piece.subject.runtime, "handled")
+                    else:
+                        still_needed.append((cfg, cfg_reasons))
+            else:
+                still_needed = need_cfgs
+
+            if hit_slices:
+                avoided += len(hit_slices)
+                cache_hits += len(hit_slices)
+                decide(unit_id, "cache_hit_unit", ["complete_fingerprint_cache_hit"])
+
+            if not still_needed:
+                if carried_cfgs:
+                    decide(unit_id, "carry_forward_unit", ["unit_unchanged"])
                 continue
 
-            fresh_slices, failures = generate(
-                "regenerate_unit", unit_id, old, {"unit": unit, "status": status, "reasons": reasons},
+            fresh_slices, failures = generate_configs(
+                "regenerate_unit", unit_id, [cfg for cfg, _ in still_needed],
+                {"unit": unit, "status": status, "reasons": all_need_reasons},
                 lambda r, unit=unit: orchestrate.subject_for_unit(head, unit, r.scope, r.framework, r.runtime),
-                expected_paths=unit_paths(unit, head), foreign_paths=foreign_paths(unit_id, head_units, head),
-                expected_roots=expected_root_identities(head, unit),
+                expected_paths=exp_paths, foreign_paths=for_paths, expected_roots=exp_roots,
             )
+            if carried_cfgs:
+                decide(unit_id, "carry_forward_unit", ["unit_unchanged"])
             if fresh_slices:
-                decide(unit_id, "regenerate_unit", reasons)
+                decide(unit_id, "regenerate_unit", all_need_reasons)
+                for piece in fresh_slices:
+                    record_req(unit_id, "unit", piece.subject.scope, piece.subject.framework, piece.subject.runtime, "handled")
                 if cache is not None and not cache.read_only and freshness_ok:
                     for piece in fresh_slices:
                         tdigest = piece.provenance.get("tool_digest") or cache_tool_digest
@@ -605,19 +832,33 @@ def harmonize(
                             normalized_argv=norm_argv, osv_setup=osv_setup,
                             scope=piece.subject.scope, framework=piece.subject.framework, runtime=piece.subject.runtime,
                             context_sha256=piece.subject.context_sha256, member_contexts=piece.subject.member_contexts,
-                            extra_input_digests=extras, freshness_bucket=freshness_bucket,
+                            extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=head_mat_mode,
                         )
                         if ck:
                             cache.store(
-                                ck, piece, spec_version=spec_version, timestamp=timestamp,
+                                ck, piece, raw_report_bytes=raw_reports.get(piece.report_sha256),
+                                spec_version=spec_version, timestamp=timestamp,
                                 tool_digest=tdigest, normalized_argv=norm_argv, osv_setup=osv_setup, freshness_bucket=freshness_bucket,
                             )
-            for cfg_label, errs in failures:
-                give_up(cfg_label if fresh_slices else unit_id, [*reasons, *errs])
+            any_ok = bool(carried_cfgs or hit_slices or fresh_slices)
+            for (cfg_scope, cfg_fw, cfg_rt), errs in failures:
+                record_req(unit_id, "unit", cfg_scope or default_unit_scope(unit["ecosystem"]), cfg_fw, cfg_rt, "unresolved")
+                label = _cfg_label(unit_id, cfg_fw, cfg_rt) if any_ok else unit_id
+                give_up(label, [*all_need_reasons, *errs])
 
         settled = {d["subject_id"]: d["action"] for d in decisions}
+
+        def root_archive_slice(entry: dict[str, Any]) -> Slice | None:
+            cur = entry
+            while cur.get("parent_archive") in head_files:
+                pid = cur["parent_archive"]
+                if pid in target_slices:
+                    return target_slices[pid]
+                cur = head_files[pid]
+            return None
+
         # Containing archives come first, so a nested file is covered only when the parent archive succeeded,
-        # had complete enumeration, AND its SBOM actually contains evidence of that child entry.
+        # had complete enumeration, AND its SBOM contains exact evidence of the enclosing archive and full member chain.
         for change in sorted(_changes_by_id(changes.get("targets") or {}, "entries", [*head_files, *base_files]), key=lambda t: _depth(t["id"], head_files)):
             target_id, status, entry = change["id"], change["status"], head_files.get(change["id"])
             if entry is None:
@@ -626,17 +867,18 @@ def harmonize(
                     gone(target_id, "remove_standalone_target", "target_removed", seen_all["targets"], path=old_entry["path"])
                 continue
             path, kind = entry["path"], entry["kind"]
-            if path in excluded and not entry.get("parent_archive"):
-                exclude(target_id, excluded[path], path=path)
-                continue
             owners = {a["unit_id"] for a in entry.get("associations") or [] if a.get("relation") == "local_input"} | {u for u, unit in head_units.items() if path in unit_paths(unit, head)}
             if kind == "manifest" and owners:
                 continue  # already decided with its unit
+            excl_target = orchestrate.exclusion_reason(excluded, path) if not entry.get("parent_archive") else None
+            if excl_target is not None:
+                exclude(target_id, excl_target, path=path)
+                continue
             if entry.get("parent_archive"):
                 parent_id = entry["parent_archive"]
                 parent = head_files.get(parent_id, {})
                 parent_ok = parent.get("membership") == "complete" and settled.get(parent_id) in ("carry_forward_standalone_target", "scan_standalone_target", "covered_by_parent_archive")
-                child_evidenced = parent_ok and orchestrate._parent_slice_has_child_evidence(target_slices.get(parent_id), entry, parent)
+                child_evidenced = parent_ok and orchestrate._parent_slice_has_child_evidence(root_archive_slice(entry), entry, parent, head_files)
                 if not child_evidenced:
                     reason = "parent_report_lacks_child_evidence" if parent_ok else "parent_archive_not_fully_scanned"
                     give_up(target_id, [reason], path=path)
@@ -651,21 +893,33 @@ def harmonize(
                 give_up(target_id, ["unassigned_or_unmodeled_target"], path=path)
                 continue
             old = saved.for_subject(target_id)
-            reasons = reuse_reasons(target_id, old) + ([] if status == "unchanged" else [f"target_{status}"])
+            reasons = subject_reuse_reasons(target_id)
+            if not old and not reasons:
+                reasons.append("no_baseline_for_subject")
+            for p in old:
+                reasons += slice_reuse_reasons(target_id, p)
+            if status != "unchanged":
+                reasons.append(f"target_{status}")
             if not reasons:
                 reuse(old)
                 avoided += len(old)
+                for p in old:
+                    record_req(target_id, kind, p.subject.scope, "", "", "handled")
                 decide(target_id, "carry_forward_standalone_target", ["target_bytes_unchanged"], path=path)
             else:
-                fresh_slices, failures = generate(
-                    "scan_standalone_target", target_id, old, {"target": change, "path": path, "kind": kind, "status": status, "reasons": reasons},
+                target_cfgs = [(p.subject.scope, p.subject.framework, p.subject.runtime) for p in old] or [("", "", "")]
+                fresh_slices, failures = generate_configs(
+                    "scan_standalone_target", target_id, target_cfgs,
+                    {"target": change, "path": path, "kind": kind, "status": status, "reasons": reasons},
                     lambda r, target_id=target_id: orchestrate.subject_for_target(head, target_id, r.scope),
                     orchestrate.archive_doubts(entry), expected_paths={path},
                 )
                 if fresh_slices:
                     target_slices[target_id] = fresh_slices[0]
+                    record_req(target_id, kind, fresh_slices[0].subject.scope, "", "", "handled")
                     decide(target_id, "scan_standalone_target", reasons, path=path)
                 for _, errs in failures:
+                    record_req(target_id, kind, "all", "", "", "unresolved")
                     give_up(target_id, [*reasons, *errs], path=path)
             settled[target_id] = decisions[-1]["action"]
 
@@ -687,21 +941,25 @@ def harmonize(
         pieces = [settle(p, checks.get(p.subject.key, Check())) for p in pieces]
 
     out, rows_out = out_dir / "harmonized.cdx.json", out_dir / "bindings.json"
-    # Verbatim reuse requires that EVERY subject and component of the single original baseline is positively accounted
-    # for, unchanged, not retired/refused/unowned, compatible with spec_version, and not overstated by the producer.
+    # Verbatim reuse requires that EVERY delivered subject/configuration equals the exact reused single-baseline set,
+    # zero cache hits or fresh runs occurred, zero gaps/secrets/schema errors exist, and producer claims are not overstated.
+    delivered_keys = {p.subject.key for p in pieces}
     can_verbatim = (
         len(baselines) == 1
         and not baselines[0].original_report_sha256
         and 0 in saved.documents
         and not runs
+        and not cache_hits
         and not gaps
         and not saved.refused
         and not any(saved.leftover.values())
         and not retired_or_removed
-        and reused == set(saved.pieces)
+        and delivered_keys == reused == set(saved.pieces)
         and bool(reused)
         and saved.documents[0][1].get("specVersion", "1.6") <= spec_version
         and not _producer_stronger_than_evaluated(saved.documents[0][1], pieces)
+        and not contains_sensitive_text(saved.documents[0][1])
+        and not validate_official_cyclonedx(saved.documents[0][1])
     )
     verbatim = False
     if can_verbatim:
@@ -730,11 +988,13 @@ def harmonize(
     orchestrate.write_bundle(
         out_dir, head_sha, head_tree, pieces, raw_reports, decisions, final, out.name,
         spec_version=spec_version, timestamp=timestamp, extra={},
+        required_configurations=required_configs_out,
     )
     return {
         "verbatim_reuse": verbatim,
         "decisions": decisions,
         "unresolved_cases": unresolved,
+        "required_configurations": required_configs_out,
         "gaps": final.gaps,
         "harmonized_path": str(out),
         "harmonized_sha256": sha256_bytes(final.raw),
@@ -758,6 +1018,13 @@ def _original_root(item: BaselineAttachment, doc: dict[str, Any], piece: Slice) 
         return ""
     named = next((item.root_refs[n] for n in (piece.subject.id, *piece.subject.members) if n in item.root_refs), "")
     return named or ((doc.get("metadata") or {}).get("component") or {}).get("bom-ref", "")
+
+
+def bundle_required_configurations(directory: Path) -> list[dict[str, Any]]:
+    """Read the persisted required_configurations ledger from a verified bundle."""
+    bundle = orchestrate.read_bundle(directory)
+    reqs = bundle.get("required_configurations")
+    return [r for r in reqs if isinstance(r, dict)] if isinstance(reqs, list) else []
 
 
 def baselines_from_bundle(directory: Path) -> tuple[Path, list[BaselineAttachment]]:
@@ -819,10 +1086,124 @@ def pipeline_generator(
                 max_spec_version=spec_version, expected_roots=expected_root_identities(snapshot, unit),
             )
 
-        _, _, results = orchestrate.run_unit(planner, subject_id, invoke, accept)
-        return results[-1] if results else None  # the last one was accepted, or shows why none was
+        _, _, _, results = orchestrate.run_unit(planner, subject_id, invoke, accept)
+        return results[-1] if results else None
 
     return generate
+
+
+def pipeline_unit_resolver(
+    binary: Path,
+    snapshot_path: Path,
+    snapshot: dict[str, Any],
+    snapshot_sha: str,
+    source_tree: str,
+    planner: orchestrate.Planner,
+    cmd_runner: orchestrate.CommandRunner,
+    work: Path,
+    *,
+    repo_root: Path,
+    cache: FingerprintCache | None = None,
+    freshness_ok: bool = True,
+    freshness_bucket: str = "",
+    spec_version: str = "1.6",
+    timestamp: str | None = None,
+) -> UnitResolverCallback:
+    """Shared ordered per-tool cache-then-generate resolver matching orchestrate.run_unit exactly."""
+    units = planner.units
+    mat_mode = orchestrate.snapshot_materialization_mode(snapshot)
+
+    def resolve_one(unit: dict[str, Any], cfg_scope: str, cfg_fw: str, cfg_rt: str) -> tuple[Slice | None, bytes | None, str, list[str], int]:
+        unit_id = unit["id"]
+        exp_paths = unit_paths(unit, snapshot)
+        for_paths = foreign_paths(unit_id, units, snapshot)
+        exp_roots = expected_root_identities(snapshot, unit)
+
+        def cache_lookup(tool_name: str) -> tuple[Slice, bytes | None] | None:
+            if cache is None or not freshness_ok:
+                return None
+            tdigest, norm_argv, osv_setup = cmd_runner.tool_identity(tool_name, unit_id, unit["root"], unit["ecosystem"], "unit")
+            if not tdigest:
+                return None
+            subj = orchestrate.subject_for_unit(snapshot, unit, cfg_scope or None, cfg_fw, cfg_rt)
+            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, tool_name)
+            ck = unit_cache_key(
+                snapshot, unit, tool=tool_name, tool_digest=tdigest,
+                normalized_argv=norm_argv, osv_setup=osv_setup,
+                scope=subj.scope, framework=subj.framework, runtime=subj.runtime,
+                context_sha256=subj.context_sha256, member_contexts=subj.member_contexts,
+                extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=mat_mode,
+            )
+            if not ck:
+                return None
+            hit = cache.lookup(
+                ck, subj, expected_paths=exp_paths, foreign_paths=for_paths, max_spec_version=spec_version,
+                expected_roots=exp_roots, expected_tool=tool_name, expected_tool_digest=tdigest,
+                expected_argv=norm_argv, expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
+            )
+            if hit is None:
+                return None
+            cached_piece, cached_raw = hit
+            chk = audit_slices(binary, snapshot_path, [cached_piece], work / "cache-audit").get(subj.key, Check())
+            if chk.missing or chk.conflicts or chk.root_missing or chk.context_mismatch:
+                return None
+            return settle(cached_piece, chk), cached_raw
+
+        def accept(result: GeneratorResult) -> tuple[Slice | None, list[str]]:
+            if cfg_scope and result.scope != cfg_scope:
+                return None, ["scope_mismatch"]
+            if cfg_fw and result.framework != cfg_fw:
+                return None, ["framework_mismatch"]
+            if cfg_rt and result.runtime != cfg_rt:
+                return None, ["runtime_mismatch"]
+            subject = orchestrate.subject_for_unit(snapshot, unit, result.scope, result.framework, result.runtime)
+            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, result.tool)
+            prov = {
+                "origin_snapshot_sha256": snapshot_sha,
+                "origin_source_tree": source_tree,
+                "descriptor_tool_version": result.tool_version,
+                "tool_digest": result.tool_digest,
+                "normalized_argv": list(result.normalized_argv),
+                "osv_setup": result.osv_setup,
+                "extra_input_digests": [list(p) for p in extras],
+                "freshness_bucket": freshness_bucket,
+                "materialization_mode": mat_mode,
+                "exit_code": result.raw_exit_code if result.raw_exit_code is not None else result.exit_code,
+            }
+            return accept_report(
+                binary, snapshot_path, work, subject, result,
+                expected_paths=exp_paths, foreign_paths=for_paths, max_spec_version=spec_version,
+                expected_roots=exp_roots, provenance=prov,
+            )
+
+        piece, accepted_raw, row, results = orchestrate.run_unit(planner, unit_id, cmd_runner, accept, cache_lookup=cache_lookup)
+        if piece is None:
+            errs = list(row.get("population_gaps") or [])
+            if results and results[-1].exit_code:
+                errs.append("nonzero_exit")
+            return None, None, "disclose_unresolved", sorted(set(errs)) or ["generator_unavailable"], len(results)
+
+        hit_cache = any(a.get("outcome") == "cache_hit" for a in row.get("attempted_generators") or [])
+        if not hit_cache and cache is not None and not cache.read_only and freshness_ok:
+            tdigest = str(piece.provenance.get("tool_digest") or "")
+            norm_argv = tuple(piece.provenance.get("normalized_argv") or ())
+            osv_setup = str(piece.provenance.get("osv_setup") or "")
+            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, piece.tool)
+            ck = unit_cache_key(
+                snapshot, unit, tool=piece.tool, tool_digest=tdigest,
+                normalized_argv=norm_argv, osv_setup=osv_setup,
+                scope=piece.subject.scope, framework=piece.subject.framework, runtime=piece.subject.runtime,
+                context_sha256=piece.subject.context_sha256, member_contexts=piece.subject.member_contexts,
+                extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=mat_mode,
+            )
+            if ck:
+                cache.store(
+                    ck, piece, raw_report_bytes=accepted_raw, spec_version=spec_version, timestamp=timestamp,
+                    tool_digest=tdigest, normalized_argv=norm_argv, osv_setup=osv_setup, freshness_bucket=freshness_bucket,
+                )
+        return piece, accepted_raw, ("cache_hit_unit" if hit_cache else "regenerate_unit"), [], len(results)
+
+    return resolve_one
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -840,42 +1221,52 @@ def main(argv: list[str] | None = None) -> int:
     if args.cache_dir is not None:
         orchestrate.ensure_disjoint_output(args.repository, args.cache_dir, require_empty=False, other_paths=[args.base])
     base_snapshot, baselines = baselines_from_bundle(args.base)
+    req_cfgs = bundle_required_configurations(args.base)
     with tempfile.TemporaryDirectory(prefix="sbom-head-", ignore_cleanup_errors=True) as scratch:
         work = Path(scratch)
         head = work / "head.json"
-        snapshot, _, _ = orchestrate.capture_snapshot(
+        snapshot, head_raw, _ = orchestrate.capture_snapshot(
             binary, args.repository, head, rev=args.rev, selection_sha256=args.selection_sha256,
             context_file=args.context_file, namespaces=args.namespace,
         )
+        head_sha = sha256_bytes(head_raw)
+        head_tree = ((snapshot.get("map") or {}).get("source") or {}).get("tree", "")
         routes = orchestrate.route_snapshot(binary, head, args.descriptor)
         planner = orchestrate.Planner(snapshot, routes, caps, spec_version=args.spec_version)
         cmd_runner = orchestrate.CommandRunner(args.repository, snapshot, args.descriptor, work / "runs", caps=caps, routes=routes, **options)
+        cache = FingerprintCache(args.cache_dir, read_only=args.cache_read_only) if args.cache_dir is not None else None
 
-        def candidates_for(unit: dict[str, Any]) -> list[tuple[str, str, tuple[str, ...], str]]:
-            out_list = []
-            for tool_name in planner.order(unit["id"]):
-                if planner.refusal(unit["id"], tool_name):
-                    continue
-                tdigest, norm_argv, osv_setup = cmd_runner.tool_identity(tool_name, unit["id"], unit["root"], unit["ecosystem"], "unit")
-                if tdigest:
-                    out_list.append((tool_name, tdigest, norm_argv, osv_setup))
-            return out_list
-
-        def expected_tool_for(unit: dict[str, Any], _piece: Slice) -> tuple[str, str, str, tuple[str, ...], str] | None:
-            for tool_name in planner.order(unit["id"]):
-                if planner.refusal(unit["id"], tool_name):
-                    continue
-                tpl = cmd_runner._template_for(tool_name, unit["id"], unit["ecosystem"], "unit")
-                tdigest, norm_argv, osv_setup = cmd_runner.tool_identity(tool_name, unit["id"], unit["root"], unit["ecosystem"], "unit")
+        def expected_tool_for(subject_meta: dict[str, Any], piece: Slice) -> tuple[str, str, str, tuple[str, ...], str] | None:
+            # Check the actual producing tool whenever it is still available on this runner (units AND standalone targets).
+            # Respect the deliberate exception where a light PR runner lacks a stronger authoritative baseline tool.
+            tool_name = piece.tool
+            if piece.subject.kind != "unit":
+                if tool_name not in caps.tools:
+                    return None
+                kind = str(subject_meta.get("kind") or "archive")
+                path = str(subject_meta.get("path") or "")
+                tpl = cmd_runner._template_for(tool_name, piece.subject.id, "artifact", kind)
+                tdigest, norm_argv, osv_setup = cmd_runner.tool_identity(tool_name, piece.subject.id, path, "artifact", kind)
+                return (tool_name, tpl["tool_version"] if tpl else "", tdigest, norm_argv, osv_setup)
+            unit_id = str(subject_meta["id"])
+            if tool_name in planner.routed(unit_id) and not planner.refusal(unit_id, tool_name):
+                tpl = cmd_runner._template_for(tool_name, unit_id, subject_meta["ecosystem"], "unit")
+                tdigest, norm_argv, osv_setup = cmd_runner.tool_identity(tool_name, unit_id, subject_meta["root"], subject_meta["ecosystem"], "unit")
                 return (tool_name, tpl["tool_version"] if tpl else "", tdigest, norm_argv, osv_setup)
             return None
+
+        resolver = pipeline_unit_resolver(
+            binary, head, snapshot, head_sha, head_tree, planner, cmd_runner, work / "audit",
+            repo_root=args.repository, cache=cache, freshness_ok=not args.baseline_expired,
+            freshness_bucket=args.freshness_bucket, spec_version=args.spec_version, timestamp=args.timestamp,
+        )
 
         result = harmonize(
             binary, base_snapshot, head, baselines, args.out,
             pipeline_generator(binary, head, args.descriptor, caps, cmd_runner, work / "audit", spec_version=args.spec_version, routes=routes),
             freshness_ok=not args.baseline_expired, exclude_paths=caps.exclude_paths, spec_version=args.spec_version,
             name=args.name, timestamp=args.timestamp, cache_dir=args.cache_dir, cache_read_only=args.cache_read_only,
-            cache_candidates=candidates_for, expected_tool_identities=expected_tool_for,
+            unit_resolver=resolver, expected_tool_identities=expected_tool_for, required_configurations=req_cfgs,
             freshness_bucket=args.freshness_bucket, repo_root=args.repository, require_empty_out=True,
             attempt_counter=lambda: cmd_runner.runs,
         )

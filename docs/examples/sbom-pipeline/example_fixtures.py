@@ -308,6 +308,8 @@ def _stdlib_schema_errors(value, schema, current_doc: dict, bundle: dict[str, di
             errors.append(f"{path}: longer than maxLength")
         if "pattern" in schema and not re.search(schema["pattern"], value):
             errors.append(f"{path}: {value!r} fails pattern")
+        if schema.get("format") == "uri" and not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value):
+            errors.append(f"{path}: {value!r} is not a URI")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if "minimum" in schema and value < schema["minimum"]:
             errors.append(f"{path}: below minimum")
@@ -396,7 +398,9 @@ def validate_official_cyclonedx(doc: dict, schemas_dir: Path | None = None) -> l
         from referencing import Registry, Resource
 
         resources = [(k, Resource.from_contents(v)) for k, v in bundle.items()]
-        validator = jsonschema.Draft7Validator(schema, registry=Registry().with_resources(resources))
+        fc = jsonschema.FormatChecker()
+        fc.checks("uri")(lambda val: isinstance(val, str) and bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", val)))
+        validator = jsonschema.Draft7Validator(schema, registry=Registry().with_resources(resources), format_checker=fc)
         return [f"{list(e.path)}: {e.message}" for e in validator.iter_errors(doc)]
     return _stdlib_schema_errors(doc, schema, schema, bundle)
 

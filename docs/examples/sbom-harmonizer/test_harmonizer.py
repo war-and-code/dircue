@@ -162,7 +162,8 @@ class HarmonizerTest(ExampleTest):
 
         def generate(tool, subject, path, *_):
             graph = {f"{path}:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []}
-            doc = resolved_bom(f"{path}:1.0.0", graph, annotations=[{"text": "t"}])
+            valid_ann = [{"subjects": [f"pkg:maven/org.example/{path}@1.0.0?type=jar"], "annotator": {"individual": {"name": "n"}}, "timestamp": "2026-01-01T00:00:00Z", "text": "t"}]
+            doc = resolved_bom(f"{path}:1.0.0", graph, annotations=valid_ann)
             return O.GeneratorResult(tool, "1.0.0", 1) if path == "bad" else result(tool, doc, has_resolved_graph=True, doubts=("open_question",) if path == "open" else ())
 
         self.commit(files)
@@ -934,6 +935,399 @@ class HarmonizerTest(ExampleTest):
         self.assertEqual(validate_official_cyclonedx(res_c["harmonized_sbom"]), [])
         self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], f"{dn_unit};scope=all;framework=net8.0"), purls("App:1.0.0", "LibA:1.0.0", "Shim:8", form=NUGET))
         self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], f"{dn_unit};scope=all;framework=net9.0"), purls("App:1.0.0", "LibA:1.0.0", "Shim:9", form=NUGET))
+
+    # Round 3 adversarial regressions (Astra #1, #2, #4, #5, #6, #7, #11, #13 & Gate)
+
+    def test_saved_baseline_wrong_root_identity_rejected_astra_1(self) -> None:
+        unit = "maven:api/pom.xml"
+        base = self.snapshot({"api/pom.xml": pom("api", [("lib", "1.0.0")])}, "base")
+        good = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        wrong_name = resolved_bom("different:1.0.0", {"different:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        wrong_ver = resolved_bom("api:2.0.0", {"api:2.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        wrong_grp = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []}, purl="pkg:maven/org.other/{}@{}?type=jar")
+        wrong_grp["components"][0]["purl"] = "pkg:maven/org.example/lib@1.0.0?type=jar"
+        for label, bad_doc in (("wrong-name", wrong_name), ("wrong-version", wrong_ver), ("wrong-group", wrong_grp)):
+            with self.subTest(label):
+                item = self.attach(bad_doc, base, unit, name=f"bad-{label}")
+                res = self.update(base, base, [item], {unit: good}, out=f"out-{label}")
+                self.assertFalse(res["verbatim_reuse"])
+                self.assertDecision(res, unit, "regenerate_unit", "wrong_root_identity")
+                self.assertEqual(self.calls, [unit])
+
+    def test_failed_framework_persists_and_recovers_plus_add_remove_rename_astra_2(self) -> None:
+        unit = "nuget:app/App.csproj"
+        snap_a = self.snapshot({"app/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0")}, "snap-a")
+        snap_b = self.snapshot({"app/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net9.0")}, "snap-b")
+        snap_c = self.snapshot({"app/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net9.0"), "README.md": "docs"}, "snap-c")
+        snap_rename = self.snapshot({"app/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net10.0")}, "snap-rename")
+        snap_shrink = self.snapshot({"app/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0")}, "snap-shrink")
+
+        def dn(ver: str, fw: str) -> dict:
+            tag = fw.replace("net", "").replace(".0", "")
+            return resolved_bom("App:1.0.0", {"App:1.0.0": [f"LibA:{ver}"], f"LibA:{ver}": [f"Shim:{tag}"], f"Shim:{tag}": []}, NUGET)
+
+        # A: save both net8.0 and net9.0 into bundle-a.
+        items_a = [self.attach(dn("1.0.0", fw), snap_a, unit, name=fw, scope="all", framework=fw) for fw in ("net8.0", "net9.0")]
+        # B: LibA changes 1.0 -> 2.0; net8.0 succeeds, net9.0 is unavailable -> B is incomplete!
+        res_b = self.update(
+            snap_a, snap_b, items_a,
+            {unit: lambda d: result("t", dn("2.0.0", d["framework"]), scope="all", framework=d["framework"], has_resolved_graph=True) if d["framework"] == "net8.0" else None},
+            out="bundle-b",
+        )
+        self.assertEqual(coverage(res_b["harmonized_sbom"]), "incomplete")
+        self.assertIn(f"unresolved:{unit};framework=net9.0", res_b["gaps"])
+
+        # C1: Load B via baselines_from_bundle, change ONLY README, keep net9.0 unavailable -> MUST stay incomplete!
+        b_snap, b_items = H.baselines_from_bundle(self.dir / "bundle-b")
+        res_c_still_fail = self.update(b_snap, snap_c, b_items, {unit: None}, out="bundle-c-fail")
+        self.assertEqual(coverage(res_c_still_fail["harmonized_sbom"]), "incomplete")
+        self.assertIn(f"unresolved:{unit};framework=net9.0", res_c_still_fail["gaps"])
+
+        # C2: Restore generator at C -> net8.0 carries forward, net9.0 is retried and succeeds -> BOTH present and complete!
+        asked_fws: list[str] = []
+
+        def gen_c(d: dict) -> O.GeneratorResult:
+            asked_fws.append(d["framework"])
+            return result("t", dn("2.0.0", d["framework"]), scope="all", framework=d["framework"], has_resolved_graph=True)
+
+        res_c_ok = self.update(b_snap, snap_c, b_items, {unit: gen_c}, out="bundle-c-ok")
+        self.assertEqual(asked_fws, ["net9.0"])
+        self.assertEqual(coverage(res_c_ok["harmonized_sbom"]), "complete")
+        self.assertEqual(set(res_c_ok["slices"]), {f"{unit};scope=all;framework=net8.0", f"{unit};scope=all;framework=net9.0"})
+
+        # Rename: net8.0;net9.0 -> net8.0;net10.0 requests net8.0 and net10.0 (NOT net9.0!).
+        c_snap, c_items = H.baselines_from_bundle(self.dir / "bundle-c-ok")
+        rename_fws: list[str] = []
+        res_ren = self.update(
+            c_snap, snap_rename, c_items,
+            {unit: lambda d: (rename_fws.append(d["framework"]), result("t", dn("2.0.0", d["framework"]), scope="all", framework=d["framework"], has_resolved_graph=True))[1]},
+            out="bundle-rename",
+        )
+        self.assertEqual(rename_fws, ["net10.0", "net8.0"])
+        self.assertEqual(set(res_ren["slices"]), {f"{unit};scope=all;framework=net8.0", f"{unit};scope=all;framework=net10.0"})
+
+        # Shrink: net8.0;net9.0 -> net8.0 retires net9.0 cleanly!
+        shrink_fws: list[str] = []
+        res_sh = self.update(
+            c_snap, snap_shrink, c_items,
+            {unit: lambda d: (shrink_fws.append(d["framework"]), result("t", dn("2.0.0", d["framework"]), scope="all", framework=d["framework"], has_resolved_graph=True))[1]},
+            out="bundle-shrink",
+        )
+        self.assertEqual(shrink_fws, ["net8.0"])
+        self.assertEqual(set(res_sh["slices"]), {f"{unit};scope=all;framework=net8.0"})
+
+        # Non-framework project with caller-configured multi-runtime (linux-x64 + arm64): failed arm64 persists across bundles!
+        m_unit = "maven:svc/pom.xml"
+        m_a = self.snapshot({"svc/pom.xml": pom("svc", [("lib", "1.0.0")])}, "m-a")
+        m_b = self.snapshot({"svc/pom.xml": pom("svc", [("lib", "2.0.0")])}, "m-b")
+        m_c = self.snapshot({"svc/pom.xml": pom("svc", [("lib", "2.0.0")]), "README.md": "x"}, "m-c")
+        m_doc = lambda v: resolved_bom("svc:1.0.0", {"svc:1.0.0": [f"lib:{v}"], f"lib:{v}": []})
+        m_items = [self.attach(m_doc("1.0.0"), m_a, m_unit, name=f"m-{rt}", scope="runtime", runtime=rt) for rt in ("linux-x64", "arm64")]
+        res_mb = self.update(
+            m_a, m_b, m_items,
+            {m_unit: lambda d: result("t", m_doc("2.0.0"), scope="runtime", runtime=d["runtime"], has_resolved_graph=True) if d["runtime"] == "linux-x64" else None},
+            out="m-bundle-b",
+        )
+        self.assertEqual(coverage(res_mb["harmonized_sbom"]), "incomplete")
+        mb_snap, mb_items = H.baselines_from_bundle(self.dir / "m-bundle-b")
+        asked_rts: list[str] = []
+        res_mc = self.update(
+            mb_snap, m_c, mb_items,
+            {m_unit: lambda d: (asked_rts.append(d["runtime"]), result("t", m_doc("2.0.0"), scope="runtime", runtime=d["runtime"], has_resolved_graph=True))[1]},
+            out="m-bundle-c",
+        )
+        self.assertEqual(asked_rts, ["arm64"])
+        self.assertEqual(coverage(res_mc["harmonized_sbom"]), "complete")
+
+    def test_unverified_nested_jar_and_missing_repo_root_fail_closed_astra_4(self) -> None:
+        # Nested JAR exceeding --target-file-bytes has unverified:prefix in both base & head -> directory scan MUST NOT carry!
+        unit = "maven:api/pom.xml"
+        lim = {"extra_args": ["--target-file-bytes", "4096"]}
+        base = self.snapshot({"api/pom.xml": pom("api", [("core", "1.0.0")]), "api/vendor/x.jar": self.jar("v1", "1.0.0", b"Z" * 8192 + b"1")}, "unv-base", **lim)
+        head = self.snapshot({"api/pom.xml": pom("api", [("core", "1.0.0")]), "api/vendor/x.jar": self.jar("v1", "2.0.0", b"Z" * 8192 + b"2")}, "unv-head", **lim)
+        old_api = syft_bom("/scan", [("pkg:maven/org.example/core@1.0.0", "/pom.xml"), ("pkg:maven/org.example/v1@1.0.0", "/vendor/x.jar")])
+        new_api = syft_bom("/scan", [("pkg:maven/org.example/core@1.0.0", "/pom.xml")])
+        jar_id = next(e["id"] for e in json.loads(base.read_bytes())["targets"]["entries"] if e["path"] == "api/vendor/x.jar")
+        old_jar = syft_bom("x.jar", [("pkg:maven/org.example/v1@1.0.0", "/x.jar")])
+        new_jar = syft_bom("x.jar", [("pkg:maven/org.example/v1@2.0.0", "/x.jar")])
+        items = [
+            self.attach(old_api, base, unit, name="api", tool="syft", scan_root="api", coverage="unknown"),
+            self.attach(old_jar, base, name="jar", target_ids=[jar_id], scope="all", tool="syft", scan_root="api/vendor", coverage="unknown"),
+        ]
+        res = self.update(base, head, items, {unit: result("syft", new_api, scan_root="api"), "api/vendor/x.jar": result("syft", new_jar, scope="all", scan_root="api/vendor")}, out="unv-out")
+        self.assertDecision(res, unit, "regenerate_unit", "nested_standalone_target_unverified")
+        self.assertNotIn("pkg:maven/org.example/v1@1.0.0", component_purls(res["harmonized_sbom"]))
+        self.assertIn("pkg:maven/org.example/v1@2.0.0", component_purls(res["harmonized_sbom"]))
+
+        # Source-reading tool (cyclonedx-gomod) updated with repo_root=None MUST fail closed (source_tree_unverified)!
+        demo = HERE.parent / "sbom-pipeline" / "fixtures" / "polyglot-demo"
+        go_files = {f"cmd/orders/{f}": (demo / "cmd/orders" / f).read_bytes() for f in ("go.mod", "go.sum", "main.go")}
+        self.commit(go_files)
+        go_bom = json.loads((HERE.parent / "sbom-pipeline/pinned-outputs/cyclonedx-gomod-1.12.0-orders.cdx.json").read_text(encoding="utf-8"))
+        self.pipeline(lambda tool, *_: result(tool, go_bom, scope="all", has_resolved_graph=True, tool_digest="b" * 64), build_runner(), out="go-base-norepo")
+        g_base, g_items = H.baselines_from_bundle(self.dir / "go-base-norepo")
+        g_head = self.snapshot({**go_files, "cmd/orders/main.go": b"package main\nfunc main() {}\n"}, "go-head-norepo")
+        res_nr = self.update(g_base, g_head, g_items, out="go-no-repo-root", repo_root=None)
+        self.assertDecision(res_nr, "go:cmd/orders/go.mod", "disclose_unresolved", "source_tree_unverified")
+
+    def test_external_baseline_plus_cache_hit_disables_verbatim_astra_5(self) -> None:
+        api, web = "maven:api/pom.xml", "maven:web/pom.xml"
+        files_a = {"api/pom.xml": pom("api", [("lib", "1.0.0")])}
+        files_b = {**files_a, "web/pom.xml": pom("web", [("core", "1.0.0")])}
+        snap_a = self.snapshot(files_a, "va")
+        snap_b = self.snapshot(files_b, "vb")
+        api_doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        web_doc = resolved_bom("web:1.0.0", {"web:1.0.0": ["core:1.0.0"], "core:1.0.0": []})
+        tool_sha = "e" * 64
+        cache_dir = self.dir / "v-cache"
+        # Warm cache for web via orchestrate.run_pipeline.
+        self.commit(files_b)
+        self.pipeline(
+            lambda tool, subj, path, *_: result(tool, api_doc if path == "api" else web_doc, has_resolved_graph=True, tool_digest=tool_sha),
+            out="warm-v", cache_dir=cache_dir,
+        )
+        # External baseline covers ONLY api; head adds web which hits cache -> verbatim MUST be False and reconciliation valid!
+        ext_api = self.attach(api_doc, snap_a, api, name="ext-api")
+        res = self.update(snap_a, snap_b, [ext_api], {}, out="ext-plus-cache", cache_dir=cache_dir, cache_read_only=True, cache_tool="cyclonedx-maven-plugin", cache_tool_digest=tool_sha)
+        self.assertFalse(res["verbatim_reuse"])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(coverage(res["harmonized_sbom"]), "complete")
+        self.assertEqual(res["post_merge_reconciliation"]["summary"]["unique_matches"], 2)
+        O.read_bundle(self.dir / "ext-plus-cache")
+
+    def test_full_and_incremental_cli_choose_identical_generator_with_shared_cache_astra_6(self) -> None:
+        files_a = {"api/pom.xml": pom("api", [("lib", "1.0.0")])}
+        files_b = {"api/pom.xml": pom("api", [("lib", "2.0.0")])}
+        syft_script = self.dir / "p6_syft.py"
+        syft_script.write_text(
+            "import json, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "target = next(a for a in args if a.startswith('dir:'))[4:]\n"
+            "out = pathlib.Path(next(a for a in args if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
+            "ver = '2.0.0' if '2.0.0' in (pathlib.Path(target) / 'pom.xml').read_text() else '1.0.0'\n"
+            "doc = {'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'metadata':{'component':{'type':'file','bom-ref':'r','name':target}},'components':[{'type':'library','bom-ref':'c','name':'lib','version':ver,'purl':f'pkg:maven/org.example/lib@{ver}','properties':[{'name':'syft:location:0:path','value':'/api/pom.xml'}]}]}\n"
+            "out.write_text(json.dumps(doc), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        mvn_script = self.dir / "p6_mvn.py"
+        mvn_script.write_text(
+            "import json, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "f_flag = '--file' if '--file' in args else '-f'\n"
+            "pom_p = pathlib.Path(args[args.index(f_flag) + 1])\n"
+            "out_dir = pathlib.Path(next(a for a in args if a.startswith('-DoutputDirectory=')).split('=', 1)[1])\n"
+            "out_dir.mkdir(parents=True, exist_ok=True)\n"
+            "ver = '2.0.0' if '2.0.0' in pom_p.read_text() else '1.0.0'\n"
+            "root_ref = 'pkg:maven/org.example/api@1.0.0?type=jar'\n"
+            "lib_ref = f'pkg:maven/org.example/lib@{ver}?type=jar'\n"
+            "doc = {'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'metadata':{'component':{'type':'application','bom-ref':root_ref,'name':'api','version':'1.0.0','purl':root_ref}},'components':[{'type':'library','bom-ref':lib_ref,'name':'lib','version':ver,'purl':lib_ref}],'dependencies':[{'ref':root_ref,'dependsOn':[lib_ref]},{'ref':lib_ref,'dependsOn':[]}]}\n"
+            "(out_dir / 'bom.json').write_text(json.dumps(doc), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        syft_bin = write_launcher(self.dir, "syft", sys.executable, syft_script)
+        mvn_bin = write_launcher(self.dir, "mvn", sys.executable, mvn_script)
+        cache_dir = self.dir / "shared-cache"
+
+        # 1. Warm A in cache with Syft only.
+        self.commit(files_a)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(O.main(["--dircue", str(self.binary), "--tool", f"syft={syft_bin}", "--cache-dir", str(cache_dir), "--out", str(self.dir / "warm-a"), str(self.repo)]), 0)
+        # 2. Build bundle B at lib:2.0.0 with Syft.
+        self.commit(files_b)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(O.main(["--dircue", str(self.binary), "--tool", f"syft={syft_bin}", "--out", str(self.dir / "bundle-b"), str(self.repo)]), 0)
+        # 3. Revert to A. Run BOTH full and incremental with Maven + Syft + read-only cache!
+        self.commit(files_a)
+        common = ["--dircue", str(self.binary), "--tool", f"cyclonedx-maven-plugin={mvn_bin}", "--tool", f"syft={syft_bin}", "--sdk", "java", "--allow-build-execution", "--cache-dir", str(cache_dir), "--cache-read-only"]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(O.main([*common, "--out", str(self.dir / "full-reverted"), str(self.repo)]), 0)
+            self.assertEqual(H.main([*common, "--base", str(self.dir / "bundle-b"), "--out", str(self.dir / "inc-reverted"), str(self.repo)]), 0)
+        full_doc = json.loads((self.dir / "full-reverted" / "merged.cdx.json").read_text(encoding="utf-8"))
+        inc_doc = json.loads((self.dir / "inc-reverted" / "harmonized.cdx.json").read_text(encoding="utf-8"))
+        self.assertEqual(coverage(full_doc), "complete")
+        self.assertEqual(coverage(inc_doc), "complete")
+        self.assertEqual(full_doc, inc_doc)
+
+    def test_moving_specs_target_upgrades_and_bucket_transitions_astra_7(self) -> None:
+        tool_sha = "f" * 64
+        # Moving unlocked specs across npm, Python, Cargo must NEVER produce cache keys!
+        for label, bad_files, uid in (
+            ("npm-1x", {"web/package.json": package_json("web", {"a": "1.x"})}, "npm:web/package.json"),
+            ("npm-12", {"web/package.json": package_json("web", {"b": "1.2"})}, "npm:web/package.json"),
+            ("npm-tag", {"web/package.json": package_json("web", {"c": "beta"})}, "npm:web/package.json"),
+            ("py-req", {"py/requirements.txt": "requests>=2.0\n"}, "python:py/requirements.txt"),
+            ("py-toml", {"py/pyproject.toml": '[project]\nname = "app"\nversion = "1.0.0"\ndependencies = ["requests>=2.0"]\n'}, "python:py/pyproject.toml"),
+            ("cargo-bare", {"rs/Cargo.toml": '[package]\nname = "rs"\nversion = "0.1.0"\n\n[dependencies]\nfoo = "1.2.3"\n'}, "cargo:rs/Cargo.toml"),
+        ):
+            with self.subTest(moving=label):
+                s = json.loads(self.snapshot(bad_files, f"mv-{label}").read_bytes())
+                unit = S.snapshot_units(s)[uid]
+                self.assertTrue(S.has_moving_version(unit, s))
+                self.assertIsNone(S.unit_cache_key(s, unit, tool="t", tool_digest=tool_sha))
+
+        # Control: unlocked exact npm 1.2.3 and locked npm ^5.3.0 with a matching lockfile are eligible;
+        # a mismatched lockfile (5.3.0 vs ^5.3.0 in root declaration table) is refused!
+        s_exact = json.loads(self.snapshot({"web/package.json": package_json("web", {"chalk": "5.3.0"})}, "ok-exact").read_bytes())
+        self.assertIsNotNone(S.unit_cache_key(s_exact, S.snapshot_units(s_exact)["npm:web/package.json"], tool="t", tool_digest=tool_sha))
+        matching_lock = json.dumps({
+            "name": "web", "version": "1.0.0", "lockfileVersion": 3,
+            "packages": {"": {"name": "web", "version": "1.0.0", "dependencies": {"chalk": "^5.3.0"}}, "node_modules/chalk": {"version": "5.3.0"}},
+        }) + "\n"
+        s_locked = json.loads(self.snapshot({"web/package.json": package_json("web", {"chalk": "^5.3.0"}), "web/package-lock.json": matching_lock}, "ok-locked").read_bytes())
+        self.assertIsNotNone(S.unit_cache_key(s_locked, S.snapshot_units(s_locked)["npm:web/package.json"], tool="t", tool_digest=tool_sha))
+        s_stale = json.loads(self.snapshot({"web/package.json": package_json("web", {"chalk": "^5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"})}, "stale-lock").read_bytes())
+        self.assertIsNone(S.unit_cache_key(s_stale, S.snapshot_units(s_stale)["npm:web/package.json"], tool="t", tool_digest=tool_sha))
+
+        # Standalone JAR scanner upgrade (syft 1.0.0 -> 2.0.0) triggers rescan (NOT verbatim carry!).
+        jar_snap = self.snapshot({"vendor/plugin.jar": self.jar("plugin", "1.0.0")}, "jar-up")
+        jar_id = next(e["id"] for e in json.loads(jar_snap.read_bytes())["targets"]["entries"] if e["path"] == "vendor/plugin.jar")
+        jar_doc = syft_bom("plugin.jar", [("pkg:maven/org.example/plugin@1.0.0", "/plugin.jar")])
+        jar_item = self.attach(jar_doc, jar_snap, name="jar1", target_ids=[jar_id], scope="all", tool="syft", tool_version="1.0.0", scan_root="vendor", coverage="unknown")
+        res_jup = self.update(
+            jar_snap, jar_snap, [jar_item],
+            {"vendor/plugin.jar": result("syft", jar_doc, scope="all", scan_root="vendor")},
+            out="jar-upgraded",
+            expected_tool_identities=lambda meta, piece: ("syft", "2.0.0", "2" * 64, (), ""),
+        )
+        self.assertFalse(res_jup["verbatim_reuse"])
+        self.assertDecision(res_jup, "vendor/plugin.jar", "scan_standalone_target", "generator_upgraded_or_changed")
+
+        # Exact freshness bucket transitions: "" -> "2026-W52" AND "2026-W52" -> "" BOTH invalidate carry-forward!
+        unit = "maven:api/pom.xml"
+        s_api = self.snapshot({"api/pom.xml": pom("api", [("lib", "1.0.0")])}, "bkt-api")
+        doc_api = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        for label, old_bkt, new_bkt in (("adopt-bucket", "", "2026-W52"), ("drop-bucket", "2026-W52", ""), ("rotate-bucket", "2026-W52", "2027-W01")):
+            with self.subTest(bucket=label):
+                item = self.attach(doc_api, s_api, unit, name=f"b-{label}", generation_record={"freshness_bucket": old_bkt})
+                res_bkt = self.update(s_api, s_api, [item], {unit: doc_api}, out=f"out-{label}", freshness_bucket=new_bkt)
+                self.assertDecision(res_bkt, unit, "regenerate_unit", "freshness_bucket_changed")
+
+    def test_malformed_json_cache_metadata_is_clean_miss_astra_11(self) -> None:
+        unit = "maven:api/pom.xml"
+        cache_dir = self.dir / "bad-meta-cache"
+        self.commit({"api/pom.xml": pom("api", [("lib", "1.0.0")])})
+        doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        tool_sha = "a" * 64
+        self.pipeline(lambda tool, *_: result(tool, doc, has_resolved_graph=True, tool_digest=tool_sha), out="warm-m11", cache_dir=cache_dir)
+        meta_path = next(cache_dir.glob("*.meta.json"))
+        orig = json.loads(meta_path.read_text(encoding="utf-8"))
+        for label, patch in (("int-member-contexts", {"member_contexts": [1]}), ("bad-argv-type", {"normalized_argv": "not-a-list"}), ("bad-sha", {"sha256": "not-64-hex"})):
+            with self.subTest(label):
+                meta_path.write_text(json.dumps({**orig, **patch}), encoding="utf-8")
+                snap = self.dir / "warm-m11" / "snapshot.json"
+                res = self.update(snap, snap, [], {unit: doc}, out=f"m11-{label}", cache_dir=cache_dir, cache_read_only=True, cache_tool="cyclonedx-maven-plugin", cache_tool_digest=tool_sha)
+                self.assertDecision(res, unit, "regenerate_unit")
+
+    def test_end_to_end_gate_directed_oracle_and_negative_edge_control_astra_13(self) -> None:
+        # Full Gate scenario: genuine cache writer (no hand-preloading), nested prefix-only JAR inside unit,
+        # second-member reactor context change, failed framework recovery across relocated bundle, checkout removal
+        # replay, directed-edge oracle against fresh B & C runs, plus negative edge-mutation control.
+        parent = '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version><packaging>pom</packaging><modules><module>svc-a</module><module>svc-b</module></modules></project>\n'
+        mod = lambda n: f'<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><parent><groupId>org.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent><artifactId>{n}</artifactId><dependencies><dependency><groupId>org.example</groupId><artifactId>core</artifactId><version>1.0.0</version></dependency></dependencies></project>\n'
+        files_a = {
+            "reactor/pom.xml": parent, "reactor/svc-a/pom.xml": mod("svc-a"), "reactor/svc-b/pom.xml": mod("svc-b"),
+            "reactor/vendor/big.jar": self.jar("big", "1.0.0", b"B" * 8192 + b"1"),
+            "dotnet/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0"),
+            "web/package.json": package_json("web", {"chalk": "5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"}),
+        }
+        files_b = {
+            **{k: v for k, v in files_a.items() if not k.startswith("web/")},
+            "reactor/vendor/big.jar": self.jar("big", "2.0.0", b"B" * 8192 + b"2"),
+            "dotnet/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net9.0"),
+        }
+        files_c = {**files_b, "dotnet/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0"), "web/package.json": files_a["web/package.json"], "web/package-lock.json": files_a["web/package-lock.json"]}
+        ctx_a = self.dir / "g-ctx-a.json"
+        ctx_b = self.dir / "g-ctx-b.json"
+        ctx_a.write_text(json.dumps([{"kind": "member", "id": "reactor/svc-a/pom.xml", "scope": "runtime", "sha256": "1" * 64}, {"kind": "member", "id": "reactor/svc-b/pom.xml", "scope": "runtime", "sha256": "1" * 64}]), encoding="utf-8")
+        ctx_b.write_text(json.dumps([{"kind": "member", "id": "reactor/svc-a/pom.xml", "scope": "runtime", "sha256": "1" * 64}, {"kind": "member", "id": "reactor/svc-b/pom.xml", "scope": "runtime", "sha256": "9" * 64}]), encoding="utf-8")
+        lim = {"extra_args": ["--target-file-bytes", "4096"]}
+        snap_a = self.snapshot(files_a, "g-a", context_file=ctx_a, **lim)
+        snap_b = self.snapshot(files_b, "g-b", context_file=ctx_b, **lim)
+        snap_c = self.snapshot(files_c, "g-c", context_file=ctx_b, **lim)
+
+        rx_unit, dn_unit, web_unit = "maven:reactor/pom.xml", "nuget:dotnet/App.csproj", "npm:web/package.json"
+        tool_sha = "7" * 64
+        cache_dir = self.dir / "gate-cache"
+        rx_doc = resolved_bom("reactor:1.0.0", {"reactor:1.0.0": ["core:1.0.0"], "core:1.0.0": []})
+        dn_doc = lambda v, n: resolved_bom("App:1.0.0", {"App:1.0.0": [f"LibA:{v}"], f"LibA:{v}": [f"Shim:{n}"], f"Shim:{n}": []}, NUGET)
+        web_doc = resolved_bom("web:1.0.0", {"web:1.0.0": ["chalk:5.3.0"], "chalk:5.3.0": []}, NPM)
+        jar_doc = lambda v: syft_bom("big.jar", [(f"pkg:maven/org.example/big@{v}", "/big.jar")])
+
+        # Build bundle A through harmonize's genuine writer (populates cache for dotnet + web naturally, ZERO hand-preloading!).
+        gen_a = {
+            rx_unit: result("cyclonedx-maven-plugin", rx_doc, has_resolved_graph=True, tool_digest=tool_sha),
+            dn_unit: lambda d: result("t", dn_doc("1.0.0", d["framework"][3]), scope="all", framework=d["framework"], has_resolved_graph=True, tool_digest=tool_sha),
+            web_unit: result("t", web_doc, has_resolved_graph=True, tool_digest=tool_sha),
+            "reactor/vendor/big.jar": result("syft", jar_doc("1.0.0"), scope="all", scan_root="reactor/vendor", tool_digest=tool_sha),
+        }
+        res_a = self.update(snap_a, snap_a, [], gen_a, out="gate-a", cache_dir=cache_dir, cache_tool="t", cache_tool_digest=tool_sha, freshness_bucket="2026-W52")
+        self.assertEqual(validate_official_cyclonedx(res_a["harmonized_sbom"]), [])
+
+        # B: net9.0 unavailable, second reactor member context changed, nested big.jar tail changed, web removed.
+        a_snap, a_items = H.baselines_from_bundle(self.dir / "gate-a")
+        gen_b = {
+            rx_unit: result("cyclonedx-maven-plugin", rx_doc, has_resolved_graph=True, tool_digest=tool_sha),
+            dn_unit: lambda d: result("t", dn_doc("2.0.0", "8"), scope="all", framework="net8.0", has_resolved_graph=True, tool_digest=tool_sha) if d["framework"] == "net8.0" else None,
+            "reactor/vendor/big.jar": result("syft", jar_doc("2.0.0"), scope="all", scan_root="reactor/vendor", tool_digest=tool_sha),
+        }
+        res_b = self.update(a_snap, snap_b, a_items, gen_b, out="gate-b", cache_dir=cache_dir, cache_tool="t", cache_tool_digest=tool_sha, freshness_bucket="2026-W52")
+        self.assertDecision(res_b, web_unit, "retire_removed_unit")
+        self.assertDecision(res_b, rx_unit, "regenerate_unit", "context_differs_or_unproven")
+        self.assertDecision(res_b, "reactor/vendor/big.jar", "scan_standalone_target", "target_unverified")
+        self.assertIn(f"unresolved:{dn_unit};framework=net9.0", res_b["gaps"])
+        self.assertEqual(validate_official_cyclonedx(res_b["harmonized_sbom"]), [])
+
+        # Relocate bundle B; C restores net9.0, adds back web (hits A's cache!), reverts dotnet to 1.0.0 (hits A's cache!).
+        # Unverified prefix-only big.jar MUST be rescanned at C, while ALL THREE units incur ZERO invocations!
+        moved_b = (self.dir / "gate-b").rename(self.dir / "gate-b-moved")
+        b_snap, b_items = H.baselines_from_bundle(moved_b)
+        res_c = self.update(
+            b_snap, snap_c, b_items,
+            {"reactor/vendor/big.jar": result("syft", jar_doc("2.0.0"), scope="all", scan_root="reactor/vendor", tool_digest=tool_sha)},
+            out="gate-c", cache_dir=cache_dir, cache_read_only=True, cache_tool="t", cache_tool_digest=tool_sha, freshness_bucket="2026-W52",
+        )
+        self.assertEqual(self.calls, ["reactor/vendor/big.jar"])
+        self.assertDecision(res_c, rx_unit, "carry_forward_unit")
+        self.assertDecision(res_c, dn_unit, "cache_hit_unit", "complete_fingerprint_cache_hit")
+        self.assertDecision(res_c, web_unit, "cache_hit_unit", "complete_fingerprint_cache_hit")
+        self.assertDecision(res_c, "reactor/vendor/big.jar", "scan_standalone_target", "target_unverified")
+        self.assertEqual(validate_official_cyclonedx(res_c["harmonized_sbom"]), [])
+
+        # Verify every bundle and every raw original by digest, delete checkout, and replay audit_bundle!
+        for bdir in (self.dir / "gate-a", moved_b, self.dir / "gate-c"):
+            meta = O.read_bundle(bdir)
+            for rep in meta["reports"]:
+                self.assertTrue(rep["original_report_path"], rep)
+                self.assertEqual(S.sha256_bytes((bdir / rep["original_report_path"]).read_bytes()), rep["original_report_sha256"])
+        remove_tree(self.repo)
+        for bdir in (moved_b, self.dir / "gate-c"):
+            self.assertGreater(O.audit_bundle(self.binary, bdir)["summary"]["unique_matches"], 0)
+
+        # Independent fresh run at C -> compare BOTH scoped vertices AND directed edges!
+        fresh_c = self.update(
+            snap_c, snap_c, [],
+            {**gen_a, "reactor/vendor/big.jar": result("syft", jar_doc("2.0.0"), scope="all", scan_root="reactor/vendor", tool_digest=tool_sha)},
+            out="gate-fresh-c", freshness_bucket="2026-W52",
+        )
+        for root_key in (f"{rx_unit};scope=runtime", f"{dn_unit};scope=all;framework=net8.0", f"{dn_unit};scope=all;framework=net9.0", f"{web_unit};scope=runtime"):
+            self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], root_key), reachable_purl_vertices(fresh_c["harmonized_sbom"], root_key))
+            self.assertEqual(reachable_purl_edges(res_c["harmonized_sbom"], root_key), reachable_purl_edges(fresh_c["harmonized_sbom"], root_key))
+
+        # Negative control: mutate one directed edge (App -> Shim:8 -> LibA instead of App -> LibA -> Shim:8)
+        # while keeping the EXACT same vertex set -> prove edge oracle catches it while vertex oracle alone would not!
+        mutated = json.loads(json.dumps(fresh_c["harmonized_sbom"]))
+        k8 = f"{dn_unit};scope=all;framework=net8.0"
+        r_lib = f"{k8}#pkg:nuget/LibA@1.0.0"
+        r_shim = f"{k8}#pkg:nuget/Shim@8"
+        for dep in mutated["dependencies"]:
+            if dep["ref"] == k8:
+                dep["dependsOn"] = [r_shim]
+            elif dep["ref"] == r_shim:
+                dep["dependsOn"] = [r_lib]
+            elif dep["ref"] == r_lib:
+                dep["dependsOn"] = []
+        self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], k8), reachable_purl_vertices(mutated, k8))
+        self.assertNotEqual(reachable_purl_edges(res_c["harmonized_sbom"], k8), reachable_purl_edges(mutated, k8))
 
 
 if __name__ == "__main__":

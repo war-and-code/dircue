@@ -3,8 +3,8 @@
 
   1. Save one dircue snapshot.
   2. Choose a generator for each unit and standalone file, and run it.
-  3. Check each report against the snapshot, keep it whole, and account for every candidate.
-  4. Combine the reports, have dircue audit the result, and write a portable bundle.
+  3. Check each report against the official CycloneDX schema and snapshot, keep it whole, and account for every candidate.
+  4. Combine the reports, have dircue audit the result, and write and self-verify a portable bundle.
 
 dircue only reads. This script starts the generators, and only the ones its
 caller allows. Python 3.10+ standard library only.
@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import posixpath
+import re
 import shutil
 import signal
 import subprocess
@@ -32,13 +33,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sbom_slices import (  # noqa: E402
     MAX_REPORT_BYTES, Check, DircueError, FingerprintCache, GeneratorResult, Slice, Subject, accept_report, assemble, audit_slices,
-    clean_path, combine, default_unit_scope, dircue_json, expected_root_identities, foreign_paths, json_bytes, make_slice,
-    population_gaps, reconcile, redact_url_text, run_dircue, saved_contexts, settle, sha256_bytes, sha256_file, sha256_text,
+    clean_path, combine, default_unit_scope, dircue_json, expected_root_identities, expected_unit_frameworks, foreign_paths, json_bytes,
+    make_slice, population_gaps, reconcile, redact_url_text, run_dircue, saved_contexts, settle, sha256_bytes, sha256_file, sha256_text,
     snapshot_units, subject_document, unit_cache_key, unit_paths, _all_nodes_recursive, _locations, _unit_has_verified_lockfile,
 )
 
 HERE = Path(__file__).resolve().parent
 BUNDLE = "bundle.json"
+RAW_GIT_MATERIALIZATION = "raw-git-tree-blobs-v1"
+DIRECTORY_MATERIALIZATION = "directory-copy-v1"
 GeneratorInvocationResult = GeneratorResult
 
 # Called with (tool, subject id, repository-relative path, ecosystem, "unit" or the target kind).
@@ -83,7 +86,9 @@ _PUBLIC_HOSTS = {
 _REGISTRY_FAMILY = {"pnpm": "npm", "yarn": "npm", "bun": "npm", "gradle": "maven"}
 # Settled by the caller's own policy, not by dircue.
 _CALLER_PREREQUISITES = {"tool_available", "external_inputs"}
-_PRIVACY_PROXY_ENV = ("GOPRIVATE", "GOPROXY", "GONOPROXY", "GONOSUMDB", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
+_PRIVACY_GO_ENV = ("GOPRIVATE", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GOSUMDB", "GOTOOLCHAIN")
+_PROXY_URL_ENV = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
+_NO_PROXY_ENV = ("NO_PROXY", "no_proxy")
 OSV_SETUPS = ("A", "B", "C", "D")
 
 
@@ -100,6 +105,29 @@ class RunnerCapabilities:
     maven_registry: str = ""
     private_feeds_accessible: bool = False
     exclude_paths: dict[str, str] = field(default_factory=dict)
+
+
+def _norm_rel(path: str) -> str:
+    cleaned = posixpath.normpath(path.replace("\\", "/").lstrip("./"))
+    return "" if cleaned in (".", "") else cleaned.strip("/")
+
+
+def exclusion_reason(exclude_paths: dict[str, str], path: str) -> str | None:
+    """Segment-aware subtree exclusion lookup. Matches exact paths and any descendant under an excluded directory."""
+    if not exclude_paths:
+        return None
+    target = _norm_rel(path)
+    best: tuple[int, str] | None = None
+    for raw_excl, reason in exclude_paths.items():
+        excl = _norm_rel(raw_excl)
+        matched = False
+        if not excl:
+            matched = True
+        elif target == excl or (target and target.startswith(excl + "/")):
+            matched = True
+        if matched and (best is None or len(excl) > best[0]):
+            best = (len(excl), reason)
+    return best[1] if best is not None else None
 
 
 # Stage 1: profile
@@ -192,7 +220,7 @@ def unit_git_tree_oid(repo_root: Path, snapshot: dict[str, Any], unit_root: str)
     """Return the Git tree OID of a unit directory when profiling from Git, or empty string."""
     source = (snapshot.get("map") or {}).get("source") or {}
     tree = source.get("tree") or ""
-    if source.get("mode") != "git" or not tree or not (repo_root / ".git").exists():
+    if source.get("mode") != "git" or not tree:
         return ""
     spec = tree if unit_root in ("", ".") else f"{tree}:{unit_root}"
     done = subprocess.run(
@@ -216,18 +244,23 @@ def nested_standalone_targets(snapshot: dict[str, Any], unit: dict[str, Any]) ->
     return sorted(found, key=lambda e: e["path"])
 
 
+def snapshot_materialization_mode(snapshot: dict[str, Any]) -> str:
+    source = (snapshot.get("map") or {}).get("source") or {}
+    return RAW_GIT_MATERIALIZATION if source.get("mode") == "git" else DIRECTORY_MATERIALIZATION
+
+
 def unit_extra_input_digests(repo_root: Path | None, snapshot: dict[str, Any], unit: dict[str, Any], tool: str) -> list[tuple[str, str]]:
     """Extra input bindings beyond dircue's manifest fingerprint (source tree for Go, nested targets for directory scans)."""
     extras: list[tuple[str, str]] = []
     meta = TOOLS.get(tool, _UNKNOWN_TOOL)
-    if meta.reads_source_files and repo_root is not None:
-        tree_oid = unit_git_tree_oid(repo_root, snapshot, unit["root"])
-        if tree_oid:
-            extras.append(("unit_git_tree", tree_oid))
-    for entry in nested_standalone_targets(snapshot, unit):
-        ident = entry.get("identity") or {}
-        digest = ident.get("sha256") if ident.get("status") == "complete" else f"unverified:{ident.get('status') or 'unknown'}"
-        extras.append((f"nested_target:{entry['path']}", str(digest)))
+    if meta.reads_source_files:
+        tree_oid = unit_git_tree_oid(repo_root, snapshot, unit["root"]) if repo_root is not None else ""
+        extras.append(("unit_git_tree", tree_oid if tree_oid else "unverified:source_tree_unavailable"))
+    if tool in ("syft", "cdxgen") or tool not in TOOLS:
+        for entry in nested_standalone_targets(snapshot, unit):
+            ident = entry.get("identity") or {}
+            digest = ident.get("sha256") if ident.get("status") == "complete" else f"unverified:{ident.get('status') or 'unknown'}"
+            extras.append((f"nested_target:{entry['path']}", str(digest)))
     return extras
 
 
@@ -287,9 +320,12 @@ class Planner:
         # Blocked routes never enter build execution or external resolution; static fallback remains available with doubts.
         if proposal.get("state") == "blocked":
             return "route_blocked"
-        # Multi-module Go workspaces need one cyclonedx-gomod call per module directory rather than one root call.
-        if name == "cyclonedx-gomod" and len(unit.get("members") or []) > 1:
-            return "multi_module_go_workspace_unsupported"
+        # Multi-module Go workspaces (or go.work with no go.mod at unit root) need one call per module directory.
+        if name == "cyclonedx-gomod":
+            go_mods = [m for m in (unit.get("members") or []) if m == "go.mod" or m.endswith("/go.mod")]
+            expected_mod = "go.mod" if unit["root"] in ("", ".") else f"{unit['root']}/go.mod"
+            if len(go_mods) > 1 or (go_mods and expected_mod not in go_mods):
+                return "multi_module_go_workspace_unsupported"
         if meta.requires_network_resolver:
             if not self.caps.allow_network_resolvers:
                 return "network_resolvers_not_allowed"
@@ -368,14 +404,18 @@ def run_unit(
     invoke: GeneratorCallback,
     accept: Callable[[GeneratorResult], tuple[Slice | None, list[str]]],
     *,
-    cache_lookup: Callable[[str], Slice | None] | None = None,
-) -> tuple[Slice | None, dict[str, Any], list[GeneratorResult]]:
-    """Try each allowed generator in order (consulting cache first when provided) until one report is accepted."""
+    cache_lookup: Callable[[str], tuple[Slice, bytes | None] | Slice | None] | None = None,
+) -> tuple[Slice | None, bytes | None, dict[str, Any], list[GeneratorResult]]:
+    """Try each allowed generator in planner order (checking cache for each tool before running it).
+
+    Returns (accepted_piece, verified_raw_bytes_for_that_piece, accounting_row, all_attempted_results).
+    """
     unit = planner.units[unit_id]
     attempts: list[dict[str, Any]] = []
     results: list[GeneratorResult] = []
     gaps: list[str] = []
-    piece = None
+    piece: Slice | None = None
+    accepted_raw: bytes | None = None
     for name in planner.order(unit_id):
         refusal = planner.refusal(unit_id, name)
         if refusal:
@@ -386,18 +426,35 @@ def run_unit(
         if cache_lookup is not None:
             cached = cache_lookup(name)
             if cached is not None:
-                piece = cached
+                if isinstance(cached, tuple):
+                    cached_piece, cached_raw = cached
+                else:
+                    cached_piece, cached_raw = cached, None
+                # Propagate any stronger-tool-skipped/failed gaps recorded before this fallback hit.
+                if gaps:
+                    cached_piece = replace(cached_piece, gaps=sorted({*cached_piece.gaps, *gaps}))
+                    cached_piece = settle(cached_piece, Check())
+                piece = cached_piece
+                accepted_raw = cached_raw
                 attempts.append({"tool": name, "outcome": "cache_hit", "report_sha256": piece.report_sha256})
                 break
         result = invoke(name, unit_id, unit["root"], unit["ecosystem"], "unit")
-        # A stronger tool that was skipped is a gap in whatever a weaker one reports.
+        # A stronger tool that was skipped or failed is a gap in whatever a weaker one reports.
         result = replace(result, gaps=(*result.gaps, *gaps), doubts=(*result.doubts, *planner.doubts(unit_id, name)))
         results.append(result)
         piece, issues = accept(result)
         if piece is not None:
-            attempts.append({"tool": name, "outcome": "succeeded", "report_sha256": piece.report_sha256})
+            accepted_raw = result.output_bytes
+            attempts.append({
+                "tool": name, "outcome": "succeeded", "report_sha256": piece.report_sha256,
+                "exit_code": result.raw_exit_code if result.raw_exit_code is not None else result.exit_code,
+            })
             break
-        attempts.append({"tool": name, "outcome": "nonzero_exit", "exit_code": result.exit_code, "error": result.error} if result.exit_code else {"tool": name, "outcome": "rejected_output", "issues": issues})
+        attempts.append(
+            {"tool": name, "outcome": "nonzero_exit", "exit_code": result.raw_exit_code if result.raw_exit_code is not None else result.exit_code, "error": result.error}
+            if result.exit_code
+            else {"tool": name, "outcome": "rejected_output", "issues": issues}
+        )
         gaps.append(f"{name}_failed")
     row: dict[str, Any] = {
         "subject_id": unit_id,
@@ -410,7 +467,7 @@ def run_unit(
         row.update(status="handled", generator=f"{piece.tool}@{piece.tool_version}", observed_scope=piece.subject.scope, inventory=piece.inventory, graph=piece.graph, population_gaps=piece.gaps, doubts=piece.doubts)
     else:
         row.update(status="failed" if results else "unresolved", population_gaps=sorted(set(gaps)) or ["no_route"])
-    return piece, row, results
+    return piece, accepted_raw, row, results
 
 
 def run_bounded(argv: list[str], folder: Path, env: dict[str, str], timeout: float) -> int:
@@ -426,18 +483,85 @@ def run_bounded(argv: list[str], folder: Path, env: dict[str, str], timeout: flo
             raise
 
 
+def _has_url_credentials(value: str) -> bool:
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return True
+    return parts.username is not None or parts.password is not None
+
+
+def _raw_git_blob_export(repo: Path, tree_oid: str, folder: Path) -> None:
+    """Materialize exact raw Git tree blob bytes directly from Git ODB without .gitattributes CRLF or smudge filters."""
+    ls = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", tree_oid],
+        capture_output=True, check=True,
+    )
+    entries: list[tuple[str, str, str, str]] = []
+    for raw_rec in ls.stdout.split(b"\x00"):
+        if not raw_rec:
+            continue
+        header, _, rel_bytes = raw_rec.partition(b"\t")
+        if not rel_bytes:
+            continue
+        mode, obj_type, oid = header.decode("ascii").split(" ", 2)
+        if obj_type != "blob":
+            continue
+        rel = rel_bytes.decode("utf-8", errors="surrogateescape")
+        cleaned = clean_path(rel)
+        if not cleaned:
+            continue
+        entries.append((mode, oid, cleaned, rel))
+    if not entries:
+        return
+    req = ("\n".join(oid for _, oid, _, _ in entries) + "\n").encode("ascii")
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "--batch"],
+        input=req, capture_output=True, check=True,
+    )
+    buf = memoryview(proc.stdout)
+    pos = 0
+    root_resolved = folder.resolve()
+    for mode, expected_oid, cleaned, _ in entries:
+        nl = proc.stdout.index(b"\n", pos)
+        meta_line = bytes(buf[pos:nl]).decode("ascii")
+        pos = nl + 1
+        parts = meta_line.split(" ")
+        if len(parts) != 3 or parts[1] != "blob":
+            raise RuntimeError(f"unexpected git cat-file header for {expected_oid}: {meta_line}")
+        size = int(parts[2])
+        payload = bytes(buf[pos:pos + size])
+        pos += size + 1  # trailing LF after blob payload
+        target = folder / cleaned
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "120000":
+            link_target = payload.decode("utf-8", errors="surrogateescape")
+            # Only create symlinks whose resolved destination stays confined within the exported tree.
+            candidate = (target.parent / link_target).resolve()
+            if candidate == root_resolved or root_resolved in candidate.parents:
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                os.symlink(link_target, target)
+            continue
+        target.write_bytes(payload)
+        if mode == "100755" and os.name != "nt":
+            os.chmod(target, 0o755)
+
+
 class CommandRunner:
-    """Runs descriptor commands against an exported copy of the profiled tree.
+    """Runs descriptor commands against a raw-blob exported copy of the profiled tree.
 
     Security defaults:
-      - Runs inside an isolated empty working directory (never cwd=checkout), so
-        repository-local .syft.yaml, osv-scanner.toml or cdxgen config cannot hijack the scan.
-      - Uses an isolated empty HOME/USERPROFILE by default (never exposing ~/.m2/settings.xml,
-        ~/.npmrc, ~/.netrc or NuGet configs) unless --tool-home is explicitly provided.
+      - Allocates a fresh isolated empty working directory and fresh empty HOME/XDG_CONFIG_HOME
+        for EVERY generator invocation (unless --tool-home is explicitly provided), so neither
+        repository-local config files nor artifacts left by an earlier attempt can leak across runs.
+      - Materializes Git snapshots via raw Git blob reads (git ls-tree + git cat-file --batch),
+        bypassing .gitattributes CRLF and smudge filters so scanned bytes equal dircue's hashed bytes.
+      - Refuses implicit credential-bearing proxy variables (HTTP(S)_PROXY with userinfo) unless
+        explicitly opted in via --pass-env, and preserves Go module/toolchain controls (GOPRIVATE,
+        GOPROXY, GONOPROXY, GONOSUMDB, GOSUMDB, GOTOOLCHAIN).
       - Forces SYFT_GOLANG_USE_PACKAGES_LIB=false and SYFT_CHECK_FOR_APP_UPDATE=false so
         Syft stays strictly offline and never invokes `go`.
-      - Preserves GOPRIVATE/GOPROXY/GONOSUMDB and HTTP(S)_PROXY/NO_PROXY from the caller
-        environment so privacy and proxy rules are not silently dropped.
     """
 
     def __init__(
@@ -461,26 +585,32 @@ class CommandRunner:
         self.routes = routes or {}
         self.commands = commands or {}
         self.work.mkdir(parents=True, exist_ok=True)
-        self.empty_cwd = self.work / "empty-cwd"
-        self.empty_cwd.mkdir(exist_ok=True)
-        self.isolated_home = tool_home.resolve() if tool_home is not None else (self.work / "empty-home")
-        self.isolated_home.mkdir(parents=True, exist_ok=True)
+        self.explicit_tool_home = tool_home.resolve() if tool_home is not None else None
+        if self.explicit_tool_home is not None:
+            self.explicit_tool_home.mkdir(parents=True, exist_ok=True)
         self.syft_config = self.work / "syft-locked.yaml"
         self.syft_config.write_text("check-for-app-update: false\ngolang:\n  use-packages-lib: false\n", encoding="utf-8")
         self.osv_config = self.work / "osv-empty.toml"
         self.osv_config.write_text("# Locked empty config so repo-local osv-scanner.toml is ignored.\n", encoding="utf-8")
-        # Minimal environment: isolated HOME, explicit privacy/proxy settings, Syft offline flags.
-        keep = {"PATH", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", *_PRIVACY_PROXY_ENV, *pass_env}
-        self.env = {name: os.environ[name] for name in keep if name in os.environ}
-        self.env["HOME"] = str(self.isolated_home)
-        if os.name == "nt":
-            self.env["USERPROFILE"] = str(self.isolated_home)
-        self.env["XDG_CONFIG_HOME"] = str(self.isolated_home / ".config")
-        self.env["SYFT_GOLANG_USE_PACKAGES_LIB"] = "false"
-        self.env["SYFT_CHECK_FOR_APP_UPDATE"] = "false"
+        explicit_pass = set(pass_env)
+        keep = {"PATH", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", *_PRIVACY_GO_ENV, *_NO_PROXY_ENV, *explicit_pass}
+        self.base_env = {name: os.environ[name] for name in keep if name in os.environ}
+        for proxy_var in _PROXY_URL_ENV:
+            val = os.environ.get(proxy_var)
+            if not val:
+                continue
+            if proxy_var in explicit_pass:
+                self.base_env[proxy_var] = val
+            elif _has_url_credentials(val):
+                print(f"warning: withholding credential-bearing proxy env {proxy_var} ({redact_url_text(val)})", file=sys.stderr)
+            else:
+                self.base_env[proxy_var] = val
+        self.base_env["SYFT_GOLANG_USE_PACKAGES_LIB"] = "false"
+        self.base_env["SYFT_CHECK_FOR_APP_UPDATE"] = "false"
         self.shared: Path | None = None
         self.runs = 0
-        self._digest_cache: dict[str, str] = {}
+        self._file_digest_cache: dict[str, str] = {}
+        self.materialization_mode = snapshot_materialization_mode(snapshot)
 
     def _template_for(self, tool: str, subject_id: str, ecosystem: str, kind: str) -> dict[str, Any] | None:
         if kind == "unit":
@@ -495,10 +625,7 @@ class CommandRunner:
         folder = Path(tempfile.mkdtemp(prefix="tree-", dir=self.work)).resolve()
         source = (self.snapshot.get("map") or {}).get("source") or {}
         if source.get("mode") == "git":
-            git_dir = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "--git-dir"], capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
-            env = {**os.environ, "GIT_DIR": str((self.repo / git_dir).resolve()), "GIT_WORK_TREE": str(folder), "GIT_INDEX_FILE": str(folder.parent / f"{folder.name}.index"), "GIT_CONFIG_NOSYSTEM": "1"}
-            for args in (["read-tree", source["tree"]], ["checkout-index", "--all", "--force"]):
-                subprocess.run(["git", "-c", "core.autocrlf=false", *args], cwd=folder, env=env, check=True, capture_output=True)
+            _raw_git_blob_export(self.repo, source["tree"], folder)
         else:
             shutil.copytree(self.repo, folder, symlinks=True, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
         return folder
@@ -514,22 +641,30 @@ class CommandRunner:
         if tool == "syft":
             argv += ["--config", "{syft_config}"]
             if kind == "unit":
-                prefix = "" if path == "." else path + "/"
+                prefix = "" if path in ("", ".") else path + "/"
                 nested_units = {u["root"][len(prefix):] for u in snapshot_units(self.snapshot).values() if u["root"] not in (".", path) and u["root"].startswith(prefix)}
-                for folder in sorted(nested_units):
-                    argv += ["--exclude", f"./{folder}/**"]
-                # Exclude independently inventoried standalone artifacts (loose JARs, archives, binaries) so a unit scan
-                # never double-counts or retains a deleted loose artifact after it is removed from targets.
+                excl_globs: set[str] = {f"./{folder}/**" for folder in nested_units}
+                # Exclude caller-excluded subtrees/files lying inside this unit directory.
+                for raw_excl in self.caps.exclude_paths:
+                    excl = _norm_rel(raw_excl)
+                    if not excl or excl == _norm_rel(path):
+                        continue
+                    if not prefix or excl.startswith(prefix):
+                        rel = excl[len(prefix):] if prefix else excl
+                        excl_globs.add(f"./{rel}")
+                        excl_globs.add(f"./{rel}/**")
+                # Exclude independently inventoried standalone artifacts (loose JARs, archives, binaries).
                 for entry in (self.snapshot.get("targets") or {}).get("entries") or []:
                     if entry.get("parent_archive") or entry.get("kind") in ("manifest", "container_definition"):
                         continue
                     epath = entry.get("path") or ""
                     if not prefix or epath.startswith(prefix):
                         rel = epath[len(prefix):] if prefix else epath
-                        argv += ["--exclude", f"./{rel}"]
+                        excl_globs.add(f"./{rel}")
+                for glob_pat in sorted(excl_globs):
+                    argv += ["--exclude", glob_pat]
         elif tool == "osv-scanner":
             setup = (self.caps.osv_setup or "B").upper()
-            # Strip descriptor's Setup B defaults if Setup D was explicitly requested.
             if setup == "D":
                 argv = [a for a in argv if a not in ("--offline-vulnerabilities", "--data-source=native", "--x-disable-plugins=vulnmatch/osvlocal")]
                 argv += ["--data-source=deps.dev"]
@@ -554,51 +689,101 @@ class CommandRunner:
             expanded.append(argument)
         return [*self.commands.get(tool, [expanded[0]]), *expanded[1:]]
 
+    def _file_sha256(self, path_str: str) -> str:
+        digest = self._file_digest_cache.get(path_str)
+        if digest is None:
+            digest = sha256_file(Path(path_str))
+            self._file_digest_cache[path_str] = digest
+        return digest
+
+    def _is_code_payload(self, path: Path) -> bool:
+        code_exts = {".py", ".sh", ".bash", ".zsh", ".jar", ".war", ".js", ".mjs", ".cjs", ".rb", ".pl", ".bat", ".cmd", ".ps1", ".exe", ".dll", ".so", ".dylib"}
+        if path.suffix.lower() in code_exts:
+            return True
+        try:
+            return bool(path.stat().st_mode & 0o111)
+        except OSError:
+            return False
+
+    def _composite_tool_digest(self, tool: str, resolved_exe: str, descriptor_version: str) -> str:
+        """Bind resolved executable bytes, any code/executable wrapper payloads, and descriptor version."""
+        parts: list[Any] = [
+            "dircue-tool-digest-v2",
+            self._file_sha256(resolved_exe),
+            descriptor_version,
+        ]
+        # Hash code/executable command prefix arguments (e.g., [python3, wrapper.py]) without hashing mutable log/counter files.
+        prefix_args = self.commands.get(tool, [])[1:]
+        file_parts: list[list[str]] = []
+        for arg in prefix_args:
+            p = Path(arg)
+            if p.is_file() and self._is_code_payload(p):
+                file_parts.append([p.name, self._file_sha256(str(p.resolve()))])
+            else:
+                file_parts.append(["arg", redact_url_text(str(arg))])
+        # If the executable itself is a tiny shell/batch wrapper script (<= 4 KiB), also hash quoted code payloads it invokes.
+        exe_path = Path(resolved_exe)
+        try:
+            if exe_path.stat().st_size <= 4096:
+                raw_text = exe_path.read_bytes()
+                if raw_text.startswith((b"#!", b"@")):
+                    for token in re.findall(r'"([^"]+)"', raw_text.decode("utf-8", errors="ignore")):
+                        tp = Path(token)
+                        if tp.is_file() and str(tp.resolve()) != resolved_exe and self._is_code_payload(tp):
+                            file_parts.append(["wrapped:" + tp.name, self._file_sha256(str(tp.resolve()))])
+        except OSError:
+            pass
+        parts.append(file_parts)
+        return sha256_bytes(json_bytes(parts))
+
     def tool_identity(self, tool: str, subject_id: str, path: str, ecosystem: str, kind: str) -> tuple[str, tuple[str, ...], str]:
-        """Return (executable_sha256, normalized_argv, osv_setup) for cache keying and provenance."""
+        """Return (composite_tool_digest, normalized_argv, osv_setup) for cache keying and provenance."""
         template = self._template_for(tool, subject_id, ecosystem, kind)
         if template is None:
             return "", (), ""
         norm_argv = self._adjusted_template_argv(template, path, kind)
         cmd0 = self.commands.get(tool, [norm_argv[0]])[0]
-        exe = shutil.which(cmd0, path=self.env.get("PATH"))
+        exe = shutil.which(cmd0, path=self.base_env.get("PATH"))
         if exe is None:
             return "", tuple(redact_url_text(a) for a in norm_argv), self.caps.osv_setup.upper() if tool == "osv-scanner" else ""
         resolved_exe = str(Path(exe).resolve())
-        digest = self._digest_cache.get(resolved_exe)
-        if digest is None:
-            digest = sha256_file(Path(resolved_exe))
-            self._digest_cache[resolved_exe] = digest
+        digest = self._composite_tool_digest(tool, resolved_exe, str(template.get("tool_version") or ""))
         return digest, tuple(redact_url_text(a) for a in norm_argv), self.caps.osv_setup.upper() if tool == "osv-scanner" else ""
 
     def __call__(self, tool: str, subject_id: str, path: str, ecosystem: str, kind: str) -> GeneratorResult:
         template = self._template_for(tool, subject_id, ecosystem, kind)
         if template is None:
-            return GeneratorResult(tool, "unknown", 127, error="no descriptor for this tool")
+            return GeneratorResult(tool, "unknown", 127, error="no descriptor for this tool", raw_exit_code=127)
         self.runs += 1
         meta = TOOLS.get(tool, _UNKNOWN_TOOL)
         static = meta.kind == "static"
         checkout = self.shared if static and self.shared else self._export()
         if static:
             self.shared = checkout
+        # Per-attempt isolated working directory and HOME so state never leaks between consecutive invocations.
+        attempt_cwd = Path(tempfile.mkdtemp(prefix="cwd-", dir=self.work)).resolve()
+        attempt_home = self.explicit_tool_home or Path(tempfile.mkdtemp(prefix="home-", dir=self.work)).resolve()
+        attempt_env = {
+            **self.base_env,
+            "HOME": str(attempt_home),
+            "XDG_CONFIG_HOME": str(attempt_home / ".config"),
+        }
+        if os.name == "nt":
+            attempt_env["USERPROFILE"] = str(attempt_home)
         report = Path(tempfile.mkdtemp(prefix="report-", dir=self.work)).resolve() / "sbom.json"
         norm_argv = self._adjusted_template_argv(template, path, kind)
         argv = self._expand_argv(norm_argv, tool, checkout, path, report)
-        executable = shutil.which(argv[0], path=self.env.get("PATH"))
+        executable = shutil.which(argv[0], path=attempt_env.get("PATH"))
         if executable is None:
-            return GeneratorResult(tool, template["tool_version"], 127, error=f"{argv[0]} not found")
+            return GeneratorResult(tool, template["tool_version"], 127, error=f"{argv[0]} not found", raw_exit_code=127)
         resolved_exe = str(Path(executable).resolve())
-        tool_digest = self._digest_cache.get(resolved_exe)
-        if tool_digest is None:
-            tool_digest = sha256_file(Path(resolved_exe))
-            self._digest_cache[resolved_exe] = tool_digest
+        tool_digest = self._composite_tool_digest(tool, resolved_exe, str(template.get("tool_version") or ""))
         try:
-            # Always start inside empty_cwd so repo-local scanner config files are never discovered.
-            code, error = run_bounded([resolved_exe, *argv[1:]], self.empty_cwd, self.env, self.timeout), ""
+            raw_code = run_bounded([resolved_exe, *argv[1:]], attempt_cwd, attempt_env, self.timeout)
+            code, error = raw_code, ""
         except subprocess.TimeoutExpired:
-            code, error = 124, f"timed out after {self.timeout:g} seconds"
+            raw_code, code, error = 124, 124, f"timed out after {self.timeout:g} seconds"
         ok = code in meta.ok_exit_codes
-        # Some tools take a directory and choose the file name.
         files = sorted(report.glob("*.json")) if report.is_dir() else [report] if report.is_file() else []
         if ok and len(files) != 1:
             ok, code, error = False, 1, f"expected one report file, found {len(files)}"
@@ -617,8 +802,9 @@ class CommandRunner:
         return GeneratorResult(
             tool, template["tool_version"], code, files[0].read_bytes() if ok else b"", scope=scope,
             has_resolved_graph=meta.resolves, error=error,
-            scan_root=scan_root, checkout=checkout.as_posix(), home=str(self.isolated_home),
+            scan_root=scan_root, checkout=checkout.as_posix(), home=str(attempt_home),
             tool_digest=tool_digest, normalized_argv=tuple(redact_url_text(a) for a in norm_argv), osv_setup=osv_setup,
+            raw_exit_code=raw_code,
         )
 
 
@@ -640,24 +826,99 @@ def file_name(subject: Subject) -> str:
     return f"{readable}-{sha256_text(subject.key)[:12]}.cdx.json"
 
 
-def _parent_slice_has_child_evidence(parent_slice: Slice | None, child_entry: dict[str, Any], parent_entry: dict[str, Any]) -> bool:
-    """Confirm the parent archive's SBOM actually contains evidence of the nested target."""
+def _parse_archive_chain(location: str) -> list[str]:
+    """Explicitly parse archive location separators ('!/' and ':') into normalized chain segments."""
+    norm = location.replace("\\", "/")
+    # Do not confuse Windows drive prefixes (C:/...) with archive separators.
+    raw_parts = re.split(r"!/|:", norm)
+    chain: list[str] = []
+    for part in raw_parts:
+        cleaned = clean_path(part.lstrip("/"))
+        if not cleaned:
+            return []
+        chain.append(cleaned)
+    return chain
+
+
+def _expected_archive_chain(child_entry: dict[str, Any], parent_entry: dict[str, Any], entries: dict[str, dict[str, Any]] | None = None) -> list[str]:
+    """Reconstruct the full normalized [outer_archive, ..., member_path] chain for a nested target."""
+    chain: list[str] = []
+    cur: dict[str, Any] | None = child_entry
+    seen: set[str] = set()
+    while cur is not None:
+        cid = str(cur.get("id") or "")
+        if cid in seen:
+            break
+        seen.add(cid)
+        cpath = str(cur.get("path") or "")
+        cleaned = clean_path(cpath.lstrip("/"))
+        if not cleaned:
+            return []
+        chain.append(cleaned)
+        pid = cur.get("parent_archive")
+        if not pid:
+            break
+        if entries and pid in entries:
+            cur = entries[pid]
+        elif parent_entry and (parent_entry.get("id") == pid or cur is child_entry):
+            cur = parent_entry
+            parent_entry = {}
+        else:
+            return []
+    chain.reverse()
+    return chain
+
+
+def _parent_slice_has_child_evidence(
+    parent_slice: Slice | None,
+    child_entry: dict[str, Any],
+    parent_entry: dict[str, Any],
+    entries: dict[str, dict[str, Any]] | None = None,
+) -> bool:
+    """Confirm the parent archive's SBOM contains exact evidence matching enclosing archive AND full normalized member chain."""
     if parent_slice is None or not parent_slice.components:
         return False
-    child_path = str(child_entry.get("path") or "")
-    parent_path = str(parent_entry.get("path") or "")
-    member_rel = child_path.split(":", 1)[1].lstrip("/") if ":" in child_path else posixpath.basename(child_path)
-    member_base = posixpath.basename(member_rel)
+    expected_chain = _expected_archive_chain(child_entry, parent_entry, entries)
+    if len(expected_chain) < 2:
+        return False
     for node in _all_nodes_recursive([parent_slice.root, *parent_slice.components]):
         for loc in _locations(node):
-            norm = loc.replace("\\", "/")
-            if child_path and (norm == child_path or norm.endswith(child_path)):
-                return True
-            if parent_path and member_rel and (norm == f"{parent_path}:{member_rel}" or norm.endswith(f":{member_rel}") or norm.endswith(f"/{member_rel}")):
-                return True
-            if member_base and (norm == member_base or norm.endswith(f":{member_base}") or norm.endswith(f"/{member_base}")):
+            parsed = _parse_archive_chain(loc)
+            if len(parsed) >= len(expected_chain) and parsed[:len(expected_chain)] == expected_chain:
                 return True
     return False
+
+
+def _default_required_configurations(pieces: list[Slice], accounting: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Derive a default required_configurations ledger from delivered pieces and unresolved accounting rows."""
+    seen: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for p in sorted(pieces, key=lambda s: s.subject.key):
+        key = (p.subject.id, p.subject.scope, p.subject.framework, p.subject.runtime)
+        seen[key] = {
+            "subject_id": p.subject.id,
+            "subject_kind": p.subject.kind,
+            "scope": p.subject.scope,
+            "framework": p.subject.framework,
+            "runtime": p.subject.runtime,
+            "status": "handled",
+        }
+    for row in accounting:
+        sid = str(row.get("subject_id") or "")
+        st = str(row.get("status") or row.get("action") or "")
+        if not sid or st in ("handled", "carry_forward_unit", "regenerate_unit", "cache_hit_unit", "carry_forward_standalone_target", "scan_standalone_target", "retire_removed_unit", "remove_standalone_target"):
+            continue
+        if any(k[0] == sid for k in seen):
+            continue
+        key = (sid, str(row.get("observed_scope") or ""), str(row.get("framework") or ""), str(row.get("runtime") or ""))
+        seen[key] = {
+            "subject_id": sid,
+            "subject_kind": str(row.get("subject_kind") or "unit"),
+            "scope": key[1],
+            "framework": key[2],
+            "runtime": key[3],
+            "status": "excluded" if "exclude" in st or "covered_by_parent" in st else "unresolved",
+        }
+    return [seen[k] for k in sorted(seen)]
 
 
 def write_bundle(
@@ -673,11 +934,14 @@ def write_bundle(
     spec_version: str,
     timestamp: str | None,
     extra: dict[str, Any],
+    required_configurations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Write one SBOM per subject, the untouched raw reports, and a hash-checked index with strictly relative paths."""
+    """Write one SBOM per subject, untouched raw reports, a hash-checked index, and self-verify with read_bundle."""
     for folder in ("subjects", "reports"):
         (out_dir / folder).mkdir(parents=True, exist_ok=True)
     for digest, raw in raw_reports.items():
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"raw report bytes do not match recorded sha256 {digest}")
         (out_dir / "reports" / f"{digest}.json").write_bytes(raw)
     reports = []
     for piece in sorted(pieces, key=lambda p: p.subject.key):
@@ -694,11 +958,14 @@ def write_bundle(
             "original_report_path": orig_path,
             "tool": piece.tool,
             "tool_version": piece.tool_version,
+            "descriptor_tool_version": piece.provenance.get("descriptor_tool_version") or piece.tool_version,
             "tool_digest": piece.provenance.get("tool_digest", ""),
             "normalized_argv": list(piece.provenance.get("normalized_argv") or ()),
             "osv_setup": piece.provenance.get("osv_setup", ""),
             "extra_input_digests": [list(p) for p in piece.provenance.get("extra_input_digests") or ()],
             "freshness_bucket": piece.provenance.get("freshness_bucket", ""),
+            "materialization_mode": piece.provenance.get("materialization_mode", ""),
+            "exit_code": piece.provenance.get("exit_code", 0),
         }
         reports.append({
             "path": path, "sha256": sha256_bytes(raw), "subject_id": subject.id, "subject_kind": subject.kind, "members": list(subject.members),
@@ -708,14 +975,17 @@ def write_bundle(
             "original_report_path": orig_path, "generation_record": prov,
             "caller_claims_resolved": piece.resolved, "inventory": piece.inventory, "graph": piece.graph,
         })
+    req_cfgs = required_configurations if required_configurations is not None else _default_required_configurations(pieces, accounting)
     bundle = {
         "version": 2, "snapshot": {"path": "snapshot.json", "sha256": snapshot_sha}, "source_tree": source_tree, "reports": reports,
         "combined": {"path": combined_name, "sha256": sha256_bytes(combined.raw)},
         "bindings": {"path": "bindings.json", "sha256": sha256_bytes((out_dir / "bindings.json").read_bytes())},
+        "required_configurations": req_cfgs,
         "accounting": accounting, "unresolved": combined.gaps, **extra,
     }
     (out_dir / BUNDLE).write_bytes(json_bytes(bundle))
-    return bundle
+    # Self-verify every promised file and raw original before returning success.
+    return read_bundle(out_dir)
 
 
 def _confined_bundle_file(directory: Path, rel: str) -> Path:
@@ -737,7 +1007,6 @@ def read_bundle(directory: Path) -> dict[str, Any]:
         target = _confined_bundle_file(root, str(entry["path"]))
         if not target.is_file() or sha256_bytes(target.read_bytes()) != entry["sha256"]:
             raise ValueError(f"{entry['path']} does not match the bundle")
-    # Also verify every referenced raw report under reports/.
     for entry in bundle["reports"]:
         orig_path = entry.get("original_report_path") or (entry.get("generation_record") or {}).get("original_report_path") or ""
         orig_sha = entry.get("original_report_sha256") or ""
@@ -806,6 +1075,7 @@ def run_pipeline(
     snapshot, snapshot_raw, stderr = capture_snapshot(binary, repo_root, snapshot_path, source=source, rev=rev, selection_sha256=selection_sha256, context_file=context_file, namespaces=namespaces, extra_args=extra_snapshot_args)
     snapshot_sha = sha256_bytes(snapshot_raw)
     source_tree = ((snapshot.get("map") or {}).get("source") or {}).get("tree", "")
+    mat_mode = snapshot_materialization_mode(snapshot)
     streamed = stream_content_inventory(binary, repo_root, source=source, rev=rev) if (snapshot.get("content") or {}).get("overflow") else None
     routes = route_snapshot(binary, snapshot_path, descriptor_path)
     planner = Planner(snapshot, routes, caps, spec_version=spec_version)
@@ -825,7 +1095,7 @@ def run_pipeline(
         pieces = [settle(p, checks.get(p.subject.key, Check())) for p in pieces]
     combined = assemble(binary, snapshot_path, pieces, gaps, out_dir / "merged.cdx.json", out_dir / "bindings.json", checks, spec_version=spec_version, name=name, timestamp=timestamp)
 
-    # Refresh cache after final authoritative settle so cached claims match delivered claims.
+    # Refresh cache after final authoritative settle so cached claims and raw originals match delivered output.
     if cache is not None and not cache.read_only:
         units_map = snapshot_units(snapshot)
         for piece in pieces:
@@ -840,11 +1110,12 @@ def run_pipeline(
                     normalized_argv=norm_argv, osv_setup=osv_setup,
                     scope=piece.subject.scope, framework=piece.subject.framework, runtime=piece.subject.runtime,
                     context_sha256=piece.subject.context_sha256, member_contexts=piece.subject.member_contexts,
-                    extra_input_digests=extras, freshness_bucket=freshness_bucket,
+                    extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=mat_mode,
                 )
                 if ck:
                     cache.store(
-                        ck, piece, spec_version=spec_version, timestamp=timestamp,
+                        ck, piece, raw_report_bytes=raw_reports.get(piece.report_sha256),
+                        spec_version=spec_version, timestamp=timestamp,
                         tool_digest=tool_digest, normalized_argv=norm_argv, osv_setup=osv_setup, freshness_bucket=freshness_bucket,
                     )
 
@@ -897,6 +1168,7 @@ def _generate(
     timestamp: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[Slice], dict[str, bytes], int]:
     caps, units = planner.caps, planner.units
+    mat_mode = snapshot_materialization_mode(snapshot)
     accounting: list[dict[str, Any]] = []
     pieces: list[Slice] = []
     raw_reports: dict[str, bytes] = {}
@@ -908,7 +1180,7 @@ def _generate(
             raw_reports[piece.report_sha256] = raw_bytes
 
     for unit_id, unit in sorted(units.items()):
-        excluded = caps.exclude_paths.get(unit["root"])
+        excluded = exclusion_reason(caps.exclude_paths, unit["root"])
         if excluded is not None:
             accounting.append({"subject_id": unit_id, "subject_kind": "unit", "status": "excluded_by_policy", "rationale": excluded, "by_caller": True, "overlapping_routes": planner.routed(unit_id), "attempted_generators": []})
             continue
@@ -916,7 +1188,7 @@ def _generate(
         for_paths = foreign_paths(unit["id"], units, snapshot)
         exp_roots = expected_root_identities(snapshot, unit)
 
-        def cache_lookup(tool_name: str, unit: dict[str, Any] = unit, exp_paths: set[str] = exp_paths, for_paths: set[str] = for_paths) -> Slice | None:
+        def cache_lookup(tool_name: str, unit: dict[str, Any] = unit, exp_paths: set[str] = exp_paths, for_paths: set[str] = for_paths, exp_roots: set[tuple[str, str, str]] = exp_roots) -> tuple[Slice, bytes | None] | None:
             if cache is None or cmd_runner is None:
                 return None
             tdigest, norm_argv, osv_setup = cmd_runner.tool_identity(tool_name, unit["id"], unit["root"], unit["ecosystem"], "unit")
@@ -929,33 +1201,37 @@ def _generate(
                 normalized_argv=norm_argv, osv_setup=osv_setup,
                 scope=subj.scope, framework=subj.framework, runtime=subj.runtime,
                 context_sha256=subj.context_sha256, member_contexts=subj.member_contexts,
-                extra_input_digests=extras, freshness_bucket=freshness_bucket,
+                extra_input_digests=extras, freshness_bucket=freshness_bucket, materialization_mode=mat_mode,
             )
             if not ck:
                 return None
-            cached = cache.lookup(
+            hit = cache.lookup(
                 ck, subj, expected_paths=exp_paths, foreign_paths=for_paths, max_spec_version=spec_version,
-                expected_tool=tool_name, expected_tool_digest=tdigest, expected_argv=norm_argv,
-                expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
+                expected_roots=exp_roots, expected_tool=tool_name, expected_tool_digest=tdigest,
+                expected_argv=norm_argv, expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
             )
-            if cached is None:
+            if hit is None:
                 return None
-            chk = audit_slices(binary, snapshot_path, [cached], work / "cache-audit").get(subj.key, Check())
+            cached_piece, cached_raw = hit
+            chk = audit_slices(binary, snapshot_path, [cached_piece], work / "cache-audit").get(subj.key, Check())
             if chk.missing or chk.conflicts or chk.root_missing or chk.context_mismatch:
                 return None
-            return settle(cached, chk)
+            return settle(cached_piece, chk), cached_raw
 
-        def accept(result: GeneratorResult, unit: dict[str, Any] = unit, exp_paths: set[str] = exp_paths, for_paths: set[str] = for_paths, exp_roots: set[tuple[str, str]] = exp_roots) -> tuple[Slice | None, list[str]]:
+        def accept(result: GeneratorResult, unit: dict[str, Any] = unit, exp_paths: set[str] = exp_paths, for_paths: set[str] = for_paths, exp_roots: set[tuple[str, str, str]] = exp_roots) -> tuple[Slice | None, list[str]]:
             subject = subject_for_unit(snapshot, unit, result.scope, result.framework, result.runtime)
             extras = unit_extra_input_digests(repo_root, snapshot, unit, result.tool)
             prov = {
                 "origin_snapshot_sha256": snapshot_sha,
                 "origin_source_tree": source_tree,
+                "descriptor_tool_version": result.tool_version,
                 "tool_digest": result.tool_digest,
                 "normalized_argv": list(result.normalized_argv),
                 "osv_setup": result.osv_setup,
                 "extra_input_digests": [list(p) for p in extras],
                 "freshness_bucket": freshness_bucket,
+                "materialization_mode": mat_mode,
+                "exit_code": result.raw_exit_code if result.raw_exit_code is not None else result.exit_code,
             }
             return accept_report(
                 binary, snapshot_path, work, subject, result,
@@ -963,11 +1239,11 @@ def _generate(
                 expected_roots=exp_roots, provenance=prov,
             )
 
-        piece, row, results = run_unit(planner, unit_id, invoke, accept, cache_lookup=cache_lookup)
+        piece, accepted_raw, row, results = run_unit(planner, unit_id, invoke, accept, cache_lookup=cache_lookup)
         runs += len(results)
         accounting.append(row)
         if piece is not None:
-            keep(piece, results[-1].output_bytes if results else None)
+            keep(piece, accepted_raw)
 
     unit_status = {row["subject_id"]: row["status"] for row in accounting}
     entries = {e["id"]: e for e in (snapshot.get("targets") or {}).get("entries") or []}
@@ -977,19 +1253,27 @@ def _generate(
     def depth(entry: dict[str, Any]) -> int:
         return 1 + depth(entries[entry["parent_archive"]]) if entry.get("parent_archive") in entries else 0
 
+    def root_archive_slice(entry: dict[str, Any]) -> Slice | None:
+        cur = entry
+        while cur.get("parent_archive") in entries:
+            pid = cur["parent_archive"]
+            if pid in target_slices:
+                return target_slices[pid]
+            cur = entries[pid]
+        return None
+
     # Containing archives come first, so a nested file is covered only when the parent archive succeeded,
-    # had complete enumeration, AND its SBOM actually contains evidence of that child entry.
+    # had complete enumeration, AND its SBOM contains exact evidence of the enclosing archive and full member chain.
     for entry in sorted(entries.values(), key=lambda e: (depth(e), e["id"])):
         target_id, path, kind = entry["id"], entry["path"], entry["kind"]
         row = {"subject_id": target_id, "path": path, "subject_kind": kind, "attempted_generators": []}
         owners = {a["unit_id"] for a in entry.get("associations") or [] if a.get("relation") == "local_input"} | {u for u, unit in units.items() if path in unit_paths(unit, snapshot)}
         parent = entry.get("parent_archive")
-        if path in caps.exclude_paths and not parent:
-            row.update(status="excluded_by_policy", rationale=caps.exclude_paths[path], by_caller=True)
-        elif parent:
+        excl_target = exclusion_reason(caps.exclude_paths, path) if not parent else None
+        if parent:
             parent_entry = entries.get(parent, {})
             parent_ok = status.get(parent) in ("handled", "covered") and parent_entry.get("membership") == "complete"
-            child_evidenced = parent_ok and _parent_slice_has_child_evidence(target_slices.get(parent), entry, parent_entry)
+            child_evidenced = parent_ok and _parent_slice_has_child_evidence(root_archive_slice(entry), entry, parent_entry, entries)
             if child_evidenced:
                 row.update(status="excluded_by_policy", rationale=f"covered_by_parent_archive:{parent}")
             else:
@@ -998,6 +1282,8 @@ def _generate(
         elif kind == "manifest" and owners:
             handled = {unit_status.get(o) for o in owners} <= {"handled", "excluded_by_policy"}
             row.update({"status": "excluded_by_policy", "rationale": "covered_by_owning_resolution_unit"} if handled else {"status": "unresolved", "population_gaps": ["owning_unit_unresolved"]})
+        elif excl_target is not None:
+            row.update(status="excluded_by_policy", rationale=excl_target, by_caller=True)
         elif kind == "container_definition":
             row.update(status="unresolved", population_gaps=["container_context_unknown"])
         elif kind == "manifest":
@@ -1011,10 +1297,13 @@ def _generate(
             prov = {
                 "origin_snapshot_sha256": snapshot_sha,
                 "origin_source_tree": source_tree,
+                "descriptor_tool_version": result.tool_version,
                 "tool_digest": result.tool_digest,
                 "normalized_argv": list(result.normalized_argv),
                 "osv_setup": "",
                 "freshness_bucket": freshness_bucket,
+                "materialization_mode": mat_mode,
+                "exit_code": result.raw_exit_code if result.raw_exit_code is not None else result.exit_code,
             }
             piece, issues = accept_report(
                 binary, snapshot_path, work, subject_for_target(snapshot, target_id, result.scope), result,
@@ -1025,7 +1314,7 @@ def _generate(
             else:
                 keep(piece, result.output_bytes)
                 target_slices[target_id] = piece
-                row.update(status="handled", generator=f"{piece.tool}@{piece.tool_version}", observed_scope=piece.subject.scope, inventory=piece.inventory, graph=piece.graph, population_gaps=piece.gaps, doubts=piece.doubts, attempted_generators=[{"tool": "syft", "outcome": "succeeded", "report_sha256": piece.report_sha256}])
+                row.update(status="handled", generator=f"{piece.tool}@{piece.tool_version}", observed_scope=piece.subject.scope, inventory=piece.inventory, graph=piece.graph, population_gaps=piece.gaps, doubts=piece.doubts, attempted_generators=[{"tool": "syft", "outcome": "succeeded", "report_sha256": piece.report_sha256, "exit_code": prov["exit_code"]}])
         status[target_id] = "covered" if str(row.get("rationale", "")).startswith("covered_by_parent") else row["status"]
         accounting.append(row)
 
@@ -1050,11 +1339,11 @@ def add_generator_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--osv-setup", choices=OSV_SETUPS, default="A", help="osv-scanner privacy setup: A=offline (default), B=Maven Central only, C=internal mirror only, D=public OSS defaults")
     parser.add_argument("--maven-registry", default="", help="internal Maven mirror URL for --osv-setup C (no credentials)")
     parser.add_argument("--private-feeds-accessible", action="store_true", help="this runner can read the project's private registries (never enables public lookups)")
-    parser.add_argument("--tool-home", type=Path, help="explicit HOME directory for generators (defaults to an isolated empty directory)")
+    parser.add_argument("--tool-home", type=Path, help="explicit HOME directory for generators (defaults to a fresh isolated empty directory per attempt)")
     parser.add_argument("--pass-env", action="append", default=[], metavar="NAME", help="additional environment variable that generators may see (repeatable)")
     parser.add_argument("--namespace", action="append", default=[], help="internal package pattern, passed to dircue (repeatable)")
     parser.add_argument("--selection-sha256", help="optional 64-hex caller SHA-256 of selection scope passed to dircue snapshot")
-    parser.add_argument("--exclude", action="append", default=[], metavar="PATH=REASON", help="unit root or file to leave out; repeat it in incremental runs")
+    parser.add_argument("--exclude", action="append", default=[], metavar="PATH=REASON", help="unit root, subtree, or file to leave out (segment-aware); repeat it in incremental runs")
     parser.add_argument("--timeout", type=float, default=900, help="seconds allowed for each generator run")
     parser.add_argument("--name", default="repository", help="name of the combined SBOM's subject")
     parser.add_argument("--spec-version", choices=("1.5", "1.6", "1.7"), default="1.6", help="CycloneDX output specification version (default: 1.6)")
@@ -1077,7 +1366,10 @@ def generator_options(args: argparse.Namespace) -> tuple[Path, RunnerCapabilitie
             file=sys.stderr,
         )
     if args.spec_version == "1.5" and all(TOOLS.get(t, _UNKNOWN_TOOL).output_spec_version > "1.5" for t in tools):
-        print("warning: all enabled descriptor tools emit CycloneDX 1.6+; pass a 1.5-capable descriptor or convert explicitly", file=sys.stderr)
+        print(
+            "warning: CycloneDX 1.5 input reports are accepted, but all enabled bundled descriptor tools emit 1.6+; pass a 1.5-capable tool/descriptor or convert explicitly",
+            file=sys.stderr,
+        )
     caps = RunnerCapabilities(
         tools=set(tools),
         sdks=set(args.sdk),

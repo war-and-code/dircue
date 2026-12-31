@@ -118,8 +118,18 @@ jobs:
           DIRCUE_CANDIDATE: ${{ github.workspace }}/bin/dircue${{ runner.os == 'Windows' && '.exe' || '' }}
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          python -m unittest discover -s docs/examples/sbom-pipeline -v
-          python -m unittest discover -s docs/examples/sbom-harmonizer -v
+          python -W error -m unittest discover -s docs/examples/sbom-pipeline -v
+          python -W error -m unittest discover -s docs/examples/sbom-harmonizer -v
+      - name: Cross-validate CycloneDX reference examples with pinned jsonschema (Linux only)
+        if: runner.os == 'Linux'
+        env:
+          DIRCUE_CANDIDATE: ${{ github.workspace }}/bin/dircue
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -m venv "$RUNNER_TEMP/cdx-schema-venv"
+          "$RUNNER_TEMP/cdx-schema-venv/bin/pip" install --no-input "jsonschema==4.26.0" "referencing==0.37.0"
+          "$RUNNER_TEMP/cdx-schema-venv/bin/python" -W error -m unittest discover -s docs/examples/sbom-pipeline -v
+          "$RUNNER_TEMP/cdx-schema-venv/bin/python" -W error -m unittest discover -s docs/examples/sbom-harmonizer -v
       - name: Run offline core release smokes against a stamped binary
         if: runner.os == 'Linux'
         run: make release-smoke

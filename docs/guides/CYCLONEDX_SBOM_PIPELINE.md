@@ -100,8 +100,8 @@ Keep immutable, content-addressed files with strictly relative paths inside a po
 
 | Record | Contents and purpose |
 | --- | --- |
-| **Selection** | Exact Git commit/tree ID, `snapshot.json` SHA-256, observer versions, limits, omissions, `--selection-sha256`, `--namespace` patterns, and required target set. |
-| **Generation** | Subject (`unit_id` or `target_id`), `member_id`, `scope`, `framework`/`runtime`, unit and member `context_sha256` digests, `origin_snapshot_sha256`, `origin_source_tree`, generator binary/image SHA-256, redacted normalized `argv` template, `osv_setup`, exit code, and raw report SHA-256 (`reports/<sha256>.json`). Keep credentials outside this record. |
+| **Selection** | Exact Git commit/tree ID, `snapshot.json` SHA-256, observer versions, limits, omissions, `--selection-sha256`, `--namespace` patterns, and required target/configuration set (`required_configurations`). |
+| **Generation** | Subject (`unit_id` or `target_id`), `member_id`, `scope`, `framework`/`runtime`, unit and member `context_sha256` digests, `origin_snapshot_sha256`, `origin_source_tree`, `materialization_mode` (`raw-git-tree-blobs-v1`), `descriptor_tool_version`, composite verified `tool_digest` (executable plus wrapper code payloads), redacted normalized `argv` template, `osv_setup`, observed raw process `exit_code`, and raw report SHA-256 (`reports/<sha256>.json`). Keep credentials outside this record. |
 | **Transformation** | Deterministic mapping from each delivered `bom-ref` back to its originating subject, raw report digest, local `bom-ref`, and any fields not carried (such as top-level `annotations`, `vulnerabilities`, or stripped `component_signature`). |
 | **Delivery** | Delivered SBOM byte digest, reconciled `bindings.json`, independent inventory and dependency-graph coverage claims per subject, unresolved gaps, and separate downstream analysis receipts. |
 
@@ -157,23 +157,17 @@ Use `profile.environments` in `snapshot.json` to map what your build runners nee
 | Python (`requires-python`, `.python-version`) | Python 3.12+ / 3.14 + `uv` | Python 3.10 has reached end of life. Prefer `uv.lock` / `poetry.lock` / `pylock.toml` static scanning over executing `setup.py`. |
 | Rust (`rust-toolchain.toml`) | Stable `rustup` toolchain + `cargo-cyclonedx` | `Cargo.lock` covers locked workspaces statically; run `cargo cyclonedx` for full metadata. |
 
-### Safe Git export and hardened two-stage container recipe
+### Raw Git blob export and hardened two-stage container recipe
 
-**Never** run bare `git read-tree <tree> && git checkout-index --all --force` inside a developer or CI working checkout; it replaces the index and destroys unsaved edits. Always materialize the exact profiled Git tree into a fresh temporary directory using isolated `GIT_INDEX_FILE` and `GIT_WORK_TREE`:
+**Never** run bare `git read-tree <tree> && git checkout-index --all --force` inside a developer or CI working checkout; it replaces the index and destroys unsaved edits, and even with `core.autocrlf=false` repository `.gitattributes` rules (`text eol=crlf` or smudge filters) can alter checked-out bytes relative to the raw Git blobs that `dircue` hashed.
+
+Materialize the exact profiled Git tree directly from raw Git blob objects (`git ls-tree -r -z --full-tree` piped into `git cat-file --batch`, confining symlinks inside the export directory and bypassing `.gitattributes` completely). `orchestrate.py` implements this directly as `materialization_mode: "raw-git-tree-blobs-v1"` and binds that mode into cache keys and provenance:
 
 ```sh
 EXPORT_TREE="$(mktemp -d)"
-GIT_DIR="$(git -C /path/to/checkout rev-parse --absolute-git-dir)"
-TMP_INDEX="$(mktemp)"
-rm -f "$TMP_INDEX"
-GIT_DIR="$GIT_DIR" GIT_WORK_TREE="$EXPORT_TREE" GIT_INDEX_FILE="$TMP_INDEX" \
-  git -c core.autocrlf=false read-tree "$TREE_OID"
-GIT_DIR="$GIT_DIR" GIT_WORK_TREE="$EXPORT_TREE" GIT_INDEX_FILE="$TMP_INDEX" \
-  git -c core.autocrlf=false checkout-index --all --force
-rm -f "$TMP_INDEX"
+# Raw Git blob export (no .gitattributes CRLF/smudge rewrites, safe for bare/subdir repos):
+git -C /path/to/checkout ls-tree -r -z --full-tree "$TREE_OID" | ... # see orchestrate._raw_git_blob_export
 ```
-
-> **Materialization policy:** Even with `core.autocrlf=false`, repository `.gitattributes` rules (`text eol=crlf`, smudge filters) or symlinks can alter checked-out bytes relative to raw Git blob objects. Treat checkout materialization explicitly: either attest the materialized files or match the attributes policy used by your build.
 
 Split build-aware generation into two hardened containers (note: this Dockerfile illustrates the two-stage pattern from documented flags; build and test the final image against your internal mirrors before production rollout):
 
@@ -194,22 +188,23 @@ USER sbom
 WORKDIR /empty-cwd
 ```
 
-Run generators from an **empty working directory** and an **empty `HOME`** (so repository-local `.syft.yaml`, `osv-scanner.toml`, or ambient `~/.m2/settings.xml`, `~/.npmrc`, `~/.netrc` files are never read). Give build tools that write `obj/` or `build/` (such as .NET and Gradle) a disposable writable copy of the exported tree:
+Allocate a **fresh empty working directory and fresh empty `HOME` for every single generator invocation** (not one shared directory reused across attempts), so neither repository-local `.syft.yaml`/`osv-scanner.toml` nor files written by an earlier attempt can contaminate a later run. Never share a writable source tree across trust levels: give Phase 1 prefetch and Phase 2 offline generation **separate fresh raw-blob exports** (`SCRATCH_TREE_P1` vs. `SCRATCH_TREE_P2`), passing only the checked, read-only dependency cache (`RUN_CACHE:ro`) from Phase 1 into Phase 2:
 
 ```sh
-# Phase 1 (prefetch: allowlisted egress proxy only, read-only feed credentials scoped to this phase)
+# Phase 1 (prefetch: allowlisted egress proxy only, read-only feed credentials scoped to this phase,
+# fresh raw-blob export $SCRATCH_TREE_P1 discarded after prefetch)
 docker run --rm \
   --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=512m \
   --tmpfs /empty-home:rw,noexec,nosuid,size=64m \
   -e HOME=/empty-home \
-  -v "$SCRATCH_TREE:/src:rw" \
+  -v "$SCRATCH_TREE_P1:/src:rw" \
   -v "$RUN_CACHE:/cache:rw" \
   --memory=4g --cpus=2 \
   "$BUILD_IMAGE@$DIGEST" ...
 
 # Phase 2 (build/SBOM generation: zero network, zero credentials, read-only dependency cache,
-# disposable writable /src scratch copy for obj/ or build/ outputs)
+# separate fresh raw-blob export $SCRATCH_TREE_P2 so Phase 1 cannot tamper with Phase 2 inputs)
 docker run --rm \
   --network=none \
   --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 \
@@ -217,12 +212,16 @@ docker run --rm \
   --tmpfs /empty-home:rw,nosuid,size=64m \
   -e HOME=/empty-home \
   -e GRADLE_RO_DEP_CACHE=/cache/gradle \
-  -v "$SCRATCH_TREE:/src:rw" \
+  -v "$SCRATCH_TREE_P2:/src:rw" \
   -v "$RUN_CACHE:/cache:ro" \
   -v "$OUT_DIR:/out:rw" \
   --memory=4g --cpus=2 \
   "$BUILD_IMAGE@$DIGEST" ...
 ```
+
+Also enforce proxy and Go module environment hygiene in the host runner:
+- **Withhold credential-bearing proxy variables:** `orchestrate.py` refuses to auto-forward `HTTP_PROXY` / `HTTPS_PROXY` values containing embedded `user:pass@` credentials unless explicitly opted in via `--pass-env`, and redacts all URL schemes (`https://`, `sftp://`, `ssh://`, etc.), query strings, and ambiguous `@` path segments before writing portable SBOMs or logs.
+- **Preserve Go module and toolchain controls explicitly:** `orchestrate.py` forwards `GOPRIVATE`, `GOPROXY`, `GONOPROXY`, `GONOSUMDB`, `GOSUMDB`, and `GOTOOLCHAIN` (for example, `GOPROXY=off GOTOOLCHAIN=local` on air-gapped runners, paired with container `--network=none`). Do not turn off `GOSUMDB` as a blanket fix; scope exclusions to private module prefixes via `GOPRIVATE`/`GONOSUMDB`. Note that `--allow-network-resolvers` and `--osv-setup` govern HTTP POM resolvers (`osv-scanner`), whereas Go module network boundaries are controlled by `GOPROXY`/`GOPRIVATE`/`GOTOOLCHAIN` and container network isolation.
 
 ### Registry environments, direct public registries, and licensed vendor feeds
 
@@ -260,8 +259,8 @@ dircue snapshot --source git --rev "$REV" \
 ### Content-shape triage and overflow handling
 
 Inspect `snapshot.json` before dispatching generators:
-- **Documentation-only or data-only tree:** `map.resolution_units.units` is empty, `unassigned` is empty, `targets.entries` is empty, and `inventory_complete` + `targets.coverage.enumeration` are `"complete"`. Zero generators need to run; emit an empty inventory (or skip SBOM upload per policy) with clear audit evidence.
-- **Examples, test fixtures, or vendored demos:** Exclude deliberately via `--exclude examples/demo="example code"`. Exclusions are recorded explicitly in accounting and top-level `compositions` (`excluded_by_policy:...`) so an excluded subtree is never mistaken for `complete` coverage.
+- **Documentation-only or data-only tree:** `map.resolution_units.units` is empty, `unassigned` is empty, `targets.entries` is empty, boolean `map.resolution_units.inventory_complete == true`, string `targets.coverage.enumeration == "complete"`, and neither `content.overflow` nor inspection/identity limits were hit. Zero generators need to run; emit an empty inventory (or skip SBOM upload per policy) with clear audit evidence.
+- **Examples, test fixtures, or vendored demos:** Exclude deliberately via `--exclude examples/demo="example code"`. Exclusions use segment-aware subtree matching across units (`examples/demo`, `examples/demo/nested`), standalone targets (`examples/demo/lib.jar`), and ancestor `syft` directory scans (`--exclude ./examples/demo/**`), and are recorded explicitly in accounting and top-level `compositions` (`excluded_by_policy:...`) so an excluded subtree is never mistaken for `complete` coverage.
 - **Capped mixed repository (`content.overflow == true` or `targets.coverage.omitted > 0`):** `snapshot --content` bounds its path accumulator at 100,000 files and 32 MiB of path text. When `content.overflow` is `true`, stream aggregate counts and heavy directories without memory growth, then narrow work with bounded `map scope`:
 
 ```sh
@@ -277,7 +276,7 @@ Narrowing a Git scan to a subdirectory sets `git_subtree_ancestor_inputs_uninspe
 ### Distinguishing complete enumeration, byte identity, and bounded inspection (the 40-JAR example)
 
 A repository containing 40 loose `.jar` files and no build manifest needs no synthetic project. `dircue snapshot --targets` tracks three independent coverage axes (defaults: 4,096 rows, 16 MiB per target file, 32 MiB total hash bytes, 32 inspected files, 8 MiB inspection bytes):
-- If all 40 JARs fit within the row, per-file, and 32 MiB total hash budgets, `targets.coverage.enumeration` is `"complete"`, `targets.coverage.identity` is `"complete"`, `targets.coverage.omitted` is `0`, and `targets.coverage.inspection` is `"partial"` (because 8 JARs exceeded the 32-file metadata inspection cap). You know **every** JAR path and exact SHA-256 and can scan all 40 directly.
+- If all 40 JARs fit within the row, per-file, and 32 MiB total hash budgets (and the first 32 inspections fit within the 8 MiB `target-inspection-bytes` budget), `targets.coverage.enumeration` is `"complete"`, `targets.coverage.identity` is `"complete"`, `targets.coverage.omitted` is `0`, and `targets.coverage.inspection` is `"partial"` (because 8 JARs exceeded the 32-file metadata inspection cap). You know **every** JAR path and exact SHA-256 and can scan all 40 directly.
 - By contrast, if `--target-rows 10` caps candidate rows (`omitted > 0`), or `--target-file-bytes` / `--target-hash-bytes` leaves a file prefix-only (`identity == "partial"`), the inventory is genuinely incomplete and must stay `incomplete` in downstream `compositions`.
 
 ---
@@ -382,15 +381,15 @@ cyclonedx-gomod mod \
 ```
 
 Operational notes for Go:
-- Always preserve `GOPRIVATE` / `GONOSUMDB` (or an internal `GOPROXY`) in the runner environment so private module paths are never queried against `proxy.golang.org` or `sum.golang.org`.
+- Always preserve `GOPRIVATE` / `GONOSUMDB` / `GOSUMDB` / `GOTOOLCHAIN` (or an internal `GOPROXY`) in the runner environment so private module paths are never queried against `proxy.golang.org` or `sum.golang.org` and toolchains are not auto-downloaded unexpectedly.
 - Bind Go reports with `scope: "all"` in `bindings.json` (required by [RECONCILE.md](../RECONCILE.md#L95-L101)).
 - **Test-only Go modules stay `unknown` under `-test=false`:** `go.mod` does not separate test-only dependencies from runtime dependencies, so `-test=false` omits test-only modules that `dircue` sees in `go.mod`, leaving those declarations undecided unless `-test=true` is used.
-- **Source-file boundary:** `cyclonedx-gomod` prunes modules using actual `.go` imports (`go mod why`), which `dircue`'s `go.mod`/`go.sum` fingerprint does not hash. Bind the unit folder's Git tree OID (`git rev-parse --verify <tree>:<unit_root>`) into cache keys and incremental reuse checks so `.go`-only edits invalidate stale Go SBOMs.
-- **Multi-module `go.work` workspaces:** Invoke `cyclonedx-gomod mod` separately for each module directory rather than once at the workspace root. (`orchestrate.py` explicitly refuses single-root `cyclonedx-gomod` on multi-member Go workspaces rather than silently scanning only one module.)
+- **Source-file boundary:** `cyclonedx-gomod` prunes modules using actual `.go` imports (`go mod why`), which `dircue`'s `go.mod`/`go.sum` fingerprint does not hash. Bind the unit folder's Git tree OID (`git rev-parse --verify <tree>:<unit_root>`) into cache keys and incremental reuse checks so `.go`-only edits invalidate stale Go SBOMs, and fail closed if the Git tree OID is unavailable.
+- **Go workspaces (`go.work`):** A single-module `go.work` whose `go.mod` resides at `unit.root` (`use .`) is supported directly. For multi-module `go.work` workspaces (or a root `go.work` pointing only to subdirectory modules), invoke `cyclonedx-gomod mod` separately for each module directory rather than once at the workspace root (`orchestrate.py` explicitly refuses those shapes rather than silently scanning only one module).
 
 ### Tier 2: Ecosystem build recipes (isolated Phase 2 offline runners)
 
-The commands below are derived from each pinned tool's upstream documentation and source (not executed in offline CI); verify them inside your own isolated container image before production rollout:
+The commands below are derived from each pinned tool's upstream documentation and source (not executed in offline CI); verify them inside your own pinned container image before production rollout against representative fixtures covering a Maven parent POM + imported BOM + mirror and profile switch, a Gradle test-only dependency, .NET Central Package Management (`Directory.Packages.props`) with a removed override, and at least one forced offline failure confirming exact cache paths:
 
 - **Maven multi-module reactor (`cyclonedx-maven-plugin` 2.9.3):**
   Run dependency prefetch in Phase 1, then run offline in Phase 2:
@@ -462,7 +461,7 @@ The commands below are derived from each pinned tool's upstream documentation an
 
 Process `targets.entries[]` after resolution units, ordered shallowest-first by `parent_archive` depth:
 - **Owned manifests:** mark covered by their owning resolution unit **only if** that unit succeeded or was explicitly excluded by caller policy.
-- **Nested archive members (`parent_archive` set):** `dircue`'s `membership == "complete"` proves only that ZIP/archive *candidate enumeration* finished, NOT that the generator unpacked and scanned every child. Mark a nested archive member covered **only if** the enclosing archive succeeded, had `membership == "complete"`, **and** the enclosing archive's SBOM actually contains evidence of that child entry (otherwise leave it `unresolved` with `parent_report_lacks_child_evidence`).
+- **Nested archive members (`parent_archive` set):** `dircue`'s `membership == "complete"` proves only that ZIP/archive *candidate enumeration* finished, NOT that the generator unpacked and scanned every child. Mark a nested archive member covered **only if** the enclosing archive succeeded, had `membership == "complete"`, **and** the enclosing archive's SBOM contains an explicit location matching both the enclosing archive path and the full normalized member chain (`:` or `!/` separators; never credit basename or loose suffix matches across sibling directories such as `first/x.jar` vs. `other/x.jar`). Otherwise leave it `unresolved` with `parent_report_lacks_child_evidence`.
 - **Loose binaries, JARs, WARs, EARs, wheels, archives, OCI layouts:** scan directly with offline `syft scan file:...` (or `oci-dir:...`). Opaque archives (`membership == "unknown"`) keep `inventory: "unknown"`.
 - **Container definitions (`Dockerfile`, `Containerfile`):** `dircue` sets `context_coverage: "unknown"` because `COPY`/`ADD` inputs, `.dockerignore` rules, and build args are not evaluated. Keep them `unresolved` until the built image is scanned separately.
 - **Unassigned manifests (`unassigned[]`):** retain as `unresolved` even when `--target-rows` caps the target list.
@@ -476,18 +475,19 @@ Process `targets.entries[]` after resolution units, ordered shallowest-first by 
 
 ## 4. Stage 3: Portable Handoff and Fingerprint Caching
 
-Store **one SBOM per subject** (per configuration) under `subjects/`, the untouched raw generator outputs under `reports/<sha256>.json`, `snapshot.json`, `bindings.json`, and a hash-checked `bundle.json` containing strictly relative paths and an immutable `generation_record` per subject. `read_bundle()` verifies path confinement and SHA-256 digests across `snapshot.json`, `bindings.json`, the combined deliverable, every `subjects/*.cdx.json`, **and** every referenced raw file in `reports/`.
+Store **one SBOM per subject** (per configuration) under `subjects/`, the untouched raw generator outputs under `reports/<sha256>.json`, `snapshot.json`, `bindings.json`, and a hash-checked `bundle.json` containing strictly relative paths, a `required_configurations` ledger, and an immutable `generation_record` per subject (recording observed raw process `exit_code`, `descriptor_tool_version`, composite `tool_digest`, and `materialization_mode`). `write_bundle()` automatically self-verifies the finished directory via `read_bundle()` before returning success, checking path confinement and SHA-256 digests across `snapshot.json`, `bindings.json`, the combined deliverable, every `subjects/*.cdx.json`, **and** every referenced raw file in `reports/`.
 
-Whenever a unit has `fingerprint.status == "complete"`, `coverage.local_membership == "complete"`, `coverage.local_inputs == "complete"`, `selection.ancestor_inputs_uninspected == false`, and **no floating or moving versions** (blocking Maven `-SNAPSHOT`, `LATEST`, `RELEASE`, version ranges like `[1,3)`, NuGet `*` wildcards, and unlocked npm/Python/Cargo ranges), store its verified per-unit SBOM atomically (`tmp` + `os.replace`) in a content-addressed cache keyed by:
+Whenever a unit has `fingerprint.status == "complete"`, `coverage.local_membership == "complete"`, `coverage.local_inputs == "complete"`, `selection.ancestor_inputs_uninspected == false`, verified extra inputs (no `unverified:*` nested targets or missing source trees), and **no floating or moving versions** (allowlisting strictly exact pins when unlocked: blocking Maven `-SNAPSHOT`, `LATEST`, `RELEASE`, ranges like `[1,3)`, NuGet `*` wildcards, npm `^`/`~`/`1.x`/`1.2`/tags, Python `requests>=2.0`, and Cargo bare `1.2.3`), store both its verified per-unit SBOM **and** its verified raw original bytes (`<key>.raw.json`) atomically (`tmp` + `os.replace`) in a content-addressed cache keyed by:
 
 ```text
 SHA-256(
   unit_id + fingerprint.digest + fingerprint.rule_set + adapter_version
-  + tool + executable_or_image_sha256 + redacted_normalized_argv + osv_setup
+  + tool + composite_tool_digest + redacted_normalized_argv + osv_setup
   + scope + framework + runtime
   + unit_context_sha256 + all_member_contexts
-  + extra_input_digests (unit Git tree OID for source-reading tools; nested standalone target digests)
+  + extra_input_digests (unit Git tree OID for source-reading tools; complete nested target digests for directory scans)
   + freshness_bucket
+  + materialization_mode
 )
 ```
 
@@ -509,10 +509,11 @@ Prefer keeping one SBOM per unit as your primary artifact. If a downstream consu
 
 ### Validate generator outputs and default completeness to `unknown`
 
-Never trust exit code `0` alone:
-1. Validate every report against the version-specific CycloneDX `1.5`, `1.6`, or `1.7` schema rules: empty output, 16 MiB cap, nesting cap, `specVersion <= target`, component `type` enum, `compositions[].aggregate` enum, hash algorithm and exact hex length, official SPDX license IDs (rejecting invalid IDs such as `No-Such-License`), duplicate/empty `bom-ref`s, duplicate dependency entries, and dangling `dependsOn`/`provides` targets.
-2. Validate file locations strictly against the unit's actual manifests and associated lockfiles (never arbitrary sibling files like `README.md`), reject reports whose only locations escape the repository (`..`), reject foreign unit files, and reject explicit root components whose coordinates contradict the unit's known project identity from `snapshot.json`.
-3. **Start every claim at `unknown`, never `complete`.** Require `supported_match` (never promoting `indeterminate` presence to corroborated), verify graph closure across **all** top-level components, nested `components`, and `services`, and check `conflicting_identities`, `hash_conflict`, `graph_incomplete`, `unresolved_refs`, `opaque_nodes`, and every binding's `source_status`, `root_status`, and `context_status`.
+Never trust exit code `0` alone. Apply the same admission checks identically across fresh generator output, cache lookups, and saved baselines:
+1. Validate every original, cached, baseline, verbatim, and delivered document automatically at runtime against the bundled offline official CycloneDX `1.5`, `1.6`, or `1.7` JSON Schemas (including `spdx.schema.json`, `jsf-0.82.schema.json`, and `cryptography-defs.schema.json`), failing closed if schema files are absent, in addition to checking empty output, 16 MiB cap, nesting cap, `specVersion <= target`, property names, license choice exclusivity, duplicate/empty `bom-ref`s, duplicate dependency entries, and dangling `dependsOn`/`provides` targets. (Linux CI also cross-validates the full example suites with pinned upstream `jsonschema` + `referencing`.)
+2. Validate file locations strictly against the unit's observed manifests and observed associated lockfiles from `snapshot.json` (never admitting arbitrary sibling files or unobserved lockfile basenames such as `package-lock.json` in a Maven folder), reject reports whose only locations escape the repository (`..`), reject foreign unit files, and compare every positively known root identity field (`group`, `name`, and literal `version` when established) against the unit's declared project(s) with no wildcard fallback. Preserve uncertainty (`root_identity_unverified`) when a producer claims resolution with only a `type="file"` root or omits a declared version, while accepting build-supplied dynamic versions (`${revision}`).
+3. **Start every claim at `unknown`, never `complete`.** Require `supported_match` (never promoting `indeterminate` presence to corroborated), verify graph closure strictly across **graph nodes** (top-level components, nested `components`, and `services`, requiring every component and service to carry a `bom-ref` and adjacency entry while excluding non-graph metadata `bom-ref`s on licenses, occurrences, or suppliers), and check `conflicting_identities`, `hash_conflict`, `graph_incomplete`, `unresolved_refs`, `opaque_nodes`, and every binding's `source_status`, `root_status`, and `context_status`.
+4. **Preserve raw originals cleanly across cache hits and fallbacks:** return each accepted slice paired with its own verified original bytes (never taking bytes from a preceding failed attempt), and verify the finished bundle via `read_bundle()` before reporting success.
 
 ### Offline verification (`dircue reconcile`)
 
