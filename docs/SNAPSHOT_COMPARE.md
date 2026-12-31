@@ -16,6 +16,7 @@ A successful comparison returns zero even if there are changes or gaps.
 Comparison opens only the supplied reports. It works after the checkout has been discarded.
 It never follows evidence paths, evaluates a build, performs a restore or fetches dependencies.
 To check package reports against a single saved revision, use [offline reconciliation](RECONCILE.md).
+For an end-to-end incremental SBOM reuse and harmonization workflow driven by saved snapshot comparisons, see the [incremental SBOM harmonization guide](guides/INCREMENTAL_SBOM_HARMONIZATION.md) and the companion [CycloneDX SBOM pipeline guide](guides/CYCLONEDX_SBOM_PIPELINE.md).
 Two aggregate [profiles](COMPARISON.md) still use the profile comparator.
 Use `map compare` for standalone maps. Mixed document families fail.
 

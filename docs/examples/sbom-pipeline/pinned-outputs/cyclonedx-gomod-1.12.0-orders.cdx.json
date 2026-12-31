@@ -1,0 +1,86 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "tools": [
+      {
+        "vendor": "CycloneDX",
+        "name": "cyclonedx-gomod",
+        "version": "v1.12.0",
+        "hashes": [
+          {
+            "alg": "MD5",
+            "content": "f262d1364a388345df27fbf376a0e971"
+          },
+          {
+            "alg": "SHA-1",
+            "content": "1bcd7391b09c02b841c07113628821e7fbe5fd5f"
+          },
+          {
+            "alg": "SHA-256",
+            "content": "6dd43ec992f9a0ebac228e96b42c20b86035621c4b6d2f01a86da258305192e2"
+          },
+          {
+            "alg": "SHA-384",
+            "content": "2683e0c734183c048fa7ace07e075404c40a62b45947b79c6faa376ed6ddbc4b8e5a21bf5890ddaf49415d04433f4aa7"
+          },
+          {
+            "alg": "SHA-512",
+            "content": "1a5c2f39828a5329dd1eda2ebd94f522d173a0623b861d8205bfc5b364122c2b9c3527458c9255aa18613c048390d63cbed03d96841fea40368e1df4b9d6f9b6"
+          }
+        ],
+        "externalReferences": [
+          {
+            "url": "https://github.com/CycloneDX/cyclonedx-gomod",
+            "type": "vcs"
+          },
+          {
+            "url": "https://cyclonedx.org",
+            "type": "website"
+          }
+        ]
+      }
+    ],
+    "component": {
+      "bom-ref": "pkg:golang/example.com/orders-go?type=module",
+      "type": "application",
+      "name": "example.com/orders-go",
+      "purl": "pkg:golang/example.com/orders-go?goarch=arm64\u0026goos=darwin\u0026type=module"
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "pkg:golang/github.com/google/uuid@v1.6.0?type=module",
+      "type": "library",
+      "name": "github.com/google/uuid",
+      "version": "v1.6.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "348bda24330eb231c0f27d630212d2833ac0cf2d4782bfa136b6f9edefbde05d"
+        }
+      ],
+      "purl": "pkg:golang/github.com/google/uuid@v1.6.0?goarch=arm64\u0026goos=darwin\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/google/uuid",
+          "type": "vcs"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:golang/example.com/orders-go?type=module",
+      "dependsOn": [
+        "pkg:golang/github.com/google/uuid@v1.6.0?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/google/uuid@v1.6.0?type=module"
+    }
+  ]
+}

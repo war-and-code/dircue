@@ -1,0 +1,130 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:01637219-e7bd-4803-8603-54acc73f58d7",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-31T09:20:42-05:00",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "author": "anchore",
+          "name": "syft",
+          "version": "1.58.0"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "e62fe3661bd87f17",
+      "type": "file",
+      "name": "web"
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "pkg:npm/chalk@5.3.0?package-id=0f51adca2024ce76",
+      "type": "library",
+      "name": "chalk",
+      "version": "5.3.0",
+      "cpe": "cpe:2.3:a:chalk:chalk:5.3.0:*:*:*:*:node.js:*:*",
+      "purl": "pkg:npm/chalk@5.3.0",
+      "properties": [
+        {
+          "name": "syft:package:foundBy",
+          "value": "javascript-lock-cataloger"
+        },
+        {
+          "name": "syft:package:language",
+          "value": "javascript"
+        },
+        {
+          "name": "syft:package:type",
+          "value": "npm"
+        },
+        {
+          "name": "syft:package:metadataType",
+          "value": "javascript-npm-package-lock-entry"
+        },
+        {
+          "name": "syft:location:0:path",
+          "value": "/web/package-lock.json"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:npm/orders-web@1.0.0?package-id=512e10bc6a488026",
+      "type": "library",
+      "name": "orders-web",
+      "version": "1.0.0",
+      "cpe": "cpe:2.3:a:orders-web:orders-web:1.0.0:*:*:*:*:*:*:*",
+      "purl": "pkg:npm/orders-web@1.0.0",
+      "properties": [
+        {
+          "name": "syft:package:foundBy",
+          "value": "javascript-lock-cataloger"
+        },
+        {
+          "name": "syft:package:language",
+          "value": "javascript"
+        },
+        {
+          "name": "syft:package:type",
+          "value": "npm"
+        },
+        {
+          "name": "syft:package:metadataType",
+          "value": "javascript-npm-package-lock-entry"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:orders-web:orders_web:1.0.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:orders_web:orders-web:1.0.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:orders_web:orders_web:1.0.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:orders:orders-web:1.0.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:cpe23",
+          "value": "cpe:2.3:a:orders:orders_web:1.0.0:*:*:*:*:*:*:*"
+        },
+        {
+          "name": "syft:location:0:path",
+          "value": "/web/package-lock.json"
+        }
+      ]
+    },
+    {
+      "bom-ref": "fe1e53952344593b",
+      "type": "file",
+      "name": "/web/package-lock.json",
+      "hashes": [
+        {
+          "alg": "SHA-1",
+          "content": "9d90a63e27f5c08ac3ce32c62bf9b7fbcdc228a4"
+        },
+        {
+          "alg": "SHA-256",
+          "content": "fc1c7f876c2255317316e8f410b5a12f88f491ef626a50fd0ee5de91443663f4"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:npm/orders-web@1.0.0?package-id=512e10bc6a488026",
+      "dependsOn": [
+        "pkg:npm/chalk@5.3.0?package-id=0f51adca2024ce76"
+      ]
+    }
+  ]
+}

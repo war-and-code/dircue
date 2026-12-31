@@ -1,0 +1,69 @@
+{
+  "schema": "dircue-example-provenance-v2",
+  "description": "Real, verified SBOM outputs used offline by docs/examples/sbom-pipeline/test_pipeline.py. Every CycloneDX artifact was generated directly by the named tool from committed synthetic fixtures under docs/examples/sbom-pipeline/fixtures/polyglot-demo/.",
+  "artifacts": [
+    {
+      "file": "cyclonedx-gomod-1.12.0-orders.cdx.json",
+      "path": "docs/examples/sbom-pipeline/pinned-outputs/cyclonedx-gomod-1.12.0-orders.cdx.json",
+      "kind": "cyclonedx-json",
+      "spec_version": "1.5",
+      "tool": "cyclonedx-gomod",
+      "tool_version": "v1.12.0",
+      "origin": "tool-output",
+      "command": "cyclonedx-gomod mod -json -output-version 1.5 -noserial -notimestamp -output cyclonedx-gomod-1.12.0-orders.cdx.json .",
+      "sanitization": "none (verbatim tool output generated from an isolated copy of fixtures/polyglot-demo/cmd/orders)",
+      "sha256": "daff2145280c549ae59693dc54e1d9bd286c89868bce6c655108d18ddcb8aa2e",
+      "fixture_files": {
+        "docs/examples/sbom-pipeline/fixtures/polyglot-demo/cmd/orders/go.mod": "1d3297060bde1e5bcc42b6e6efb3d2d2d2d8d24578086a632fc3de05c73c05bf",
+        "docs/examples/sbom-pipeline/fixtures/polyglot-demo/cmd/orders/go.sum": "0bc3ed6c0782aa9090e414e133f44c5f4cb8bc2ff942b89fc3298c52eee332fd",
+        "docs/examples/sbom-pipeline/fixtures/polyglot-demo/cmd/orders/main.go": "c31dd53aef64e2ee74148402a02ffe8dcc32afc00d5507ab476bb3e576774694"
+      }
+    },
+    {
+      "file": "syft-1.58.0-web.cdx.json",
+      "path": "docs/examples/sbom-pipeline/pinned-outputs/syft-1.58.0-web.cdx.json",
+      "kind": "cyclonedx-json",
+      "spec_version": "1.6",
+      "tool": "syft",
+      "tool_version": "1.58.0",
+      "origin": "tool-output",
+      "command": "syft scan dir:<iso>/web --base-path <iso> -o cyclonedx-json@1.6=syft-1.58.0-web.cdx.json",
+      "sanitization": "pretty-printed JSON only; all components, hashes, properties, locations, and dependencies are verbatim syft 1.58.0 output",
+      "sha256": "c94e7d57af08dd9e74fb57feaff25c9014dd9061d888e557ea3c9cb8fb87b724",
+      "fixture_files": {
+        "docs/examples/sbom-pipeline/fixtures/polyglot-demo/web/package.json": "b2bfb270217c538513faf1d3080243ff2b1cf601b2482deb07debf4336961700",
+        "docs/examples/sbom-pipeline/fixtures/polyglot-demo/web/package-lock.json": "fc1c7f876c2255317316e8f410b5a12f88f491ef626a50fd0ee5de91443663f4"
+      }
+    },
+    {
+      "file": "osv-scanner-2.8.1-api.cdx.json",
+      "path": "docs/examples/sbom-pipeline/pinned-outputs/osv-scanner-2.8.1-api.cdx.json",
+      "kind": "cyclonedx-json",
+      "spec_version": "1.7",
+      "tool": "osv-scanner",
+      "tool_version": "2.8.1",
+      "origin": "tool-output-sanitized",
+      "command": "osv-scanner scan source --lockfile services/api/pom.xml --format=cyclonedx-1 --all-packages --no-call-analysis=all --output-file osv-scanner-2.8.1-api.cdx.json",
+      "sanitization": "rebased host-path prefix to repository-relative services/api/pom.xml, split Maven group:artifact in component.name into component.group and component.name to match CycloneDX PURL conventions, and omitted the volatile live vulnerabilities array",
+      "sha256": "3acb95fd9f002faa4259b5dd599ebf7157d61ee5c4b3dd6ead62a1ecf12e0c26",
+      "fixture_files": {
+        "docs/examples/sbom-pipeline/fixtures/polyglot-demo/services/api/pom.xml": "d2f8cb665127aff61b9f1f7316ee4e5255eaafb843a99845e41bf810132aafea"
+      }
+    },
+    {
+      "file": "multi.syft.json",
+      "path": "tests/syft-oracle/fixtures/multi.syft.json",
+      "kind": "syft-json",
+      "spec_version": "16.1.10",
+      "tool": "syft",
+      "tool_version": "1.52.0",
+      "origin": "tool-output",
+      "sanitization": "referenced directly from tests/syft-oracle/fixtures/multi.syft.json without duplicating the file",
+      "sha256": "95ecad7b4a2b39c4603684f25c4a55764ff42a510adaee80425cc51c3e926fe3",
+      "fixture_files": {
+        "tests/syft-oracle/fixtures/multi/frontend/package.json": "c81cd09a7ba31cf6452c839e7cc34716ca09477e82803b0c5bef17e6c3250e72",
+        "tests/syft-oracle/fixtures/multi/backend/requirements.txt": "85691717ee12158816cd02b6e5c0f48ae28a6706b603d426cca58f38d3b4142f"
+      }
+    }
+  ]
+}

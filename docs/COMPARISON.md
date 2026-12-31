@@ -1,6 +1,6 @@
 # Compare saved profiles
 
-For two v2 snapshots, see [Compare two saved snapshots](SNAPSHOT_COMPARE.md). The following instructions describe aggregate profiles.
+For two v2 snapshots, see [Compare two saved snapshots](SNAPSHOT_COMPARE.md) and the [incremental SBOM harmonization guide](guides/INCREMENTAL_SBOM_HARMONIZATION.md). The following instructions describe aggregate profiles.
 
 ```sh
 dircue analyze all --declarations --discovery --json /checkout > before.json

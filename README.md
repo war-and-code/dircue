@@ -34,6 +34,8 @@ dircue snapshot --source git --rev HEAD --resolution-units --lockfiles --content
 
 The [snapshot guide](docs/SNAPSHOT.md) explains the nested map and profile, optional observers, reading limits and Go module migration. Add `--targets` to inventory loose artifacts, archives and container definitions. [Compare two saved snapshots](docs/SNAPSHOT_COMPARE.md) offline with `dircue compare --json base.json head.json`. Use [offline reconciliation](docs/RECONCILE.md) to check package reports against saved declarations, inspect their graphs and see which projects they cover. The existing language, map and analysis commands remain available.
 
+For end-to-end SBOM inventory, reconciliation, and incremental reuse workflows built around these commands, see the [CycloneDX SBOM pipeline guide](docs/guides/CYCLONEDX_SBOM_PIPELINE.md) (with its [offline reference orchestrator](docs/examples/sbom-pipeline/README.md)) and the [incremental SBOM harmonization guide](docs/guides/INCREMENTAL_SBOM_HARMONIZATION.md) (with its [offline reference harmonizer](docs/examples/sbom-harmonizer/README.md)).
+
 ## Quick example
 
 The summary for [GoogleCloudPlatform/microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo):

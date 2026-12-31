@@ -1,0 +1,70 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-31T14:20:48Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "SCALIBR",
+          "externalReferences": [
+            {
+              "url": "https://github.com/google/osv-scalibr",
+              "type": "website"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "9785ce11-744a-410c-bc0e-d5cb0c1318e0",
+      "type": "library",
+      "name": "jackson-databind",
+      "version": "2.18.2",
+      "purl": "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.2",
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "services/api/pom.xml"
+          }
+        ]
+      },
+      "group": "com.fasterxml.jackson.core"
+    },
+    {
+      "bom-ref": "5ebd8230-a888-4a0f-876e-8d745f44c89c",
+      "type": "library",
+      "name": "jackson-annotations",
+      "version": "2.18.2",
+      "purl": "pkg:maven/com.fasterxml.jackson.core/jackson-annotations@2.18.2",
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "services/api/pom.xml"
+          }
+        ]
+      },
+      "group": "com.fasterxml.jackson.core"
+    },
+    {
+      "bom-ref": "3e5a8ec9-2ecc-4111-aa5e-10d5d1d2eab5",
+      "type": "library",
+      "name": "jackson-core",
+      "version": "2.18.2",
+      "purl": "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.18.2",
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "services/api/pom.xml"
+          }
+        ]
+      },
+      "group": "com.fasterxml.jackson.core"
+    }
+  ]
+}

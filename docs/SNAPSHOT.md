@@ -54,7 +54,7 @@ The language-only CLI, `analyze`, `map`, the Go `Build` API and their individual
 
 ## Working with a saved snapshot
 
-See [Compare two saved snapshots](SNAPSHOT_COMPARE.md) for the offline CLI, Go API, context format and limits.
+See [Compare two saved snapshots](SNAPSHOT_COMPARE.md) for the offline CLI, Go API, context format and limits. For complete end-to-end SBOM orchestration and incremental baseline-reuse workflows built on saved snapshots, see the [CycloneDX SBOM pipeline guide](guides/CYCLONEDX_SBOM_PIPELINE.md) and the [incremental SBOM harmonization guide](guides/INCREMENTAL_SBOM_HARMONIZATION.md).
 
 The graph, profile and optional content are separate fields of `dircuemap.SnapshotReport`. A saved snapshot keeps the original declarations and their coverage alongside graph identities and artifact observations. Retain these sections together. A map projection alone loses profile and content evidence. The existing `map compare` accepts saved maps only.
 

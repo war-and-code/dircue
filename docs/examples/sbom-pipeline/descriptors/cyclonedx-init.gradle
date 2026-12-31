@@ -1,0 +1,36 @@
+// Reference Gradle init script applying cyclonedx-gradle-plugin 3.6.1
+// without modifying repository build scripts.
+//
+// Usage (inside an isolated, pre-warmed build runner):
+//   gradle --no-daemon --init-script cyclonedx-init.gradle \
+//     -PcyclonedxOutput=/path/to/report.cdx.json \
+//     cyclonedxBom
+//
+// Pin the plugin JAR in your runner's offline Gradle cache or internal mirror
+// before disabling network egress.
+
+initscript {
+    repositories {
+        gradlePluginPortal()
+    }
+    dependencies {
+        classpath "org.cyclonedx:cyclonedx-gradle-plugin:3.6.1"
+    }
+}
+
+allprojects {
+    afterEvaluate {
+        if (!plugins.hasPlugin("org.cyclonedx.bom")) {
+            apply plugin: org.cyclonedx.gradle.CyclonedxPlugin
+        }
+        tasks.matching { it.name == "cyclonedxBom" }.configureEach {
+            schemaVersion = org.cyclonedx.Version.VERSION_16
+            includeConfigs = ["runtimeClasspath"]
+            skipConfigs = ["testRuntimeClasspath", "testCompileClasspath"]
+            if (project.hasProperty("cyclonedxOutput")) {
+                jsonOutput = file(project.property("cyclonedxOutput"))
+                xmlOutput.unsetConvention()
+            }
+        }
+    }
+}

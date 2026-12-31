@@ -54,6 +54,8 @@ DIRCUE_CANDIDATE=/absolute/path/to/dircue python3 -m unittest discover -s tests/
 
 Omit `DIRCUE_CANDIDATE` to build the CLI from this checkout with Go.
 
+For multi-ecosystem offline reconciliation against v2 snapshots, see [RECONCILE.md](RECONCILE.md), the [CycloneDX SBOM pipeline guide](guides/CYCLONEDX_SBOM_PIPELINE.md) and the [incremental SBOM harmonization guide](guides/INCREMENTAL_SBOM_HARMONIZATION.md).
+
 A report covering only `a/pom.xml` cannot establish presence or absence for
 `b/pom.xml`, even when both declare `org.example:lib:1.0` and belong to the same
 reactor. An occurrence attributed to A never satisfies B. A single package with separate,

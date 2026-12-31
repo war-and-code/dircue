@@ -27,10 +27,7 @@ not authenticate an OCI graph or imply that all image blobs were observed.
 Unit associations distinguish a declared local relationship, a local unit input,
 and an enclosing unit scope hint. A scope hint does not assign ownership. Multiple
 unit scopes remain visible with an overlapping-scope role. Existing member paths
-are retained when a declared reference originates from that member. The snapshot
-assembler performs this join against the finished map document, after resolution
-adapters complete. Generator selection, execution and report bindings remain with
-the caller.
+are retained when a declared reference originates from that member. The snapshot assembler performs this join against the finished map document, after resolution adapters complete. Generator selection, execution and report bindings remain with the caller. See the [CycloneDX SBOM pipeline guide](guides/CYCLONEDX_SBOM_PIPELINE.md) and the [incremental SBOM harmonization guide](guides/INCREMENTAL_SBOM_HARMONIZATION.md) for reference caller architectures built on `--targets`.
 
 Enumeration, whole-file identity and metadata inspection have independent coverage.
 A complete SHA-256 appears only in `identity.sha256` with `status: complete` and an

@@ -1,6 +1,6 @@
 # Offline report reconciliation
 
-`dircue reconcile` compares saved snapshot evidence with explicitly supplied package reports. It reads only the named snapshot, report and bindings files; it does not open paths found inside those documents or run package managers or report generators. Reports and bindings are data, and caller assertions do not authenticate their producers.
+`dircue reconcile` compares saved snapshot evidence with explicitly supplied package reports. It reads only the named snapshot, report and bindings files; it does not open paths found inside those documents or run package managers or report generators. Reports and bindings are data, and caller assertions do not authenticate their producers. For complete SBOM pipeline and baseline-harmonization architectures that use `reconcile` as an offline verification step, see the [CycloneDX SBOM pipeline guide](guides/CYCLONEDX_SBOM_PIPELINE.md) and the [incremental SBOM harmonization guide](guides/INCREMENTAL_SBOM_HARMONIZATION.md).
 
 Capture a snapshot with targets, then reconcile it later, including after removing the checkout:
 

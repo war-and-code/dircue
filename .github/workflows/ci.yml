@@ -113,6 +113,13 @@ jobs:
       - name: Exercise shared Maven inputs and attached package reports
         if: runner.os == 'Linux'
         run: DIRCUE_CANDIDATE="$PWD/bin/dircue" python -m unittest discover -s tests/reconciliation -v
+      - name: Exercise CycloneDX pipeline and incremental harmonizer reference examples
+        env:
+          DIRCUE_CANDIDATE: ${{ github.workspace }}/bin/dircue${{ runner.os == 'Windows' && '.exe' || '' }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -m unittest discover -s docs/examples/sbom-pipeline -v
+          python -m unittest discover -s docs/examples/sbom-harmonizer -v
       - name: Run offline core release smokes against a stamped binary
         if: runner.os == 'Linux'
         run: make release-smoke

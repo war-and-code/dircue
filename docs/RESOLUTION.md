@@ -10,6 +10,8 @@ dircue map compare --json /tmp/before.json /tmp/after.json
 
 The Go equivalent sets `ResolutionUnits` on [the map options](GO_API.md). The default language path does no additional work. Forest mode does not accept this option.
 
+For end-to-end workflows that combine resolution-unit inventories with external SBOM generators, see the [CycloneDX SBOM pipeline guide](guides/CYCLONEDX_SBOM_PIPELINE.md) and the [incremental SBOM harmonization guide](guides/INCREMENTAL_SBOM_HARMONIZATION.md).
+
 ## Reading the inventory
 
 The `multi-ecosystem-local-inputs-v2` rule set supports Maven, Gradle, npm, pnpm, Yarn, Bun, NuGet, Go, Python, Ruby, Pub, Cargo, Composer, Swift, Mix, sbt, Terraform/OpenTofu, Helm, dbt, Flyway and Liquibase. Check the rule set and `inventory_complete` before interpreting an empty inventory. For example, v2 enumerates [Cargo workspaces and lockfiles](CARGO_RESOLUTION.md) with or without a namespace rule. Earlier inventories cannot establish Cargo absence.
