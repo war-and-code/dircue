@@ -1208,6 +1208,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	})
 	if opts.ResolutionUnits {
 		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
+		resolution.JoinLockfiles(report.ResolutionUnits, report.Lockfiles)
 	}
 	if opts.Targets != nil {
 		if err := opts.Targets.finish(ctx, root, opts, report, gitFallbackWarning); err != nil {

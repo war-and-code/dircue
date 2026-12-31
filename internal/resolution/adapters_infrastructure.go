@@ -2,11 +2,12 @@ package resolution
 
 import (
 	"path"
-	"strings"
+
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 func terraformManifest(p string) bool {
-	return strings.HasSuffix(p, ".tf") || strings.HasSuffix(p, ".tf.json")
+	return resolutionrules.TerraformFile(p)
 }
 func (a *adapterInventory) infrastructurePlans(group string) []*adapterPlan {
 	byDir := map[string][]string{}
@@ -44,7 +45,12 @@ func (a *adapterInventory) infrastructurePlans(group string) []*adapterPlan {
 		case "terraform":
 			a.optional(p, path.Join(dir, ".terraform.lock.hcl"), "lockfile")
 		case "helm":
+			// Charts for Helm 2 keep their dependencies in a second file.
+			a.optional(p, path.Join(dir, "requirements.yaml"), "dependency-input")
 			a.optional(p, path.Join(dir, "Chart.lock"), "lockfile")
+			if a.has(path.Join(dir, "requirements.yaml")) {
+				a.adopt(p, path.Join(dir, "requirements.lock"), "lockfile")
+			}
 		case "dbt":
 			for _, base := range []string{"packages.yml", "dependencies.yml"} {
 				a.optional(p, path.Join(dir, base), "dependency-input")

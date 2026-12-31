@@ -8,7 +8,9 @@ import (
 	"path"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/ecosystems"
 	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 	"gopkg.in/yaml.v3"
 )
 
@@ -17,18 +19,25 @@ import (
 func IsAdapterLock(name string) bool {
 	b := path.Base(name)
 	switch b {
-	case "package-lock.yml", ".terraform.lock.hcl", "Chart.lock", "Package.resolved", "mix.lock", "composer.lock", "Cargo.lock", "gradle.lockfile", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Pipfile.lock", "uv.lock", "poetry.lock", "pdm.lock", "pylock.toml", "Gemfile.lock", "pubspec.lock", "go.sum", "go.work.sum":
+	case "package-lock.yml", ".terraform.lock.hcl", "Chart.lock", "Package.resolved", "mix.lock", "composer.lock", "Cargo.lock", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Pipfile.lock", "uv.lock", "poetry.lock", "pdm.lock", "Gemfile.lock", "gems.locked", "requirements.lock", "requirements-dev.lock", "pubspec.lock", "go.sum", "go.work.sum":
 		return true
 	}
-	return isLegacyGradleLock(name) || lockfiles.IsNuGetLockCandidateName(b) || unmodeledLock(b)
+	if gradleLockfile(name) || lockfiles.IsNuGetLockCandidateName(b) || resolutionrules.Pylock(b) {
+		return true
+	}
+	switch ecosystems.RoleOf(name) {
+	case ecosystems.Lockfile, ecosystems.Companion:
+		return true
+	case ecosystems.Manifest, ecosystems.Config:
+		return false
+	}
+	return unrecognizedLock(name)
 }
 
-func unmodeledLock(base string) bool {
-	switch base {
-	case "deno.lock", "conda-lock.yml", "conda-lock.yaml", "maven_install.json", "paket.lock", "Podfile.lock", "conan.lock", "renv.lock", "flake.lock":
-		return true
-	}
-	return false
+// unrecognizedLock finds a lockfile name that no rule covers. Reporting it
+// shows that a repository uses a package manager dircue does not know.
+func unrecognizedLock(name string) bool {
+	return ecosystems.LooksLikeLock(name)
 }
 
 // ObserveLock consumes a complete selected read while it is available. The

@@ -1,6 +1,16 @@
 {
   "units": [
     {
+      "lockfile": {
+        "manager": "yarn",
+        "support": "default",
+        "state": "observed",
+        "expected_paths": [],
+        "paths": [
+          "yarn.lock"
+        ],
+        "reasons": []
+      },
       "adapter_version": "yarn-local-inputs-v1",
       "id": "yarn:package.json",
       "ecosystem": "yarn",

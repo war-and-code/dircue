@@ -21,6 +21,8 @@ type nodePackage struct {
 	workspacePartial           bool
 	overridden                 []string // Packages named by override fields.
 	overridesUnscoped          bool
+	unsupportedManager         bool
+	needs                      dependencyFact
 }
 
 // override merges settings from the root manifest and a workspace file.
@@ -114,6 +116,7 @@ func parseNodePackage(f AdapterFile) nodePackage {
 			}
 		}
 	}
+	n.needs = keyFact(raw, "dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 	n.local = unique(n.local)
 	n.workspaceRefs = unique(n.workspaceRefs)
 	return n
@@ -121,6 +124,7 @@ func parseNodePackage(f AdapterFile) nodePackage {
 
 func (a *adapterInventory) nodePlans() []*adapterPlan {
 	packages := map[string]nodePackage{}
+	a.node = packages
 	ids := []string{}
 	for _, name := range a.paths {
 		dir := path.Dir(name)
@@ -179,6 +183,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 		if n.manager != "npm" && n.manager != "pnpm" && n.manager != "yarn" && n.manager != "bun" {
 			n.partial = true
 			n.manager = "npm"
+			n.unsupportedManager = true
 		}
 		if n.manager == "bun" {
 			n.partial = true

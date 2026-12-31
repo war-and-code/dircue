@@ -1,6 +1,16 @@
 {
   "units": [
     {
+      "lockfile": {
+        "manager": "go",
+        "support": "none",
+        "state": "not_applicable",
+        "expected_paths": [],
+        "paths": [],
+        "reasons": [
+          "lockfile_not_supported"
+        ]
+      },
       "adapter_version": "go-local-inputs-v1",
       "id": "go:go.work",
       "ecosystem": "go",
@@ -101,6 +111,16 @@
       }
     },
     {
+      "lockfile": {
+        "manager": "go",
+        "support": "none",
+        "state": "not_applicable",
+        "expected_paths": [],
+        "paths": [],
+        "reasons": [
+          "lockfile_not_supported"
+        ]
+      },
       "adapter_version": "go-local-inputs-v1",
       "id": "go:shared/go.mod",
       "ecosystem": "go",

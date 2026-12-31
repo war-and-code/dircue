@@ -3,6 +3,8 @@ package resolutionrules
 import (
 	"path"
 	"strings"
+
+	"github.com/war-and-code/dircue/v2/internal/ecosystems"
 )
 
 // NuGetXMLInput selects MSBuild sources already retained by the NuGet adapter.
@@ -54,7 +56,7 @@ func MemberRole(ecosystem, file string) string {
 			return "manifest"
 		}
 	case "terraform":
-		if strings.HasSuffix(b, ".tf") || strings.HasSuffix(b, ".tf.json") {
+		if TerraformFile(b) {
 			return "manifest"
 		}
 	case "helm":
@@ -95,15 +97,40 @@ func MemberRole(ecosystem, file string) string {
 			return "manifest-or-include"
 		}
 	case "ruby":
-		if b == "Gemfile" || path.Ext(b) == ".gemspec" {
+		if b == "Gemfile" || b == "gems.rb" || path.Ext(b) == ".gemspec" {
 			return "manifest-or-gemspec"
 		}
 	case "pub":
 		if b == "pubspec.yaml" {
 			return "manifest"
 		}
+	default:
+		if ecosystems.Uses(ecosystem, file) {
+			return "manifest"
+		}
 	}
 	return ""
+}
+
+// TerraformFile matches Terraform and OpenTofu source in either syntax.
+func TerraformFile(name string) bool {
+	for _, suffix := range []string{".tf", ".tf.json", ".tofu", ".tofu.json"} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// Pylock matches the standard Python lockfile names, pylock.toml and
+// pylock.<name>.toml. The standard does not allow a dot in the name.
+func Pylock(base string) bool {
+	name, ok := strings.CutPrefix(base, "pylock.")
+	if !ok {
+		return false
+	}
+	name, ok = strings.CutSuffix(name, "toml")
+	return ok && (name == "" || strings.HasSuffix(name, ".") && len(name) > 1 && strings.Count(name, ".") == 1)
 }
 
 // RequirementsPath distinguishes standalone requirements environments from
