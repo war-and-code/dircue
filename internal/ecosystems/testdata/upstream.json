@@ -166,7 +166,8 @@
         "pep621": [
           "uv",
           "pdm",
-          "pyproject"
+          "pyproject",
+          "pixi"
         ],
         "pep723": "inline script metadata, not a project",
         "pip-compile": [
@@ -335,7 +336,9 @@
           "swift",
           "cocoapods"
         ],
-        "swipl": "a language without a catalog entry",
+        "swipl": [
+          "swipl"
+        ],
         "terraform": [
           "terraform"
         ],
@@ -504,6 +507,7 @@
           "poetry"
         ],
         "python/pylock": [
+          "pdm",
           "pyproject"
         ],
         "python/pypipurl": "helper without a file format",
@@ -676,7 +680,9 @@
         ],
         "qpkg": "operating system packages",
         "rpm": "operating system packages",
-        "spack": "an environment manager without a catalog entry",
+        "spack": [
+          "spack"
+        ],
         "swid": "installed or built software, not source manifests",
         "swift": [
           "swift"

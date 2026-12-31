@@ -133,6 +133,28 @@ func QualifyLockfiles(r *Fragment, reason string) {
 	}
 }
 
+// questionMissing withdraws a missing lockfile next to a file that is named like
+// one but matches no rule. Plugins such as gradle-consistent-versions write
+// their own lockfile in place of the one that the build tool supports.
+func questionMissing(r *Fragment) {
+	const reason = "unrecognized_lockfile_name"
+	dirs := map[string]bool{}
+	for _, u := range r.Unassigned {
+		if u.Reason == reason {
+			dirs[path.Dir(u.Path)] = true
+		}
+	}
+	if len(dirs) == 0 {
+		return
+	}
+	for i := range r.Units {
+		u := &r.Units[i]
+		if l := u.Lockfile; l != nil && l.State == lockMissing && (dirs[u.Root] || slices.ContainsFunc(l.ExpectedPaths, func(p string) bool { return dirs[path.Dir(p)] })) {
+			qualifyLockfile(u, reason)
+		}
+	}
+}
+
 // observeLockfile runs after ownership is settled and before the unit is
 // finished, while the selected bytes are still available.
 func (a *adapterInventory) observeLockfile(p *adapterPlan) {

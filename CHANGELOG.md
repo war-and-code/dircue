@@ -6,7 +6,7 @@
 - Inventory [generation targets](docs/TARGETS.md) and [compare saved snapshots](docs/SNAPSHOT_COMPARE.md) for local input, direct declaration, artifact and caller context changes.
 - [Reconcile](docs/RECONCILE.md) CycloneDX and Syft reports with a saved snapshot. A result stays `indeterminate` when build logic, configuration or an incomplete report could explain it, and coverage is partial when a declaration has no row.
 - Report for every dependency unit whether its package manager supports a [lockfile](docs/RESOLUTION.md#lockfile-state) and whether one is present, missing or impossible to determine.
-- Recognize the projects of 46 more package managers and list all [supported package managers](docs/PACKAGE_MANAGERS.md) and [languages](docs/LANGUAGES.md). Flag lockfile names that no rule covers.
+- Recognize the projects of 48 more package managers and list all [supported package managers](docs/PACKAGE_MANAGERS.md) and [languages](docs/LANGUAGES.md). Flag lockfile names that no rule covers.
 - Carry the 1.12.1 and 1.12.2 map fixes into snapshots. Screen credential-like prerelease and build identifiers, including Cargo package and workspace versions. Preserve pinned Helm image digests.
 - Record in a snapshot when files above the scan root were not inspected, and say so in comparisons.
 - Raise the default registry configuration limit from 64 to 512 files per ecosystem. Repositories above the old limit can report more declarations and more complete coverage. See the [compatibility policy](docs/COMPATIBILITY.md) to keep the 1.x default.

@@ -299,7 +299,7 @@ dircue analyze all --declarations --metrics --json /checkout
 dircue analyze structure --hotspots --structural-worker ./dircue-structural-worker --json /checkout
 ```
 
-A report can exit `0` and still be partial. Check each module's status and omissions before treating its results as complete. Dircue detects [833 languages](docs/LANGUAGES.md) and the projects of [75 package managers](docs/PACKAGE_MANAGERS.md). The [capability matrix](docs/CAPABILITIES.md) lists supported languages, ecosystems and limits, and the [staged-analysis guide](docs/STAGED_ANALYSIS.md) shows how to go from a cheap first pass to deeper modules.
+A report can exit `0` and still be partial. Check each module's status and omissions before treating its results as complete. Dircue detects [833 languages](docs/LANGUAGES.md) and the projects of [77 package managers](docs/PACKAGE_MANAGERS.md). The [capability matrix](docs/CAPABILITIES.md) lists supported languages, ecosystems and limits, and the [staged-analysis guide](docs/STAGED_ANALYSIS.md) shows how to go from a cheap first pass to deeper modules.
 
 ## Built-in help
 

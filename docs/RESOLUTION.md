@@ -75,6 +75,7 @@ An observed lockfile is present. Its content can still be stale or invalid. A wo
 | `package_manager_unknown`, `several_package_managers`, `other_manager_lockfile`, `other_manager_project` | More than one tool could own the project. |
 | `lockfile_location_configured`, `lockfile_settings_uninspected`, `rush_configuration_unresolved` | A setting can move or rename the lockfile. |
 | `ancestor_workspace_uninspected`, `ancestor_project`, `monorepo_tool_unevaluated`, `nested_lockfiles`, `workspace_root_unobserved`, `possible_owner_elsewhere`, `root_module_unconfirmed`, `competing_roots` | Another project can hold the lockfile. |
+| `unrecognized_lockfile_name` | A file next to the project is named like a lockfile but matches no rule. A plugin or another tool may have written it. |
 | `build_logic_uninspected` | Convention code can enable locking or move the lockfile. |
 | `vendored_source` | The project sits below a directory such as `vendor` or `third_party`. |
 | `inventory_incomplete`, `adapter_limit`, `git_subtree_ancestor_inputs_uninspected` | Not every relevant file was read. |

@@ -159,13 +159,8 @@ func programFact(data []byte, declares *regexp.Regexp, comment string, block []s
 	if declares == nil {
 		return dependenciesUnknown
 	}
-	text := string(data)
-	for _, open := range block {
-		if i := strings.Index(text, open); i >= 0 {
-			text = text[:i]
-		}
-	}
-	for _, line := range strings.Split(text, "\n") {
+	lines := strings.Split(withoutBlocks(string(data), block), "\n")
+	for _, line := range lines {
 		line = strings.TrimRight(line, " \t\r")
 		at := declares.FindStringIndex(line)
 		if at == nil {
@@ -176,7 +171,49 @@ func programFact(data []byte, declares *regexp.Regexp, comment string, block []s
 			return dependenciesDeclared
 		}
 	}
+	if comment == "" {
+		return dependenciesUnknown
+	}
+	// A list can open on one line and name its first package on the next.
+	for i, line := range lines {
+		lines[i], _, _ = strings.Cut(line, comment)
+	}
+	if declares.MatchString(strings.Join(lines, "\n")) {
+		return dependenciesDeclared
+	}
 	return dependenciesUnknown
+}
+
+// blockEnds pairs the openers of comments and docstrings with their closers.
+var blockEnds = map[string]string{`"""`: `"""`, "'''": "'''", "/*": "*/", "/-": "-/", "{-": "-}", "<!--": "-->", "#[": "]#"}
+
+// withoutBlocks removes the blocks that start a line of their own. It stops at
+// the first one that starts elsewhere, nests, escapes or never ends, because
+// the text after it could belong to a string or comment.
+func withoutBlocks(text string, openers []string) string {
+	var b strings.Builder
+	for {
+		at, open := -1, ""
+		for _, o := range openers {
+			if i := strings.Index(text, o); i >= 0 && (at < 0 || i < at) {
+				at, open = i, o
+			}
+		}
+		if at < 0 {
+			b.WriteString(text)
+			return b.String()
+		}
+		b.WriteString(text[:at])
+		closer := blockEnds[open]
+		body, rest, closed := strings.Cut(text[at+len(open):], closer)
+		alone := strings.TrimSpace(text[strings.LastIndexByte(text[:at], '\n')+1:at]) == ""
+		if closer == "" || !closed || !alone || strings.Contains(body, open) || strings.Contains(body, `\`) {
+			return b.String()
+		}
+		// Keep the rest of the line apart from what precedes the block.
+		b.WriteByte('\n')
+		text = rest
+	}
 }
 
 // catalogFact applies a catalog entry to one complete manifest.

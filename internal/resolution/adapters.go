@@ -158,6 +158,7 @@ func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.Pyth
 	r.SolutionGroups = buildSolutionGroups(files, r.Units, limits)
 	annotateMixedSolutionUnits(r.Units, r.SolutionGroups)
 	r.Unassigned = append(append(r.Unassigned, gu...), ou...)
+	questionMissing(r)
 	slices.SortFunc(r.Units, func(x, y Unit) int { return strings.Compare(x.ID, y.ID) })
 	slices.SortFunc(r.Unassigned, func(x, y Unassigned) int { return strings.Compare(x.Path, y.Path) })
 	r.InventoryComplete = r.InventoryComplete && !gl && !ol && !limits.SourceIncomplete && len(limits.Omitted) == 0

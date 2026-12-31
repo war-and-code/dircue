@@ -191,6 +191,15 @@ func TestLockfileStates(t *testing.T) {
 			"npm:functions/package.json":    "npm default missing >functions/package-lock.json ?package_manager_assumed",
 			"npm:bad/lib/package.json":      "npm default indeterminate >bad/lib/package-lock.json ?package_manager_assumed,possible_owner_elsewhere",
 		}},
+		{"lockfiles of plugins", map[string]string{
+			"settings.gradle": "include 'app'\n", "app/build.gradle": "dependencies { implementation 'a:b' }\n", "versions.lock": "a:b:1.0\n",
+			"g/build.gradle": "dependencies { implementation 'a:b' }\n", "g/dependencies.lock": "{}",
+			"n/package.json": `{"packageManager":"npm@10.0.0","dependencies":{"a":"1"}}`, "n/sub/other.lock": "",
+		}, map[string]string{
+			"gradle:settings.gradle": "gradle opt_in indeterminate >app/gradle.lockfile ?locking_not_enabled,unrecognized_lockfile_name",
+			"gradle:g/build.gradle":  "gradle opt_in indeterminate >g/gradle.lockfile ?locking_not_enabled,unrecognized_lockfile_name",
+			"npm:n/package.json":     "npm default missing >n/package-lock.json",
+		}},
 		{"unity packages", map[string]string{
 			"Packages/manifest.json": `{"dependencies":{"com.unity.ugui":"1.0.0"}}`, "Packages/com.example.tool/package.json": `{"name":"com.example.tool","unity":"2022.3","dependencies":{"com.example.base":"1.0.0"}}`,
 			"tool/package.json": `{"dependencies":{"com.unity.mathematics":"1.2.6"}}`, "plain/package.json": `{"name":"com.example.tool","unity":"2022.3"}`,
@@ -427,6 +436,31 @@ func TestCatalogEntriesReachUnits(t *testing.T) {
 	}
 }
 
+func TestProgramFactReadsPastComments(t *testing.T) {
+	rebar, bazel, lake := ecosystems.ByID("rebar"), ecosystems.ByID("bazel"), ecosystems.ByID("lake")
+	for _, test := range []struct {
+		manager *ecosystems.Manager
+		name    string
+		text    string
+		want    dependencyFact
+	}{
+		{rebar, "rebar.config", "{deps, [\n  %% first\n  {cowlib, \"2\"}\n]}.", dependenciesDeclared},
+		{rebar, "rebar.config", "{deps, [\n  %% {cowlib, \"2\"}\n]}.", dependenciesUnknown},
+		{rebar, "rebar.config", "%% {deps, [\n{erl_opts, [debug_info]}.", dependenciesUnknown},
+		{bazel, "MODULE.bazel", "\"\"\"Build file.\n\"\"\"\nbazel_dep(name = \"a\")", dependenciesDeclared},
+		{bazel, "MODULE.bazel", "\"\"\"\nbazel_dep(name = \"a\")\n\"\"\"\n", dependenciesUnknown},
+		{bazel, "MODULE.bazel", "\"\"\"a \\\"\"\"\nbazel_dep(name = \"a\")\n\"\"\"\n", dependenciesUnknown},
+		{bazel, "MODULE.bazel", "x = \"\"\"\nbazel_dep(name = \"a\")\n\"\"\"\n", dependenciesUnknown},
+		{bazel, "MODULE.bazel", "\"\"\"never closed\nbazel_dep(name = \"a\")", dependenciesUnknown},
+		{lake, "lakefile.lean", "/-\nCopyright\n-/\nimport Lake\n/-! docs -/\nrequire std from git \"x\"", dependenciesDeclared},
+		{lake, "lakefile.lean", "/- /- -/\nrequire std from git \"x\"\n-/", dependenciesUnknown},
+	} {
+		if got := catalogFact(test.manager, test.name, []byte(test.text)); got != test.want {
+			t.Errorf("%s: %d, want %d", test.text, got, test.want)
+		}
+	}
+}
+
 func catalogSample(id string) string {
 	switch id {
 	case "deno":
@@ -435,6 +469,10 @@ func catalogSample(id string) string {
 		return `{"dependencies":{"a":"1.0.0"}}`
 	case "meteor":
 		return "meteor-base@1.5.1\n"
+	case "spack":
+		return "spack:\n  specs:\n  - zlib\n"
+	case "swipl":
+		return "name(a).\nversion('1.0.0').\nrequires(b).\n"
 	case "ivy":
 		return `<ivy-module><dependencies><dependency org="a" name="b" rev="1"/></dependencies></ivy-module>`
 	case "leiningen":
