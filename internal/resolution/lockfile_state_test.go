@@ -175,6 +175,18 @@ func TestLockfileStates(t *testing.T) {
 			"pub:k/pubspec.yaml":                "pub default indeterminate >k/pubspec.lock ?ancestor_workspace_uninspected",
 			"composer:l/vendor/x/composer.json": "composer default indeterminate >l/vendor/x/composer.lock ?vendored_source",
 		}},
+		{"members scanned alone", map[string]string{
+			"a/package.json": `{"dependencies":{"b":"workspace:*"}}`, "b/package.json": `{"packageManager":"pnpm@9.0.0","dependencies":{"b":"catalog:"}}`,
+			"c/Cargo.toml":     "[package]\nname='c'\nversion.workspace=true\n[dependencies]\nserde='1'\n",
+			"d/Cargo.toml":     "[package]\nname='d'\nversion='1.0.0'\n[dependencies]\nserde.workspace=true\n",
+			"e/pyproject.toml": "[project]\ndependencies=['x']\n[tool.uv.sources]\nx={workspace=true}\n",
+		}, map[string]string{
+			"npm:a/package.json":      "npm default indeterminate >a/package-lock.json ?package_manager_assumed,workspace_root_unobserved",
+			"pnpm:b/package.json":     "pnpm default indeterminate >b/pnpm-lock.yaml ?workspace_root_unobserved",
+			"cargo:c/Cargo.toml":      "cargo default indeterminate >c/Cargo.lock ?workspace_root_unobserved",
+			"cargo:d/Cargo.toml":      "cargo default indeterminate >d/Cargo.lock ?workspace_root_unobserved",
+			"python:e/pyproject.toml": "uv default indeterminate >e/uv.lock ?workspace_root_unobserved",
+		}},
 		{"swift", map[string]string{"Package.swift": `let p = Package(name: "s", dependencies: [.package(url: "https://github.com/apple/swift-log", from: "1.0.0")])`}, map[string]string{
 			"swift:Package.swift": "swift default missing >Package.resolved",
 		}},
@@ -443,6 +455,12 @@ func catalogSample(id string) string {
 		return "version: v2\ndeps:\n- buf.build/a/b\n"
 	case "jsonnet-bundler":
 		return `{"dependencies":[{"version":"main"}]}`
+	case "devbox":
+		return `{"packages":["go@latest"]}`
+	case "mise":
+		return "[tools]\ngo = '1.26'\n"
+	case "apm":
+		return "dependencies:\n  apm:\n  - a/b\n"
 	case "terragrunt":
 		return "terraform {\n  source = \"tfr:///a/b/c?version=1.0.0\"\n}\n"
 	case "helmfile":

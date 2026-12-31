@@ -22,6 +22,7 @@ type nodePackage struct {
 	overridden                 []string // Packages named by override fields.
 	overridesUnscoped          bool
 	unsupportedManager         bool
+	catalogRefs                bool // Versions come from a workspace file.
 	needs                      dependencyFact
 }
 
@@ -111,6 +112,8 @@ func parseNodePackage(f AdapterFile) nodePackage {
 				n.local = append(n.local, version)
 			case strings.HasPrefix(version, "workspace:"):
 				n.workspaceRefs = append(n.workspaceRefs, id)
+			case strings.HasPrefix(version, "catalog:"):
+				n.catalogRefs = true
 			case strings.HasPrefix(version, "."), strings.HasPrefix(version, "/"), strings.HasPrefix(version, "~/"), strings.HasPrefix(version, "patch:"), strings.Contains(version, "\\"):
 				n.partial = true
 			}

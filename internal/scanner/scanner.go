@@ -1209,6 +1209,10 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	if opts.ResolutionUnits {
 		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
 		resolution.JoinLockfiles(report.ResolutionUnits, report.Lockfiles)
+		if slices.ContainsFunc(report.Warnings, func(w profile.Warning) bool { return w.Code == "git_subtree_ancestor_attributes_uninspected" }) {
+			// The shared lockfile of a workspace can sit above the subtree.
+			resolution.QualifyLockfiles(report.ResolutionUnits, "git_subtree_ancestor_inputs_uninspected")
+		}
 	}
 	if opts.Targets != nil {
 		if err := opts.Targets.finish(ctx, root, opts, report, gitFallbackWarning); err != nil {

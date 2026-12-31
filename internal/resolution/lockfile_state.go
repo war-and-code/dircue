@@ -122,6 +122,17 @@ func qualifyLockfile(u *Unit, reason string) {
 	l.Reasons = unique(append(l.Reasons, reason))
 }
 
+// QualifyLockfiles withdraws every answer that depends on files outside the
+// selected source.
+func QualifyLockfiles(r *Fragment, reason string) {
+	if r == nil {
+		return
+	}
+	for i := range r.Units {
+		qualifyLockfile(&r.Units[i], reason)
+	}
+}
+
 // observeLockfile runs after ownership is settled and before the unit is
 // finished, while the selected bytes are still available.
 func (a *adapterInventory) observeLockfile(p *adapterPlan) {
@@ -253,6 +264,9 @@ func (a *adapterInventory) nodeLock(p *adapterPlan) lockEvidence {
 	names := nodeLocks[manager]
 	e.slots = []lockSlot{p.slot(root, needs, names[0], names[1:]...)}
 	split := a.nodeLockSettings(p, &e, pkg)
+	if !pkg.workspace && (len(pkg.workspaceRefs) > 0 || pkg.catalogRefs) {
+		e.doubt("workspace_root_unobserved")
+	}
 	for _, roles := range p.inputs {
 		if roles["nested-lock"] && !split {
 			e.doubt("nested_lockfiles")
@@ -415,6 +429,9 @@ func (a *adapterInventory) cargoLock(p *adapterPlan) lockEvidence {
 		fact := dependenciesUnknown
 		if f := a.files[m]; f.Status == "complete" {
 			if doc, err := declarations.ValidateTOML(f.Data); err == nil {
+				if m == p.root() && doc["workspace"] == nil && cargoInherits(doc) {
+					e.doubt("workspace_root_unobserved")
+				}
 				fact = keyFact(doc, "dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies",
 					"target.*.dependencies", "target.*.dev-dependencies", "target.*.build-dependencies")
 			}
@@ -435,6 +452,29 @@ func (a *adapterInventory) cargoLock(p *adapterPlan) lockEvidence {
 		e.doubt("ancestor_workspace_uninspected")
 	}
 	return e
+}
+
+// cargoInherits reports whether a manifest takes values from a workspace root.
+func cargoInherits(doc map[string]any) bool {
+	inherited := func(entries map[string]any) bool {
+		for _, entry := range entries {
+			if table, _ := entry.(map[string]any); table["workspace"] == true {
+				return true
+			}
+		}
+		return false
+	}
+	pkg, _ := doc["package"].(map[string]any)
+	if pkg["workspace"] != nil || inherited(pkg) {
+		return true
+	}
+	for _, section := range []string{"dependencies", "dev-dependencies", "build-dependencies"} {
+		if deps, _ := doc[section].(map[string]any); inherited(deps) {
+			return true
+		}
+	}
+	lints, _ := doc["lints"].(map[string]any)
+	return lints["workspace"] == true
 }
 
 var composerPlatform = regexp.MustCompile(`^(php(-64bit|-ipv6|-zts|-debug)?|hhvm|composer(-plugin-api|-runtime-api)?|(ext|lib)-.+)$`)
@@ -571,6 +611,14 @@ func (a *adapterInventory) pythonLock(p *adapterPlan) lockEvidence {
 	if pdm, _ := tool["pdm"].(map[string]any); owner == "pdm" {
 		if lock, _ := pdm["lock"].(map[string]any); lock["format"] == "pylock" {
 			slot.expected = []string{path.Join(root, "pylock.toml")}
+		}
+	}
+	uv, _ := tool["uv"].(map[string]any)
+	if sources, _ := uv["sources"].(map[string]any); uv["workspace"] == nil {
+		for _, value := range sources {
+			if table, _ := value.(map[string]any); table["workspace"] == true {
+				e.doubt("workspace_root_unobserved")
+			}
 		}
 	}
 	e.slots = []lockSlot{slot}
@@ -952,9 +1000,14 @@ func JoinLockfiles(r *Fragment, report *lockfiles.Report) {
 		case l.State == lockObserved:
 			// The file is present, but the module could not tie it to the project.
 			l.Reasons = unique(append(l.Reasons, "lockfile_association_unresolved"))
-		case u.Ecosystem == "nuget" && c.AssociationState == lockMissing && !slices.Contains(l.Reasons, "inventory_incomplete"):
-			l.State = lockMissing
-			l.Reasons = slices.DeleteFunc(l.Reasons, func(s string) bool { return s != "locking_enabled" && s != "locking_not_enabled" })
+		case u.Ecosystem == "nuget" && c.AssociationState == lockMissing:
+			// The module does not name the path that a custom setting selects,
+			// and it knows nothing about the remaining doubts.
+			reasons := slices.DeleteFunc(slices.Clone(l.Reasons), func(s string) bool { return s == "dependencies_unknown" })
+			if c.NuGetEvidence == nil || c.NuGetEvidence.LockPathBasis != "conventional" || slices.ContainsFunc(reasons, func(s string) bool { return s != "locking_enabled" && s != "locking_not_enabled" }) {
+				continue
+			}
+			l.State, l.Reasons = lockMissing, reasons
 			if len(l.ExpectedPaths) == 0 {
 				l.ExpectedPaths = []string{path.Join(u.Root, "packages.lock.json")}
 			}

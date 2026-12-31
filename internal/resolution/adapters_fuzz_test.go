@@ -25,6 +25,13 @@ func FuzzAdapterMapRoundTrip(f *testing.F) {
 		{"build.gradle.kts", `plugins { id("java") }
 apply(plugin = "java-library")
 dependencies { implementation("org.example:helper:1") }`},
+		{"rush.json", `{"pnpmVersion":"9.0.0","projects":[{"projectFolder":"a"}]}`},
+		{"deno.jsonc", `{"imports":{"a":"jsr:@a/b@1"},"lock":{"path":"x"},}`},
+		{"environment.yml", "dependencies:\n- numpy\n"},
+		{"Project.toml", "[deps]\nA = 'x'\n"},
+		{"conanfile.py", "class A:\n    requires = 'zlib/1.3.1'\n"},
+		{"stack.yaml", "resolver: lts-22.0\n"},
+		{"Chart.yaml", "apiVersion: v1\nname: a\n"},
 	}
 	for i, seed := range seeds {
 		f.Add(uint8(i), seed.body, uint16(1000))
