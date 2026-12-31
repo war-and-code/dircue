@@ -1,6 +1,6 @@
 {
   "schema": "dircue-example-provenance-v2",
-  "description": "Real, verified SBOM outputs used offline by docs/examples/sbom-pipeline/test_pipeline.py. Every CycloneDX artifact was generated directly by the named tool from committed synthetic fixtures under docs/examples/sbom-pipeline/fixtures/polyglot-demo/.",
+  "description": "Real, unedited SBOM outputs used offline by docs/examples/sbom-pipeline/test_pipeline.py. Every CycloneDX artifact was generated directly by the named tool from committed synthetic fixtures under docs/examples/sbom-pipeline/fixtures/polyglot-demo/.",
   "artifacts": [
     {
       "file": "cyclonedx-gomod-1.12.0-orders.cdx.json",
@@ -11,6 +11,7 @@
       "tool_version": "v1.12.0",
       "origin": "tool-output",
       "command": "cyclonedx-gomod mod -json -output-version 1.5 -noserial -notimestamp -output cyclonedx-gomod-1.12.0-orders.cdx.json .",
+      "capture_checkout": "",
       "sanitization": "none (verbatim tool output generated from an isolated copy of fixtures/polyglot-demo/cmd/orders)",
       "sha256": "daff2145280c549ae59693dc54e1d9bd286c89868bce6c655108d18ddcb8aa2e",
       "fixture_files": {
@@ -28,6 +29,7 @@
       "tool_version": "1.58.0",
       "origin": "tool-output",
       "command": "syft scan dir:<iso>/web --base-path <iso> -o cyclonedx-json@1.6=syft-1.58.0-web.cdx.json",
+      "capture_checkout": "",
       "sanitization": "pretty-printed JSON only; all components, hashes, properties, locations, and dependencies are verbatim syft 1.58.0 output",
       "sha256": "c94e7d57af08dd9e74fb57feaff25c9014dd9061d888e557ea3c9cb8fb87b724",
       "fixture_files": {
@@ -42,10 +44,11 @@
       "spec_version": "1.7",
       "tool": "osv-scanner",
       "tool_version": "2.8.1",
-      "origin": "tool-output-sanitized",
-      "command": "osv-scanner scan source --lockfile services/api/pom.xml --format=cyclonedx-1 --all-packages --no-call-analysis=all --output-file osv-scanner-2.8.1-api.cdx.json",
-      "sanitization": "rebased host-path prefix to repository-relative services/api/pom.xml, split Maven group:artifact in component.name into component.group and component.name to match CycloneDX PURL conventions, and omitted the volatile live vulnerabilities array",
-      "sha256": "3acb95fd9f002faa4259b5dd599ebf7157d61ee5c4b3dd6ead62a1ecf12e0c26",
+      "origin": "tool-output",
+      "command": "HOME=<empty> osv-scanner scan source --lockfile /tmp/dircue-polyglot-demo/services/api/pom.xml --format=cyclonedx-1 --all-packages --no-call-analysis=all --offline-vulnerabilities --data-source=native --x-disable-plugins=vulnmatch/osvlocal --output-file osv-scanner-2.8.1-api.cdx.json",
+      "capture_checkout": "/tmp/dircue-polyglot-demo",
+      "sanitization": "none (verbatim Setup B tool output with empty HOME, zero OSV.dev/deps.dev contact, raw tmp/dircue-polyglot-demo/ location prefix, raw Maven group:artifact name, and raw UUID bom-ref values intact so offline tests exercise normalization against genuine output)",
+      "sha256": "1d9d0663a99311caa817094b28f925962b66d0713a497627577b1575efe67937",
       "fixture_files": {
         "docs/examples/sbom-pipeline/fixtures/polyglot-demo/services/api/pom.xml": "d2f8cb665127aff61b9f1f7316ee4e5255eaafb843a99845e41bf810132aafea"
       }
@@ -58,6 +61,7 @@
       "tool": "syft",
       "tool_version": "1.52.0",
       "origin": "tool-output",
+      "capture_checkout": "",
       "sanitization": "referenced directly from tests/syft-oracle/fixtures/multi.syft.json without duplicating the file",
       "sha256": "95ecad7b4a2b39c4603684f25c4a55764ff42a510adaee80425cc51c3e926fe3",
       "fixture_files": {

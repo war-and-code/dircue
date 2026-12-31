@@ -1,8 +1,8 @@
 # CycloneDX SBOM Pipeline Strategy Guide (`dircue` v2.0.0)
 
-This guide describes how to combine `dircue` v2.0.0 with open-source SBOM generators to profile arbitrary repositories and content trees, pre-provision hardened runners, generate per-unit CycloneDX 1.6 (or 1.5/1.7) JSON SBOMs, and verify results offline.
+This guide describes how to combine `dircue` v2.0.0 with open-source SBOM generators to profile arbitrary repositories and content trees, pre-provision hardened CI runners, control outbound data sharing, generate per-unit CycloneDX 1.6 (or 1.5/1.7) JSON SBOMs, and verify results offline.
 
-`dircue` stays strictly read-only, offline, deterministic, and non-executing. It profiles source trees, inventories generation targets, proposes inert routes, compares saved snapshots, and audits attached package reports. Tool selection, isolated build execution, SBOM assembly, signing, caching, and policy enforcement live in caller tooling outside `dircue`.
+`dircue` stays strictly read-only, offline, deterministic, and non-executing. It sends nothing over the network. Tool selection, outbound network authorization, isolated build execution, SBOM assembly, signing, caching, and policy enforcement live in caller tooling outside `dircue`.
 
 For cross-commit reuse, fingerprint caching, and multi-generator assembly on pull requests, see the companion guide [INCREMENTAL_SBOM_HARMONIZATION.md](INCREMENTAL_SBOM_HARMONIZATION.md).
 
@@ -19,63 +19,90 @@ polyglot-demo/
 └── web/               (npm app: package.json + package-lock.json -> chalk 5.3.0)
 ```
 
-Copy `polyglot-demo/` into a standalone Git repository and commit it (or pass `--source directory` for a quick local tryout), then run the full pipeline from snapshot to offline verification:
+Copy `polyglot-demo/` into a standalone Git repository outside this checkout and commit it:
 
 ```sh
-# 1. Resolve the commit once and capture one authoritative snapshot outside the checkout
+cp -R docs/examples/sbom-pipeline/fixtures/polyglot-demo /tmp/polyglot-demo
+git -C /tmp/polyglot-demo init -b main
+git -C /tmp/polyglot-demo add -A
+git -C /tmp/polyglot-demo commit -m "initial polyglot demo"
 REV="$(git -C /tmp/polyglot-demo rev-parse HEAD)"
+```
+
+Run the reference orchestrator against that exact commit (keep the output and cache directories outside the checkout, and pass `--namespace` so internal package names are recognized consistently):
+
+```sh
+# Optional inspection: inspect the raw snapshot and inert routes directly
 dircue snapshot --source git --rev "$REV" \
   --resolution-units --targets --content --artifacts --projects --lockfiles \
   --namespace 'npm:@example/*' \
-  --json /tmp/polyglot-demo > base-snapshot.json
+  --json /tmp/polyglot-demo > /tmp/inspect-snapshot.json
 
-# 2. Generate inert unit-level route proposals from the saved snapshot
 dircue map route \
   --descriptor docs/examples/sbom-pipeline/descriptors/all-tiers.json \
-  --json base-snapshot.json > routes.json
+  --json /tmp/inspect-snapshot.json > /tmp/inspect-routes.json
 
-# 3. Run the reference orchestrator (static-only by default; opt into Go resolver + cache)
+# Authoritative pipeline run: captures its own snapshot at $REV, routes, generates,
+# reconciles every unit and the combined deliverable, and populates the unit cache.
 python3 docs/examples/sbom-pipeline/orchestrate.py \
+  --rev "$REV" \
+  --namespace 'npm:@example/*' \
   --tool syft \
   --tool cyclonedx-gomod \
   --sdk go \
-  --cache-dir ../sbom-cache \
+  --cache-dir /tmp/sbom-cache \
   --freshness-bucket 2026-W52 \
   --name orders-platform \
-  --out ../sbom-base \
+  --out /tmp/sbom-base \
   /tmp/polyglot-demo
 ```
 
-What happens in step 3:
-- `cmd/orders` routes to `cyclonedx-gomod` (non-executing Go module resolver, emitting CycloneDX 1.6 with `-noserial -notimestamp`).
-- `web` has a current `package-lock.json`, so static inspection via `syft` (`--base-path {source}`) runs first without invoking `npm install`.
-- `services/api` has no Java SDK and `--allow-build-execution` is off, so `cyclonedx-maven-plugin` and `cdxgen` are skipped with explicit gaps, and `syft` runs as a disclosed static fallback. (Passing `--spec-version 1.7 --tool osv-scanner` runs `osv-scanner` to resolve Maven transitive dependencies over HTTP with zero Java/Maven installed; see [Tier 1.5](#tier-15-non-executing-resolvers-osv-scanner-281-and-cyclonedx-gomod-1120).)
-- The orchestrator audits every unit report individually via `dircue reconcile`, writes one SBOM per unit under `../sbom-base/subjects/`, writes the isolated combined document at `../sbom-base/merged.cdx.json`, audits those exact delivered bytes against `../sbom-base/snapshot.json`, populates `../sbom-cache` for every unit with a `complete` fingerprint, and emits a hash-checked portable `../sbom-base/bundle.json`.
+Typical JSON summary on stdout:
 
-You can discard `polyglot-demo` completely and still replay the audit offline from the saved bundle:
+```json
+{
+  "accounting": {
+    "excluded_by_policy": 3,
+    "handled": 3
+  },
+  "bundle": "/tmp/sbom-base/bundle.json",
+  "coverage": "incomplete",
+  "sbom": "/tmp/sbom-base/merged.cdx.json",
+  "unresolved": []
+}
+```
+
+Why `"coverage": "incomplete"` is **expected** here:
+- `cmd/orders` routes to `cyclonedx-gomod` (bound with `scope: "all"` per Go reconciliation rules), producing a verified `complete` Go module graph (and writing one verified entry to `/tmp/sbom-cache`).
+- `web` has a verified `package-lock.json`, so offline `syft` runs first (with Go execution and update checks disabled) without invoking `npm install`. Because Syft is a static scanner, `web` stays `unknown` (never falsely stamped `complete`).
+- `services/api` has no `--tool cyclonedx-maven-plugin` or `--tool cdxgen` named on the CLI, so those tools are recorded as `skipped_tool_unavailable`, and `osv-scanner` is skipped unless network resolvers are explicitly authorized. `syft` runs as a disclosed static fallback (`inventory: "incomplete"` because stronger tools were unavailable).
+- To resolve `services/api` transitive Maven dependencies without Java or Maven installed, add `--spec-version 1.7 --tool osv-scanner --allow-network-resolvers --osv-setup B` (note: Setup B contacts Maven Central directly without sending data to OSV.dev or deps.dev; see [Core open-source tools and what each tool sends](#core-open-source-tools-and-what-each-tool-sends) and [Maven without Java or `mvn`](#maven-without-java-or-mvn-osv-scanner-281) before enabling any outbound network resolver!).
+- The orchestrator audits every unit report individually via `dircue reconcile`, writes one SBOM per unit under `/tmp/sbom-base/subjects/`, preserves untouched raw tool outputs in `/tmp/sbom-base/reports/`, writes the isolated combined document at `/tmp/sbom-base/merged.cdx.json`, re-audits those exact delivered bytes against `/tmp/sbom-base/snapshot.json`, and writes a hash-checked portable `/tmp/sbom-base/bundle.json`.
+
+You can discard `/tmp/polyglot-demo` completely and still replay the final audit offline from the saved bundle:
 
 ```sh
-dircue reconcile ../sbom-base/snapshot.json \
-  --attach cyclonedx-json=../sbom-base/merged.cdx.json \
-  --bindings ../sbom-base/bindings.json \
-  --json > ../reconciliation.json
+dircue reconcile /tmp/sbom-base/snapshot.json \
+  --attach cyclonedx-json=/tmp/sbom-base/merged.cdx.json \
+  --bindings /tmp/sbom-base/bindings.json \
+  --json > /tmp/reconciliation.json
 ```
 
 ---
 
 ## Core Evidence Model
 
-Before wiring up generators, establish two design rules in your caller pipeline.
+Before wiring up generators, establish three design rules in your caller pipeline.
 
 ### Four linked records outside `dircue`
 
-Keep immutable, content-addressed files with strictly relative paths inside a portable bundle. Never embed local machine paths, raw `stderr`, wall-clock timestamps, or elapsed timings inside deterministic SBOMs or handoff indices.
+Keep immutable, content-addressed files with strictly relative paths inside a portable bundle, and require an **empty** destination directory for each generation so stale subject files from deleted projects never survive alongside a new index. Never embed local machine paths, raw `stderr`, wall-clock timestamps, or elapsed timings inside deterministic SBOMs or handoff indices.
 
 | Record | Contents and purpose |
 | --- | --- |
-| **Selection** | Exact Git commit/tree ID, `snapshot.json` SHA-256, observer versions, limits, omissions, `--selection-sha256`, and required target set. |
-| **Generation** | Subject (`unit_id` or `target_id`), `member_id`, `scope`, `framework`/`runtime`, `context_sha256`, generator version/image digest, exact expanded `argv`, exit code, and raw report SHA-256. Keep credentials outside this record. |
-| **Transformation** | Deterministic mapping from each delivered `bom-ref` back to its originating subject, raw report digest, local `bom-ref`, and any fields not carried (such as top-level `annotations` or `vulnerabilities`). |
+| **Selection** | Exact Git commit/tree ID, `snapshot.json` SHA-256, observer versions, limits, omissions, `--selection-sha256`, `--namespace` patterns, and required target set. |
+| **Generation** | Subject (`unit_id` or `target_id`), `member_id`, `scope`, `framework`/`runtime`, unit and member `context_sha256` digests, `origin_snapshot_sha256`, `origin_source_tree`, generator binary/image SHA-256, redacted normalized `argv` template, `osv_setup`, exit code, and raw report SHA-256 (`reports/<sha256>.json`). Keep credentials outside this record. |
+| **Transformation** | Deterministic mapping from each delivered `bom-ref` back to its originating subject, raw report digest, local `bom-ref`, and any fields not carried (such as top-level `annotations`, `vulnerabilities`, or stripped `component_signature`). |
 | **Delivery** | Delivered SBOM byte digest, reconciled `bindings.json`, independent inventory and dependency-graph coverage claims per subject, unresolved gaps, and separate downstream analysis receipts. |
 
 ### Four distinct identities
@@ -92,85 +119,125 @@ Recommend **CycloneDX 1.6 JSON** as the default deliverable unless every downstr
 
 ---
 
-## 1. Runner and Container Image Pre-Provisioning Blueprint
+## 1. Runner Pre-Provisioning, Isolation, and Outbound Data Control
 
-Stateless AppSec runners fail unpredictably when they download compilers, plugins, or generators on the fly. Pin every binary and container image by digest ahead of time.
+Stateless CI runners fail unpredictably when they download compilers, plugins, or generators on the fly, and they can leak private package names or stored credentials when tools run with default settings. Pin every binary and container image by digest ahead of time, and treat **code execution**, **outbound network resolution**, and **private feed access** as three separate permissions.
 
-### Core open-source tools (verified releases)
+### Core open-source tools and what each tool sends
 
-| Tool | Pinned release | Role | Execution risk |
-| --- | --- | --- | --- |
-| `dircue` | `2.0.0` | Offline profiling, target inventory, snapshot comparison, report reconciliation | Read-only, offline, zero execution |
-| `syft` | `1.58.0` | Tier 1 static/lockfile inspection and Tier 3 archive/binary/OCI scanning | Read-only filesystem inspection |
-| `osv-scanner` | `2.8.1` | Tier 1.5 non-executing Maven POM transitive resolver (`osv-scalibr` `pomxmlnet`) | No build execution; outbound HTTP (guard against SSRF) |
-| `cyclonedx-gomod` | `1.12.0` | Tier 1.5 Go module graph resolution | Runs `go list`/`go mod`; no `go generate` |
-| `cyclonedx-maven-plugin` | `2.9.3` | Tier 2 native Maven reactor graph generation | Runs Maven lifecycle and plugins |
-| `cyclonedx-gradle-plugin` | `3.6.1` | Tier 2 native Gradle graph generation (via pinned init script) | Evaluates Gradle build scripts |
-| `dotnet-CycloneDX` | `6.3.2` | Tier 2 native .NET solution/project SBOM generation | Runs NuGet restore / MSBuild evaluation |
-| `cdxgen` | `13.12.0` | Tier 2 polyglot build-aware fallback | Installs dependencies by default unless `--no-install-deps` |
-| `cargo-cyclonedx` | `0.5.10` | Tier 2 Rust Cargo workspace SBOM (`cargo cyclonedx`) | Reads `Cargo.lock` / runs `cargo metadata` |
-| `cyclonedx-cli` | `0.33.1` | Format conversion (`convert`), schema validation (`validate`), hierarchical merge | Offline utility |
+`dircue` itself sends nothing over the network. Most SBOM generators contact outside services by default unless explicitly restricted. "Non-executing" does not mean "private": evaluate both execution risk and outbound data sharing for every tool.
+
+| Tool | Pinned release | Role | Execution risk | Contacts by default / what is sent | How to limit it |
+| --- | --- | --- | --- | --- | --- |
+| `dircue` | `2.0.0` | Offline profiling, target inventory, snapshot comparison, report reconciliation | Zero execution | Nothing (100% offline) | Always offline |
+| `syft` | `1.58.0` | Tier 1 static/lockfile inspection; Tier 3 archive/binary/OCI scan | Runs `go` on Go repos unless disabled | Update server (tool name/version); Go proxy/sumdb if `golang.use-packages-lib` is left on | `check-for-app-update: false`, `golang.use-packages-lib: false`, explicit `--config` |
+| `osv-scanner` | `2.8.1` | Tier 1.5 non-executing Maven POM transitive resolver (`transitivedependency/pomxml`) | No build execution | OSV.dev, deps.dev, Maven Central, and every `<repositories>` URL in the POM (names, versions, ecosystems, hashes) | Choose Setup A/B/C/D below + egress firewall + empty `HOME` + explicit `--config` |
+| `cyclonedx-gomod` | `1.12.0` | Tier 1.5 Go module graph resolution | Runs `go list`/`go mod`; no `go generate` | `proxy.golang.org` and `sum.golang.org` (module names/versions, including private modules unless excluded) | Set `GOPRIVATE` / `GONOSUMDB` or internal `GOPROXY` |
+| `cyclonedx-maven-plugin` | `2.9.3` | Tier 2 native Maven reactor graph | Runs Maven lifecycle and plugins | Repositories in POM and Maven settings (package names/versions) | Separate Phase 1 prefetch; `--offline` in Phase 2 |
+| `cyclonedx-gradle-plugin` | `3.6.1` | Tier 2 native Gradle graph (via pinned init script, Gradle 8.4+) | Evaluates Gradle build scripts | Repositories in build/settings (package names/versions) | Separate Phase 1 prefetch; `--offline` + `GRADLE_RO_DEP_CACHE` in Phase 2 |
+| `dotnet-CycloneDX` | `6.3.2` | Tier 2 native .NET solution/project SBOM | Runs NuGet restore / MSBuild evaluation | Configured feeds on restore, plus `api.nuget.org` for packages missing from local cache even from other feeds | Locked restore in Phase 1; `--disable-package-restore` + `--network=none` in Phase 2 (`--url` overrides fallback) |
+| `cdxgen` | `13.12.0` | Tier 2 polyglot build-aware fallback | Installs deps by default unless `--no-install-deps` | Registries on install; `central.sonatype.com` (SHA-1 hashes) for unidentified JARs | `--no-install-deps`, `SEARCH_MAVEN_ORG=false`, keep `FETCH_LICENSE` off |
+| `cargo-cyclonedx` | `0.5.10` | Tier 2 Rust Cargo workspace SBOM (`cargo cyclonedx`) | Reads `Cargo.lock` / runs `cargo metadata` | crates.io if unlocked/uncached | Prefetch `Cargo.lock` in Phase 1; `--offline` in Phase 2 |
+| `cyclonedx-cli` | `0.33.1` | Format conversion (`convert`), schema validation (`validate`), hierarchical merge | Offline utility | Nothing | Always offline |
+
+> **Three sensitivity tiers for outbound package metadata:** Keep external traffic in proportion. **Public OSS packages** are not secret (though full lists reveal exact versions in use). **Internal private packages** can reveal internal product names and expose dependency-confusion targets if queried against public registries. **Licensed commercial vendor packages** disclose which commercial components an application uses. Every contacted service also observes the runner's egress IP address.
 
 Verify `dircue` release downloads with GitHub SLSA provenance (`gh attestation verify`) and keyless Sigstore signatures on `SHA256SUMS` (`cosign verify-blob`) using the exact verification commands in [README.md](../../README.md#install).
 
 ### Language toolchains mapped to `dircue` `environments` evidence
 
-Use `profile.environments` in `snapshot.json` to map what your runner fleet needs installed versus where static inspection suffices:
+Use `profile.environments` in `snapshot.json` to map what your build runners need installed versus where offline static inspection suffices:
 
 | `environments` signal | Pre-installed SDKs on build runners | Notes |
 | --- | --- | --- |
-| Java / Maven / Gradle | Temurin JDK 17, 21, and 25 + Maven 3.9+ / Gradle 8+ | Pre-warm `cyclonedx-maven-plugin:2.9.3` and `cyclonedx-gradle-plugin:3.6.1` in an immutable read-only local repository cache. |
-| .NET (`global.json`, `TargetFramework`) | .NET SDK 8.0, 9.0, and 10.0 + `dotnet-CycloneDX` | Match `global.json` major version; preserve separate SBOMs per target framework and runtime identifier (RID). |
-| Node.js (`engines.node`, `packageManager`) | Node.js LTS (22/24) + Corepack (`pnpm`, `yarn`) | Prefer static lockfile scanning before invoking any Node package manager. |
-| Go (`go.mod` toolchain) | Go 1.24+ / 1.26+ + `cyclonedx-gomod` | `go.sum` is a checksum record, not a resolved module graph. |
+| Java / Maven / Gradle | Temurin JDK 17, 21, and 25 + Maven 3.9+ / Gradle 8.4+ | Pre-warm `cyclonedx-maven-plugin:2.9.3` and `cyclonedx-gradle-plugin:3.6.1` in an immutable read-only local cache. |
+| .NET (`global.json`, `TargetFramework`) | .NET SDK 10.0 LTS and 11.0 (keep 8.0/9.0 only for legacy projects; both reached EOL on 2026-11-10) + `dotnet-CycloneDX` | Honor `global.json` SDK feature bands and roll-forward policy; emit one SBOM per `(framework, runtime)`. |
+| Node.js (`engines.node`, `packageManager`) | Node.js LTS (22, 24, and 26) + Corepack (`pnpm`, `yarn`) | Prefer committed lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`) with offline `syft` before invoking any Node package manager. |
+| Go (`go.mod` toolchain) | Go 1.24+ / 1.26+ + `cyclonedx-gomod` | `go.sum` is a checksum log, not a resolved module graph. `cyclonedx-gomod` requires a Go toolchain in the image. |
 | Python (`requires-python`, `.python-version`) | Python 3.12+ / 3.14 + `uv` | Python 3.10 has reached end of life. Prefer `uv.lock` / `poetry.lock` / `pylock.toml` static scanning over executing `setup.py`. |
 | Rust (`rust-toolchain.toml`) | Stable `rustup` toolchain + `cargo-cyclonedx` | `Cargo.lock` covers locked workspaces statically; run `cargo cyclonedx` for full metadata. |
 
-### Hardened two-stage container recipe
+### Safe Git export and hardened two-stage container recipe
 
-Separate read-only profiling and static scanning from build execution. Whenever build-aware generation is explicitly authorized for a repository, split dependency acquisition from project execution into two isolated container stages:
+**Never** run bare `git read-tree <tree> && git checkout-index --all --force` inside a developer or CI working checkout; it replaces the index and destroys unsaved edits. Always materialize the exact profiled Git tree into a fresh temporary directory using isolated `GIT_INDEX_FILE` and `GIT_WORK_TREE`:
+
+```sh
+EXPORT_TREE="$(mktemp -d)"
+GIT_DIR="$(git -C /path/to/checkout rev-parse --absolute-git-dir)"
+TMP_INDEX="$(mktemp)"
+rm -f "$TMP_INDEX"
+GIT_DIR="$GIT_DIR" GIT_WORK_TREE="$EXPORT_TREE" GIT_INDEX_FILE="$TMP_INDEX" \
+  git -c core.autocrlf=false read-tree "$TREE_OID"
+GIT_DIR="$GIT_DIR" GIT_WORK_TREE="$EXPORT_TREE" GIT_INDEX_FILE="$TMP_INDEX" \
+  git -c core.autocrlf=false checkout-index --all --force
+rm -f "$TMP_INDEX"
+```
+
+> **Materialization policy:** Even with `core.autocrlf=false`, repository `.gitattributes` rules (`text eol=crlf`, smudge filters) or symlinks can alter checked-out bytes relative to raw Git blob objects. Treat checkout materialization explicitly: either attest the materialized files or match the attributes policy used by your build.
+
+Split build-aware generation into two hardened containers (note: this Dockerfile illustrates the two-stage pattern from documented flags; build and test the final image against your internal mirrors before production rollout):
 
 ```dockerfile
 # syntax=docker/dockerfile:1.10
-# Stage A: immutable base with digest-pinned tools (replace digests from your internal mirror)
-FROM debian:bookworm-slim@sha256:0000000000000000000000000000000000000000000000000000000000000000 AS runner-base
+# Stage 1: immutable offline static/resolver runner (includes Go toolchain for cyclonedx-gomod)
+FROM debian:bookworm-slim@sha256:0000000000000000000000000000000000000000000000000000000000000000 AS static-runner
 RUN useradd --create-home --uid 10001 sbom
 COPY --chmod=0755 dircue syft osv-scanner cyclonedx-gomod /usr/local/bin/
+COPY --from=golang:1.26-bookworm@sha256:0000000000000000000000000000000000000000000000000000000000000000 /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}" SYFT_GOLANG_USE_PACKAGES_LIB=false SYFT_CHECK_FOR_APP_UPDATE=false
 USER sbom
-WORKDIR /work
+WORKDIR /empty-cwd
+
+# Stage 2: isolated build runner (add pinned JDK/Maven/Gradle/.NET SDKs from your mirror)
+FROM static-runner AS build-runner
+USER sbom
+WORKDIR /empty-cwd
 ```
 
-Run build-aware generation in two isolated invocations against a materialized export of the exact Git tree (`git read-tree <tree> && git checkout-index --all --force`, never a dirty working directory):
+Run generators from an **empty working directory** and an **empty `HOME`** (so repository-local `.syft.yaml`, `osv-scanner.toml`, or ambient `~/.m2/settings.xml`, `~/.npmrc`, `~/.netrc` files are never read). Give build tools that write `obj/` or `build/` (such as .NET and Gradle) a disposable writable copy of the exported tree:
 
 ```sh
-# Phase 1 (prefetch, allowlisted egress only, no project code execution where supported):
-# Fetch dependencies into a disposable per-run cache volume using a proxy that blocks
-# internal metadata services and private hosts outside your approved artifact mirrors.
+# Phase 1 (prefetch: allowlisted egress proxy only, read-only feed credentials scoped to this phase)
 docker run --rm \
+  --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=512m \
-  -v "$EXPORT_TREE:/src:ro" \
+  --tmpfs /empty-home:rw,noexec,nosuid,size=64m \
+  -e HOME=/empty-home \
+  -v "$SCRATCH_TREE:/src:rw" \
   -v "$RUN_CACHE:/cache:rw" \
   --memory=4g --cpus=2 \
-  "$PREFETCH_IMAGE@$DIGEST" ...
+  "$BUILD_IMAGE@$DIGEST" ...
 
-# Phase 2 (build/resolve, zero network egress, read-only source, disposable scratch overlay,
-# zero ambient credentials in env):
+# Phase 2 (build/SBOM generation: zero network, zero credentials, read-only dependency cache,
+# disposable writable /src scratch copy for obj/ or build/ outputs)
 docker run --rm \
   --network=none \
+  --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 \
   --read-only --tmpfs /tmp:rw,nosuid,size=1g \
-  -v "$EXPORT_TREE:/src:ro" \
+  --tmpfs /empty-home:rw,nosuid,size=64m \
+  -e HOME=/empty-home \
+  -e GRADLE_RO_DEP_CACHE=/cache/gradle \
+  -v "$SCRATCH_TREE:/src:rw" \
   -v "$RUN_CACHE:/cache:ro" \
   -v "$OUT_DIR:/out:rw" \
   --memory=4g --cpus=2 \
   "$BUILD_IMAGE@$DIGEST" ...
 ```
 
-### Private registries, namespaces, and execution authorization
+### Registry environments, direct public registries, and licensed vendor feeds
 
 Inspect `profile.registries.configurations[].declarations[].endpoint` and `map.resolution_units.units[].namespace_evidence` before scheduling builds:
-- `dircue` reports endpoint status on `declarations[].endpoint.status` (such as `"origin"` or an unresolved/variable reference), not on `declarations[].status`. An observed origin alone does not prove a feed is private or reachable; compare against your allowlist of public registries, and treat unreadable or variable-interpolated endpoints as potentially private.
-- `dircue` withholds credentials from all profile, map, snapshot, and comparison outputs. Never place tokens in descriptors, context files, or `bundle.json`.
-- Default every runner to **static-only / non-executing**. Require explicit authorization before running build-aware tools, especially when `units[].conditions` reports execution risks such as `npm_lifecycle_script`, `maven_extension_uninspected`, or `gradle_build_logic_unresolved`.
+- `dircue` reports endpoint status on `declarations[].endpoint.status` (such as `"origin"` or an unresolved/variable reference), not on `declarations[].status`. Compare observed origins against your public-registry allowlist, and treat unreadable or variable-interpolated endpoints as potentially private.
+- `dircue` withholds credentials it recognizes in URLs and deployment sources; still review reports and logs before sharing, and strip URL userinfo and query parameters in caller projections. Never put tokens in descriptors, context files, or `bundle.json`.
+- **Direct-to-public-registry pipelines:** If your runners connect directly to Maven Central, PyPI, npm, or NuGet without an internal mirror, run generation in one dedicated CI job with an empty `HOME` rather than on developer laptops or hosted coding agents (which hold personal credentials and produce environment-dependent graphs). Watch for registry rate limits (for example, heavy Maven Central traffic triggers HTTP 429 blocks), which makes incremental SBOM reuse across commits especially valuable. Record the credential-free registry or mirror address in `context_sha256` (`--context-file`) so switching between direct public feeds and an internal mirror invalidates stale baselines cleanly.
+- **Mixed direct and mirrored pipelines:** Choose the outbound-data setup per pipeline (not globally), and use the same setup on both base and head of a comparison because a mirror may filter or omit packages differently from public registries.
+- **Licensed or password-protected commercial feeds (`nuget.vendor.example`, `maven.example.com`):**
+  1. **Prefer a committed lockfile** (`packages.lock.json`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `Cargo.lock`) wherever the package manager supports one. Offline `syft` reads the locked vendor package names and versions with zero feed access, zero credentials, and zero data sharing.
+  2. If a restore is unavoidable, provide the read-only feed credential **only** to Phase 1 prefetch, restricted to that single feed, then run Phase 2 generation with `--network=none` and no credentials.
+  3. **Never pass a commercial product license key** to an SBOM job; feed access downloads the package, while runtime/build license keys are unnecessary for inventory generation.
+  4. **Never send licensed or internal package names to public lookup services** (OSV.dev, deps.dev, or public registries). Public databases rarely cover commercial packages and querying them leaks product usage. The reference orchestrator automatically detects unknown feeds in `nuget.config`, `.npmrc`, and `pom.xml` (and `--namespace` matches) and blocks public-lookup tools even when `--private-feeds-accessible` is set.
+  5. Treat an unreachable vendor feed as an explicit gap (`incomplete` or `unknown`), never as "zero dependencies."
+  6. Keep credentials and query tokens out of descriptors, context files, `bundle.json`, and stored logs.
 
 ---
 
@@ -185,17 +252,17 @@ dircue snapshot --source git --rev "$REV" \
   --namespace 'npm:@example/*' \
   --selection-sha256 "$SELECTION_SHA256" \
   --context-file contexts.json \
-  --json /path/to/checkout > ../snapshot.json
+  --json /path/to/checkout > /tmp/snapshot.json
 ```
 
-> **Namespace syntax note:** npm scopes require a wildcard and shell quoting (`--namespace 'npm:@example/*'`). Passing a bare scope like `npm:@example` exits `1`. See [NAMESPACES.md](../NAMESPACES.md).
+> **Namespace syntax note:** npm scopes require a wildcard and shell quoting (`--namespace 'npm:@example/*'`); passing a bare scope like `npm:@example` exits `1`. Conversely, a wildcard excludes its bare prefix (`maven:com.example.*` matches `com.example.sub`, not bare `com.example`), so pass both `--namespace maven:com.example` and `--namespace 'maven:com.example.*'` when artifacts live under both. See [NAMESPACES.md](../NAMESPACES.md). Repeat the same `--namespace`, `--selection-sha256`, and `--context-file` policy on both initial and incremental runs so snapshots remain comparable.
 
 ### Content-shape triage and overflow handling
 
-Inspect these fields in `snapshot.json` before dispatching generators:
-- `map.resolution_units`: check `inventory_complete`, `units[]` (note `units[].root` is the unit directory; `omitted_manifests` is present only when nonzero), and `unassigned[]` (orphan lockfiles and unmodeled manifests such as `vcpkg.json` or `conanfile.txt`).
-- `targets`: check `coverage.enumeration`, `coverage.identity`, `coverage.inspection`, `coverage.omitted`, and `entries[]`.
-- `content.overflow`: `snapshot --content` bounds its path accumulator at 100,000 files and 32 MiB of path text. When `content.overflow` is `true`, stream aggregate counts and heavy directories without memory growth, then narrow work with bounded `map scope`:
+Inspect `snapshot.json` before dispatching generators:
+- **Documentation-only or data-only tree:** `map.resolution_units.units` is empty, `unassigned` is empty, `targets.entries` is empty, and `inventory_complete` + `targets.coverage.enumeration` are `"complete"`. Zero generators need to run; emit an empty inventory (or skip SBOM upload per policy) with clear audit evidence.
+- **Examples, test fixtures, or vendored demos:** Exclude deliberately via `--exclude examples/demo="example code"`. Exclusions are recorded explicitly in accounting and top-level `compositions` (`excluded_by_policy:...`) so an excluded subtree is never mistaken for `complete` coverage.
+- **Capped mixed repository (`content.overflow == true` or `targets.coverage.omitted > 0`):** `snapshot --content` bounds its path accumulator at 100,000 files and 32 MiB of path text. When `content.overflow` is `true`, stream aggregate counts and heavy directories without memory growth, then narrow work with bounded `map scope`:
 
 ```sh
 # Stream aggregate totals above the snapshot path cap
@@ -205,77 +272,107 @@ dircue analyze content --source git --rev "$REV" --tree-size 100000 --top 20 --j
 dircue map scope --source git --rev "$REV" --subtree services/api --json /path/to/checkout
 ```
 
-Remember that narrowing a Git scan to a subdirectory sets `git_subtree_ancestor_inputs_uninspected` on affected units and keeps their version comparisons `indeterminate` in `reconcile`. Prefer scanning from the repository root and disabling unrelated observers (such as `--metrics`) before shrinking the root.
+Narrowing a Git scan to a subdirectory sets `git_subtree_ancestor_inputs_uninspected` on affected units and keeps their version comparisons `indeterminate` in `reconcile`. Prefer scanning from the repository root and disabling unrelated observers (such as `--metrics`) before shrinking the root.
 
-### Distinguishing complete enumeration from bounded inspection (the 40-JAR example)
+### Distinguishing complete enumeration, byte identity, and bounded inspection (the 40-JAR example)
 
-A repository containing 40 loose `.jar` files and no build manifest needs no synthetic project. With default `--targets` limits (4,096 rows, 32 MiB admitted hash bytes, 32 metadata inspection slots):
-- If all 40 JARs fit within the 32 MiB hash budget, `targets.coverage.enumeration` is `"complete"`, `targets.coverage.identity` is `"complete"`, `targets.coverage.omitted` is `0`, and `targets.coverage.inspection` is `"partial"` (because 8 JARs exceeded the 32-slot metadata inspection budget). You know **every** JAR path and exact SHA-256 and can scan all 40 directly.
-- By contrast, if `--target-rows 10` or the 32 MiB hash budget binds, `targets.coverage.omitted > 0` or `targets.coverage.identity == "partial"`. That is a genuinely incomplete inventory and must stay `incomplete` in downstream `compositions`.
+A repository containing 40 loose `.jar` files and no build manifest needs no synthetic project. `dircue snapshot --targets` tracks three independent coverage axes (defaults: 4,096 rows, 16 MiB per target file, 32 MiB total hash bytes, 32 inspected files, 8 MiB inspection bytes):
+- If all 40 JARs fit within the row, per-file, and 32 MiB total hash budgets, `targets.coverage.enumeration` is `"complete"`, `targets.coverage.identity` is `"complete"`, `targets.coverage.omitted` is `0`, and `targets.coverage.inspection` is `"partial"` (because 8 JARs exceeded the 32-file metadata inspection cap). You know **every** JAR path and exact SHA-256 and can scan all 40 directly.
+- By contrast, if `--target-rows 10` caps candidate rows (`omitted > 0`), or `--target-file-bytes` / `--target-hash-bytes` leaves a file prefix-only (`identity == "partial"`), the inventory is genuinely incomplete and must stay `incomplete` in downstream `compositions`.
 
 ---
 
 ## 3. Stage 2: Security-First Tiered Generation
 
-No single OSS generator is best across every ecosystem and content shape. Follow a strict security-first ladder per resolution unit:
+No single OSS generator is optimal across every ecosystem and runner policy. Follow a clear tiered policy per resolution unit:
 
-1. **Tier 1 (Verified lockfile / static scan):** When a unit has a current, matching lockfile (for example `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `uv.lock`, `poetry.lock`, `packages.lock.json`, `composer.lock`, checked against `profile.lockfiles.contexts[]`), scan statically first with `syft`. Never invoke `npm install` or build scripts when a verified lockfile already answers the graph.
-2. **Tier 1.5 (Non-executing resolvers):** When no complete lockfile exists (such as Maven `pom.xml`, or Go modules where `go.sum` is only a checksum log), prefer a resolver that computes transitive dependencies without executing project build code.
-3. **Tier 2 (Authorized isolated builds):** Run native build-tool plugins (`cyclonedx-maven-plugin`, `cyclonedx-gradle-plugin`, `dotnet-CycloneDX`, `cargo cyclonedx`) or `cdxgen` **only** when explicitly authorized on an isolated runner with the required SDK and approved feed access.
+1. **Tier 1 (Verified lockfile / offline static scan):** When a unit has a verified matching lockfile (`profile.lockfiles.contexts[]` reports `association_state == "observed"` with all checks `"match"`, or a verified lockfile input exists for Cargo/uv/Poetry/Composer/Bundler), scan statically first with offline `syft`. Never invoke `npm install` or build code when a verified lockfile already answers the graph.
+2. **Tier 1.5 (Non-executing resolvers):** When no verified lockfile exists (such as Maven `pom.xml` or Go modules where `go.sum` is only a checksum log), run a non-executing resolver (`cyclonedx-gomod` for Go, or `osv-scanner` for Maven when `--allow-network-resolvers` and Setup B/C/D are explicitly authorized).
+3. **Tier 2 (Authorized isolated builds):** Run native build-tool plugins (`cyclonedx-maven-plugin`, `cyclonedx-gradle-plugin`, `dotnet-CycloneDX`, `cargo cyclonedx`) or `cdxgen` **only** when `--allow-build-execution` is explicitly authorized on a two-stage isolated runner with the required SDK. **Graph-first when build execution is explicitly authorized:** on default or stateless runners, build tools are disabled so Tier 1 or Tier 1.5 runs with zero project code execution; when an operator explicitly provisions an isolated build runner with `--allow-build-execution` and `--sdk java`, native `cyclonedx-maven-plugin` ranks ahead of flat `osv-scanner` so the runner gets the authoritative transitive dependency graph and falls back to Tier 1.5 / Tier 1 only if the build fails.
 4. **Tier 3 (Standalone targets):** Scan loose `.jar`/`.war`/`.ear`/`.whl`/`.nupkg`/binaries/archives/OCI layouts directly from `targets.entries[]`.
+
+> **Bundled CLI descriptors vs. extended ecosystem recipes:** The bundled descriptors under `docs/examples/sbom-pipeline/descriptors/` route `syft`, `osv-scanner`, `cyclonedx-gomod`, `cyclonedx-maven-plugin`, and `cdxgen`. Native Gradle, .NET, and Cargo recipes below are documented from pinned tool releases for operators extending the descriptor set on language-specific runners.
 
 ### Using `dircue map route --descriptor`
 
-`dircue map route --descriptor FILE snapshot.json --json` validates the descriptor and emits inert proposals under `proposals[]` (every proposal has `executable: false`). Each proposal carries `unit_id`, `unit_root` (matching `map.resolution_units.units[].root`), `state`, `reasons`, `prerequisites[]`, and literal `argv` containing `{source}`, `{unit_root}`, and `{report}` placeholders that the caller expands against an exported copy of the profiled Git tree.
+`dircue map route --descriptor FILE snapshot.json --json` validates the descriptor and emits inert proposals under `proposals[]` (every proposal has `executable: false`). Each proposal carries `descriptor_id`, `unit_id`, `unit_root` (matching `map.resolution_units.units[].root`), `state`, `reasons`, `prerequisites[]`, and literal `argv` placeholders (`{source}`, `{unit_root}`, `{report}`).
 
-Understand the proposal states:
+Proposal states:
 - `proposed`: every prerequisite in the descriptor was established from the saved snapshot.
-- `unknown`: at least one prerequisite could not be established offline (for example `external_inputs` for resolvers/builds, or `tool_available`, which `dircue` never probes on the host). Do not list `tool_available` in descriptors if you want static routes to report `proposed`; otherwise, your caller must explicitly verify tool availability and settle `unknown` prerequisites.
-- `blocked`: `dircue` observed a concrete local gap (such as an incomplete unit or missing local member).
+- `unknown`: at least one prerequisite could not be established offline (for example `external_inputs` for resolvers/builds, or `tool_available`, which `dircue` never probes).
+- `blocked`: `dircue` observed a concrete local gap (such as an incomplete unit or missing local member). Blocked routes never enter build execution or external resolution; only static evidence-only fallback may run, with explicit doubts.
 - `not_applicable`: the descriptor does not cover this unit's ecosystem.
 
-Keep overlapping proposals visible in caller accounting. Always verify `routes.report_sha256` and `routes.descriptor_sha256` against the exact bytes on disk.
+Always verify `routes.report_sha256` and `routes.descriptor_sha256` against the exact bytes on disk, dispatch using the selected proposal's `descriptor_id`, and preserve every unit's `conditions[]` (`path`, `code`, `state`) cleanly without assuming unevaluated conditions were resolved.
 
-### Tier 1: Static and lockfile scanning (`syft` 1.58.0)
+### Tier 1: Offline static and lockfile scanning (`syft` 1.58.0, live-verified)
 
 ```sh
+SYFT_GOLANG_USE_PACKAGES_LIB=false \
+SYFT_CHECK_FOR_APP_UPDATE=false \
+HOME="$EMPTY_HOME" \
 syft scan "dir:$EXPORT_TREE/$UNIT_ROOT" \
   --base-path "$EXPORT_TREE" \
+  --config "$LOCKED_SYFT_YAML" \
   --exclude "./nested-unit/**" \
+  --exclude "./lib/vendored.jar" \
   -o "cyclonedx-json@1.6=$REPORT_PATH"
 ```
 
-Key operational details verified against `syft 1.58.0`:
-- Always pass `--base-path "$EXPORT_TREE"` so Syft reports repository-relative locations (e.g., `/web/package-lock.json`) instead of stripping the directory prefix to `/package-lock.json`, and refuses symlink escapes above the repository root.
-- Always pass `--exclude` for nested resolution units inside the same directory tree so a root scan does not double-count child projects.
-- Pin `@1.6` explicitly (`cyclonedx-json@1.6=...`). Syft writes locations in `syft:location:N:path` properties rather than `evidence.occurrences`, and emits a random `serialNumber` and current `timestamp` on every run. Either normalize locations and strip volatile fields in your wrapper, or attach `--attach syft-json=...` directly when reconciling with `dircue`.
+Key operational rules verified against `syft 1.58.0`:
+- **Disable Go execution and update checks explicitly:** In Syft 1.58.0, `golang.use-packages-lib` executes `go` on `PATH` (and can make network calls) unless disabled, and Syft checks its vendor's update server unless `check-for-app-update: false` is set. Pass both env vars AND a locked `--config` file from an empty working directory so a repository cannot plant `.syft.yaml` to suppress paths or re-enable network access.
+- **Pass `--base-path "$EXPORT_TREE"`** so Syft reports repository-relative locations (`/web/package-lock.json`) and blocks symlink escapes above the repository root.
+- **Exclude both nested units AND independently tracked standalone targets** (`./lib/vendored.jar`) sitting inside the unit folder so a directory scan neither double-counts nested units nor retains a deleted loose JAR inside an unchanged unit slice.
+- Pin `@1.6` explicitly (`cyclonedx-json@1.6=...`). Syft writes locations in `syft:location:N:path` properties rather than `evidence.occurrences`, and generates a random `serialNumber` and current `timestamp` on every run. Normalize locations and strip volatile fields in your wrapper, or attach `--attach syft-json=...` directly when reconciling with `dircue`.
 
-### Tier 1.5: Non-executing resolvers (`osv-scanner` 2.8.1 and `cyclonedx-gomod` 1.12.0)
+### Tier 1.5: Non-executing resolvers (`osv-scanner` 2.8.1 and `cyclonedx-gomod` 1.12.0, live-verified)
 
 #### Maven without Java or `mvn` (`osv-scanner` 2.8.1)
 
-`osv-scanner` embeds Google's `osv-scalibr` (`pomxmlnet` / `transitivedependency/pomxml` enricher), which resolves Maven parent POMs, BOM imports, and transitive dependencies over HTTP without installing a JDK or executing Maven plugins:
+`osv-scanner` embeds Google's `osv-scalibr` Maven resolver (now named `transitivedependency/pomxml`; its legacy name `pomxmlnet` survives in configuration). It resolves Maven parent POMs, imported BOMs, and transitive dependencies over HTTP without installing a JDK or executing Maven plugins.
+
+**Before enabling `osv-scanner`, understand exactly what it sends and how to control it:**
+- **OSV.dev** (contacted by `osv-scanner` by default): receives name, version, and ecosystem of every discovered package (including indirects), plus some Git commit IDs and C/C++ file hashes.
+- **deps.dev** (turned on by `osv-scanner` by default; off in raw `osv-scalibr`): receives package names and versions during transitive resolution.
+- **Maven Central / `--maven-registry` and EVERY `<repositories>` URL in the POM:** contacted for parent POMs, BOMs, and (under `--data-source=native`) all transitive POMs. **POM `<repositories>` URLs are tried BEFORE Maven Central regardless of `--data-source`.** `--maven-registry` replaces only the default Maven Central origin (or listed origins via `MIRROR[ORIGIN1,ORIGIN2]`); it does **not** block arbitrary hostile `<repositories>` in untrusted POMs. Only an egress firewall stops untrusted hosts.
+- **Stored Maven password leak:** The resolver reads credentials from `~/.m2/settings.xml` and global Maven `settings.xml` **by repository `<id>`, not by host URL**. A hostile POM declaring a known repository ID (such as `internal-releases`) pointed at an attacker server can harvest that password. Always run with an **empty `HOME`** and no credentials in any global Maven settings file.
+
+Choose one of four explicit setups (never assume one fits every pipeline):
+
+| Setup | For whom | Finds indirect Maven deps | Who learns package names | Command posture (live-verified B & C on 2.8.1) |
+| --- | --- | --- | --- | --- |
+| **A. Offline (default)** | Default for all repos, and mandatory for sensitive names without a mirror | No | Nobody | Skip `osv-scanner` and use offline `syft` |
+| **B. Direct Maven Central, zero Google services** | Public or non-sensitive Maven repos with no internal mirror | Yes | Maven Central + firewall-allowed POM repos | `--offline-vulnerabilities --data-source=native --x-disable-plugins=vulnmatch/osvlocal` + empty `HOME` + egress allowlist `repo.maven.apache.org` (refuse internal `--namespace` units!) |
+| **C. Internal mirror only** | Pipelines with an internal Maven mirror | Yes | Internal mirror only | Setup B + `--maven-registry=https://maven.example.com/repo` + empty `HOME` + egress firewall allowing **only** the mirror |
+| **D. Tool defaults** | Public OSS repos only (explicit owner opt-in) | Yes | OSV.dev, deps.dev, Maven Central, POM repos | `--data-source=deps.dev` (requires explicit `--allow-public-lookups`; strictly blocked for private namespaces/feeds) |
+
+Live-verified **Setup B** invocation (zero OSV.dev contact, zero deps.dev contact, zero offline vulnerability DB download, zero Java/Maven, empty `HOME`, exits `0` on full resolution and `127` on unresolved 404 artifacts):
 
 ```sh
-osv-scanner scan source \
+HOME="$EMPTY_HOME" osv-scanner scan source \
   --lockfile "$EXPORT_TREE/$UNIT_ROOT/pom.xml" \
   --format=cyclonedx-1 \
   --all-packages \
   --no-call-analysis=all \
-  --data-source=deps.dev \
+  --offline-vulnerabilities \
+  --data-source=native \
+  --x-disable-plugins=vulnmatch/osvlocal \
+  --config "$EMPTY_OSV_TOML" \
   --output-file "$REPORT_PATH"
 ```
 
-Five empirical quirks verified on `osv-scanner 2.8.1` (handled automatically in `orchestrate.py` and `sbom_slices.py`):
-1. **Exit code `1` is normal when vulnerabilities are found.** Check whether `--output-file` was written rather than rejecting exit `1` as a failure.
-2. **Emits CycloneDX `1.7` flat inventory (`dependencies` omitted).** It resolves transitive packages accurately (`jackson-databind` -> `jackson-annotations` + `jackson-core` on `polyglot-demo`), but does not emit a dependency graph (`graph` stays `unknown`/`incomplete`). Do not silently relabel 1.7 output as 1.6; convert explicitly via `cyclonedx convert` if downstream requires 1.6.
-3. **Host path prefix without leading slash.** `osv-scanner` writes `evidence.occurrences[].location` as an absolute path minus the leading `/` (e.g., `tmp/export/services/api/pom.xml`). Rebase against `checkout.lstrip("/") + "/"` to recover `services/api/pom.xml`.
-4. **Maven `group:artifact` packed into `component.name`.** `osv-scanner` omits `component.group` and writes `"name": "group:artifact"`. Split into `group` and `name` when the `pkg:maven/` PURL agrees so `dircue reconcile` matches cleanly instead of flagging an identity conflict.
-5. **Outbound HTTP / SSRF risk on untrusted POMs.** Untrusted `pom.xml` files can declare arbitrary `<repositories>` URLs. Always prefer `--data-source=deps.dev` (or point `--maven-registry` at your internal Maven Central mirror) and route outbound traffic through an allowlisted egress proxy that blocks private RFC1918 and cloud metadata addresses.
+Add `--maven-registry=https://maven.example.com/repo` (and restrict egress strictly to that mirror) for **Setup C**.
 
-#### Go modules (`cyclonedx-gomod` 1.12.0)
+Empirical quirks verified live on `osv-scanner 2.8.1` (handled automatically in `orchestrate.py` and `sbom_slices.py`):
+1. **Exit codes:** Under Setup B/C with `--x-disable-plugins=vulnmatch/osvlocal`, clean resolution exits `0` and unresolved 404 POMs exit `127` (rejected cleanly rather than accepted as partial). If vulnerability matching is left enabled (Setup D), exit `1` is normal when vulnerabilities are found while still writing `--output-file`.
+2. **CycloneDX `1.7` flat output and random UUID `bom-ref`s:** `--format=cyclonedx-1` emits CycloneDX `1.7` without `dependencies[]` (`graph` stays `unknown`/`incomplete`), preserves `evidence.occurrences`, and assigns fresh random UUIDv4 `bom-ref`s on every run. Raw `osv-scanner` bytes therefore vary between runs; `sbom_slices.py` canonicalizes flat UUID refs deterministically by component identity so normalized slices and combined SBOMs are byte-identical. Do not silently relabel `1.7` output as `1.6`; either deliver `1.7` or run explicit `cyclonedx convert`. (Deprecated `--format=cyclonedx-1-6` emits `1.6` with PURL refs, but prints a deprecation warning and omits file locations entirely.)
+3. **Host path prefix without leading slash:** `osv-scanner` writes `evidence.occurrences[].location` without a leading `/` (e.g., `tmp/dircue-polyglot-demo/services/api/pom.xml`). Rebase against `checkout.lstrip("/") + "/"` to recover `services/api/pom.xml`.
+4. **Maven `group:artifact` packed into `component.name`:** `osv-scanner` omits `component.group` and writes `"name": "group:artifact"`. Split into `group` and `name` when the `pkg:maven/` PURL agrees so `dircue reconcile` matches cleanly.
+
+#### Go modules (`cyclonedx-gomod` 1.12.0, live-verified)
 
 ```sh
+GOPRIVATE="git.internal.example/*" \
 cyclonedx-gomod mod \
   -json -output-version 1.6 \
   -noserial -notimestamp \
@@ -284,16 +381,22 @@ cyclonedx-gomod mod \
   "$EXPORT_TREE/$UNIT_ROOT"
 ```
 
-Pass `-noserial -notimestamp` for reproducible exports. For multi-module `go.work` workspaces, invoke `cyclonedx-gomod mod` separately for each module directory rather than scanning only the workspace root. Note that `cyclonedx-gomod` emits no `evidence.occurrences`; bind it explicitly via `root_ref_sha256` and `member_id` for `dircue reconcile`.
+Operational notes for Go:
+- Always preserve `GOPRIVATE` / `GONOSUMDB` (or an internal `GOPROXY`) in the runner environment so private module paths are never queried against `proxy.golang.org` or `sum.golang.org`.
+- Bind Go reports with `scope: "all"` in `bindings.json` (required by [RECONCILE.md](../RECONCILE.md#L95-L101)).
+- **Test-only Go modules stay `unknown` under `-test=false`:** `go.mod` does not separate test-only dependencies from runtime dependencies, so `-test=false` omits test-only modules that `dircue` sees in `go.mod`, leaving those declarations undecided unless `-test=true` is used.
+- **Source-file boundary:** `cyclonedx-gomod` prunes modules using actual `.go` imports (`go mod why`), which `dircue`'s `go.mod`/`go.sum` fingerprint does not hash. Bind the unit folder's Git tree OID (`git rev-parse --verify <tree>:<unit_root>`) into cache keys and incremental reuse checks so `.go`-only edits invalidate stale Go SBOMs.
+- **Multi-module `go.work` workspaces:** Invoke `cyclonedx-gomod mod` separately for each module directory rather than once at the workspace root. (`orchestrate.py` explicitly refuses single-root `cyclonedx-gomod` on multi-member Go workspaces rather than silently scanning only one module.)
 
-### Tier 2: Verified ecosystem recipes (isolated builds)
+### Tier 2: Ecosystem build recipes (isolated Phase 2 offline runners)
 
-Use these exact verified invocations inside an isolated runner after explicit authorization:
+The commands below are derived from each pinned tool's upstream documentation and source (not executed in offline CI); verify them inside your own isolated container image before production rollout:
 
 - **Maven multi-module reactor (`cyclonedx-maven-plugin` 2.9.3):**
+  Run dependency prefetch in Phase 1, then run offline in Phase 2:
   ```sh
   mvn --batch-mode --offline \
-    --file "$EXPORT_TREE/$UNIT_ROOT/pom.xml" \
+    --file "$SCRATCH_TREE/$UNIT_ROOT/pom.xml" \
     org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
     -DoutputFormat=json \
     -DoutputDirectory="$REPORT_DIR" \
@@ -307,74 +410,90 @@ Use these exact verified invocations inside an isolated runner after explicit au
     -DoutputReactorProjects=false \
     -Dcyclonedx.skipAttach=true
   ```
-  Pass `-DoutputDirectory` and `-DoutputName` separately (`outputName` is a filename stem; the plugin appends `.json`). Set `-DincludeProvidedScope=false` explicitly for runtime SBOMs because `provided` defaults to `true`, and pin `-DschemaVersion=1.6` because recent versions default to `1.7`. Record active profiles (`-P ...`) in `context_sha256`. Compare reactor output against built `.jar`/`.war`/`.ear` artifacts to catch shaded or relocated dependencies.
+  Pass `-DoutputDirectory` and `-DoutputName` separately (`outputName` is a filename stem; the plugin appends `.json`). Set `-DincludeProvidedScope=false` explicitly for runtime SBOMs (`provided` defaults to `true`), and pin `-DschemaVersion=1.6` explicitly so future plugin upgrades cannot silently jump to `1.7` (2.9.3 itself defaults to `1.6`). Record active profiles (`-P ...`) in `context_sha256` (including per-member contexts in multi-module reactors). Compare reactor output against built `.jar`/`.war`/`.ear` artifacts to catch shaded or relocated dependencies.
 
-- **Gradle (`cyclonedx-gradle-plugin` 3.6.1 via pinned init script):**
-  Gradle has no built-in `--output` flag and target repositories rarely declare the CycloneDX plugin. Apply it non-invasively using [`descriptors/cyclonedx-init.gradle`](../examples/sbom-pipeline/descriptors/cyclonedx-init.gradle):
+- **Gradle (`cyclonedx-gradle-plugin` 3.6.1, Gradle 8.4+ via pinned init script):**
+  Apply the plugin non-invasively using [`descriptors/cyclonedx-init.gradle`](../examples/sbom-pipeline/descriptors/cyclonedx-init.gradle), which places `includeConfigs`/`skipConfigs` on each project's `cyclonedxDirectBom` task (as required by 3.6.1) and writes `jsonOutput` once from the root `cyclonedxBom` aggregate task:
   ```sh
+  GRADLE_RO_DEP_CACHE=/cache/gradle \
   gradle --no-daemon --offline \
-    --project-dir "$EXPORT_TREE/$UNIT_ROOT" \
+    --project-dir "$SCRATCH_TREE/$UNIT_ROOT" \
     --init-script docs/examples/sbom-pipeline/descriptors/cyclonedx-init.gradle \
     -PcyclonedxOutput="$REPORT_PATH" \
     cyclonedxBom
   ```
-  Emit one SBOM per Gradle configuration cohort (`runtimeClasspath` vs. `testRuntimeClasspath`) and bind each configuration in `context_sha256`.
+  Emit one SBOM per Gradle configuration cohort and bind each configuration in `context_sha256`.
 
 - **.NET (`dotnet-CycloneDX` 6.3.2):**
-  Pass the actual `.sln` or `.csproj` file, **not** a directory (directory mode only searches legacy `packages.config` and misses SDK-style projects!):
+  Pass the actual `.sln` or `.csproj` file (not a directory, which only searches legacy `packages.config`), pin `--spec-version 1.6` (6.3.2 defaults to `1.7`), pass explicit `--framework` and `--runtime` per configuration (omitting them aggregates all targets into one graph), restore in Phase 1, and pass `--disable-package-restore` in Phase 2 (`--network=none`) so `dotnet-CycloneDX` never queries `api.nuget.org`:
   ```sh
-  dotnet restore --locked-mode "$EXPORT_TREE/$UNIT_ROOT/App.csproj"
-  dotnet-CycloneDX "$EXPORT_TREE/$UNIT_ROOT/App.csproj" \
+  # Phase 1 (allowlisted feeds):
+  dotnet restore --locked-mode -r linux-x64 "$SCRATCH_TREE/$UNIT_ROOT/App.csproj"
+
+  # Phase 2 (--network=none, writable scratch tree for obj/):
+  dotnet-CycloneDX "$SCRATCH_TREE/$UNIT_ROOT/App.csproj" \
+    --disable-package-restore \
+    --framework net10.0 --runtime linux-x64 \
+    --spec-version 1.6 \
     -o "$REPORT_DIR" -fn bom.json -F Json \
     --set-type application
   ```
-  For multi-targeted projects (`<TargetFrameworks>net8.0;net9.0</TargetFrameworks>`) or runtime-specific publishes (`linux-x64`, `win-x64`), generate and store **one SBOM per `(framework, runtime)` pair** and bind each with `framework` and `runtime` in `bindings.json`.
+  Store one SBOM per `(framework, runtime)` pair and bind each with `scope: "all"`, `framework`, and `runtime` in `bindings.json`.
 
 - **Polyglot fallback (`cdxgen` 13.12.0):**
-  Always pass `--no-recurse` (prevents double-counting nested units) and explicitly choose `--no-install-deps` (static/locked mode) or `--install-deps` (isolated build mode only):
+  Separate static/locked mode (`--no-install-deps`) from isolated Phase 2 build mode (`--install-deps`, matching `descriptors/tier2-build-aware.json`), always pass `--no-recurse` and `SEARCH_MAVEN_ORG=false` (to prevent unidentified JAR SHA-1 lookups against `central.sonatype.com`), and keep `FETCH_LICENSE` disabled:
   ```sh
-  cdxgen --no-recurse --no-install-deps --fail-on-error \
-    --spec-version 1.6 --output "$REPORT_PATH" \
-    "$EXPORT_TREE/$UNIT_ROOT"
+  # Static/locked mode (no dependency installation):
+  SEARCH_MAVEN_ORG=false cdxgen --no-recurse --no-install-deps --fail-on-error \
+    --spec-version 1.6 --output "$REPORT_PATH" "$EXPORT_TREE/$UNIT_ROOT"
+
+  # Isolated build mode (only inside Phase 2 container with --allow-build-execution):
+  SEARCH_MAVEN_ORG=false cdxgen --no-recurse --install-deps --fail-on-error \
+    --spec-version 1.6 --output "$REPORT_PATH" "$SCRATCH_TREE/$UNIT_ROOT"
   ```
   Because `cdxgen` silently falls back to flat manifest reading when a build fails, treat its graph coverage conservatively unless verified by `dircue reconcile`.
 
-- **Node.js, Python, and Rust no-exec vs. build commands:**
-  - Node.js (when lockfile is absent and build is authorized): `npm ci --ignore-scripts` (or `npm install --package-lock-only --ignore-scripts`) before scanning with `syft` or `cdxgen --no-install-deps`.
-  - Python: prefer static `syft` on `uv.lock`/`poetry.lock`/`pylock.toml`; if lockfile is absent, resolve in an isolated container via `uv lock` before scanning.
-  - Rust: `cargo cyclonedx --format json --spec-version 1.6 --manifest-path "$EXPORT_TREE/$UNIT_ROOT/Cargo.toml"` (from `cargo-cyclonedx` 0.5.10).
+- **Node.js, Python, and Rust:**
+  - **Node.js (no lockfile, isolated runner):** Use `npm install --package-lock-only --ignore-scripts --no-audit` (never `npm ci`, which fails without a lockfile; `--no-audit` suppresses npm's audit upload). Mark any generated lockfile as derived evidence, then scan with offline `syft` or `cdxgen --no-install-deps`.
+  - **Python:** Prefer committed `uv.lock`/`poetry.lock`/`pylock.toml` with offline `syft`. If unlocked, resolve in an isolated container via `uv lock --no-build` (disabling sdist build execution; some legacy packages will fail cleanly rather than executing arbitrary `setup.py` code), then scan offline.
+  - **Rust (`cargo-cyclonedx` 0.5.10):** Run `cargo cyclonedx --format json --spec-version 1.6 --manifest-path "$SCRATCH_TREE/$UNIT_ROOT/Cargo.toml"` (in `--offline` Phase 2 after prefetch). Note that `cargo cyclonedx` writes `<crate>.cdx.json` beside each crate's `Cargo.toml` rather than accepting an output-directory flag; copy the emitted file(s) from the scratch tree into `$REPORT_DIR`.
 
 ### Tier 3: Standalone artifacts, archives, containers, and unassigned inputs
 
 Process `targets.entries[]` after resolution units, ordered shallowest-first by `parent_archive` depth:
-- **Owned manifests:** mark covered by their owning resolution unit **only if** that unit succeeded or was explicitly excluded by caller policy. If the owning unit failed, leave the manifest `unresolved`.
-- **Nested archive members (`parent_archive` set):** mark covered by the enclosing archive **only if** the parent archive succeeded **and** had `membership == "complete"`. If the parent archive failed or had `partial`/`unknown` membership, mark nested entries `unresolved`.
-- **Loose binaries, JARs, WARs, EARs, wheels, archives, OCI layouts:** scan directly with `syft scan file:...` (or `oci-dir:...`). Opaque archives (`membership == "unknown"`) keep `inventory: "unknown"` rather than `"complete"`.
-- **Container definitions (`Dockerfile`, `Containerfile`):** `dircue` always sets `context_coverage: "unknown"` because `COPY`/`ADD` inputs, `.dockerignore` rules, and external build args are not evaluated. Keep container definitions `unresolved` until a built image is scanned separately.
+- **Owned manifests:** mark covered by their owning resolution unit **only if** that unit succeeded or was explicitly excluded by caller policy.
+- **Nested archive members (`parent_archive` set):** `dircue`'s `membership == "complete"` proves only that ZIP/archive *candidate enumeration* finished, NOT that the generator unpacked and scanned every child. Mark a nested archive member covered **only if** the enclosing archive succeeded, had `membership == "complete"`, **and** the enclosing archive's SBOM actually contains evidence of that child entry (otherwise leave it `unresolved` with `parent_report_lacks_child_evidence`).
+- **Loose binaries, JARs, WARs, EARs, wheels, archives, OCI layouts:** scan directly with offline `syft scan file:...` (or `oci-dir:...`). Opaque archives (`membership == "unknown"`) keep `inventory: "unknown"`.
+- **Container definitions (`Dockerfile`, `Containerfile`):** `dircue` sets `context_coverage: "unknown"` because `COPY`/`ADD` inputs, `.dockerignore` rules, and build args are not evaluated. Keep them `unresolved` until the built image is scanned separately.
 - **Unassigned manifests (`unassigned[]`):** retain as `unresolved` even when `--target-rows` caps the target list.
 
 ### Scopes and multi-configuration policy
 
-- Decide explicitly per lane whether you emit `runtime` (excluding `test`, `devDependencies`, `dev-dependencies`, `build-dependencies`) or `all` dependencies, and pass matching `scope` values in `bindings.json`.
-- For multi-framework (.NET), multi-profile (Maven), or multi-configuration (Gradle) projects, emit **one SBOM per configuration** rather than collapsing incompatible graphs into one flat list.
+- Match each ecosystem's reconciliation scope contract in [RECONCILE.md](../RECONCILE.md): `all` for Go and NuGet, and `runtime` (or explicit `all`) for Maven, Gradle, npm, Python, and Cargo.
+- For multi-framework (.NET), multi-profile (Maven), or multi-configuration (Gradle) projects, emit **one SBOM per configuration** and verify that the generator's returned `(scope, framework, runtime)` matches what was requested.
 
 ---
 
 ## 4. Stage 3: Portable Handoff and Fingerprint Caching
 
-Store **one SBOM per subject** (unit or standalone target, per configuration) under `subjects/` alongside the untouched raw reports in `reports/`, `snapshot.json`, `bindings.json`, and a hash-checked `bundle.json` containing strictly relative paths.
+Store **one SBOM per subject** (per configuration) under `subjects/`, the untouched raw generator outputs under `reports/<sha256>.json`, `snapshot.json`, `bindings.json`, and a hash-checked `bundle.json` containing strictly relative paths and an immutable `generation_record` per subject. `read_bundle()` verifies path confinement and SHA-256 digests across `snapshot.json`, `bindings.json`, the combined deliverable, every `subjects/*.cdx.json`, **and** every referenced raw file in `reports/`.
 
-Whenever a unit has `fingerprint.status == "complete"`, `coverage.local_membership == "complete"`, `coverage.local_inputs == "complete"`, `selection.ancestor_inputs_uninspected == false`, and no `-SNAPSHOT` moving versions, store its verified per-unit SBOM in a content-addressed cache keyed by:
+Whenever a unit has `fingerprint.status == "complete"`, `coverage.local_membership == "complete"`, `coverage.local_inputs == "complete"`, `selection.ancestor_inputs_uninspected == false`, and **no floating or moving versions** (blocking Maven `-SNAPSHOT`, `LATEST`, `RELEASE`, version ranges like `[1,3)`, NuGet `*` wildcards, and unlocked npm/Python/Cargo ranges), store its verified per-unit SBOM atomically (`tmp` + `os.replace`) in a content-addressed cache keyed by:
 
 ```text
 SHA-256(
   unit_id + fingerprint.digest + fingerprint.rule_set + adapter_version
-  + tool + tool_digest + normalized_argv + scope + framework + runtime
-  + context_sha256 + freshness_bucket
+  + tool + executable_or_image_sha256 + redacted_normalized_argv + osv_setup
+  + scope + framework + runtime
+  + unit_context_sha256 + all_member_contexts
+  + extra_input_digests (unit Git tree OID for source-reading tools; nested standalone target digests)
+  + freshness_bucket
 )
 ```
 
-This lets any subsequent PR or branch reuse unchanged units without repeating generation. See [INCREMENTAL_SBOM_HARMONIZATION.md](INCREMENTAL_SBOM_HARMONIZATION.md) for the full cache and incremental update protocol.
+> **Cache write security:** Grant **write** access to the shared cache only on trusted default-branch runners. Run pull-request lanes with `--cache-read-only` so an untrusted pull request can never poison cache entries read by main-branch builds.
+
+See [INCREMENTAL_SBOM_HARMONIZATION.md](INCREMENTAL_SBOM_HARMONIZATION.md) for the full cache and incremental update protocol.
 
 ---
 
@@ -383,72 +502,64 @@ This lets any subsequent PR or branch reuse unchanged units without repeating ge
 ### Keep unit graphs isolated when assembling a combined SBOM
 
 Prefer keeping one SBOM per unit as your primary artifact. If a downstream consumer requires one repository-wide CycloneDX file:
-- **Never deduplicate or merge graph nodes across units by PURL.** If Service A resolves `lib@1.0.0 -> x@2.0.0` and Service B resolves `lib@1.0.0 -> x@1.0.0`, merging `lib` into one vertex fabricates false reachability (`Service A -> x@1.0.0` and `Service B -> x@2.0.0`).
-- Prefix every unit's internal `bom-ref`s deterministically from the unit's canonical subject key (`{unit_id};scope={scope}[;framework=...][;runtime=...]#<local-ref>`), never from volatile report hashes that change with timestamps or `serialNumber`s.
-- Attach a repository-level `metadata.component` root depending on each unit root. If you use `cyclonedx-cli merge`, use `--hierarchical` with `--name`, `--version`, and a root component in every input; `cyclonedx-cli`'s default flat merge does **not** remap colliding `bom-ref`s.
-- Preserve `services`, `provides`, nested `components`, `scope`, `licenses`, `cpe`, OS qualifiers (`arch`, `distro`, `epoch`), and conflicting hashes. Explicitly record any unsupported top-level sections (such as `annotations` or `vulnerabilities`) as `not-carried`.
+- **Never deduplicate or merge graph nodes across units by PURL.** Merging `lib@1.0.0` across two services fabricates false reachability between unrelated transitive children.
+- Use a strictly **injective (one-to-one)** `bom-ref` remap prefixed from the unit's canonical subject key (`{unit_id};scope={scope}[;framework=...][;runtime=...]#<local-ref>`), disambiguating collisions deterministically so edges never overwrite each other. Normalize fields and paths **before** hashing unnamed components or canonicalizing flat UUID refs, so different temporary checkout paths never alter delivered IDs.
+- Attach a repository-level `metadata.component` root depending on each unit root. If you use `cyclonedx-cli merge`, use `--hierarchical` with `--name`, `--version`, and a root component in every input; flat merge does not remap colliding `bom-ref`s.
+- Preserve `services`, `provides`, nested `components`, `scope`, `licenses`, `cpe`, OS qualifiers (`arch`, `distro`, `epoch`), and conflicting hashes. Redact URL userinfo and query parameters (`?token=...`) in portable projections, strip invalidated nested component/service `signature` blocks on `bom-ref` remapping (`not-carried: component_signature`), and record any dropped top-level sections (`annotations`, `vulnerabilities`, `formulation`, `signature`) explicitly.
 
 ### Validate generator outputs and default completeness to `unknown`
 
 Never trust exit code `0` alone:
-1. Reject empty output, files above 16 MiB, malformed JSON, nesting above 100 levels, unsupported `specVersion`, `specVersion` newer than your target output version, invalid version-specific component `type` or `compositions[].aggregate` values, duplicate or empty `bom-ref`s, duplicate dependency entries, and dangling `dependsOn`/`provides` targets.
-2. Validate that reported file locations match the subject (rebasing `syft:location:N:path` and rejecting `..` traversals, foreign unit manifests, or unowned paths; note a lockfile in the same directory belongs to a unit, while a standalone file matches only itself or nested archive members).
-3. Handle genuinely dependency-free projects cleanly: zero components is valid when `dircue` confirms zero declared dependencies, whereas zero components for a project with declared dependencies fails with `empty_components`.
-4. **Start every claim at `unknown`, never `complete`.** Promote a unit to `complete` only when the caller vouches for full resolution, the report itself makes no `incomplete`/`unknown` composition claim, all nodes are reachable with recorded leaf entries, no prerequisite or execution gap exists, and `dircue reconcile` finds zero missing, conflicting, or undecided declarations. Assess component inventory and dependency relationships independently.
+1. Validate every report against the version-specific CycloneDX `1.5`, `1.6`, or `1.7` schema rules: empty output, 16 MiB cap, nesting cap, `specVersion <= target`, component `type` enum, `compositions[].aggregate` enum, hash algorithm and exact hex length, official SPDX license IDs (rejecting invalid IDs such as `No-Such-License`), duplicate/empty `bom-ref`s, duplicate dependency entries, and dangling `dependsOn`/`provides` targets.
+2. Validate file locations strictly against the unit's actual manifests and associated lockfiles (never arbitrary sibling files like `README.md`), reject reports whose only locations escape the repository (`..`), reject foreign unit files, and reject explicit root components whose coordinates contradict the unit's known project identity from `snapshot.json`.
+3. **Start every claim at `unknown`, never `complete`.** Require `supported_match` (never promoting `indeterminate` presence to corroborated), verify graph closure across **all** top-level components, nested `components`, and `services`, and check `conflicting_identities`, `hash_conflict`, `graph_incomplete`, `unresolved_refs`, `opaque_nodes`, and every binding's `source_status`, `root_status`, and `context_status`.
 
 ### Offline verification (`dircue reconcile`)
 
-Audit **both** each per-unit slice (batched within `dircue`'s 32-report per-invocation limit) and the exact final delivered `merged.cdx.json` bytes:
+Audit **both** each per-unit slice (batched within `dircue`'s 32-report, 64 MiB, 1,024-binding limits) and the exact final delivered `merged.cdx.json` bytes, making the final reconciliation **strictly authoritative**: if final reconciliation contradicts any slice or aggregate claim, downgrade the affected slice and aggregate, regenerate `bindings.json` over the new bytes, and re-audit.
 
 ```sh
-# Audit CycloneDX output (and optionally native syft-json for full Syft file locations)
-dircue reconcile ../sbom-base/snapshot.json \
-  --attach cyclonedx-json=../sbom-base/merged.cdx.json \
-  --bindings ../sbom-base/bindings.json \
+dircue reconcile /tmp/sbom-base/snapshot.json \
+  --attach cyclonedx-json=/tmp/sbom-base/merged.cdx.json \
+  --bindings /tmp/sbom-base/bindings.json \
   --max-components 100000 --max-edges 250000 --max-visits 1000000 --max-rows 65536 \
-  --json > ../reconciliation.json
-
-# Native Syft JSON carries file locations directly when CycloneDX output omits them
-dircue reconcile ../sbom-base/snapshot.json \
-  --attach syft-json=../web.syft.json \
-  --bindings ../syft-bindings.json \
-  --json > ../reconciliation-syft.json
+  --json > /tmp/reconciliation.json
 ```
 
-Pay attention to `dircue reconcile`'s default bounds on large repositories (see [RECONCILE.md](../RECONCILE.md)):
-- **Attachment limits:** at most `32` reports per invocation, `16 MiB` per report, `64 MiB` aggregate attachment bytes, and `1,024` bindings. Batch per-unit audits above 32 reports and binary-split if row or component budgets bind.
-- **Work limits:** defaults are `25,000` components and `8,192` result rows (a 100-project repository with 5,100 components can hit the default row cap). Raise `--max-components`, `--max-edges`, `--max-visits`, and `--max-rows` explicitly for large repositories, and check `omitted_rows`/`omitted_components`/`omitted_edges`/`omitted_traversals` before treating an audit as complete.
-- **Reading comparison rows:** each row under `reports[].comparisons[]` reports `presence` (`present`, `absent`, `unknown`), `attribution` (`attributed`, `unattributed`, `ambiguous`), `direct_edge` (`direct`, `transitive_only`, `unreachable`, `unknown`), and `status` (`supported_match`, `version_conflict`, `missing_from_report`, `scope_excluded`, `indeterminate`, `not_direct`). For example, unresolved Gradle build logic (`gradle_build_logic_unresolved` in the snapshot) surfaces as `unevaluated_resolution_conditions` in reconciliation. Treat any `missing_from_report` or `version_conflict` as a hard gate preventing `complete`.
+Pay attention to `dircue reconcile`'s default bounds on large repositories (see [RECONCILE.md](../RECONCILE.md)): defaults are `25,000` components and `8,192` result rows. Raise `--max-components`, `--max-edges`, `--max-visits`, and `--max-rows` explicitly and check `omitted_rows`/`omitted_components`/`omitted_edges`/`omitted_traversals` before treating an audit as complete.
 
 ### Signing and attesting delivered SBOMs
 
-Sign each delivered SBOM (or per-unit SBOM) and bind its SHA-256 to the exact Git tree OID, `snapshot.json` SHA-256, and pinned generator image digest using keyless Sigstore (`cosign sign-blob`) or in-toto attestations (`cosign attest --type cyclonedx`). Never apply a raw producer signature to a transformed or re-serialized document; sign the final verified bytes after `dircue reconcile` succeeds.
+Sign the final verified bytes **after** `dircue reconcile` succeeds (never reuse a raw producer signature over transformed or remapped bytes). For file artifacts, use `cosign sign-blob` or `cosign attest-blob --type cyclonedx` (note that `cosign attest` is for container images, not files).
 
-### Measuring real generator accuracy
+> **Public transparency log warning:** Keyless Sigstore signing records the signer's OIDC identity and artifact digest in the **public Rekor transparency log permanently**. For private repositories where signer or workflow identities are sensitive, sign with an internal/private key and check whether your `cosign` command disables public transparency-log upload (`--tlog-upload=false` where appropriate for private verification).
 
-Do not guess which generator performs best on your repositories. Before locking in your runner rankings, run an evaluation harness on a fixed set of representative repositories comparing each candidate generator against each package manager's own authoritative ground truth:
+### Measuring real generator accuracy (like-for-like)
 
-| Ecosystem | Authoritative package-manager ground truth |
-| --- | --- |
-| Maven | `mvn dependency:tree -DoutputType=json` (or `dot`) |
-| npm | `npm ls --all --json` |
-| .NET / NuGet | `dotnet list package --include-transitive --format json` |
-| Go | `go list -m -json all` |
-| Cargo | `cargo metadata --format-version 1` |
+Before locking in generator rankings, benchmark candidate generators on representative repositories using **like-for-like** runtime-scoped ground truth from each package manager on the same OS/architecture and build flags:
 
-Measure missed packages, extra packages, direct-edge accuracy, runtime, and failure modes per generator version, and re-run that benchmark whenever upgrading a pinned generator image.
+| Ecosystem | Like-for-like package-manager reference | Caveats to match across both sides |
+| --- | --- | --- |
+| Maven | `mvn dependency:tree -Dscope=runtime -DoutputType=json` | Match active profiles (`-P`) and compile+runtime scope (`provided`/`test`/`system` excluded for runtime). |
+| npm | `npm ls --omit=dev --all --json` | Match optional/peer handling and workspace filters. |
+| .NET / NuGet | `dotnet list package --include-transitive --framework <TFM> --format json` | Compare one `(framework, runtime)` pair at a time (`packages.lock.json` matches restore target). |
+| Go | `go list -deps -json ./...` (mapped to containing modules via `Module`) | Do **not** use `go list -m all` as runtime ground truth; `go list -m all` includes pruned and test-only modules that the built binary never imports. |
+| Cargo | `cargo metadata --format-version 1 --filter-platform <triple>` | Filter `resolve.nodes` to normal (non-dev, non-build) edges for the target platform and active `--features`. |
+
+Measure missed packages, extra packages, direct-edge accuracy, runtime, and failure modes per generator version, and re-run the benchmark whenever upgrading a pinned generator image.
 
 ---
 
-## 6. Runnable Reference Orchestrator and Real Tool Captures
+## 6. Runnable Reference Orchestrator, Schemas, and Real Tool Captures
 
-The self-contained, zero-dependency Python reference implementation and offline CI test suite live in [`docs/examples/sbom-pipeline/`](../examples/sbom-pipeline/):
+The self-contained, zero-runtime-dependency Python reference implementation and offline CI test suite live in [`docs/examples/sbom-pipeline/`](../examples/sbom-pipeline/):
 
-- [`orchestrate.py`](../examples/sbom-pipeline/orchestrate.py): CLI and library implementing Stages 1 to 4, exact Git tree export (`CommandRunner`), default static-only execution, `osv-scanner` Tier 1.5 resolution, optional `--cache-dir` fingerprint caching, per-candidate accounting, and portable hash-checked `bundle.json` export.
-- [`sbom_slices.py`](../examples/sbom-pipeline/sbom_slices.py): whole-unit `Slice` model, CycloneDX 1.5/1.6/1.7 validation, `FingerprintCache`, batched `dircue reconcile` auditing, and isolated document assembly.
-- [`descriptors/`](../examples/sbom-pipeline/descriptors/all-tiers.json): `tier1-syft.json`, `tier2-build-aware.json`, `all-tiers.json`, and `cyclonedx-init.gradle`.
-- [`pinned-outputs/`](../examples/sbom-pipeline/pinned-outputs/provenance.json): genuine, schema-verified tool captures generated directly from [`fixtures/polyglot-demo/`](../examples/sbom-pipeline/fixtures/polyglot-demo/) by `cyclonedx-gomod` v1.12.0 (CycloneDX 1.5), `syft` v1.58.0 (CycloneDX 1.6), and `osv-scanner` v2.8.1 (CycloneDX 1.7), plus a non-duplicated hash-pinned reference to [`tests/syft-oracle/fixtures/multi.syft.json`](../../tests/syft-oracle/fixtures/multi.syft.json) (Syft JSON schema `16.1.10`).
-- [`test_pipeline.py`](../examples/sbom-pipeline/test_pipeline.py): offline test suite exercising every routing rule, failure mode, real pinned output, CLI flow, and optional official CycloneDX JSON Schema validation (`CYCLONEDX_SCHEMAS=/path/to/schemas`).
+- [`orchestrate.py`](../examples/sbom-pipeline/orchestrate.py): CLI and library implementing Stages 1 to 4, safe isolated Git tree export (`CommandRunner` with empty `cwd`, empty `HOME`, locked `--config`, `SYFT_GOLANG_USE_PACKAGES_LIB=false`, `SYFT_CHECK_FOR_APP_UPDATE=false`, preserved `GOPRIVATE`/proxy env vars), three orthogonal permissions (`--allow-network-resolvers`, `--allow-public-lookups`, `--allow-build-execution`), `--osv-setup A|B|C|D`, `--cache-dir`/`--cache-read-only`, nonempty `--out` refusal, and portable hash-checked `bundle.json` export.
+- [`sbom_slices.py`](../examples/sbom-pipeline/sbom_slices.py): whole-unit `Slice` model, CycloneDX 1.5/1.6/1.7 validation (including official SPDX IDs and hash hex lengths), injective `bom-ref` remapping, deterministic flat UUID canonicalization, URL/signature sanitization, atomic `FingerprintCache`, and authoritative batched `dircue reconcile` auditing.
+- [`descriptors/`](../examples/sbom-pipeline/descriptors/all-tiers.json): `tier1-syft.json`, `tier2-build-aware.json`, `all-tiers.json`, and `cyclonedx-init.gradle` (3.6.1).
+- [`schemas/`](../examples/sbom-pipeline/schemas/README.md): vendored Apache-2.0 official CycloneDX `1.5`, `1.6`, and `1.7` JSON Schemas (`bom-1.5/1.6/1.7.schema.json`, `spdx.schema.json`, `jsf-0.82.schema.json`, `cryptography-defs.schema.json`) validated offline on every test run.
+- [`pinned-outputs/`](../examples/sbom-pipeline/pinned-outputs/provenance.json): genuine, unedited tool captures generated directly from [`fixtures/polyglot-demo/`](../examples/sbom-pipeline/fixtures/polyglot-demo/) by `cyclonedx-gomod` v1.12.0 (CycloneDX 1.5), `syft` v1.58.0 (CycloneDX 1.6), and `osv-scanner` v2.8.1 Setup B (CycloneDX 1.7, raw unedited output with empty `HOME`), plus a non-duplicated hash-pinned reference to [`tests/syft-oracle/fixtures/multi.syft.json`](../../tests/syft-oracle/fixtures/multi.syft.json) (Syft JSON `16.1.10`).
+- [`test_pipeline.py`](../examples/sbom-pipeline/test_pipeline.py): offline acceptance suite exercising routing, privacy/permission gates, manifest conditions, reconciliation contradictions, schema validation, real captures, and CLI flows against the real `dircue` v2.0.0 binary.
 
 Run the offline suite against any built `dircue` binary:
 

@@ -4,7 +4,7 @@
   "specVersion": "1.7",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-31T14:20:48Z",
+    "timestamp": "2026-12-31T17:15:49Z",
     "tools": {
       "components": [
         {
@@ -22,49 +22,46 @@
   },
   "components": [
     {
-      "bom-ref": "9785ce11-744a-410c-bc0e-d5cb0c1318e0",
+      "bom-ref": "bfe6c1e4-f601-4677-877c-e7e5654cf166",
       "type": "library",
-      "name": "jackson-databind",
+      "name": "com.fasterxml.jackson.core:jackson-databind",
       "version": "2.18.2",
       "purl": "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.2",
       "evidence": {
         "occurrences": [
           {
-            "location": "services/api/pom.xml"
+            "location": "tmp/dircue-polyglot-demo/services/api/pom.xml"
           }
         ]
-      },
-      "group": "com.fasterxml.jackson.core"
+      }
     },
     {
-      "bom-ref": "5ebd8230-a888-4a0f-876e-8d745f44c89c",
+      "bom-ref": "fb15af0f-7b74-4822-9c94-387e517c0370",
       "type": "library",
-      "name": "jackson-annotations",
+      "name": "com.fasterxml.jackson.core:jackson-annotations",
       "version": "2.18.2",
       "purl": "pkg:maven/com.fasterxml.jackson.core/jackson-annotations@2.18.2",
       "evidence": {
         "occurrences": [
           {
-            "location": "services/api/pom.xml"
+            "location": "tmp/dircue-polyglot-demo/services/api/pom.xml"
           }
         ]
-      },
-      "group": "com.fasterxml.jackson.core"
+      }
     },
     {
-      "bom-ref": "3e5a8ec9-2ecc-4111-aa5e-10d5d1d2eab5",
+      "bom-ref": "7de55785-6683-49b7-b2ee-492eb545602c",
       "type": "library",
-      "name": "jackson-core",
+      "name": "com.fasterxml.jackson.core:jackson-core",
       "version": "2.18.2",
       "purl": "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.18.2",
       "evidence": {
         "occurrences": [
           {
-            "location": "services/api/pom.xml"
+            "location": "tmp/dircue-polyglot-demo/services/api/pom.xml"
           }
         ]
-      },
-      "group": "com.fasterxml.jackson.core"
+      }
     }
   ]
 }

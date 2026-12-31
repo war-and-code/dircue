@@ -4,24 +4,25 @@ This directory contains the runnable, offline CI-validated reference implementat
 
 ## Contents
 
-- `descriptors/tier1-syft.json` — `unit-route-descriptor` v1.0.0 routing static/lockfile-backed units to `syft` (`--base-path {source}`).
-- `descriptors/tier2-build-aware.json` — `unit-route-descriptor` v1.0.0 routing Maven to `osv-scanner` (non-executing transitive POM resolver, no Java/Maven required) and `cyclonedx-maven-plugin`, Go to `cyclonedx-gomod`, and polyglot build-aware units to `cdxgen`.
+- `descriptors/tier1-syft.json` — `unit-route-descriptor` v1.0.0 routing static/lockfile-backed units to offline `syft` (`--base-path {source}`).
+- `descriptors/tier2-build-aware.json` — `unit-route-descriptor` v1.0.0 routing Maven to `osv-scanner` (Setup B default: native Maven Central, zero OSV.dev/deps.dev contact, no Java/Maven required) and `cyclonedx-maven-plugin` (`--offline`), Go to `cyclonedx-gomod`, and polyglot build-aware units to `cdxgen`.
 - `descriptors/all-tiers.json` — combined descriptor bundle showing overlapping inert routes preserved by `dircue map route --descriptor`.
-- `descriptors/cyclonedx-init.gradle` — pinned Gradle init script for `cyclonedx-gradle-plugin` 3.6.1 without editing repository build files.
+- `descriptors/cyclonedx-init.gradle` — pinned Gradle init script for `cyclonedx-gradle-plugin` 3.6.1 (Gradle 8.4+), configuring `includeConfigs`/`skipConfigs` on `cyclonedxDirectBom` and `jsonOutput` on the root `cyclonedxBom` task.
 - `fixtures/polyglot-demo/` — small committed Go + npm + Maven repository used as the shared worked example across both strategy guides and for real tool captures.
-- `pinned-outputs/` — real, verified SBOM outputs captured from `cyclonedx-gomod` v1.12.0 (CycloneDX 1.5), `syft` v1.58.0 (CycloneDX 1.6), and `osv-scanner` v2.8.1 (CycloneDX 1.7), plus a non-duplicated hash-pinned reference to `tests/syft-oracle/fixtures/multi.syft.json` (Syft JSON `16.1.10`) in `provenance.json`.
-- `orchestrate.py` — zero-dependency Python reference orchestrator covering Stage 1 (`dircue snapshot`), Stage 2 (`dircue map route --descriptor` + tool choice and execution + per-candidate accounting), optional fingerprint cache population (`--cache-dir`), Stage 4 (deterministic CycloneDX assembly + honest `compositions` + offline `dircue reconcile`), and handoff bundle export for [`../sbom-harmonizer/`](../sbom-harmonizer/).
-- `sbom_slices.py` — report validation, content-addressed `FingerprintCache` (`unit_cache_key`), per-report `dircue reconcile` audit, coverage claims, and assembly shared with the harmonizer. Each generator report is kept whole; reports are never merged by package identity.
-- `example_fixtures.py` — synthetic repositories and report shapes shared by both test suites.
-- `test_pipeline.py` — offline unit test suite validating every descriptor, coverage distinction, failure fallback, pinned output, and handoff scenario against the real `dircue` v2.0.0 CLI. No real generator runs in these tests.
+- `schemas/` — vendored Apache-2.0 official CycloneDX `1.5`, `1.6`, and `1.7` JSON Schemas (including `spdx.schema.json`, `jsf-0.82.schema.json`, and `cryptography-defs.schema.json`) used offline by tests.
+- `pinned-outputs/` — genuine, unedited SBOM outputs captured directly from `cyclonedx-gomod` v1.12.0 (CycloneDX 1.5), `syft` v1.58.0 (CycloneDX 1.6), and `osv-scanner` v2.8.1 Setup B (CycloneDX 1.7, empty `HOME`), plus a non-duplicated hash-pinned reference to `tests/syft-oracle/fixtures/multi.syft.json` (Syft JSON `16.1.10`) in `provenance.json`.
+- `orchestrate.py` — zero-runtime-dependency Python reference orchestrator covering Stage 1 (`dircue snapshot`), Stage 2 (`dircue map route --descriptor`, isolated `CommandRunner` with empty `cwd`/`HOME` and locked `--config`, three orthogonal permissions, and per-candidate accounting), Stage 3 (`--cache-dir` / `--cache-read-only` fingerprint cache), Stage 4 (isolated CycloneDX assembly + authoritative `dircue reconcile`), and hash-checked portable `bundle.json` export for [`../sbom-harmonizer/`](../sbom-harmonizer/).
+- `sbom_slices.py` — report validation (CycloneDX 1.5/1.6/1.7, official SPDX IDs, hash hex lengths), injective `bom-ref` remapping, URL/signature sanitization, atomic `FingerprintCache`, authoritative batched `dircue reconcile` auditing, and isolated assembly shared with the harmonizer.
+- `example_fixtures.py` — synthetic repositories, independent graph-edge oracle, and offline official Draft-7 CycloneDX schema validator shared by both test suites.
+- `test_pipeline.py` — offline unit test suite validating every descriptor, privacy/permission boundary, manifest condition, reconciliation gate, schema check, pinned capture, and CLI flow against the real `dircue` v2.0.0 CLI. No real generator runs in these tests.
 
 ## Generating an SBOM
 
 ```sh
-python3 docs/examples/sbom-pipeline/orchestrate.py --out ../sbom --tool syft /path/to/checkout
+python3 docs/examples/sbom-pipeline/orchestrate.py --out /tmp/sbom --tool syft /path/to/checkout
 ```
 
-By default only static inspection with `syft` is allowed. Name each additional tool and SDK the runner has with `--tool` and `--sdk`, and add `--allow-build-execution` only on an isolated runner, because those tools can run project code. Generator logs go to standard error. `--require-complete` exits 3 unless the whole document is `complete`. The output directory holds one SBOM per unit or standalone file in `subjects/`, the combined `merged.cdx.json`, the untouched generator reports in `reports/`, and `bundle.json` with the accounting.
+By default only strictly offline static inspection with `syft` is allowed (`SYFT_GOLANG_USE_PACKAGES_LIB=false`, `SYFT_CHECK_FOR_APP_UPDATE=false`, empty `cwd` and empty `HOME`). Name additional tools/SDKs with `--tool` and `--sdk`. Pass `--allow-network-resolvers --osv-setup B|C|D` to authorize `osv-scanner` (`--allow-public-lookups` is also required for Setup D), `--private-feeds-accessible` when private registries are reachable (never enables public lookups), and `--allow-build-execution` only on an isolated runner. `--out` must be an empty directory outside the checkout and cache. `--require-complete` exits 3 unless the whole document is `complete`.
 
 ## Running the tests offline
 

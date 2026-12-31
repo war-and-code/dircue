@@ -1,13 +1,20 @@
 // Reference Gradle init script applying cyclonedx-gradle-plugin 3.6.1
-// without modifying repository build scripts.
+// (requires Gradle 8.4+) without modifying repository build scripts.
 //
-// Usage (inside an isolated, pre-warmed build runner):
-//   gradle --no-daemon --init-script cyclonedx-init.gradle \
-//     -PcyclonedxOutput=/path/to/report.cdx.json \
+// Usage (inside an isolated, pre-warmed Phase 2 offline build runner):
+//   gradle --no-daemon --offline \
+//     --project-dir "$SCRATCH_COPY/$UNIT_ROOT" \
+//     --init-script docs/examples/sbom-pipeline/descriptors/cyclonedx-init.gradle \
+//     -PcyclonedxOutput="$REPORT_PATH" \
 //     cyclonedxBom
 //
-// Pin the plugin JAR in your runner's offline Gradle cache or internal mirror
-// before disabling network egress.
+// Pin org.cyclonedx:cyclonedx-gradle-plugin:3.6.1 in your runner's offline
+// Gradle cache (GRADLE_RO_DEP_CACHE) or internal mirror before disabling
+// network egress.
+//
+// Note: In cyclonedx-gradle-plugin 3.6.1, configuration filters
+// (includeConfigs / skipConfigs) belong on per-project cyclonedxDirectBom
+// tasks, while the root aggregate cyclonedxBom task writes jsonOutput.
 
 initscript {
     repositories {
@@ -18,17 +25,24 @@ initscript {
     }
 }
 
-allprojects {
-    afterEvaluate {
-        if (!plugins.hasPlugin("org.cyclonedx.bom")) {
-            apply plugin: org.cyclonedx.gradle.CyclonedxPlugin
+rootProject {
+    allprojects { proj ->
+        proj.afterEvaluate {
+            if (!proj.plugins.hasPlugin("org.cyclonedx.bom")) {
+                proj.apply plugin: org.cyclonedx.gradle.CyclonedxPlugin
+            }
+            proj.tasks.matching { it.name == "cyclonedxDirectBom" }.configureEach {
+                schemaVersion = org.cyclonedx.Version.VERSION_16
+                includeConfigs = ["runtimeClasspath"]
+                skipConfigs = ["testRuntimeClasspath", "testCompileClasspath"]
+            }
         }
+    }
+    afterEvaluate {
         tasks.matching { it.name == "cyclonedxBom" }.configureEach {
             schemaVersion = org.cyclonedx.Version.VERSION_16
-            includeConfigs = ["runtimeClasspath"]
-            skipConfigs = ["testRuntimeClasspath", "testCompileClasspath"]
-            if (project.hasProperty("cyclonedxOutput")) {
-                jsonOutput = file(project.property("cyclonedxOutput"))
+            if (rootProject.hasProperty("cyclonedxOutput")) {
+                jsonOutput = file(rootProject.property("cyclonedxOutput"))
                 xmlOutput.unsetConvention()
             }
         }

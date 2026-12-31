@@ -65,6 +65,9 @@
         "--format=cyclonedx-1",
         "--all-packages",
         "--no-call-analysis=all",
+        "--offline-vulnerabilities",
+        "--data-source=native",
+        "--x-disable-plugins=vulnmatch/osvlocal",
         "--output-file",
         "{report}"
       ]
@@ -117,6 +120,7 @@
       "argv": [
         "mvn",
         "--batch-mode",
+        "--offline",
         "--file",
         "{unit_root}/pom.xml",
         "org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom",

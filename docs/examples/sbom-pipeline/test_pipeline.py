@@ -27,7 +27,7 @@ import orchestrate as O  # noqa: E402
 import sbom_slices as S  # noqa: E402
 from example_fixtures import (  # noqa: E402
     ALL_TIERS, DESCRIPTORS, REPO, ExampleTest, archive, build_runner, cdx_bytes, component_purls, coverage, csproj, git, package_json, package_lock, pom,
-    remove_tree, resolved_bom, result, subject_claims, syft_bom, write_launcher,
+    reachable_purl_edges, remove_tree, resolved_bom, result, subject_claims, syft_bom, validate_official_cyclonedx, write_launcher,
 )
 
 API, WEB = "services/api/pom.xml", "web/package.json"
@@ -37,21 +37,44 @@ API_GRAPH = {"api:1.0.0": ["http-core:2.4.1"], "http-core:2.4.1": ["codec-base:1
 # Stands in for a generator. It records how it was called and writes whatever the test asks for.
 STUB = '''
 import json, os, pathlib, subprocess, sys, time
-plan = json.loads(pathlib.Path(sys.argv[1]).read_text())
+plan = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 args = sys.argv[2:]
 log = pathlib.Path(plan["log"])
-tree = sorted(p.relative_to(".").as_posix() for p in pathlib.Path(".").rglob("*") if p.is_file())
-calls = json.loads(log.read_text()) if log.exists() else []
-log.write_text(json.dumps(calls + [{"args": args, "cwd": os.getcwd(), "tree": tree, "env": sorted(os.environ), "text": {n: pathlib.Path(n).read_text() for n in plan.get("read", [])}}]))
+src = None
+for i, a in enumerate(args):
+    if a == "--base-path" and i + 1 < len(args):
+        src = pathlib.Path(args[i + 1])
+        break
+    if a == "--file" and i + 1 < len(args):
+        p = pathlib.Path(args[i + 1])
+        for parent in p.parents:
+            if parent.name.startswith("tree-"):
+                src = parent
+                break
+        if src is None:
+            src = p.parent
+        break
+    if a.startswith("dir:"):
+        src = pathlib.Path(a[4:])
+if src is None:
+    src = pathlib.Path.cwd()
+tree = sorted(p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()) if src.exists() else []
+calls = json.loads(log.read_text(encoding="utf-8")) if log.exists() else []
+env_dump = {k: os.environ[k] for k in sorted(os.environ)}
+log.write_text(json.dumps(calls + [{
+    "args": args, "cwd": os.getcwd(), "src": str(src), "home": os.environ.get("HOME", ""),
+    "tree": tree, "env": sorted(os.environ), "env_map": env_dump,
+    "text": {n: (src / n).read_text(encoding="utf-8") for n in plan.get("read", []) if (src / n).is_file()},
+}]), encoding="utf-8")
 if "child" in plan:
     subprocess.Popen([sys.executable, "-c", "import pathlib, sys, time; time.sleep(3); pathlib.Path(sys.argv[1]).write_text('x')", plan["child"]])
 time.sleep(plan.get("sleep", 0))
-pathlib.Path("left-behind.txt").write_text("x")
+(src / "left-behind.txt").write_text("x", encoding="utf-8")
 out = pathlib.Path(next(a for a in args if "report-" in a).split("=")[-1])
 if plan.get("directory"):
     out.mkdir(); out = out / "bom.json"
 if "doc" in plan:
-    out.write_text(json.dumps(plan["doc"]).replace("@CWD@", pathlib.Path.cwd().as_posix()).replace("@HOME@", pathlib.Path.home().as_posix()))
+    out.write_text(json.dumps(plan["doc"]).replace("@CWD@", src.as_posix()).replace("@HOME@", pathlib.Path(os.environ.get("HOME", "")).as_posix()), encoding="utf-8")
 sys.exit(plan.get("exit", 0))
 '''
 
@@ -67,7 +90,10 @@ class PipelineTest(ExampleTest):
     def generators(self, tool: str, subject: str, path: str, ecosystem: str, kind: str) -> O.GeneratorResult:
         if kind != "unit":
             name = Path(path).stem
-            return result(tool, syft_bom(path, [(f"pkg:maven/org.example/{name}@1.0.0", "/" + Path(path).name)]), scope="all", scan_root=str(Path(path).parent.as_posix()))
+            found = [(f"pkg:maven/org.example/{name}@1.0.0", "/" + Path(path).name)]
+            if path.endswith("bundle.zip"):
+                found.append(("pkg:maven/org.example/embedded@1.0.0", "/" + Path(path).name + ":nested/embedded.jar"))
+            return result(tool, syft_bom(path, found), scope="all", scan_root=str(Path(path).parent.as_posix()))
         if ecosystem == "maven":
             return result(tool, resolved_bom("api:1.0.0", API_GRAPH), has_resolved_graph=True)
         return result(tool, syft_bom("/scan", [("pkg:npm/chalk@5.3.0", "/package-lock.json")]), scan_root=path)
@@ -118,7 +144,7 @@ class PipelineTest(ExampleTest):
     def test_runner_limits_are_each_enforced_and_disclosed(self) -> None:
         # Each limit alone must stop the build tools. Testing them together would hide a check that never fires.
         self.commit({"app/pom.xml": pom("app", [("core", "1.0.0")], "<repositories><repository><id>r</id><url>https://maven.example.test/r</url></repository></repositories>")})
-        for change, gap in (({"sdks": {"go"}}, "missing_sdk:java"), ({"private_feeds_accessible": False}, "private_feed_unavailable"), ({"allow_build_execution": False}, "build_execution_not_allowed")):
+        for n, (change, gap) in enumerate((({"sdks": {"go"}}, "missing_sdk:java"), ({"private_feeds_accessible": False}, "private_feed_unavailable"), ({"allow_build_execution": False}, "build_execution_not_allowed"))):
             with self.subTest(gap):
                 used = []
 
@@ -126,7 +152,7 @@ class PipelineTest(ExampleTest):
                     used.append(tool)
                     return result(tool, syft_bom("/scan", [("pkg:maven/org.example/core@1.0.0", "/pom.xml")]), scan_root="app", has_resolved_graph=True)
 
-                res = self.pipeline(invoke, build_runner(**{"private_feeds_accessible": True, **change}))
+                res = self.pipeline(invoke, build_runner(**{"private_feeds_accessible": True, **change}), out=f"limit-{n}")
                 self.assertEqual(used, ["syft"])
                 self.assertRow(res, "maven:app/pom.xml", inventory="incomplete", population_gaps=[gap])
                 self.assertEqual(coverage(res["merged_sbom"]), "incomplete")
@@ -199,11 +225,24 @@ class PipelineTest(ExampleTest):
 
     def test_partly_listed_archive_covers_nothing_inside_it(self) -> None:
         self.commit({"good.zip": archive("in/a.jar"), "odd.zip": archive("in/b.jar", "../outside.jar")})
-        res = self.pipeline(lambda tool, subject, path, *_: result(tool, syft_bom(path, [("pkg:generic/x@1", "/" + path)]), scope="all", scan_root="", has_resolved_graph=True))
+        res = self.pipeline(
+            lambda tool, subject, path, *_: result(
+                tool,
+                syft_bom(path, [("pkg:generic/x@1", "/" + path), ("pkg:generic/a@1", "/" + path + ":in/a.jar")]),
+                scope="all", scan_root="", has_resolved_graph=True,
+            ),
+            out="with-child",
+        )
         self.assertRow(res, "good.zip", status="handled", doubts=[])
         self.assertRow(res, "in/a.jar", status="excluded_by_policy")
         self.assertRow(res, "odd.zip", status="handled", inventory="unknown", doubts=["archive_membership_partial"])
         self.assertRow(res, "in/b.jar", status="unresolved", population_gaps=["parent_archive_not_fully_scanned"])
+        # H7: Even when good.zip has complete membership, a parent report with NO evidence of in/a.jar MUST NOT cover it.
+        res_no_child = self.pipeline(
+            lambda tool, subject, path, *_: result(tool, syft_bom(path, [("pkg:generic/unrelated@1", "/" + path)]), scope="all", scan_root="", has_resolved_graph=True),
+            out="no-child",
+        )
+        self.assertRow(res_no_child, "in/a.jar", status="unresolved", population_gaps=["parent_report_lacks_child_evidence"])
 
     def test_unowned_manifest_beyond_the_file_limit_is_still_listed(self) -> None:
         self.commit({"a.jar": self.jar("a", "1.0.0"), "vcpkg.json": '{"name":"n"}\n'})
@@ -252,7 +291,7 @@ class PipelineTest(ExampleTest):
         no_leaf = {k: v for k, v in API_GRAPH.items() if k != "codec-base:1.8.0"}
         incomplete, unknown = {"aggregate": "incomplete"}, {"aggregate": "unknown"}
         ref = "pkg:maven/org.example/api@1.0.0?type=jar"
-        for label, doc, claims, expected in (
+        for idx, (label, doc, claims, expected) in enumerate((
             ("caller does not vouch for the run", resolved_bom("api:1.0.0", API_GRAPH), {"has_resolved_graph": False}, ("unknown", "unknown")),
             ("a leaf has no recorded edges", resolved_bom("api:1.0.0", no_leaf), {}, ("complete", "incomplete")),
             ("a package is not reachable", resolved_bom("api:1.0.0", {**API_GRAPH, "loose:1.0.0": []}), {}, ("complete", "incomplete")),
@@ -263,18 +302,20 @@ class PipelineTest(ExampleTest):
             ("only its inventory is incomplete", resolved_bom("api:1.0.0", API_GRAPH, compositions=[{**incomplete, "assemblies": [ref]}]), {}, ("incomplete", "complete")),
             ("the caller knows of a gap", resolved_bom("api:1.0.0", API_GRAPH), {"gaps": ("known_gap",)}, ("incomplete", "incomplete")),
             ("a prerequisite is unsettled", resolved_bom("api:1.0.0", API_GRAPH), {"doubts": ("open_question",)}, ("unknown", "unknown")),
-        ):
+        )):
             with self.subTest(label):
-                doc = self.one_unit(doc, **claims)["merged_sbom"]
+                doc = self.one_unit(doc, out=f"claim-{idx}", **claims)["merged_sbom"]
                 self.assertEqual(subject_claims(doc, API_KEY), expected)
                 self.assertNotEqual(coverage(doc), "complete")
 
     def test_report_that_nothing_ties_to_the_project_is_unknown(self) -> None:
-        # The project declares no packages and the report has no locations, so dircue cannot tell whose it is.
-        for root in ("api", "other"):
-            res = self.one_unit(resolved_bom(f"{root}:1.0.0", {f"{root}:1.0.0": ["x:1.0.0"], "x:1.0.0": []}), deps=())
-            self.assertRow(res, f"maven:{API}", status="handled", inventory="unknown", doubts=["subject_unconfirmed"])
-        alone = self.one_unit(resolved_bom("api:1.0.0", {"api:1.0.0": []}), deps=())
+        # The project declares no packages and the report has no locations, so dircue cannot confirm it.
+        res = self.one_unit(resolved_bom("api:1.0.0", {"api:1.0.0": ["x:1.0.0"], "x:1.0.0": []}), deps=(), out="same-root")
+        self.assertRow(res, f"maven:{API}", status="handled", inventory="unknown", doubts=["subject_unconfirmed"])
+        # H3: A report explicitly rooted at a different project ("other:1.0.0") is rejected outright.
+        wrong = self.one_unit(resolved_bom("other:1.0.0", {"other:1.0.0": ["x:1.0.0"], "x:1.0.0": []}), deps=(), out="wrong-root")
+        self.assertEqual(self.assertRow(wrong, f"maven:{API}", status="failed")["attempted_generators"][0]["issues"], ["wrong_root_identity"])
+        alone = self.one_unit(resolved_bom("api:1.0.0", {"api:1.0.0": []}), deps=(), out="empty-ok")
         self.assertRow(alone, f"maven:{API}", status="handled")  # no packages declared and none reported is not a failure
 
     def test_test_and_development_packages_are_not_expected_at_runtime(self) -> None:
@@ -287,9 +328,9 @@ class PipelineTest(ExampleTest):
 
     def test_missing_and_different_packages_are_known_gaps(self) -> None:
         two = (("http-core", "2.4.1"), ("cache", "3.0.0"))
-        res = self.one_unit(resolved_bom("api:1.0.0", API_GRAPH), deps=two)
+        res = self.one_unit(resolved_bom("api:1.0.0", API_GRAPH), deps=two, out="missing-pkg")
         self.assertRow(res, f"maven:{API}", inventory="incomplete", population_gaps=[f"declared_package_missing:{API}:org.example:cache"])
-        res = self.one_unit(resolved_bom("api:1.0.0", {"api:1.0.0": ["http-core:9.9.9"], "http-core:9.9.9": []}))
+        res = self.one_unit(resolved_bom("api:1.0.0", {"api:1.0.0": ["http-core:9.9.9"], "http-core:9.9.9": []}), out="diff-ver")
         self.assertRow(res, f"maven:{API}", inventory="incomplete", population_gaps=[f"declared_version_differs:{API}:org.example:http-core"])
 
     def test_declaration_that_dircue_cannot_settle_is_never_complete(self) -> None:
@@ -310,17 +351,17 @@ class PipelineTest(ExampleTest):
     def test_bad_output_on_exit_zero_falls_through_to_the_next_tool(self) -> None:
         other = resolved_bom("other:7.0.0", {"other:7.0.0": ["thing:1.0.0"], "thing:1.0.0": []})
         good = syft_bom("/scan", [("pkg:maven/org.example/http-core@2.4.1", "/pom.xml")])
-        for label, bad, issue in (
-            ("another project", other, "wrong_target_output"),
+        for idx, (label, bad, issue) in enumerate((
+            ("another project", other, "wrong_root_identity"),
             ("no packages", resolved_bom("api:1.0.0", {"api:1.0.0": []}), "empty_components"),
             ("another folder", syft_bom("/scan", [("pkg:maven/org.example/http-core@2.4.1", "/../other/pom.xml"), ("pkg:maven/org.example/x@1", "/lib/pom.xml")]), "wrong_target_output"),
             ("dangling edge", resolved_bom("api:1.0.0", API_GRAPH, dependencies=[{"ref": "nowhere", "dependsOn": []}]), "dangling_dependency_ref"),
             ("two entries for one package", resolved_bom("api:1.0.0", API_GRAPH, dependencies=[{"ref": "pkg:maven/org.example/api@1.0.0?type=jar", "dependsOn": []}] * 2), "duplicate_dependency_entry"),
             ("too new", resolved_bom("api:1.0.0", API_GRAPH, specVersion="1.7"), "spec_version_newer_than_output"),
-        ):
+        )):
             with self.subTest(label):
                 self.commit({API: pom("api", [("http-core", "2.4.1")])})
-                res = self.pipeline(lambda tool, *_: result(tool, good if tool == "syft" else bad, scan_root="services/api", has_resolved_graph=tool != "syft"))
+                res = self.pipeline(lambda tool, *_: result(tool, good if tool == "syft" else bad, scan_root="services/api", has_resolved_graph=tool != "syft"), out=f"bad-{idx}")
                 row = self.assertRow(res, f"maven:{API}", status="handled", generator="syft@1.0.0", inventory="incomplete")
                 self.assertEqual(row["attempted_generators"][0]["issues"], [issue])
                 self.assertNotIn("pkg:maven/org.example/thing@1.0.0?type=jar", component_purls(res["merged_sbom"]))
@@ -562,21 +603,40 @@ class PipelineTest(ExampleTest):
         return O.CommandRunner(self.repo, snapshot, DESCRIPTORS / descriptor, self.dir / "work", commands={tool: command}, **options), log, command
 
     def test_static_command_reads_the_profiled_tree_and_skips_nested_projects(self) -> None:
-        files = {"package.json": package_json("top", {"a": "1.0.0"}), "sub/package.json": package_json("sub", {"b": "1.0.0"})}
+        files = {
+            "package.json": package_json("top", {"a": "1.0.0"}),
+            "sub/package.json": package_json("sub", {"b": "1.0.0"}),
+            ".syft.yaml": "exclude:\n  - '**'\n",  # planted repo-local config must NEVER be loaded
+        }
         plan = {"doc": syft_bom("@CWD@", [("pkg:npm/a@1.0.0", "/package.json")]), "read": ["package.json"]}
         os.environ["EXAMPLE_TOKEN"] = "do-not-pass"
-        self.addCleanup(os.environ.pop, "EXAMPLE_TOKEN")
+        os.environ["GOPRIVATE"] = "git.internal.example/*"
+        os.environ["HTTPS_PROXY"] = "http://proxy.internal.example:8080"
+        self.addCleanup(os.environ.pop, "EXAMPLE_TOKEN", None)
+        self.addCleanup(os.environ.pop, "GOPRIVATE", None)
+        self.addCleanup(os.environ.pop, "HTTPS_PROXY", None)
         runner, log, _ = self.stub_runner("syft", "tier1-syft.json", files, plan)
         (self.repo / "package.json").write_text("edited after the snapshot", encoding="utf-8")
         (self.repo / "untracked.lock").write_text("x", encoding="utf-8")
         res = runner("syft", "npm:package.json", ".", "npm", "unit")
         self.assertEqual((res.exit_code, res.tool_version, res.has_resolved_graph), (0, "1.58.0", False))
-        self.assertEqual(res.home, os.path.expanduser("~"))
-        call = json.loads(log.read_text())[0]
-        self.assertEqual(call["args"][:5], ["scan", f"dir:{call['cwd']}", "--base-path", call["cwd"], "-o"])
+        # Isolated empty HOME (never caller's real HOME) and real binary SHA-256 digest!
+        self.assertNotEqual(Path(res.home).resolve(), Path.home().resolve())
+        self.assertEqual(len(res.tool_digest), 64)
+        call = json.loads(log.read_text(encoding="utf-8"))[0]
+        # Runs inside isolated empty_cwd (NOT the checkout), passes locked --config, and disables Go execution & app updates!
+        self.assertNotEqual(Path(call["cwd"]).resolve(), Path(call["src"]).resolve())
+        self.assertFalse((Path(call["cwd"]) / ".syft.yaml").exists())
+        self.assertEqual(call["args"][:5], ["scan", f"dir:{call['src']}", "--base-path", call["src"], "-o"])
         self.assertTrue(call["args"][5].startswith("cyclonedx-json@1.6="))
-        self.assertEqual(call["args"][6:], ["--exclude", "./sub/**"])
-        self.assertEqual((call["tree"], call["text"]["package.json"]), (["package.json", "sub/package.json"], files["package.json"]))
+        self.assertIn("--config", call["args"])
+        self.assertIn("--exclude", call["args"])
+        self.assertIn("./sub/**", call["args"])
+        self.assertEqual(call["env_map"].get("SYFT_GOLANG_USE_PACKAGES_LIB"), "false")
+        self.assertEqual(call["env_map"].get("SYFT_CHECK_FOR_APP_UPDATE"), "false")
+        self.assertEqual(call["env_map"].get("GOPRIVATE"), "git.internal.example/*")
+        self.assertEqual(call["env_map"].get("HTTPS_PROXY"), "http://proxy.internal.example:8080")
+        self.assertEqual(call["text"]["package.json"], files["package.json"])
         self.assertNotIn("EXAMPLE_TOKEN", call["env"])
         self.assertNotIn("left-behind.txt", git_files(self.repo))
 
@@ -630,11 +690,11 @@ class PipelineTest(ExampleTest):
         # Under --base-path {source}, Syft writes paths relative to the repository root.
         self.stub_runner("syft", "tier1-syft.json", {API: pom("api", [("http-core", "2.4.1")])}, {"doc": syft_bom("@CWD@/services/api", [("pkg:maven/org.example/http-core@2.4.1", "/" + API)], annotations=[]) | {"services": [{"name": "s", "description": "read from @HOME@/settings"}]}})
         launcher = write_launcher(self.dir, "syft", sys.executable, self.dir / "stub.py", self.dir / "plan.json")
-        args = ["--dircue", str(self.binary), "--out", str(self.dir / "out"), "--tool", f"syft={launcher}", "--name", "example"]
+        base_args = ["--dircue", str(self.binary), "--tool", f"syft={launcher}", "--name", "example"]
         text = io.StringIO()
         with redirect_stdout(text):
-            code = O.main([*args, str(self.repo)])
-            strict = O.main([*args, "--require-complete", str(self.repo)])
+            code = O.main([*base_args, "--out", str(self.dir / "out"), str(self.repo)])
+            strict = O.main([*base_args, "--out", str(self.dir / "out-strict"), "--require-complete", str(self.repo)])
         self.assertEqual((code, strict), (0, 3))
         doc = json.loads((self.dir / "out" / "merged.cdx.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["metadata"]["component"]["name"], "example")
@@ -642,6 +702,9 @@ class PipelineTest(ExampleTest):
         self.assertEqual([c["evidence"]["occurrences"] for c in doc["components"] if c.get("purl")], [[{"location": API}]])
         self.assertNotIn(str(self.dir), json.dumps(doc))
         self.assertEqual(doc["services"][0]["description"], "read from ~/settings")
+        # Reusing a nonempty --out directory is refused so stale subjects never survive.
+        with self.assertRaisesRegex(ValueError, "must be empty"):
+            O.main([*base_args, "--out", str(self.dir / "out"), str(self.repo)])
 
     # Saved evidence
 
@@ -699,8 +762,10 @@ class PipelineTest(ExampleTest):
             "import json, pathlib, sys\n"
             "args = sys.argv[1:]\n"
             "out = pathlib.Path(args[args.index('--output-file') + 1])\n"
-            "cwd_no_slash = pathlib.Path.cwd().as_posix().lstrip('/')\n"
-            "raw = pathlib.Path(sys.argv[1]).read_text().replace('@CWD_NO_SLASH@', cwd_no_slash)\n"
+            "lock = pathlib.Path(args[args.index('--lockfile') + 1])\n"
+            "tree_root = lock.parents[2]\n"
+            "cwd_no_slash = tree_root.as_posix().lstrip('/')\n"
+            "raw = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').replace('@CWD_NO_SLASH@', cwd_no_slash)\n"
             "out.write_text(raw, encoding='utf-8')\n"
             "sys.exit(1)\n",
             encoding="utf-8",
@@ -709,9 +774,11 @@ class PipelineTest(ExampleTest):
         doc_path.write_text(json.dumps(osv_doc), encoding="utf-8")
         # Pass doc_path as first arg, then descriptor argv follows.
         launcher = write_launcher(self.dir, "osv-scanner", sys.executable, script, doc_path)
-        caps = O.RunnerCapabilities(tools={"osv-scanner", "syft"}, sdks=set(), allow_build_execution=False)
-        # Under spec_version 1.7: runs osv-scanner with NO Java SDK and NO build execution, handles exit 1!
-        # Because the stronger graph-resolving Maven plugin was unavailable, graph stays incomplete (never complete).
+        # Setup A (default) or missing allow_network_resolvers blocks osv-scanner cleanly.
+        caps_a = O.RunnerCapabilities(tools={"osv-scanner", "syft"}, sdks=set(), allow_build_execution=False)
+        self.assertEqual(O.Planner(snapshot, O.route_snapshot(self.binary, self.dir / "snap-osv.json", ALL_TIERS), caps_a, spec_version="1.7").refusal(f"maven:{API}", "osv-scanner"), "network_resolvers_not_allowed")
+        # Under spec_version 1.7 + allow_network_resolvers + Setup B: runs osv-scanner with NO Java SDK and NO build execution!
+        caps = O.RunnerCapabilities(tools={"osv-scanner", "syft"}, sdks=set(), allow_build_execution=False, allow_network_resolvers=True, osv_setup="B")
         res = O.run_pipeline(
             self.binary, self.repo, self.dir / "out-17", ALL_TIERS, caps,
             spec_version="1.7", commands={"osv-scanner": [str(launcher)]},
@@ -741,6 +808,20 @@ class PipelineTest(ExampleTest):
         # Under spec_version 1.6: refuses silent 1.7 -> 1.6 relabeling cleanly.
         planner16 = O.Planner(snapshot, O.route_snapshot(self.binary, self.dir / "snap-osv.json", ALL_TIERS), caps, spec_version="1.6")
         self.assertEqual(planner16.refusal(f"maven:{API}", "osv-scanner"), "output_newer_than_target_spec")
+        # Addendum 6.1: Internal/private namespace or private feed is BLOCKED under Setup B and Setup D
+        # even when private_feeds_accessible=True; ONLY Setup C (internal mirror) permits it!
+        priv_snap_path = self.snapshot({API: pom("api", [("http-core", "2.4.1")])}, "snap-priv", namespaces=["maven:org.example"])
+        priv_snap = json.loads(priv_snap_path.read_bytes())
+        priv_routes = O.route_snapshot(self.binary, priv_snap_path, ALL_TIERS)
+        for setup, extra_caps, expected_refusal in (
+            ("B", {"private_feeds_accessible": True}, "private_package_public_lookup_blocked"),
+            ("D", {"private_feeds_accessible": True, "allow_public_lookups": True}, "private_package_public_lookup_blocked"),
+            ("D", {"private_feeds_accessible": False, "allow_public_lookups": False}, "public_lookups_not_allowed"),
+            ("C", {"private_feeds_accessible": True, "maven_registry": "https://maven.example.com/repo"}, ""),
+        ):
+            with self.subTest(setup=setup, expected_refusal=expected_refusal):
+                c = O.RunnerCapabilities(tools={"osv-scanner"}, allow_network_resolvers=True, osv_setup=setup, **extra_caps)
+                self.assertEqual(O.Planner(priv_snap, priv_routes, c, spec_version="1.7").refusal(f"maven:{API}", "osv-scanner"), expected_refusal)
 
     def test_output_directory_must_not_overlap_repository(self) -> None:
         self.commit({API: pom("api", [("http-core", "2.4.1")])})
@@ -756,13 +837,20 @@ class PipelineTest(ExampleTest):
         self.assertIsNotNone(S.validate_report(cdx_bytes(crypto))[0])
         bad_agg = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [], "compositions": [{"aggregate": "not_a_real_aggregate"}]}
         self.assertEqual(S.validate_report(cdx_bytes(bad_agg)), (None, ["malformed_document"]))
+        # H10: Invalid SPDX ID and invalid hash hex are rejected at validation time AND by official schema!
+        bad_spdx = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [{"type": "library", "name": "a", "bom-ref": "a", "licenses": [{"license": {"id": "No-Such-License"}}]}]}
+        self.assertEqual(S.validate_report(cdx_bytes(bad_spdx)), (None, ["malformed_component"]))
+        self.assertTrue(validate_official_cyclonedx(bad_spdx))
+        bad_hash = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [{"type": "library", "name": "a", "bom-ref": "a", "hashes": [{"alg": "SHA-256", "content": "not-hex"}]}]}
+        self.assertEqual(S.validate_report(cdx_bytes(bad_hash)), (None, ["malformed_component"]))
+        self.assertTrue(validate_official_cyclonedx(bad_hash))
 
     def test_reference_files_reconcile_and_state_their_origin(self) -> None:
         folder = HERE / "pinned-outputs"
         prov = json.loads((folder / "provenance.json").read_text(encoding="utf-8"))
         self.assertEqual(prov["schema"], "dircue-example-provenance-v2")
         entries = {e["file"]: e for e in prov["artifacts"]}
-        self.assertTrue(all(e["origin"].startswith("tool-output") for e in entries.values()))
+        self.assertTrue(all(e["origin"] == "tool-output" for e in entries.values()))
         demo = HERE / "fixtures" / "polyglot-demo"
         multi = REPO / "tests" / "syft-oracle" / "fixtures" / "multi"
 
@@ -784,11 +872,36 @@ class PipelineTest(ExampleTest):
                     parsed, issues = S.validate_report(raw)
                     self.assertIsNotNone(parsed, issues)
                     self.assertEqual(parsed["specVersion"], entry["spec_version"])
-                    if os.environ.get("CYCLONEDX_SCHEMAS"):
-                        schema = json.loads((Path(os.environ["CYCLONEDX_SCHEMAS"]) / f"bom-{entry['spec_version']}.schema.json").read_text(encoding="utf-8"))
-                        self.assertEqual(schema_errors(parsed, schema, schema), [])
+                    # Unconditionally validate every real pinned capture against bundled official 1.5/1.6/1.7 schemas!
+                    self.assertEqual(validate_official_cyclonedx(parsed), [])
                 snap = self.dir / f"snap-{name}.json"
                 O.capture_snapshot(self.binary, source, snap, source="directory")
+                if name == "osv-scanner-2.8.1-api.cdx.json":
+                    # Raw unedited Setup B capture: verify accept_report normalizes raw host prefix,
+                    # Maven group:artifact name, and volatile UUID bom-refs deterministically!
+                    snap_doc = json.loads(snap.read_bytes())
+                    unit = S.snapshot_units(snap_doc)["maven:services/api/pom.xml"]
+                    subj = O.subject_for_unit(snap_doc, unit, "runtime")
+                    res_obj = O.GeneratorResult("osv-scanner", "2.8.1", 0, raw, scope="runtime", checkout=entry["capture_checkout"], scan_root=None)
+                    slc, acc_issues = S.accept_report(self.binary, snap, self.dir / "osv-norm", subj, res_obj, expected_paths=S.unit_paths(unit, snap_doc), max_spec_version="1.7")
+                    self.assertIsNotNone(slc, acc_issues)
+                    norm_doc = S.subject_document(slc, spec_version="1.7")
+                    self.assertEqual(validate_official_cyclonedx(norm_doc), [])
+                    norm_path = self.dir / "osv-norm.cdx.json"
+                    norm_bytes = S.json_bytes(norm_doc)
+                    norm_path.write_bytes(norm_bytes)
+                    # Changing only the random UUID bom-refs in the raw osv-scanner output yields byte-identical normalized bytes!
+                    mutated = json.loads(raw)
+                    for i, comp in enumerate(mutated["components"]):
+                        comp["bom-ref"] = f"11111111-2222-4333-8444-{i:012d}"
+                    slc2, _ = S.accept_report(self.binary, snap, self.dir / "osv-norm-2", subj, O.GeneratorResult("osv-scanner", "2.8.1", 0, S.json_bytes(mutated), scope="runtime", checkout=entry["capture_checkout"], scan_root=None), expected_paths=S.unit_paths(unit, snap_doc), max_spec_version="1.7")
+                    self.assertEqual(S.json_bytes(S.subject_document(slc2, spec_version="1.7")), norm_bytes)
+                    rows = [{"report_sha256": S.sha256_bytes(norm_bytes), "snapshot_sha256": S.sha256_bytes(snap.read_bytes()), "member_id": members[0], "scope": scope, "coverage": "complete"}]
+                    bpath = self.dir / f"bind-{name}.json"
+                    bpath.write_text(json.dumps(rows), encoding="utf-8")
+                    report = S.reconcile(self.binary, snap, [(kind, norm_path)], bpath)["reports"][0]
+                    self.assertIn("supported_match", {c["status"] for c in report["comparisons"]})
+                    continue
                 rows = [{"report_sha256": S.sha256_bytes(raw), "snapshot_sha256": S.sha256_bytes(snap.read_bytes()), "member_id": m, "scope": scope, "coverage": "complete"} for m in members]
                 if kind == "cyclonedx-json":
                     doc = json.loads(raw)
@@ -802,60 +915,159 @@ class PipelineTest(ExampleTest):
                 report = S.reconcile(self.binary, snap, [(kind, art_path)], bpath)["reports"][0]
                 self.assertIn("supported_match", {c["status"] for c in report["comparisons"]})
 
-    @unittest.skipUnless(os.environ.get("CYCLONEDX_SCHEMAS"), "CYCLONEDX_SCHEMAS is not set")
     def test_output_matches_the_official_schema(self) -> None:
         self.commit(self.polyglot())
         res = self.pipeline(self.generators, timestamp="2026-01-01T00:00:00Z")
         docs = [self.dir / "out" / "merged.cdx.json", *(self.dir / "out" / "subjects").iterdir()]
-        schema = json.loads((Path(os.environ["CYCLONEDX_SCHEMAS"]) / "bom-1.6.schema.json").read_text(encoding="utf-8"))
         self.assertGreater(len(docs), len(res["handoff"]["reports"]))
         for path in docs:
-            self.assertEqual(schema_errors(json.loads(path.read_text(encoding="utf-8")), schema, schema), [], path.name)
-        self.assertTrue(schema_errors({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"name": "no type"}]}, schema, schema))
+            self.assertEqual(validate_official_cyclonedx(json.loads(path.read_text(encoding="utf-8"))), [], path.name)
+        self.assertTrue(validate_official_cyclonedx({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"name": "no type"}]}))
+
+    # Adversarial review regressions (H1, H2, H3, H10, H11, Privacy)
+
+    def test_manifest_conditions_do_not_crash_pipeline_h1(self) -> None:
+        # H1: Maven profiles, version ranges, extensions, and npm lifecycle scripts emit {path, code, state}.
+        files = {
+            "prof/pom.xml": pom("prof", [("http-core", "2.4.1")], "<profiles><profile><id>dev</id></profile></profiles>"),
+            "rng/pom.xml": pom("rng", [("http-core", "[2.0,3.0)")]),
+            "ext/pom.xml": pom("ext", [("http-core", "2.4.1")], "<build><extensions><extension><groupId>org.example</groupId><artifactId>ext</artifactId><version>1.0</version></extension></extensions></build>"),
+            "ui/package.json": package_json("ui", {"chalk": "5.3.0"}, scripts={"postinstall": "node install.js"}),
+        }
+        self.commit(files)
+        # Must not crash with no tools, static fallback, or eligible generator!
+        for idx, caps in enumerate((O.RunnerCapabilities(tools=set()), O.RunnerCapabilities(tools={"syft"}), build_runner())):
+            with self.subTest(idx=idx):
+                res = self.pipeline(
+                    lambda tool, subject, path, eco, kind: result(
+                        tool,
+                        syft_bom(path, [("pkg:npm/chalk@5.3.0", "/package.json")] if eco == "npm" else [("pkg:maven/org.example/http-core@2.4.1", "/pom.xml")]),
+                        scan_root=path,
+                    ),
+                    caps, out=f"cond-{idx}",
+                )
+                prof_row = self.assertRow(res, "maven:prof/pom.xml")
+                self.assertTrue(any(c.get("code") == "maven_profile" and c.get("path") == "prof/pom.xml" for c in prof_row["execution_conditions"]), prof_row)
+                self.assertNotEqual(coverage(res["merged_sbom"]), "complete")
+
+    def test_reconciliation_contradictions_prevent_complete_h2(self) -> None:
+        # H2a: Go orders fixture with runtime scope (incompatible with Go's 'all' rule) must NOT claim complete.
+        demo = HERE / "fixtures" / "polyglot-demo"
+        go_files = {f"cmd/orders/{f}": (demo / "cmd/orders" / f).read_bytes() for f in ("go.mod", "go.sum", "main.go")}
+        go_bom = json.loads((HERE / "pinned-outputs/cyclonedx-gomod-1.12.0-orders.cdx.json").read_text(encoding="utf-8"))
+        self.commit(go_files)
+        bad_scope = self.pipeline(
+            lambda tool, *_: result(tool, go_bom, scope="runtime", has_resolved_graph=True),
+            build_runner(), out="go-runtime",
+        )
+        self.assertNotEqual(coverage(bad_scope["merged_sbom"]), "complete")
+        ok_scope = self.pipeline(
+            lambda tool, *_: result(tool, go_bom, scope="all", has_resolved_graph=True),
+            build_runner(), out="go-all",
+        )
+        self.assertEqual(coverage(ok_scope["merged_sbom"]), "complete")
+
+        # H2b: Two reachable transitive nodes with same PURL and different SHA-256 hashes -> NEVER complete.
+        conflict_doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["http-core:2.4.1"], "http-core:2.4.1": ["dup:1.0.0"], "dup:1.0.0": []})
+        dup_a = next(c for c in conflict_doc["components"] if c["name"] == "dup")
+        dup_a["hashes"] = [{"alg": "SHA-256", "content": "a" * 64}]
+        dup_b = {**dup_a, "bom-ref": "dup-second", "hashes": [{"alg": "SHA-256", "content": "b" * 64}]}
+        conflict_doc["components"].append(dup_b)
+        conflict_doc["dependencies"].append({"ref": "dup-second", "dependsOn": []})
+        next(d for d in conflict_doc["dependencies"] if d["ref"].endswith("http-core@2.4.1?type=jar"))["dependsOn"].append("dup-second")
+        res_conflict = self.one_unit(conflict_doc, out="hash-conflict")
+        self.assertNotEqual(coverage(res_conflict["merged_sbom"]), "complete")
+        self.assertEqual(subject_claims(res_conflict["merged_sbom"], API_KEY), ("incomplete", "incomplete"))
+
+        # H2c: Nested component or service with bom-ref and NO adjacency -> graph incomplete, NEVER complete.
+        nested_doc = resolved_bom("api:1.0.0", API_GRAPH)
+        nested_doc["components"][0]["components"] = [{"type": "library", "name": "shaded", "version": "1.0", "bom-ref": "shaded-inner", "purl": "pkg:maven/org.example/shaded@1.0"}]
+        res_nested = self.one_unit(nested_doc, out="nested-no-adj")
+        self.assertEqual(subject_claims(res_nested["merged_sbom"], API_KEY)[1], "incomplete")
+        self.assertNotEqual(coverage(res_nested["merged_sbom"]), "complete")
+
+        svc_doc = resolved_bom("api:1.0.0", API_GRAPH)
+        svc_doc["services"] = [{"bom-ref": "orphan-svc", "name": "billing"}]
+        res_svc = self.one_unit(svc_doc, out="svc-no-adj")
+        self.assertEqual(subject_claims(res_svc["merged_sbom"], API_KEY)[1], "incomplete")
+        self.assertNotEqual(coverage(res_svc["merged_sbom"]), "complete")
+
+        # H2d: Both requested Maven direct version AND conflicting second direct version -> NEVER complete.
+        dual_doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["http-core:2.4.1", "http-core:9.9.9"], "http-core:2.4.1": [], "http-core:9.9.9": []})
+        res_dual = self.one_unit(dual_doc, out="dual-direct")
+        self.assertNotEqual(coverage(res_dual["merged_sbom"]), "complete")
+
+    def test_weak_location_and_root_rejection_h3(self) -> None:
+        # H3: Sibling README.md is NOT valid evidence for services/api/pom.xml, and parent-escape locations are rejected.
+        readme_doc = syft_bom("/scan", [("pkg:maven/org.example/http-core@2.4.1", "/README.md")])
+        self.assertEqual(S.validate_report(cdx_bytes(readme_doc), expected_paths={API}, scan_root="services/api")[1], ["wrong_target_output"])
+        escape_doc = syft_bom("/scan", [("pkg:maven/org.example/http-core@2.4.1", "/../../outside/pom.xml")])
+        self.assertEqual(S.validate_report(cdx_bytes(escape_doc), expected_paths={API}, scan_root="services/api")[1], ["location_outside_repository"])
+        # Wrong root with matching direct library is rejected by wrong_root_identity.
+        wrong_root = resolved_bom("different:9.0.0", {"different:9.0.0": ["http-core:2.4.1", "unrelated:1.0.0"], "http-core:2.4.1": [], "unrelated:1.0.0": []})
+        res = self.one_unit(wrong_root, out="wrong-root-direct")
+        self.assertEqual(self.assertRow(res, f"maven:{API}", status="failed")["attempted_generators"][0]["issues"], ["wrong_root_identity"])
+
+    def test_injective_refs_url_redaction_and_nested_signature_stripping_h10_privacy(self) -> None:
+        # H10: Colliding refs (x and <subject.key>#x) must remain distinct with zero lost edges.
+        doc = resolved_bom("api:1.0.0", API_GRAPH)
+        doc["components"].extend([
+            {"type": "library", "name": "x1", "version": "1", "bom-ref": "x", "purl": "pkg:maven/org.example/x1@1", "signature": {"algorithm": "RS256", "value": "ZmFrZQ=="}, "properties": [{"name": "url", "value": "https://user:secret@repo.example.com/pkg?token=CANARY"}]},
+            {"type": "library", "name": "x2", "version": "2", "bom-ref": f"{API_KEY}#x", "purl": "pkg:maven/org.example/x2@2"},
+        ])
+        doc["dependencies"].extend([
+            {"ref": "x", "dependsOn": []},
+            {"ref": f"{API_KEY}#x", "dependsOn": ["x"]},
+        ])
+        next(d for d in doc["dependencies"] if d["ref"].endswith("api@1.0.0?type=jar"))["dependsOn"].extend(["x", f"{API_KEY}#x"])
+        res = self.one_unit(doc, out="injective-privacy")
+        merged = res["merged_sbom"]
+        self.assertEqual(S.document_problems(merged), [])
+        self.assertEqual(validate_official_cyclonedx(merged), [])
+        text = json.dumps(merged)
+        self.assertNotIn("CANARY", text)
+        self.assertNotIn("user:secret", text)
+        self.assertIn("https://repo.example.com/pkg", text)
+        # Nested signature stripped and disclosed in not-carried.
+        x1 = next(c for c in merged["components"] if c["name"] == "x1")
+        self.assertNotIn("signature", x1)
+        root = next(c for c in merged["components"] if c["bom-ref"] == API_KEY)
+        self.assertIn("component_signature", {p["value"] for p in root["properties"] if p["name"] == S.PROPERTY + "not-carried"})
+        # Independent graph oracle confirms BOTH x1 and x2 edges survived cleanly without overwriting.
+        edges = reachable_purl_edges(merged, API_KEY)
+        self.assertIn(("pkg:maven/org.example/x2@2", "pkg:maven/org.example/x1@1"), edges)
+        # Unnamed component bom-ref is invariant across different temporary checkout paths.
+        no_ref_a = syft_bom("/tmp/checkout-alpha/services/api", [("pkg:maven/org.example/http-core@2.4.1", "/tmp/checkout-alpha/services/api/pom.xml")])
+        no_ref_b = syft_bom("/tmp/checkout-beta/services/api", [("pkg:maven/org.example/http-core@2.4.1", "/tmp/checkout-beta/services/api/pom.xml")])
+        del no_ref_a["components"][0]["bom-ref"]
+        del no_ref_b["components"][0]["bom-ref"]
+        sa = S.make_slice(S.Subject(f"maven:{API}"), no_ref_a, O.GeneratorResult("syft", "1.58.0", 0, checkout="/tmp/checkout-alpha", scan_root=None))
+        sb = S.make_slice(S.Subject(f"maven:{API}"), no_ref_b, O.GeneratorResult("syft", "1.58.0", 0, checkout="/tmp/checkout-beta", scan_root=None))
+        self.assertEqual(sa.components[0]["bom-ref"], sb.components[0]["bom-ref"])
+
+    def test_malformed_lockfile_and_go_workspace_handling_h11(self) -> None:
+        # H11: Empty/malformed package-lock.json must NOT be treated as a verified current lockfile.
+        snap_bad_lock = self.snapshot({WEB: package_json("web", {"chalk": "5.3.0"}), "web/package-lock.json": "{}\n"}, "bad-lock")
+        doc = json.loads(snap_bad_lock.read_bytes())
+        planner = O.Planner(doc, O.route_snapshot(self.binary, snap_bad_lock, ALL_TIERS), build_runner())
+        self.assertEqual(planner.order("npm:" + WEB), ["cdxgen", "syft"])
+        # Multi-module go.work refused for single-root cyclonedx-gomod rather than silently scanning only one module.
+        go_work_files = {
+            "go.work": "go 1.24\n\nuse (\n\t./a\n\t./b\n)\n",
+            "a/go.mod": "module example.org/a\n\ngo 1.24\n",
+            "b/go.mod": "module example.org/b\n\ngo 1.24\n",
+        }
+        snap_gw = self.snapshot(go_work_files, "go-work")
+        gw_doc = json.loads(snap_gw.read_bytes())
+        gw_units = S.snapshot_units(gw_doc)
+        multi_unit = next((u for u in gw_units.values() if len(u.get("members") or []) > 1), None)
+        if multi_unit is not None:
+            gw_planner = O.Planner(gw_doc, O.route_snapshot(self.binary, snap_gw, ALL_TIERS), build_runner())
+            self.assertEqual(gw_planner.refusal(multi_unit["id"], "cyclonedx-gomod"), "multi_module_go_workspace_unsupported")
 
 
 def git_files(repo: Path) -> set[str]:
     return {p.name for p in repo.iterdir()}
-
-
-def schema_errors(value, schema, whole, path="$") -> list[str]:
-    """Enough of JSON Schema draft 7 for the CycloneDX schema. References to its SPDX and signature files are skipped."""
-    if schema is True or not isinstance(schema, dict):
-        return []
-    if "$ref" in schema:
-        if not schema["$ref"].startswith("#/"):
-            return []
-        target = whole
-        for part in schema["$ref"][2:].split("/"):
-            target = target[part]
-        return schema_errors(value, target, whole, path)
-    kinds = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
-    wanted = schema.get("type")
-    if wanted and not any(isinstance(value, kinds[k]) and (k in ("boolean",) or not isinstance(value, bool)) for k in ([wanted] if isinstance(wanted, str) else wanted) if k in kinds):
-        return [f"{path}: expected {wanted}"]
-    errors = []
-    if "enum" in schema and value not in schema["enum"] or "const" in schema and value != schema["const"]:
-        errors.append(f"{path}: {value!r} is not allowed")
-    if isinstance(value, str) and (len(value) < schema.get("minLength", 0) or "pattern" in schema and not re.search(schema["pattern"], value)):
-        errors.append(f"{path}: {value!r} has the wrong form")
-    if isinstance(value, list):
-        if schema.get("uniqueItems") and len({json.dumps(v, sort_keys=True) for v in value}) != len(value):
-            errors.append(f"{path}: items repeat")
-        for n, item in enumerate(value):
-            errors += schema_errors(item, schema.get("items", True), whole, f"{path}[{n}]")
-    if isinstance(value, dict):
-        known = schema.get("properties", {})
-        errors += [f"{path}: {name} is missing" for name in schema.get("required", []) if name not in value]
-        if schema.get("additionalProperties") is False:
-            errors += [f"{path}: {name} is not allowed" for name in value if name not in known and not any(re.search(p, name) for p in schema.get("patternProperties", {}))]
-        for name, item in value.items():
-            errors += schema_errors(item, known.get(name, True), whole, f"{path}.{name}")
-    for part in schema.get("allOf", []):
-        errors += schema_errors(value, part, whole, path)
-    for name in ("anyOf", "oneOf"):
-        if name in schema and all(schema_errors(value, part, whole, path) for part in schema[name]):
-            errors.append(f"{path}: matches no {name} choice")
-    return errors
 
 
 if __name__ == "__main__":

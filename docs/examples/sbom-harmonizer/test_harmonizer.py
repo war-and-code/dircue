@@ -22,8 +22,8 @@ import harmonize as H  # noqa: E402
 import orchestrate as O  # noqa: E402
 import sbom_slices as S  # noqa: E402
 from example_fixtures import (  # noqa: E402
-    ALL_TIERS, ExampleTest, archive, build_runner, cdx_bytes, component_purls, coverage, csproj, package_json, pom, reachable_purl_edges, remove_tree,
-    resolved_bom, result, subject_claims, syft_bom, write_launcher,
+    ALL_TIERS, DESCRIPTORS, ExampleTest, archive, build_runner, cdx_bytes, component_purls, coverage, csproj, package_json, package_lock, pom,
+    reachable_purl_edges, reachable_purl_vertices, remove_tree, resolved_bom, result, subject_claims, syft_bom, validate_official_cyclonedx, write_launcher,
 )
 
 NUGET, NPM, GO = "pkg:nuget/{}@{}", "pkg:npm/{}@{}", "pkg:golang/example.org/{}@{}?type=module"
@@ -231,7 +231,7 @@ class HarmonizerTest(ExampleTest):
             ("nothing could run", None, "generator_unavailable"),
             ("nonzero exit", O.GeneratorResult("t", "1", 2, cdx_bytes(old)), "nonzero_exit"),
             ("empty", resolved_bom("app:1.0.0", {"app:1.0.0": []}), "empty_components"),
-            ("another project", resolved_bom("other:1.0.0", {"other:1.0.0": ["z:1.0.0"], "z:1.0.0": []}), "wrong_target_output"),
+            ("another project", resolved_bom("other:1.0.0", {"other:1.0.0": ["z:1.0.0"], "z:1.0.0": []}), "wrong_root_identity"),
         ):
             with self.subTest(label):
                 res = self.update(base, head, [self.attach(old, base, unit)], {unit: fresh})
@@ -383,7 +383,7 @@ class HarmonizerTest(ExampleTest):
         files = {f"{n}/pom.xml": pom(n, [("lib", "1.0.0")]) for n in ("api", "web")}
         base, head = self.snapshot(files, "base"), self.snapshot({**files, "api/pom.xml": pom("api", [("lib", "2.0.0")])}, "head")
         doc, roots = shared_report(*((f"maven:{n}/pom.xml", resolved_bom(f"{n}:1.0.0", {f"{n}:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})) for n in ("api", "web")))
-        inner = {"bom-ref": "y-inner", "type": "library", "name": "y-inner", "version": "9"}
+        inner = {"bom-ref": "y-inner", "type": "library", "name": "y-inner", "version": "9", "purl": "pkg:maven/org.example/y-inner@9"}
         doc["components"].append({"bom-ref": "z", "type": "library", "name": "z", "version": "9", "purl": "pkg:maven/org.example/z@9", "evidence": {"occurrences": [{"location": "web/pom.xml"}]}})
         doc["components"].append({"bom-ref": "y", "type": "library", "name": "y", "version": "9", "purl": "pkg:maven/org.example/y@9", "components": [inner]})
         doc["dependencies"].append({"ref": "z", "dependsOn": ["y-inner"]})
@@ -452,8 +452,16 @@ class HarmonizerTest(ExampleTest):
         for n in (8, 9):
             edges = reachable_purl_edges(doc, f"{unit};scope=all;framework=net{n}.0")
             self.assertEqual({b for _, b in edges}, purls("LibA:2.0.0", f"Shim:{n}", form=NUGET))
-        same = {unit: lambda d: result("t", report("2.0.0", "Shim:8"), scope="all", has_resolved_graph=True)}
-        self.assertDecision(self.update(base, head, items, same), unit, "disclose_unresolved", "configuration_generated_twice")
+        same = {unit: lambda d: result("t", report("2.0.0", "Shim:8"), scope="all", framework="net8.0", has_resolved_graph=True)}
+        res_mismatch = self.update(base, head, items, same, out="fw-mismatch")
+        # H5: net8.0 succeeds and is retained while substituted net9.0 is rejected with framework_mismatch!
+        self.assertDecision(res_mismatch, f"{unit};framework=net9.0", "disclose_unresolved", "framework_mismatch")
+        self.assertIn(f"{unit};scope=all;framework=net8.0", res_mismatch["slices"])
+        self.assertNotIn(f"{unit};scope=all;framework=net9.0", res_mismatch["slices"])
+        # Substituting win-x64 for requested linux-x64 is also rejected.
+        rt_items = [self.attach(report("1.0.0", "Shim:8"), base, unit, name="rt", scope="all", framework="net8.0", runtime="linux-x64")]
+        bad_rt = {unit: lambda d: result("t", report("2.0.0", "Shim:8"), scope="all", framework="net8.0", runtime="win-x64", has_resolved_graph=True)}
+        self.assertDecision(self.update(base, head, rt_items, bad_rt, out="rt-mismatch"), unit, "disclose_unresolved", "runtime_mismatch")
 
     # Files that no project owns
 
@@ -488,7 +496,10 @@ class HarmonizerTest(ExampleTest):
         head = self.snapshot({"good.zip": archive("in/a.jar"), "odd.zip": archive("in/b.jar", "../outside.jar"), "bad.zip": archive("in/c.jar")}, "head")
 
         def scan(name: str) -> O.GeneratorResult:
-            return result("syft", {**syft_bom(name, [("pkg:generic/x@1", "/" + name)])}, scope="all", scan_root="", has_resolved_graph=True)
+            found = [("pkg:generic/x@1", "/" + name)]
+            if name == "good.zip":
+                found.append(("pkg:generic/a@1", "/" + name + ":in/a.jar"))
+            return result("syft", {**syft_bom(name, found)}, scope="all", scan_root="", has_resolved_graph=True)
 
         res = self.update(base, head, [], {n: scan(n) for n in ("good.zip", "odd.zip")})
         self.assertDecision(res, "in/a.jar", "covered_by_parent_archive")
@@ -496,6 +507,9 @@ class HarmonizerTest(ExampleTest):
         self.assertDecision(res, "in/c.jar", "disclose_unresolved", "parent_archive_not_fully_scanned")
         doubts = {v["inventory"]: v["doubts"] for v in res["slices"].values()}
         self.assertEqual(doubts, {"complete": [], "unknown": ["archive_membership_partial"]})
+        # H7: Parent archive report with NO child evidence must leave nested child unresolved!
+        res_no_ev = self.update(base, head, [], {"good.zip": result("syft", syft_bom("good.zip", [("pkg:generic/x@1", "/good.zip")]), scope="all", scan_root="", has_resolved_graph=True)}, out="no-ev")
+        self.assertDecision(res_no_ev, "in/a.jar", "disclose_unresolved", "parent_report_lacks_child_evidence")
 
     def test_mixed_change_is_judged_subject_by_subject(self) -> None:
         jars = {f"vendor/extra-{n}.jar": self.jar(f"extra-{n}", "1.0.0") for n in range(6)}
@@ -525,10 +539,11 @@ class HarmonizerTest(ExampleTest):
         files_b = {"api/pom.xml": pom("api", [("lib", "2.0.0")]), "README.md": "branch-b"}
         files_c = {"api/pom.xml": pom("api", [("lib", "1.0.0")]), "README.md": "branch-c-reverted"}
 
-        # Populate cache from branch A via orchestrate.run_pipeline.
+        # Populate cache from branch A via orchestrate.run_pipeline with real tool_digest + argv.
         self.commit(files_a)
+        tool_sha = "a" * 64
         self.pipeline(
-            lambda tool, *_: result(tool, resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []}), has_resolved_graph=True),
+            lambda tool, *_: result(tool, resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []}), has_resolved_graph=True, tool_digest=tool_sha),
             out="base-a",
             cache_dir=cache_dir,
             freshness_bucket="2026-W52",
@@ -542,7 +557,7 @@ class HarmonizerTest(ExampleTest):
             out="cache-hit",
             cache_dir=cache_dir,
             cache_tool="cyclonedx-maven-plugin",
-            cache_tool_digest="1.0.0",
+            cache_tool_digest=tool_sha,
             freshness_bucket="2026-W52",
         )
         self.assertDecision(res_hit, unit, "cache_hit_unit", "complete_fingerprint_cache_hit")
@@ -550,24 +565,71 @@ class HarmonizerTest(ExampleTest):
         self.assertEqual(coverage(res_hit["harmonized_sbom"]), "complete")
         self.assertEqual(res_hit["post_merge_reconciliation"]["summary"]["unique_matches"], 1)
 
-        # Different freshness bucket, freshness_ok=False, directory scan (ancestor_inputs_uninspected),
-        # or moving -SNAPSHOT version MUST refuse the cache!
+        # Mutation checks (Claude 3.11):
+        # 1. Different freshness bucket refuses cache;
         res_stale = self.update(
             snap_b, snap_c, [],
             {unit: resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})},
             out="cache-miss-bucket",
             cache_dir=cache_dir,
             cache_tool="cyclonedx-maven-plugin",
-            cache_tool_digest="1.0.0",
+            cache_tool_digest=tool_sha,
             freshness_bucket="2027-W01",
         )
         self.assertDecision(res_stale, unit, "regenerate_unit")
         self.assertEqual(self.calls, [unit])
+        # 2. freshness_ok=False (--baseline-expired) refuses cache too!
+        res_exp = self.update(
+            snap_b, snap_c, [],
+            {unit: resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})},
+            out="cache-miss-expired",
+            freshness_ok=False,
+            cache_dir=cache_dir,
+            cache_tool="cyclonedx-maven-plugin",
+            cache_tool_digest=tool_sha,
+            freshness_bucket="2026-W52",
+        )
+        self.assertDecision(res_exp, unit, "regenerate_unit")
+        # 3. Corrupt/truncated .meta.json or altered cached .cdx.json checksum is treated as a clean miss (no crash!).
+        meta_file = next(p for p in cache_dir.glob("*.meta.json") if json.loads(p.read_text(encoding="utf-8")).get("freshness_bucket") == "2026-W52")
+        orig_meta = meta_file.read_bytes()
+        meta_file.write_text("{truncated", encoding="utf-8")
+        res_corrupt = self.update(
+            snap_b, snap_c, [],
+            {unit: resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})},
+            out="cache-corrupt-meta",
+            cache_dir=cache_dir, cache_read_only=True,
+            cache_tool="cyclonedx-maven-plugin", cache_tool_digest=tool_sha, freshness_bucket="2026-W52",
+        )
+        self.assertDecision(res_corrupt, unit, "regenerate_unit")
+        meta_file.write_bytes(orig_meta)
+        cdx_file = meta_file.with_name(meta_file.name.replace(".meta.json", ".cdx.json"))
+        orig_cdx = cdx_file.read_bytes()
+        cdx_file.write_bytes(orig_cdx + b" ")
+        res_tamper = self.update(
+            snap_b, snap_c, [],
+            {unit: resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})},
+            out="cache-tamper-cdx",
+            cache_dir=cache_dir, cache_read_only=True,
+            cache_tool="cyclonedx-maven-plugin", cache_tool_digest=tool_sha, freshness_bucket="2026-W52",
+        )
+        self.assertDecision(res_tamper, unit, "regenerate_unit")
+        cdx_file.write_bytes(orig_cdx)
 
+        # 4. Incomplete fingerprint, directory scan, empty tool_digest, and ALL floating versions refuse cache keys!
         dir_snap = json.loads(self.snapshot(files_c, "dir-c", source="directory").read_bytes())
-        self.assertIsNone(S.unit_cache_key(dir_snap, S.snapshot_units(dir_snap)[unit], tool="t", tool_digest="1"))
-        snap_mov = json.loads(self.snapshot({"api/pom.xml": pom("api", [("lib", "1.0.0-SNAPSHOT")])}, "mov").read_bytes())
-        self.assertIsNone(S.unit_cache_key(snap_mov, S.snapshot_units(snap_mov)[unit], tool="t", tool_digest="1"))
+        self.assertIsNone(S.unit_cache_key(dir_snap, S.snapshot_units(dir_snap)[unit], tool="t", tool_digest=tool_sha))
+        self.assertIsNone(S.unit_cache_key(json.loads(snap_c.read_bytes()), S.snapshot_units(json.loads(snap_c.read_bytes()))[unit], tool="t", tool_digest=""))
+        for label, bad_files, bad_unit in (
+            ("maven-snapshot", {"api/pom.xml": pom("api", [("lib", "1.0.0-SNAPSHOT")])}, unit),
+            ("maven-range", {"api/pom.xml": pom("api", [("lib", "[1.0,2.0)")])}, unit),
+            ("maven-latest", {"api/pom.xml": pom("api", [("lib", "LATEST")])}, unit),
+            ("nuget-wildcard", {"app/App.csproj": csproj({"LibA": "2.*"})}, "nuget:app/App.csproj"),
+            ("npm-unlocked-caret", {"web/package.json": package_json("web", {"chalk": "^5.3.0"})}, "npm:web/package.json"),
+        ):
+            with self.subTest(floating=label):
+                s = json.loads(self.snapshot(bad_files, f"flt-{label}").read_bytes())
+                self.assertIsNone(S.unit_cache_key(s, S.snapshot_units(s)[bad_unit], tool="t", tool_digest=tool_sha))
 
     # Command line
 
@@ -589,6 +651,289 @@ class HarmonizerTest(ExampleTest):
         self.assertEqual((code, json.loads(text.getvalue())["decisions"]), (0, {"carry_forward_unit": 1, "regenerate_unit": 1}))
         doc = json.loads((self.dir / "out" / "harmonized.cdx.json").read_text(encoding="utf-8"))
         self.assertEqual(component_purls(doc), purls("web:1.0.0", "lib:1.0.0") | {"pkg:maven/org.example/lib@2.0.0"})
+        # Overlapping output/base/repo is rejected by harmonizer CLI too (Claude 3.11).
+        with self.assertRaisesRegex(ValueError, "outside the repository"):
+            H.main(["--dircue", str(self.binary), "--base", str(self.dir / "base"), "--out", str(self.dir / "base" / "nested"), "--tool", f"syft={launcher}", str(self.repo)])
+
+    # Adversarial review regressions (H3, H4, H5, H6, H8, H9, H10, H11, Claude 2.1-2.10, Final Scenario)
+
+    def test_verbatim_shortcut_never_retains_removed_service_or_incomplete_graph_h4(self) -> None:
+        api, web = "maven:api/pom.xml", "maven:web/pom.xml"
+        files = {f"{n}/pom.xml": pom(n, [("lib" if n == "api" else "exclusive", "1.0.0")]) for n in ("api", "web")}
+        base = self.snapshot(files, "base")
+        head = self.snapshot({"api/pom.xml": files["api/pom.xml"]}, "head")
+        doc, roots = shared_report(
+            (api, resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})),
+            (web, resolved_bom("web:1.0.0", {"web:1.0.0": ["exclusive:1.0.0"], "exclusive:1.0.0": []})),
+        )
+        next(c for c in doc["components"] if c["name"] == "exclusive")["evidence"] = {"occurrences": [{"location": "web/pom.xml"}]}
+        doc["compositions"] = [{"aggregate": "complete"}]
+        # Only api root is mapped; web is deleted at head. Verbatim shortcut MUST NOT fire!
+        res = self.update(base, head, [self.attach(doc, base, api, web, root_refs={api: roots[api]})], out="h4-removed")
+        self.assertFalse(res["verbatim_reuse"])
+        self.assertNotIn("pkg:maven/org.example/exclusive@1.0.0?type=jar", component_purls(res["harmonized_sbom"]))
+        self.assertDecision(res, web, "retire_removed_unit")
+        # Producer claims complete while leaf adjacency is missing -> MUST NOT reuse verbatim!
+        no_leaf = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"]}, compositions=[{"aggregate": "complete"}])
+        res_nl = self.update(head, head, [self.attach(no_leaf, head, api, name="nl")], out="h4-noleaf")
+        self.assertFalse(res_nl["verbatim_reuse"])
+        self.assertNotEqual(coverage(res_nl["harmonized_sbom"]), "complete")
+
+    def test_single_baseline_missing_root_and_member_ids_h3(self) -> None:
+        api = "maven:api/pom.xml"
+        base = self.snapshot({"api/pom.xml": pom("api", [("lib", "1.0.0")])}, "base")
+        doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        # Explicit nonexistent root_ref on a single-subject baseline MUST be refused.
+        bad_root = self.attach(doc, base, api, root_refs={api: "nonexistent-root-ref"})
+        res = self.update(base, base, [bad_root], {api: doc}, out="h3-missing-root")
+        self.assertDecision(res, api, "regenerate_unit", "baseline_root_missing")
+        # Member-only baseline attachment resolves unambiguously to its owning unit.
+        member_only = H.BaselineAttachment(
+            path=bad_root.path, member_ids=["api/pom.xml"],
+            snapshot_sha256=S.sha256_bytes(base.read_bytes()), coverage="complete", tool="t", tool_version="1.0.0",
+        )
+        res_m = self.update(base, base, [member_only], out="h3-member-only")
+        self.assertDecision(res_m, api, "carry_forward_unit")
+        # Mismatched member_ids alongside unit_ids is refused.
+        bad_m = self.attach(doc, base, api, member_ids=["other/pom.xml"])
+        res_bm = self.update(base, base, [bad_m], {api: doc}, out="h3-bad-member")
+        self.assertDecision(res_bm, api, "regenerate_unit", "baseline_member_list_mismatch")
+
+    def test_second_member_context_change_is_detected_h5(self) -> None:
+        parent_pom = '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version><packaging>pom</packaging><modules><module>m1</module><module>m2</module></modules></project>\n'
+        child = lambda name: f'<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><parent><groupId>org.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent><artifactId>{name}</artifactId><dependencies><dependency><groupId>org.example</groupId><artifactId>lib</artifactId><version>1.0.0</version></dependency></dependencies></project>\n'
+        files = {"pom.xml": parent_pom, "m1/pom.xml": child("m1"), "m2/pom.xml": child("m2")}
+        ctx_base = self.dir / "ctx-base.json"
+        ctx_head = self.dir / "ctx-head.json"
+        ctx_base.write_text(json.dumps([
+            {"kind": "member", "id": "m1/pom.xml", "scope": "runtime", "sha256": "1" * 64},
+            {"kind": "member", "id": "m2/pom.xml", "scope": "runtime", "sha256": "1" * 64},
+        ]), encoding="utf-8")
+        ctx_head.write_text(json.dumps([
+            {"kind": "member", "id": "m1/pom.xml", "scope": "runtime", "sha256": "1" * 64},
+            {"kind": "member", "id": "m2/pom.xml", "scope": "runtime", "sha256": "2" * 64},
+        ]), encoding="utf-8")
+        base = self.snapshot(files, "base", context_file=ctx_base)
+        head = self.snapshot(files, "head", context_file=ctx_head)
+        unit = "maven:pom.xml"
+        doc = resolved_bom("reactor:1.0.0", {"reactor:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        item = self.attach(doc, base, unit, member_contexts=(("m1/pom.xml", "1" * 64), ("m2/pom.xml", "1" * 64)))
+        res = self.update(base, head, [item], {unit: doc}, out="h5-member-ctx")
+        self.assertDecision(res, unit, "regenerate_unit", "context_differs_or_unproven")
+        self.assertEqual(self.calls, [unit])
+
+    def test_deleted_loose_jar_inside_unchanged_unit_dir_invalidates_directory_scan_h6(self) -> None:
+        unit = "maven:api/pom.xml"
+        files_a = {"api/pom.xml": pom("api", [("core", "1.0.0")]), "api/lib/vendored.jar": self.jar("vendored", "1.0.0")}
+        files_b = {"api/pom.xml": files_a["api/pom.xml"]}
+        base = self.snapshot(files_a, "base")
+        head = self.snapshot(files_b, "head")
+        # Baseline produced by static directory scanner (syft) saw both core and vendored.jar.
+        old_api = syft_bom("/scan", [("pkg:maven/org.example/core@1.0.0", "/pom.xml"), ("pkg:maven/org.example/vendored@1.0.0", "/lib/vendored.jar")])
+        new_api = syft_bom("/scan", [("pkg:maven/org.example/core@1.0.0", "/pom.xml")])
+        targets = {e["path"]: e["id"] for e in json.loads(base.read_bytes())["targets"]["entries"]}
+        old_jar = syft_bom("vendored.jar", [("pkg:maven/org.example/vendored@1.0.0", "/vendored.jar")])
+        items = [
+            self.attach(old_api, base, unit, name="api", tool="syft", scan_root="api", coverage="unknown"),
+            self.attach(old_jar, base, name="jar", target_ids=[targets["api/lib/vendored.jar"]], scope="all", tool="syft", scan_root="api/lib", coverage="unknown"),
+        ]
+        res = self.update(base, head, items, {unit: result("syft", new_api, scan_root="api")}, out="h6-jar")
+        self.assertDecision(res, unit, "regenerate_unit", "nested_standalone_target_changed")
+        self.assertNotIn("pkg:maven/org.example/vendored@1.0.0", component_purls(res["harmonized_sbom"]))
+
+    def test_cli_cache_hit_provenance_upgrade_and_17_baseline_under_16_h8_h9_h11(self) -> None:
+        # Full CLI A -> B -> C test:
+        #   A: web/package.json (chalk 5.3.0) + api/pom.xml (lib 1.0.0) -> orchestrate.main populates cache & bundle A
+        #   B: api/pom.xml changed to lib 2.0.0 -> harmonize.main regenerates api, carries web -> bundle B
+        #   C: api/pom.xml reverted to lib 1.0.0 -> harmonize.main --base B --cache-dir --cache-read-only hits cache with ZERO invocations!
+        files_a = {"api/pom.xml": pom("api", [("lib", "1.0.0")]), "web/package.json": package_json("web", {"chalk": "5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"})}
+        files_b = {**files_a, "api/pom.xml": pom("api", [("lib", "2.0.0")])}
+        script = self.dir / "cli_syft.py"
+        counter = self.dir / "runs.txt"
+        script.write_text(
+            "import json, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "ctr = pathlib.Path(sys.argv[1])\n"
+            "ctr.write_text(str(int(ctr.read_text()) + 1 if ctr.exists() else 1))\n"
+            "target = next(a for a in args if a.startswith('dir:'))[4:]\n"
+            "out = pathlib.Path(next(a for a in args if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
+            "if target.endswith('/api'):\n"
+            "    ver = '2.0.0' if '2.0.0' in (pathlib.Path(target) / 'pom.xml').read_text() else '1.0.0'\n"
+            "    purls = [(f'pkg:maven/org.example/lib@{ver}', '/api/pom.xml')]\n"
+            "else:\n"
+            "    purls = [('pkg:npm/chalk@5.3.0', '/web/package-lock.json')]\n"
+            "comps = [{'type':'library','bom-ref':p,'name':p.split('@')[0].split('/')[-1],'version':p.split('@')[1],'purl':p,'properties':[{'name':'syft:location:0:path','value':loc}]} for p, loc in purls]\n"
+            "doc = {'bomFormat':'CycloneDX','specVersion':'1.6','version':1,'metadata':{'component':{'type':'file','bom-ref':'root','name':target}},'components':comps}\n"
+            "out.write_text(json.dumps(doc), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        launcher = write_launcher(self.dir, "syft", sys.executable, script, counter)
+        cache_dir = self.dir / "cli-cache"
+        self.commit(files_a)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(O.main(["--dircue", str(self.binary), "--tool", f"syft={launcher}", "--cache-dir", str(cache_dir), "--freshness-bucket", "2026-W52", "--out", str(self.dir / "bundle-a"), str(self.repo)]), 0)
+        self.assertEqual(int(counter.read_text()), 2)
+        bundle_a = O.read_bundle(self.dir / "bundle-a")
+        snap_a_sha = bundle_a["snapshot"]["sha256"]
+
+        self.commit(files_b)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(H.main(["--dircue", str(self.binary), "--base", str(self.dir / "bundle-a"), "--tool", f"syft={launcher}", "--cache-dir", str(cache_dir), "--freshness-bucket", "2026-W52", "--out", str(self.dir / "bundle-b"), str(self.repo)]), 0)
+        self.assertEqual(int(counter.read_text()), 3)  # only api regenerated
+
+        # H9: Relocate bundle-b, verify original generation_record for web still points back to snapshot A AND reports/ is intact!
+        moved_b = (self.dir / "bundle-b").rename(self.dir / "bundle-b-moved")
+        b_meta = O.read_bundle(moved_b)
+        web_rep = next(r for r in b_meta["reports"] if r["subject_id"] == "npm:web/package.json")
+        self.assertEqual(web_rep["generation_record"]["origin_snapshot_sha256"], snap_a_sha)
+        self.assertTrue((moved_b / web_rep["original_report_path"]).is_file())
+        # Tampering with reports/<orig_sha>.json causes read_bundle to fail!
+        orig_raw_path = moved_b / web_rep["original_report_path"]
+        orig_raw_bytes = orig_raw_path.read_bytes()
+        orig_raw_path.write_bytes(orig_raw_bytes + b" ")
+        with self.assertRaisesRegex(ValueError, "original_report_sha256"):
+            O.read_bundle(moved_b)
+        orig_raw_path.write_bytes(orig_raw_bytes)
+
+        # C: revert api back to 1.0.0; PR lane uses --cache-read-only and hits A's cache entry with ZERO invocations!
+        self.commit(files_a)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(H.main(["--dircue", str(self.binary), "--base", str(moved_b), "--tool", f"syft={launcher}", "--cache-dir", str(cache_dir), "--cache-read-only", "--freshness-bucket", "2026-W52", "--out", str(self.dir / "bundle-c"), str(self.repo)]), 0)
+        self.assertEqual(int(counter.read_text()), 3)  # ZERO new generator calls!
+        self.assertEqual(json.loads(buf.getvalue())["decisions"], {"cache_hit_unit": 1, "carry_forward_unit": 1})
+
+        # Claude 2.7: Upgrading syft version in descriptor invalidates carry-forward so output matches fresh run!
+        upgraded_desc = self.dir / "upgraded-tiers.json"
+        desc_data = json.loads(ALL_TIERS.read_text(encoding="utf-8"))
+        for d in desc_data["descriptors"]:
+            if d["tool"] == "syft":
+                d["tool_version"] = "1.60.0"
+        upgraded_desc.write_text(json.dumps(desc_data), encoding="utf-8")
+        buf_up = io.StringIO()
+        with redirect_stdout(buf_up):
+            self.assertEqual(H.main(["--dircue", str(self.binary), "--descriptor", str(upgraded_desc), "--base", str(self.dir / "bundle-a"), "--tool", f"syft={launcher}", "--out", str(self.dir / "bundle-up"), str(self.repo)]), 0)
+        self.assertEqual(json.loads(buf_up.getvalue())["decisions"], {"regenerate_unit": 2})
+
+        # Claude 2.10: A CycloneDX 1.7 baseline updated under --spec-version 1.6 must NOT crash with a traceback.
+        snap_17 = self.snapshot({"api/pom.xml": pom("api", [("lib", "1.0.0")])}, "snap-17")
+        doc_17 = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []}, specVersion="1.7")
+        res_17_to_16 = self.update(snap_17, snap_17, [self.attach(doc_17, snap_17, "maven:api/pom.xml", name="b17")], out="downgrade-safe", spec_version="1.6")
+        self.assertDecision(res_17_to_16, "maven:api/pom.xml", "disclose_unresolved", "baseline_spec_newer_than_target_spec")
+        self.assertEqual(validate_official_cyclonedx(res_17_to_16["harmonized_sbom"]), [])
+
+    def test_go_source_edit_invalidates_source_reading_baseline_claude_28(self) -> None:
+        # Claude 2.8: cyclonedx-gomod reads .go imports, which dircue's go.mod/go.sum fingerprint does not hash.
+        demo = HERE.parent / "sbom-pipeline" / "fixtures" / "polyglot-demo"
+        files_a = {f"cmd/orders/{f}": (demo / "cmd/orders" / f).read_bytes() for f in ("go.mod", "go.sum", "main.go")}
+        files_b = {**files_a, "cmd/orders/main.go": b"package main\nfunc main() {}\n"}
+        self.commit(files_a)
+        go_bom = json.loads((HERE.parent / "sbom-pipeline/pinned-outputs/cyclonedx-gomod-1.12.0-orders.cdx.json").read_text(encoding="utf-8"))
+        self.pipeline(lambda tool, *_: result(tool, go_bom, scope="all", has_resolved_graph=True, tool_digest="b" * 64), build_runner(), out="go-base")
+        base_snap, baselines = H.baselines_from_bundle(self.dir / "go-base")
+        head_snap = self.snapshot(files_b, "go-head")
+        # dircue sees go:cmd/orders/go.mod unchanged, yet unit_git_tree changed -> harmonizer detects unit_source_tree_changed!
+        res = self.update(base_snap, head_snap, baselines, out="go-after-edit", repo_root=self.repo)
+        self.assertDecision(res, "go:cmd/orders/go.mod", "disclose_unresolved", "unit_source_tree_changed")
+
+    def test_cross_slice_provides_loss_is_disclosed_h10(self) -> None:
+        api, web, new = "maven:api/pom.xml", "maven:web/pom.xml", "maven:new/pom.xml"
+        files = {f"{n}/pom.xml": pom(n, [("lib", "1.0.0")]) for n in ("api", "web")}
+        base = self.snapshot(files, "base")
+        head = self.snapshot({**files, "new/pom.xml": pom("new", [])}, "head")
+        doc, roots = shared_report(*((f"maven:{n}/pom.xml", resolved_bom(f"{n}:1.0.0", {f"{n}:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})) for n in ("api", "web")))
+        next(d for d in doc["dependencies"] if d["ref"] == roots[api])["provides"] = [roots[web]]
+        res = self.update(base, head, [self.attach(doc, base, api, web, root_refs=roots)], {new: resolved_bom("new:1.0.0", {"new:1.0.0": []})}, out="provides-loss")
+        self.assertIn("cross_slice_provides_dropped", res["slices"][api + ";scope=runtime"]["gaps"])
+        self.assertEqual(coverage(res["harmonized_sbom"]), "incomplete")
+
+    def test_end_to_end_polyglot_reactor_jar_multiframework_independent_oracle(self) -> None:
+        # Astra final scenario: profiled Maven reactor + nested loose JAR + two-framework .NET across A -> B -> C,
+        # verified with independent graph-edge oracle AND official CycloneDX schema validation.
+        parent = '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version><packaging>pom</packaging><profiles><profile><id>prod</id></profile></profiles><modules><module>svc-a</module><module>svc-b</module></modules></project>\n'
+        mod = lambda n: f'<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><parent><groupId>org.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent><artifactId>{n}</artifactId><dependencies><dependency><groupId>org.example</groupId><artifactId>core</artifactId><version>1.0.0</version></dependency></dependencies></project>\n'
+        files_a = {
+            "reactor/pom.xml": parent, "reactor/svc-a/pom.xml": mod("svc-a"), "reactor/svc-b/pom.xml": mod("svc-b"),
+            "web/package.json": package_json("web", {"chalk": "5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"}),
+            "dotnet/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0"),
+            "vendor/ext.jar": self.jar("ext", "1.0.0"),
+        }
+        files_b = {
+            **{k: v for k, v in files_a.items() if k not in ("web/package.json", "web/package-lock.json", "vendor/ext.jar")},
+            "dotnet/App.csproj": csproj({"LibA": "2.0.0"}, "net8.0;net9.0"),
+        }
+        files_c = {**files_b, "dotnet/App.csproj": csproj({"LibA": "1.0.0"}, "net8.0;net9.0")}
+
+        ctx_a = self.dir / "ctx-a.json"
+        ctx_b = self.dir / "ctx-b.json"
+        ctx_a.write_text(json.dumps([
+            {"kind": "member", "id": "reactor/svc-a/pom.xml", "scope": "runtime", "sha256": "1" * 64},
+            {"kind": "member", "id": "reactor/svc-b/pom.xml", "scope": "runtime", "sha256": "1" * 64},
+        ]), encoding="utf-8")
+        ctx_b.write_text(json.dumps([
+            {"kind": "member", "id": "reactor/svc-a/pom.xml", "scope": "runtime", "sha256": "1" * 64},
+            {"kind": "member", "id": "reactor/svc-b/pom.xml", "scope": "runtime", "sha256": "9" * 64},
+        ]), encoding="utf-8")
+
+        snap_a = self.snapshot(files_a, "snap-a", context_file=ctx_a)
+        snap_b = self.snapshot(files_b, "snap-b", context_file=ctx_b)
+        snap_c = self.snapshot(files_c, "snap-c", context_file=ctx_b)
+
+        dn_unit = "nuget:dotnet/App.csproj"
+        rx_unit = "maven:reactor/pom.xml"
+        web_unit = "npm:web/package.json"
+        dn_doc = lambda v, fw: resolved_bom("App:1.0.0", {"App:1.0.0": [f"LibA:{v}"], f"LibA:{v}": [f"Shim:{fw}"], f"Shim:{fw}": []}, NUGET)
+        rx_doc = resolved_bom("reactor:1.0.0", {"reactor:1.0.0": ["core:1.0.0"], "core:1.0.0": []})
+        web_doc = resolved_bom("web:1.0.0", {"web:1.0.0": ["chalk:5.3.0"], "chalk:5.3.0": []}, NPM)
+        jar_id = next(e["id"] for e in json.loads(snap_a.read_bytes())["targets"]["entries"] if e["path"] == "vendor/ext.jar")
+        jar_doc = syft_bom("ext.jar", [("pkg:maven/org.example/ext@1.0.0", "/ext.jar")])
+
+        tool_sha = "c" * 64
+        cache_dir = self.dir / "e2e-cache"
+        base_items = [
+            self.attach(rx_doc, snap_a, rx_unit, name="rx", member_contexts=(("reactor/svc-a/pom.xml", "1" * 64), ("reactor/svc-b/pom.xml", "1" * 64))),
+            self.attach(web_doc, snap_a, web_unit, name="web"),
+            self.attach(dn_doc("1.0.0", "8"), snap_a, dn_unit, name="dn8", scope="all", framework="net8.0"),
+            self.attach(dn_doc("1.0.0", "9"), snap_a, dn_unit, name="dn9", scope="all", framework="net9.0"),
+            self.attach(jar_doc, snap_a, name="jar", target_ids=[jar_id], scope="all", scan_root="vendor", coverage="unknown"),
+        ]
+        # Prime cache with A's dotnet slices so C's revert can hit cache!
+        cache = S.FingerprintCache(cache_dir)
+        snap_a_doc = json.loads(snap_a.read_bytes())
+        for fw, n in (("net8.0", "8"), ("net9.0", "9")):
+            subj = O.subject_for_unit(snap_a_doc, S.snapshot_units(snap_a_doc)[dn_unit], "all", fw)
+            slc = S.make_slice(subj, dn_doc("1.0.0", n), result("t", dn_doc("1.0.0", n), scope="all", framework=fw, has_resolved_graph=True, tool_digest=tool_sha), report_sha256="d" * 64)
+            ck = S.unit_cache_key(snap_a_doc, S.snapshot_units(snap_a_doc)[dn_unit], tool="t", tool_digest=tool_sha, scope="all", framework=fw, freshness_bucket="2026-W52")
+            if ck:
+                cache.store(ck, slc, tool_digest=tool_sha, freshness_bucket="2026-W52")
+
+        fresh_b = {
+            rx_unit: result("t", rx_doc, has_resolved_graph=True, tool_digest=tool_sha),
+            dn_unit: lambda d: result("t", dn_doc("2.0.0", d["framework"][3]), scope="all", framework=d["framework"], has_resolved_graph=True, tool_digest=tool_sha),
+        }
+        res_b = self.update(snap_a, snap_b, base_items, fresh_b, out="e2e-b", cache_dir=cache_dir, cache_tool="t", cache_tool_digest=tool_sha, freshness_bucket="2026-W52")
+        self.assertDecision(res_b, web_unit, "retire_removed_unit")
+        self.assertDecision(res_b, "vendor/ext.jar", "remove_standalone_target")
+        self.assertDecision(res_b, rx_unit, "regenerate_unit", "context_differs_or_unproven")
+        self.assertDecision(res_b, dn_unit, "regenerate_unit", "unit_changed")
+        # Independent graph oracle checks exact vertices & edges per root at B AND official CycloneDX schema passes!
+        self.assertEqual(validate_official_cyclonedx(res_b["harmonized_sbom"]), [])
+        self.assertEqual(reachable_purl_vertices(res_b["harmonized_sbom"], f"{dn_unit};scope=all;framework=net8.0"), purls("App:1.0.0", "LibA:2.0.0", "Shim:8", form=NUGET))
+        self.assertEqual(reachable_purl_vertices(res_b["harmonized_sbom"], f"{dn_unit};scope=all;framework=net9.0"), purls("App:1.0.0", "LibA:2.0.0", "Shim:9", form=NUGET))
+        self.assertNotIn("pkg:maven/org.example/ext@1.0.0", component_purls(res_b["harmonized_sbom"]))
+        # Profiled reactor has unevaluated maven_profile condition -> never falsely stamped complete!
+        self.assertNotEqual(coverage(res_b["harmonized_sbom"]), "complete")
+
+        # Relocate bundle B, revert dotnet to 1.0.0 at C -> reactor carries forward AND dotnet hits A's cache with ZERO calls!
+        moved_b = (self.dir / "e2e-b").rename(self.dir / "e2e-b-relocated")
+        b_snap, b_items = H.baselines_from_bundle(moved_b)
+        res_c = self.update(b_snap, snap_c, b_items, {}, out="e2e-c", cache_dir=cache_dir, cache_read_only=True, cache_tool="t", cache_tool_digest=tool_sha, freshness_bucket="2026-W52")
+        self.assertEqual(self.calls, [])
+        self.assertDecision(res_c, rx_unit, "carry_forward_unit")
+        self.assertDecision(res_c, dn_unit, "cache_hit_unit", "complete_fingerprint_cache_hit")
+        self.assertEqual(validate_official_cyclonedx(res_c["harmonized_sbom"]), [])
+        self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], f"{dn_unit};scope=all;framework=net8.0"), purls("App:1.0.0", "LibA:1.0.0", "Shim:8", form=NUGET))
+        self.assertEqual(reachable_purl_vertices(res_c["harmonized_sbom"], f"{dn_unit};scope=all;framework=net9.0"), purls("App:1.0.0", "LibA:1.0.0", "Shim:9", form=NUGET))
 
 
 if __name__ == "__main__":
