@@ -179,6 +179,27 @@ func TestLockfileStates(t *testing.T) {
 			"pub:k/pubspec.yaml":                "pub default indeterminate >k/pubspec.lock ?ancestor_workspace_uninspected",
 			"composer:l/vendor/x/composer.json": "composer default indeterminate >l/vendor/x/composer.lock ?vendored_source",
 		}},
+		{"angular libraries", map[string]string{
+			"package.json": `{"dependencies":{"@angular/core":"19"}}`, "package-lock.json": `{"lockfileVersion":3,"packages":{}}`,
+			"angular.json":              `{"projects":{"app":{"root":""},"lib":{"root":"projects/lib"}}}`,
+			"projects/lib/package.json": `{"peerDependencies":{"@angular/core":"19"},"dependencies":{"tslib":"2"}}`,
+			"functions/package.json":    `{"dependencies":{"express":"4"}}`,
+			"bad/angular.json":          "{", "bad/lib/package.json": `{"dependencies":{"tslib":"2"}}`,
+		}, map[string]string{
+			"npm:package.json":              "npm default observed =package-lock.json",
+			"npm:projects/lib/package.json": "npm default indeterminate >projects/lib/package-lock.json ?package_manager_assumed,possible_owner_elsewhere",
+			"npm:functions/package.json":    "npm default missing >functions/package-lock.json ?package_manager_assumed",
+			"npm:bad/lib/package.json":      "npm default indeterminate >bad/lib/package-lock.json ?package_manager_assumed,possible_owner_elsewhere",
+		}},
+		{"unity packages", map[string]string{
+			"Packages/manifest.json": `{"dependencies":{"com.unity.ugui":"1.0.0"}}`, "Packages/com.example.tool/package.json": `{"name":"com.example.tool","unity":"2022.3","dependencies":{"com.example.base":"1.0.0"}}`,
+			"tool/package.json": `{"dependencies":{"com.unity.mathematics":"1.2.6"}}`, "plain/package.json": `{"name":"com.example.tool","unity":"2022.3"}`,
+		}, map[string]string{
+			"unity:Packages/manifest.json":               "unity default missing >Packages/packages-lock.json",
+			"npm:Packages/com.example.tool/package.json": "npm default indeterminate >Packages/com.example.tool/package-lock.json ?package_manager_assumed,possible_owner_elsewhere",
+			"npm:tool/package.json":                      "npm default indeterminate >tool/package-lock.json ?package_manager_assumed,possible_owner_elsewhere",
+			"npm:plain/package.json":                     "npm default not_applicable ?no_declared_dependencies",
+		}},
 		{"byte order mark", map[string]string{
 			"a/package.json": "\ufeff{\"packageManager\":\"npm@10.0.0\",\"dependencies\":{\"x\":\"1\"}}", "b/composer.json": "\ufeff{\"require\":{\"a/b\":\"1\"}}",
 			"c/Cargo.toml": "\ufeff[package]\nname='c'\nversion='1.0.0'\n[dependencies]\nserde='1'\n", "d/deno.json": "\ufeff{\"imports\":{\"a\":\"jsr:@a/b@1\"}}",

@@ -263,6 +263,15 @@ func (a *adapterInventory) nodeLock(p *adapterPlan) lockEvidence {
 	}
 	names := nodeLocks[manager]
 	e.slots = []lockSlot{p.slot(root, needs, names[0], names[1:]...)}
+	if a.angularProject(root) {
+		// The workspace root installs its libraries. Their own manifests only
+		// describe what gets published.
+		e.doubt("possible_owner_elsewhere")
+	}
+	if pkg.unity {
+		// The project that uses the package holds packages-lock.json.
+		e.doubt("possible_owner_elsewhere")
+	}
 	split := a.nodeLockSettings(p, &e, pkg)
 	if !pkg.workspace && (len(pkg.workspaceRefs) > 0 || pkg.catalogRefs) {
 		e.doubt("workspace_root_unobserved")
@@ -356,6 +365,50 @@ type rushLockfile struct {
 	path string
 	// guess means that rush.json does not name one supported manager.
 	guess bool
+}
+
+// angularProject reports whether the nearest enclosing angular.json lists root
+// as one of its projects. It assumes so when that file cannot be read.
+func (a *adapterInventory) angularProject(root string) bool {
+	for dir := root; dir != "."; {
+		dir = path.Dir(dir)
+		if a.lockWork--; a.lockWork < 0 {
+			break
+		}
+		name := path.Join(dir, "angular.json")
+		if !a.has(name) {
+			continue
+		}
+		roots, known := a.angular[name]
+		if !known {
+			roots = a.readAngular(name)
+			if a.angular == nil {
+				a.angular = map[string]map[string]bool{}
+			}
+			a.angular[name] = roots
+		}
+		return roots == nil || roots[root]
+	}
+	return false
+}
+
+func (a *adapterInventory) readAngular(name string) map[string]bool {
+	doc, err := declarations.ValidateJSONC(a.files[name].Data)
+	if err != nil {
+		return nil
+	}
+	roots := map[string]bool{}
+	projects, _ := doc["projects"].(map[string]any)
+	for _, item := range projects {
+		if a.lockWork--; a.lockWork < 0 {
+			return nil
+		}
+		project, _ := item.(map[string]any)
+		if root, ok := project["root"].(string); ok {
+			roots[path.Join(path.Dir(name), root)] = true
+		}
+	}
+	return roots
 }
 
 // rushLock finds the shared lockfile when an enclosing rush.json lists a

@@ -23,6 +23,7 @@ type nodePackage struct {
 	overridesUnscoped          bool
 	unsupportedManager         bool
 	catalogRefs                bool // Versions come from a workspace file.
+	unity                      bool // A Unity package, which npm does not install.
 	needs                      dependencyFact
 }
 
@@ -37,6 +38,21 @@ func (n *nodePackage) override(settings map[string]any, evidence string) bool {
 	return present
 }
 
+// unityPackage recognizes the manifest of a Unity package. Unity names its
+// oldest supported editor in it, and its own modules start with com.unity.
+func unityPackage(raw map[string]any) bool {
+	if _, ok := raw["unity"].(string); ok {
+		return true
+	}
+	deps, _ := raw["dependencies"].(map[string]any)
+	for name := range deps {
+		if strings.HasPrefix(name, "com.unity.") {
+			return true
+		}
+	}
+	return false
+}
+
 func parseNodePackage(f AdapterFile) nodePackage {
 	n := nodePackage{manager: "npm", valid: f.Status == "complete"}
 	if !n.valid || path.Base(f.Path) == "pnpm-workspace.yaml" {
@@ -48,6 +64,7 @@ func parseNodePackage(f AdapterFile) nodePackage {
 		return n
 	}
 	n.name, _ = raw["name"].(string)
+	n.unity = unityPackage(raw)
 	if field, exists := raw["packageManager"]; exists {
 		manager, ok := field.(string)
 		name, version, pinned := strings.Cut(manager, "@")

@@ -32,6 +32,7 @@ type adapterInventory struct {
 	projects map[string]bool
 	enclosed map[string]map[string]bool
 	rush     map[string]rushConfig
+	angular  map[string]map[string]bool // Project roots by angular.json path; nil when unreadable.
 	// Lockfile observations have allowances of their own.
 	lockWork, lockText int
 
@@ -59,7 +60,7 @@ func AdapterGroup(p string) string {
 		return "migration"
 	}
 	switch b {
-	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json":
+	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json", "angular.json":
 		return "node"
 	case ".terraform.lock.hcl":
 		return "terraform"
