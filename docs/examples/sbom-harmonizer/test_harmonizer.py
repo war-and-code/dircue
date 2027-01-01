@@ -789,7 +789,7 @@ class HarmonizerTest(ExampleTest):
             "ctr.write_text(str(int(ctr.read_text()) + 1 if ctr.exists() else 1))\n"
             "target = next(a for a in args if a.startswith('dir:'))[4:]\n"
             "out = pathlib.Path(next(a for a in args if 'cyclonedx-json@1.6=' in a).split('=', 1)[1])\n"
-            "if target.endswith('/api'):\n"
+            "if pathlib.Path(target).name == 'api':\n"
             "    ver = '2.0.0' if '2.0.0' in (pathlib.Path(target) / 'pom.xml').read_text() else '1.0.0'\n"
             "    purls = [(f'pkg:maven/org.example/lib@{ver}', '/api/pom.xml')]\n"
             "else:\n"
@@ -806,6 +806,7 @@ class HarmonizerTest(ExampleTest):
             self.assertEqual(O.main(["--dircue", str(self.binary), "--tool", f"syft={launcher}", "--cache-dir", str(cache_dir), "--freshness-bucket", "2026-W52", "--out", str(self.dir / "bundle-a"), str(self.repo)]), 0)
         self.assertEqual(int(counter.read_text()), 2)
         bundle_a = O.read_bundle(self.dir / "bundle-a")
+        self.assertEqual(sorted(r["subject_id"] for r in bundle_a["reports"]), ["maven:api/pom.xml", "npm:web/package.json"])
         snap_a_sha = bundle_a["snapshot"]["sha256"]
 
         self.commit(files_b)
