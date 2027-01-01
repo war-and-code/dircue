@@ -15,6 +15,7 @@
 - Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
 - Carry the 1.12.3 directory fix and the 1.12.3 and 1.12.4 privacy fixes into snapshots. Content and targets are partial when a directory such as `C:` is left out.
 - Check a `NuGetLockFilePath` value after property expansion as well. An expanded value that is too long no longer stops the analysis. Keep the leading dot of a directory such as `.src` in `$(MSBuildProjectDirectory)` and `$(MSBuildThisFileDirectory)`.
+- Ignore a Helm chart, Compose or Serverless Framework service, CloudFormation or Kubernetes resource or Skaffold image without a visible name. Maps reported a deployable without a name.
 
 ## 1.12.4 (2027-01-01)
 
