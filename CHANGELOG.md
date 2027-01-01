@@ -17,7 +17,13 @@
 - Verify installed wheel behavior and retry fresh `uvx` checks when a partial catalog omits the verified host wheel.
 - Add optional Linux cgroup v2 enforcement, fractional CPU limits, progress and Go runtime diagnostics.
 - Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
-- Carry the 1.12.3 privacy and directory fixes into snapshots. Content and targets are partial when a directory such as `C:` is left out.
+- Carry the 1.12.3 directory fix and the 1.12.3 and 1.12.4 privacy fixes into snapshots. Content and targets are partial when a directory such as `C:` is left out.
+
+## 1.12.4 (2027-01-01)
+
+- Withhold a `NuGetLockFilePath` value that looks like a URL or a credential from `analyze lockfiles`, `analyze assessment` and `analyze all` with either module. 1.12.3 still repeated some of these values.
+- Report the lockfile of such a project as `indeterminate`. An overlong value no longer stops the analysis.
+- Affected reports can change. Regenerate baselines after upgrading and review earlier reports before sharing them. See the [release notes](docs/releases/1.12.4.md).
 
 ## 1.12.3 (2027-01-01)
 
