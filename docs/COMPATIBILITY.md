@@ -30,6 +30,15 @@ Version 2.0.0 raises the default registry configuration limit from 64 to 512 fil
 
 See [ecosystem budgets](ECOSYSTEM_BUDGETS.md) for the other limits.
 
+Version 2.0.0 adds a [`lockfile`](RESOLUTION.md#lockfile-state) object to dependency units and more [package managers](PACKAGE_MANAGERS.md) to the inventory. The rule set name stays the same.
+
+- Projects of package managers that 1.12.2 ignored, such as CocoaPods, Conan and Conda, become units. These units always have partial coverage, so a comparison of a repository that uses one is uncertain.
+- Known lockfiles without an owner appear under `unassigned` as `unowned_lockfile`.
+- Files named like a lockfile that no rule covers appear under `unassigned` as `unrecognized_lockfile_name`.
+- New reason codes, managers and units can appear in any later 2.x release. Accept values that you do not know.
+
+Readers accept maps and snapshots without the `lockfile` object.
+
 Version 2 retains the documented legacy commands. The new `snapshot` command emits a JSON envelope with its own schema version. Read each nested section according to its own version and coverage. See the [release notes](releases/2.0.0.md).
 
 ## 1.x compatibility surfaces

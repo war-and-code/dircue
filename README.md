@@ -20,7 +20,7 @@ Every fact carries evidence identifying its source file and rule; a source span 
 
 The [design principles](docs/DESIGN_PRINCIPLES.md) explain the trade-offs behind defaults, user control and evidence honesty. The [compatibility policy](docs/COMPATIBILITY.md) says what stays stable within a major version, and the [CHANGELOG](CHANGELOG.md) says what changed in each version.
 
-Use [`dircue map --resolution-units --json`](docs/RESOLUTION.md) to see which projects share a manifest, lockfile or other dependency input. Compare two saved maps to find affected units. You can also [compare direct Maven declarations with package reports](docs/DEPENDENCY_RECONCILIATION.md) or [plan follow-up work](docs/MAP.md) with your own tool descriptors. The [Go API](docs/GO_API.md) builds maps in process.
+Use [`dircue map --resolution-units --json`](docs/RESOLUTION.md) to see which projects share a manifest, lockfile or other dependency input, and which ones [have no lockfile](docs/RESOLUTION.md#lockfile-state). Compare two saved maps to find affected units. You can also [compare direct Maven declarations with package reports](docs/DEPENDENCY_RECONCILIATION.md) or [plan follow-up work](docs/MAP.md) with your own tool descriptors. The [Go API](docs/GO_API.md) builds maps in process.
 
 For large checkouts, run [`dircue map scope --base HEAD~1 --head HEAD`](docs/SCOPED_INPUTS.md) at the repository root to select units affected by changed inputs. Use [`dircue history --first-parent --composition`](docs/FACT_CACHE_HISTORY.md) for a local time series or [`dircue map --forest --forest-details`](docs/FOREST_DETAILS.md) to profile a directory of repositories.
 
@@ -301,7 +301,7 @@ dircue analyze all --declarations --metrics --json /checkout
 dircue analyze structure --hotspots --structural-worker ./dircue-structural-worker --json /checkout
 ```
 
-A report can exit `0` and still be partial. Check each module's status and omissions before treating its results as complete. The [capability matrix](docs/CAPABILITIES.md) lists supported languages, ecosystems and limits, and the [staged-analysis guide](docs/STAGED_ANALYSIS.md) shows how to go from a cheap first pass to deeper modules.
+A report can exit `0` and still be partial. Check each module's status and omissions before treating its results as complete. Dircue detects [833 languages](docs/LANGUAGES.md) and the projects of [77 package managers](docs/PACKAGE_MANAGERS.md). The [capability matrix](docs/CAPABILITIES.md) lists supported languages, ecosystems and limits, and the [staged-analysis guide](docs/STAGED_ANALYSIS.md) shows how to go from a cheap first pass to deeper modules.
 
 ## Built-in help
 

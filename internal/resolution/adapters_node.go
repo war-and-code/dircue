@@ -21,6 +21,10 @@ type nodePackage struct {
 	workspacePartial           bool
 	overridden                 []string // Packages named by override fields.
 	overridesUnscoped          bool
+	unsupportedManager         bool
+	catalogRefs                bool // Versions come from a workspace file.
+	unity                      bool // A Unity package, which npm does not install.
+	needs                      dependencyFact
 }
 
 // override merges settings from the root manifest and a workspace file.
@@ -34,6 +38,21 @@ func (n *nodePackage) override(settings map[string]any, evidence string) bool {
 	return present
 }
 
+// unityPackage recognizes the manifest of a Unity package. Unity names its
+// oldest supported editor in it, and its own modules start with com.unity.
+func unityPackage(raw map[string]any) bool {
+	if _, ok := raw["unity"].(string); ok {
+		return true
+	}
+	deps, _ := raw["dependencies"].(map[string]any)
+	for name := range deps {
+		if strings.HasPrefix(name, "com.unity.") {
+			return true
+		}
+	}
+	return false
+}
+
 func parseNodePackage(f AdapterFile) nodePackage {
 	n := nodePackage{manager: "npm", valid: f.Status == "complete"}
 	if !n.valid || path.Base(f.Path) == "pnpm-workspace.yaml" {
@@ -45,6 +64,7 @@ func parseNodePackage(f AdapterFile) nodePackage {
 		return n
 	}
 	n.name, _ = raw["name"].(string)
+	n.unity = unityPackage(raw)
 	if field, exists := raw["packageManager"]; exists {
 		manager, ok := field.(string)
 		name, version, pinned := strings.Cut(manager, "@")
@@ -109,11 +129,14 @@ func parseNodePackage(f AdapterFile) nodePackage {
 				n.local = append(n.local, version)
 			case strings.HasPrefix(version, "workspace:"):
 				n.workspaceRefs = append(n.workspaceRefs, id)
+			case strings.HasPrefix(version, "catalog:"):
+				n.catalogRefs = true
 			case strings.HasPrefix(version, "."), strings.HasPrefix(version, "/"), strings.HasPrefix(version, "~/"), strings.HasPrefix(version, "patch:"), strings.Contains(version, "\\"):
 				n.partial = true
 			}
 		}
 	}
+	n.needs = keyFact(raw, "dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 	n.local = unique(n.local)
 	n.workspaceRefs = unique(n.workspaceRefs)
 	return n
@@ -121,6 +144,7 @@ func parseNodePackage(f AdapterFile) nodePackage {
 
 func (a *adapterInventory) nodePlans() []*adapterPlan {
 	packages := map[string]nodePackage{}
+	a.node = packages
 	ids := []string{}
 	for _, name := range a.paths {
 		dir := path.Dir(name)
@@ -179,6 +203,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 		if n.manager != "npm" && n.manager != "pnpm" && n.manager != "yarn" && n.manager != "bun" {
 			n.partial = true
 			n.manager = "npm"
+			n.unsupportedManager = true
 		}
 		if n.manager == "bun" {
 			n.partial = true

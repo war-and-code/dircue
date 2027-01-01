@@ -13,12 +13,13 @@ func TestUnownedInputsCompareWithoutTargets(t *testing.T) {
 	locks := strings.Fields(`package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock deno.lock
 		Cargo.lock go.sum poetry.lock uv.lock pdm.lock Pipfile.lock pylock.toml conda-lock.yml gradle.lockfile
 		maven_install.json packages.lock.json paket.lock Gemfile.lock composer.lock mix.lock pubspec.lock
-		Podfile.lock Package.resolved conan.lock renv.lock Chart.lock .terraform.lock.hcl flake.lock`)
-	manifests := strings.Fields(`environment.yml Podfile conanfile.txt conanfile.py vcpkg.json ivy.xml
-		paket.dependencies bower.json libs.versions.toml`)
+		Podfile.lock Package.resolved conan.lock renv.lock Chart.lock .terraform.lock.hcl flake.lock
+		gems.locked pixi.lock stack.yaml.lock shard.lock buildscript-gradle.lockfile tool.py.lock`)
+	manifests := []string{"libs.versions.toml"}
+	unknown := []string{"other.lock", "tool-lock.json", "tool.lock.yaml"}
 	before, after := map[string]string{}, map[string]string{}
 	want := map[string]string{}
-	for reason, names := range map[string][]string{"unowned_lockfile": locks, "unmodeled_manifest": manifests} {
+	for reason, names := range map[string][]string{"unowned_lockfile": locks, "unmodeled_manifest": manifests, "unrecognized_lockfile_name": unknown} {
 		for i, name := range names {
 			path := fmt.Sprintf("%s/%02d/%s", reason, i, name)
 			before[path], after[path], want[path] = name+"1", name+"2", reason

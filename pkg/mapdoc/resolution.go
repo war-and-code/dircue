@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -62,6 +63,7 @@ type ResolutionFingerprint struct {
 type ResolutionUnit struct {
 	MavenManagement    *MavenManagementObservation `json:"maven_management,omitempty"`
 	NuGetLinks         *NuGetLinks                 `json:"nuget_links,omitempty"`
+	Lockfile           *ResolutionLockfile         `json:"lockfile,omitempty"`
 	AdapterVersion     string                      `json:"adapter_version,omitempty"`
 	GradleDependencies []GradleDependency          `json:"gradle_dependencies,omitempty"`
 
@@ -78,6 +80,26 @@ type ResolutionUnit struct {
 	Coverage           ResolutionCoverage            `json:"coverage"`
 	ReasonCodes        []string                      `json:"reason_codes"`
 	Fingerprint        ResolutionFingerprint         `json:"fingerprint"`
+}
+
+// ResolutionLockfile states whether the package manager of a unit supports a
+// lockfile and whether the selected source contains one. Manager can differ
+// from the ecosystem: a python unit names uv, Poetry or another tool, and is
+// "unknown" when the manifest does not identify one.
+//
+// State is "observed", "missing", "indeterminate" or "not_applicable". Only
+// "missing" says that a lockfile could exist and does not. Reasons qualify the
+// state and can grow in later releases.
+type ResolutionLockfile struct {
+	Manager string `json:"manager"`
+	// Support is "default", "opt_in", "none" or "unknown".
+	Support string `json:"support"`
+	State   string `json:"state"`
+	// ExpectedPaths lists where the manager would write an absent lockfile.
+	ExpectedPaths []string `json:"expected_paths"`
+	// Paths lists observed lockfiles. Each one is also an input of the unit.
+	Paths   []string `json:"paths"`
+	Reasons []string `json:"reasons"`
 }
 
 // ResolutionUnassigned records a manifest or lockfile outside a known unit.
@@ -317,6 +339,9 @@ func validateResolution(r *ResolutionReport) error {
 		if err := validateNuGetLinks(u, rolesByPath); err != nil {
 			return err
 		}
+		if err := validateLockfile(u, rolesByPath); err != nil {
+			return err
+		}
 		localComplete := (r.InventoryComplete || known && !legacy) && u.Coverage.LocalInputs == "complete" && u.Coverage.LocalMembership == "complete"
 		if ns := u.NamespaceEvidence; ns != nil {
 			if namespaceDigest != "" && namespaceDigest != ns.RulesSHA256 {
@@ -511,4 +536,50 @@ func namespaceKind(ecosystem, kind string) bool {
 		return kind == "cargo-dependency" || kind == "cargo-workspace-dependency"
 	}
 	return false
+}
+
+var resolutionCode = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,127}$`)
+
+// validateLockfile rejects observations that contradict themselves or the
+// inventory that they describe.
+func validateLockfile(u ResolutionUnit, inputs map[string][]string) error {
+	l := u.Lockfile
+	if l == nil {
+		return nil
+	}
+	if !resolutionCode.MatchString(l.Manager) || l.ExpectedPaths == nil || l.Paths == nil || l.Reasons == nil || len(l.ExpectedPaths) > 4096 || len(l.Paths) > 4096 || len(l.Reasons) > 64 {
+		return fmt.Errorf("invalid lockfile observation")
+	}
+	for _, reason := range l.Reasons {
+		if !resolutionCode.MatchString(reason) {
+			return fmt.Errorf("invalid lockfile reason")
+		}
+	}
+	for _, p := range l.Paths {
+		if inputs[p] == nil {
+			return fmt.Errorf("observed lockfile is not a unit input")
+		}
+	}
+	for _, p := range l.ExpectedPaths {
+		if !resolutionFilePath(p) || slices.Contains(l.Paths, p) {
+			return fmt.Errorf("invalid expected lockfile path")
+		}
+	}
+	supported := l.Support == "default" || l.Support == "opt_in"
+	valid := false
+	switch l.State {
+	case "observed":
+		valid = len(l.Paths) > 0 && l.Support != "none"
+	case "missing":
+		// An absent file is only missing when the whole inventory was read.
+		valid = supported && len(l.Paths) == 0 && len(l.ExpectedPaths) > 0 && !slices.Contains(u.ReasonCodes, "inventory_incomplete")
+	case "indeterminate":
+		valid = l.Support != "none" && len(l.Paths) == 0 && len(l.Reasons) > 0
+	case "not_applicable":
+		valid = len(l.Paths) == 0 && len(l.ExpectedPaths) == 0 && len(l.Reasons) > 0
+	}
+	if !valid || !supported && l.Support != "none" && l.Support != "unknown" {
+		return fmt.Errorf("inconsistent lockfile state")
+	}
+	return nil
 }

@@ -286,6 +286,14 @@ TOOL_ORACLE_BINARY ?= bin/dircue
 tool-oracles: build ## Run tool oracle: validate Noir/ruff/semgrep report ingestion and SARIF locate
 	python3 tests/tools/run.py --binary $(TOOL_ORACLE_BINARY)
 
+.PHONY: support-pages ecosystems-refresh
+
+support-pages: ## Regenerate docs/PACKAGE_MANAGERS.md and docs/LANGUAGES.md from the code
+	UPDATE_SUPPORT_PAGES=1 go test ./internal/supportdoc -count=1
+
+ecosystems-refresh: ## Refresh upstream package manager identifiers (requires gh + network)
+	python3 scripts/refresh_ecosystems.py
+
 regenerate-tool-fixtures: ## Regenerate tool fixture reports with pinned images (requires Docker + network for pull)
 	@echo "==> Pulling pinned images (network required; subsequent runs use --network none)"
 	docker pull "ghcr.io/owasp-noir/noir@sha256:4f39307465326433b281508b5ffc433ec31cd150d7fd8f69167946c8ffb689ab"

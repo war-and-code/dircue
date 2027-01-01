@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/ecosystems"
 	"github.com/war-and-code/dircue/v2/internal/lockfiles"
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
@@ -22,7 +23,22 @@ type adapterInventory struct {
 	files map[string]AdapterFile
 	paths []string
 
+	// shared holds every selected file, including those of other groups.
+	shared map[string]AdapterFile
+	// ignored names an ambiguous manifest whose content rules it out.
+	ignored map[string]bool
+
+	// projects marks each directory that holds a catalog manifest.
+	projects map[string]bool
+	enclosed map[string]map[string]bool
+	rush     map[string]rushConfig
+	angular  map[string]map[string]bool // Project roots by angular.json path; nil when unreadable.
+	// Lockfile observations have allowances of their own.
+	lockWork, lockText int
+
+	node          map[string]nodePackage
 	python        map[string]pythonManifest
+	pylocks       map[string][]string
 	limits        AdapterLimits
 	textRemaining int
 	limited       bool
@@ -44,11 +60,11 @@ func AdapterGroup(p string) string {
 		return "migration"
 	}
 	switch b {
-	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json":
+	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json", "angular.json":
 		return "node"
 	case ".terraform.lock.hcl":
 		return "terraform"
-	case "Chart.yaml", "Chart.lock":
+	case "Chart.yaml", "Chart.lock", "requirements.yaml":
 		return "helm"
 	case "dbt_project.yml", "packages.yml", "dependencies.yml", "package-lock.yml":
 		return "dbt"
@@ -72,9 +88,9 @@ func AdapterGroup(p string) string {
 		if path.Base(path.Dir(p)) == "vendor" {
 			return "go"
 		}
-	case "pyproject.toml", "uv.toml", "uv.lock", "poetry.lock", "pdm.lock", "pylock.toml", "Pipfile", "Pipfile.lock", "setup.cfg", "setup.py":
+	case "pyproject.toml", "uv.toml", "uv.lock", "poetry.lock", "pdm.lock", "requirements.lock", "requirements-dev.lock", "Pipfile", "Pipfile.lock", "setup.cfg", "setup.py":
 		return "python"
-	case "Gemfile", "Gemfile.lock":
+	case "Gemfile", "Gemfile.lock", "gems.rb", "gems.locked":
 		return "ruby"
 	case "pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml":
 		return "pub"
@@ -85,11 +101,15 @@ func AdapterGroup(p string) string {
 	if path.Base(path.Dir(p)) == "project" && (b == "build.properties" || strings.HasSuffix(b, ".sbt") || strings.HasSuffix(b, ".scala")) {
 		return "sbt"
 	}
-	if text, _ := resolutionrules.RequirementsPath(p); text {
+	// uv locks a script beside it, for example tool.py.lock.
+	if resolutionrules.Pylock(b) || strings.HasSuffix(b, ".py.lock") {
 		return "python"
 	}
-	if unmodeledLock(b) || unmodeledManifest(b) {
-		return "unmodeled"
+	if ecosystems.RoleOf(p) != ecosystems.NoRole {
+		return "catalog"
+	}
+	if text, _ := resolutionrules.RequirementsPath(p); text {
+		return "python"
 	}
 	switch strings.ToLower(path.Ext(b)) {
 	case ".config":
@@ -108,6 +128,9 @@ func AdapterGroup(p string) string {
 	if lockfiles.IsNuGetLockCandidateName(b) || strings.EqualFold(b, "global.json") {
 		return "nuget"
 	}
+	if !gradleLockfile(p) && unrecognizedLock(p) {
+		return "unrecognized"
+	}
 	return ""
 }
 
@@ -118,6 +141,7 @@ func IsAdapterInput(p string) bool { return AdapterGroup(p) != "" }
 func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) {
 	for i := range r.Units {
 		r.Units[i].AdapterVersion = resolutionrules.Legacy
+		r.Units[i].Lockfile = (&lockEvidence{manager: "maven", support: ecosystems.None}).observation()
 		if limits.SourceIncomplete && r.Units[i].MavenManagement != nil {
 			m := r.Units[i].MavenManagement
 			m.Status = "partial"
@@ -134,6 +158,7 @@ func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.Pyth
 	r.SolutionGroups = buildSolutionGroups(files, r.Units, limits)
 	annotateMixedSolutionUnits(r.Units, r.SolutionGroups)
 	r.Unassigned = append(append(r.Unassigned, gu...), ou...)
+	questionMissing(r)
 	slices.SortFunc(r.Units, func(x, y Unit) int { return strings.Compare(x.ID, y.ID) })
 	slices.SortFunc(r.Unassigned, func(x, y Unassigned) int { return strings.Compare(x.Path, y.Path) })
 	r.InventoryComplete = r.InventoryComplete && !gl && !ol && !limits.SourceIncomplete && len(limits.Omitted) == 0
@@ -153,6 +178,7 @@ func qualifyInventory(units []Unit) {
 		u.Coverage.LocalMembership = "partial"
 		u.Coverage.LocalInputs = "partial"
 		u.ReasonCodes = unique(append(u.ReasonCodes, "inventory_incomplete"))
+		qualifyLockfile(u, "inventory_incomplete")
 		u.Fingerprint.Status = "partial"
 		u.Fingerprint.Digest = ""
 	}
@@ -166,13 +192,22 @@ func buildAdapters(files []AdapterFile, facts map[string]declarations.PythonInpu
 			groups[group] = append(groups[group], f)
 		}
 	}
+	// Some lockfiles belong to a manifest of another group, for example
+	// pixi.lock beside pyproject.toml.
+	shared := make(map[string]AdapterFile, len(files))
+	for _, f := range files {
+		if old, ok := shared[f.Path]; ok && (old.SHA256 != f.SHA256 || old.Status != f.Status) {
+			f = AdapterFile{Path: f.Path, Status: "changed"}
+		}
+		shared[f.Path] = f
+	}
 	units := []Unit{}
 	unassigned := []Unassigned{}
 	limited := false
 	for group, inputs := range groups {
 		cutoff, omitted := limits.Omitted[group]
 		limits.FirstOmitted = cutoff
-		u, ua, hit := buildAdapterGroup(group, inputs, facts, limits)
+		u, ua, hit := buildAdapterGroup(group, inputs, shared, facts, limits)
 		if hit || omitted || limits.SourceIncomplete {
 			qualifyInventory(u)
 			limited = true
@@ -180,15 +215,46 @@ func buildAdapters(files []AdapterFile, facts map[string]declarations.PythonInpu
 		units = append(units, u...)
 		unassigned = append(unassigned, ua...)
 	}
+	owned := map[string]bool{}
+	for _, u := range units {
+		for _, in := range u.Inputs {
+			owned[in.Path] = true
+		}
+	}
+	unassigned = slices.DeleteFunc(unassigned, func(u Unassigned) bool { return u.Reason == "unowned_lockfile" && owned[u.Path] })
 	sort.Slice(units, func(i, j int) bool { return units[i].ID < units[j].ID })
 	sort.Slice(unassigned, func(i, j int) bool { return unassigned[i].Path < unassigned[j].Path })
 	return units, unassigned, limited
 }
 
-func buildAdapterGroup(group string, files []AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) ([]Unit, []Unassigned, bool) {
+// verified keeps content only when it is complete, within limits and matches
+// its digest.
+func (l AdapterLimits) verified(f AdapterFile) AdapterFile {
+	lock := IsAdapterLock(f.Path)
+	if f.Status == "" {
+		f.Status = "uninspected"
+	}
+	if lock && int64(len(f.Data)) > l.LockfileBytes || !lock && int64(len(f.Data)) > declarations.MaxManifestBytes {
+		f.Status = "oversize"
+	} else if f.Status == "complete" && !f.compact {
+		sum := sha256.Sum256(f.Data)
+		if f.SHA256 != hex.EncodeToString(sum[:]) {
+			f.Status = "invalid_digest"
+		} else if lock {
+			f.compactLock(f.Data)
+		}
+	}
+	if f.Status != "complete" {
+		f.Data = nil
+		f.SHA256 = ""
+	}
+	return f
+}
+
+func buildAdapterGroup(group string, files []AdapterFile, shared map[string]AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) ([]Unit, []Unassigned, bool) {
 	units := []Unit{}
 	unassigned := []Unassigned{}
-	a := &adapterInventory{files: map[string]AdapterFile{}, limits: limits, textRemaining: declarations.MaxOutputBytes}
+	a := &adapterInventory{files: map[string]AdapterFile{}, shared: shared, ignored: map[string]bool{}, limits: limits, textRemaining: declarations.MaxOutputBytes, lockWork: limits.Work, lockText: declarations.MaxOutputBytes}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	bytes := 0
 	truncated := false
@@ -205,23 +271,7 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 		if !lock {
 			bytes += len(f.Data)
 		}
-		if f.Status == "" {
-			f.Status = "uninspected"
-		}
-		if lock && int64(len(f.Data)) > limits.LockfileBytes || !lock && int64(len(f.Data)) > declarations.MaxManifestBytes {
-			f.Status = "oversize"
-		} else if f.Status == "complete" && !f.compact {
-			sum := sha256.Sum256(f.Data)
-			if f.SHA256 != hex.EncodeToString(sum[:]) {
-				f.Status = "invalid_digest"
-			} else if lock {
-				f.compactLock(f.Data)
-			}
-		}
-		if f.Status != "complete" {
-			f.Data = nil
-			f.SHA256 = ""
-		}
+		f = limits.verified(f)
 		if old, ok := a.files[f.Path]; ok {
 			if old.SHA256 != f.SHA256 || old.Status != f.Status {
 				f.Status = "changed"
@@ -234,6 +284,9 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 		if fact, ok := facts[f.Path]; ok && f.Status == "complete" {
 			f.PythonFacts = &fact
 		}
+		// The digest above covers the original bytes. Package managers accept
+		// one leading byte order mark, and Windows editors often write it.
+		f.Data = trimBOM(f.Data)
 		a.files[f.Path] = f
 	}
 	var plans []*adapterPlan
@@ -260,6 +313,8 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 		plans = a.rubyPlans()
 	case "pub":
 		plans = a.pubPlans()
+	case "catalog":
+		plans = a.catalogPlans()
 	}
 	claims := map[string]int{}
 	for _, p := range plans {
@@ -297,6 +352,7 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 			a.partial(p, "adapter_limit")
 			p.unit.Coverage.LocalMembership = "partial"
 		}
+		a.observeLockfile(p)
 		a.finish(p)
 		for name := range p.inputs {
 			inputOwned[name] = true
@@ -310,15 +366,19 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 		switch {
 		case claims[f.Path] > 1 && AdapterManifest(f.Path):
 			unassigned = append(unassigned, Unassigned{Path: f.Path, Reason: "competing_roots"})
-		case assigned[f.Path] || inputOwned[f.Path]:
+		case assigned[f.Path] || inputOwned[f.Path] || a.ignored[f.Path] || ecosystems.RoleOf(f.Path) == ecosystems.Companion && group == "catalog":
 			continue
-		case IsAdapterLock(f.Path) || unmodeledManifest(path.Base(f.Path)):
+		case IsAdapterLock(f.Path) || strings.EqualFold(path.Base(f.Path), "packages.config"):
 			if len(f.Path)+160 > a.textRemaining {
 				truncated = true
 				continue
 			}
 			a.textRemaining -= len(f.Path) + 160
-			unassigned = append(unassigned, unownedInput(f.Path, a.files[f.Path]))
+			u := unownedInput(f.Path, a.files[f.Path])
+			if group == "unrecognized" {
+				u.Reason = "unrecognized_lockfile_name"
+			}
+			unassigned = append(unassigned, u)
 		case AdapterManifest(f.Path):
 			reason := "adapter_manifest_uninspected"
 			if a.limited {
@@ -339,6 +399,7 @@ func buildAdapterGroup(group string, files []AdapterFile, facts map[string]decla
 // The input was observed but no retained unit owns it. Preserve only
 // whole-file identities, independent of optional target inspection.
 func unownedInput(name string, f AdapterFile) Unassigned {
+	// A version catalog without a build, or packages.config without a project.
 	u := Unassigned{Path: name, Reason: "unmodeled_manifest"}
 	if IsAdapterLock(name) {
 		u.Reason = "unowned_lockfile"
@@ -349,23 +410,15 @@ func unownedInput(name string, f AdapterFile) Unassigned {
 	return u
 }
 
-func unmodeledManifest(base string) bool {
-	switch base {
-	case "environment.yml", "environment.yaml", "Podfile", "conanfile.txt", "conanfile.py", "vcpkg.json", "ivy.xml", "paket.dependencies", "bower.json":
-		return true
-	}
-	return false
-}
-
 func AdapterManifest(p string) bool {
 	b := path.Base(p)
 	switch b {
-	case "Chart.yaml", "dbt_project.yml", "Package.swift", "mix.exs", "build.sbt", "composer.json", "Cargo.toml", "package.json", "pnpm-workspace.yaml", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "pubspec.yaml":
+	case "Chart.yaml", "dbt_project.yml", "Package.swift", "mix.exs", "build.sbt", "composer.json", "Cargo.toml", "package.json", "pnpm-workspace.yaml", "go.mod", "go.work", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Gemfile", "gems.rb", "pubspec.yaml":
 		return true
 	}
 	ext := strings.ToLower(path.Ext(p))
 	_, requirements := resolutionrules.RequirementsPath(p)
-	return unmodeledManifest(b) || MigrationAnchorKind(p) != "" || terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
+	return ecosystems.RoleOf(p) == ecosystems.Manifest || MigrationAnchorKind(p) != "" || terraformManifest(p) || nugetProject(p) || ext == ".gemspec" || requirements || gradleBuild(p) || gradleSettings(p)
 }
 func (a *adapterInventory) charge() bool { return a.spend(1) }
 func (a *adapterInventory) spend(steps int) bool {

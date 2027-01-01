@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 var pubPackageName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
@@ -19,13 +20,16 @@ func (a *adapterInventory) rubyPlans() []*adapterPlan {
 		if a.limited {
 			break
 		}
-		if path.Base(name) != "Gemfile" && path.Ext(name) != ".gemspec" {
+		if resolutionrules.MemberRole("ruby", name) == "" {
 			continue
 		}
 		p := a.newPlan("ruby", name)
 		a.rubyInputs(p, name, map[string]bool{}, 0)
-		if path.Base(name) == "Gemfile" {
+		switch path.Base(name) {
+		case "Gemfile":
 			a.optional(p, path.Join(path.Dir(name), "Gemfile.lock"), "lockfile")
+		case "gems.rb":
+			a.optional(p, path.Join(path.Dir(name), "gems.locked"), "lockfile")
 		}
 		plans = append(plans, p)
 	}
@@ -79,7 +83,7 @@ func (a *adapterInventory) rubyInputs(p *adapterPlan, name string, active map[st
 				a.external(p, name, "eval-gemfile", "outside_selected_inventory")
 				continue
 			}
-			if path.Base(target) != "Gemfile" && path.Ext(target) != ".gemspec" {
+			if resolutionrules.MemberRole("ruby", target) == "" {
 				a.external(p, name, "eval-gemfile", "unsupported_ruby_include_path")
 				continue
 			}

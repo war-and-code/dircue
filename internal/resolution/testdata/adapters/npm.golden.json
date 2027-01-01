@@ -1,6 +1,16 @@
 {
   "units": [
     {
+      "lockfile": {
+        "manager": "npm",
+        "support": "default",
+        "state": "observed",
+        "expected_paths": [],
+        "paths": [
+          "a/package-lock.json"
+        ],
+        "reasons": []
+      },
       "adapter_version": "npm-local-inputs-v1",
       "id": "npm:a/package.json",
       "ecosystem": "npm",
@@ -57,6 +67,16 @@
       }
     },
     {
+      "lockfile": {
+        "manager": "npm",
+        "support": "default",
+        "state": "observed",
+        "expected_paths": [],
+        "paths": [
+          "b/package-lock.json"
+        ],
+        "reasons": []
+      },
       "adapter_version": "npm-local-inputs-v1",
       "id": "npm:b/package.json",
       "ecosystem": "npm",
@@ -113,6 +133,16 @@
       }
     },
     {
+      "lockfile": {
+        "manager": "npm",
+        "support": "default",
+        "state": "not_applicable",
+        "expected_paths": [],
+        "paths": [],
+        "reasons": [
+          "no_declared_dependencies"
+        ]
+      },
       "adapter_version": "npm-local-inputs-v1",
       "id": "npm:shared/package.json",
       "ecosystem": "npm",

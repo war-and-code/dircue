@@ -23,13 +23,23 @@ import (
 func IsGradleInput(p string) bool {
 	b := path.Base(p)
 	switch b {
-	case "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties", "gradle.lockfile":
+	case "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties":
 		return true
 	}
 	if b == "gradle-wrapper.properties" && path.Base(path.Dir(p)) == "wrapper" && path.Base(path.Dir(path.Dir(p))) == "gradle" {
 		return true
 	}
 	if strings.HasSuffix(b, ".toml") && AdapterGroup(p) == "" {
+		return true
+	}
+	return gradleLockfile(p)
+}
+
+// gradleLockfile matches dependency locks for projects, build scripts and
+// settings, and the older layout with one file for each configuration.
+func gradleLockfile(p string) bool {
+	switch path.Base(p) {
+	case "gradle.lockfile", "buildscript-gradle.lockfile", "settings-gradle.lockfile":
 		return true
 	}
 	return isLegacyGradleLock(p)
@@ -547,7 +557,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		base := path.Base(p)
 		// Project files stay local even in a directory named gradle. A
 		// gradle.lockfile can also match the legacy configuration layout.
-		if base == "gradle.properties" || base == "gradle.lockfile" {
+		if base == "gradle.properties" || gradleLockfile(p) && !isLegacyGradleLock(p) || base == "gradle.lockfile" {
 			shared[dir] = append(shared[dir], p)
 		}
 		switch {
@@ -727,7 +737,7 @@ composites:
 					roles[p] = gradleRole(p)
 				}
 			}
-			for _, name := range []string{"gradle.properties", "gradle.lockfile"} {
+			for _, name := range []string{"gradle.properties", "gradle.lockfile", "buildscript-gradle.lockfile"} {
 				p := path.Join(path.Dir(m), name)
 				if _, ok := byPath[p]; ok {
 					roles[p] = gradleRole(p)
@@ -787,6 +797,7 @@ composites:
 		}
 		sort.Strings(u.Members)
 		sort.Slice(u.Inputs, func(i, j int) bool { return u.Inputs[i].Path < u.Inputs[j].Path })
+		u.Lockfile = gradleLock(&u, byPath, len(c.composites) > 0)
 		sort.Slice(u.Relationships, func(i, j int) bool { return u.Relationships[i].To < u.Relationships[j].To })
 		sort.Slice(u.GradleDependencies, func(i, j int) bool {
 			a, b := u.GradleDependencies[i], u.GradleDependencies[j]
@@ -809,6 +820,11 @@ composites:
 		}
 		for _, c := range u.Conditions {
 			cost += len(c.Path) + len(c.Code) + 96
+		}
+		if l := u.Lockfile; l != nil {
+			for _, p := range slices.Concat(l.ExpectedPaths, l.Paths) {
+				cost += len(p) + 8
+			}
 		}
 		if cost > outputBudget {
 			truncated = true

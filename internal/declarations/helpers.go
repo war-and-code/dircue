@@ -280,3 +280,38 @@ func validateTOML(content []byte, maxBytes int64, maxNodes int) (map[string]any,
 	}
 	return m, nil
 }
+
+// ValidateJSONC reads JSON with comments and trailing commas.
+func ValidateJSONC(content []byte) (map[string]any, error) {
+	if int64(len(content)) > MaxManifestBytes || !utf8.Valid(content) {
+		return nil, errInvalidDocument
+	}
+	if doc, err := ValidateJSON(content); err == nil {
+		return doc, nil
+	}
+	return ValidateJSON(dropTrailingCommas(stripJSONC(content)))
+}
+
+// dropTrailingCommas blanks a comma that only precedes a closing bracket.
+func dropTrailingCommas(src []byte) []byte {
+	comma, inString, escaped := -1, false, false
+	for i, c := range src {
+		switch {
+		case inString:
+			inString = escaped || c != '"'
+			escaped = c == '\\' && !escaped
+		case c == '"':
+			inString, comma = true, -1
+		case c == ',':
+			comma = i
+		case c == '}' || c == ']':
+			if comma >= 0 {
+				src[comma] = ' '
+			}
+			comma = -1
+		case c != ' ' && c != '\t' && c != '\r' && c != '\n':
+			comma = -1
+		}
+	}
+	return src
+}

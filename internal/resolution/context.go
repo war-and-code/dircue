@@ -252,6 +252,7 @@ func QualifyInputs(u *mapdoc.ResolutionUnit, reason string) {
 		m.Reasons = unique(append(m.Reasons, "resolution_incomplete"))
 	}
 	u.ReasonCodes = unique(append(u.ReasonCodes, reason))
+	qualifyLockfile(u, reason)
 	u.Coverage.LocalInputs = "partial"
 	u.Fingerprint.Status = "partial"
 	u.Fingerprint.Digest = ""

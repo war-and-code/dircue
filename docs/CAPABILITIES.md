@@ -1,5 +1,7 @@
 # Language and project coverage
 
+See the full lists of [supported languages](LANGUAGES.md) and [supported package managers](PACKAGE_MANAGERS.md).
+
 Dircue has separate language classifiers, line counters, structural parsers, and project readers. Support in one does not imply support in all four. These tables describe the enabled integrations in the 1.x line, rather than every feature provided by its upstream dependencies.
 
 Version 0.4.0 additionally offers [metadata discovery](DISCOVERY.md), [.NET declaration graphs](GRAPH.md), [Syft report import](PACKAGE_EVIDENCE.md), [caller-supplied rules](RULES.md), [package-source declarations](REGISTRIES.md), and [bounded function metrics](FUNCTIONS.md). These additions have their own scope and coverage fields; they do not expand the structural grammar list or turn filename hints into parsed declarations.
@@ -26,6 +28,7 @@ Version 0.8.0 adds [declared environment requirements](ENVIRONMENTS.md), a limit
 | Format evidence | Bounded prefixes of selected regular files | Separate filename hints, signatures and supported syntax checks; no archive expansion or purpose inference. |
 | Function hotspots | Eligible BCA Function-kind spaces in selected parsed files | Fixed-bin distributions and top-ten evidence by language/grammar and clean/recovered syntax; includes overlapping nested spaces. |
 | Package-source declarations | Selected NuGet, npm, Maven, Gradle, pip and Cargo configuration | Bounded declarations and sanitized origins; no effective feed resolution. |
+| [Lockfile state](RESOLUTION.md#lockfile-state) | Every dependency unit in a map or snapshot | Whether the package manager supports a lockfile and whether one is present, missing or undetermined. |
 | Lockfile observations | Selected npm and NuGet project/lockfile associations | Named direct-declaration checks with ownership and coverage qualifications; no restore or dependency-graph consistency claim. |
 | Caller rules | Explicit bounded JSON ruleset | Factual filename/path/literal matches; no automatic configuration or execution. |
 | Imported package evidence | Native Syft JSON | The standalone package inventory accepts saved Syft reports. |
@@ -65,21 +68,21 @@ All rows have language identification and an explicit scc mapping. Every listed 
 
 | Detected language | Structural grammar | Relevant project discovery/build coverage |
 | --- | --- | --- |
-| C | C | No dedicated C build-manifest reader |
-| C++ | C++ | No dedicated C++ build-manifest reader |
+| C | C | Conan and vcpkg [dependency units](PACKAGE_MANAGERS.md) |
+| C++ | C++ | Conan and vcpkg dependency units |
 | C# | C# | .NET project/solution declarations and references |
-| Elixir | Elixir | No dedicated Mix project reader |
+| Elixir | Elixir | Mix dependency units |
 | Go | Go | Opt-in `go.mod`/`go.work` declarations and local relationships |
 | Groovy | Groovy | Conservative literal Gradle declarations where those manifests exist |
 | Java | Java | Maven declarations and references; conservative Gradle observations |
 | JavaScript, including JSX | JavaScript | Opt-in npm workspace, dependency and interface declarations |
 | Kotlin | Kotlin | Maven/Gradle observations where those manifests exist |
-| Lua | Lua | No dedicated Lua package-manifest reader |
-| Objective-C | Objective-C | No dedicated Xcode project reader |
-| Perl | Perl | No dedicated Perl package-manifest reader |
-| PHP | PHP | `composer.json` filename discovery |
+| Lua | Lua | LuaRocks dependency units |
+| Objective-C | Objective-C | Swift Package Manager, CocoaPods and Carthage dependency units; no Xcode project reader |
+| Perl | Perl | `cpanfile` dependency units |
+| PHP | PHP | Composer dependency units |
 | Python | Python | Opt-in `pyproject.toml`/uv declarations and bounded static `requirements*.txt`/`setup.py` project observations; filename discovery for other recognized manifests |
-| Ruby | Ruby | `Gemfile` filename discovery |
+| Ruby | Ruby | Bundler and gemspec dependency units |
 | Rust | Rust | Opt-in Cargo package/workspace declarations and local relationships |
 | Shell | Bash | No dedicated shell project reader; other shell dialects may recover or misparse |
 | Tcl | Tcl | No dedicated Tcl package-manifest reader |

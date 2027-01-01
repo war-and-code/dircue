@@ -211,7 +211,7 @@ func sameUnitEvidence(a, b *mapdoc.ResolutionUnit) bool {
 		slices.Equal(a.ExternalReferences, b.ExternalReferences) && slices.Equal(a.PackageSources, b.PackageSources) &&
 		slices.Equal(a.GradleDependencies, b.GradleDependencies) &&
 		reflect.DeepEqual(a.MavenManagement, b.MavenManagement) && reflect.DeepEqual(a.NuGetLinks, b.NuGetLinks) &&
-		reflect.DeepEqual(a.NamespaceEvidence, b.NamespaceEvidence) &&
+		reflect.DeepEqual(a.NamespaceEvidence, b.NamespaceEvidence) && reflect.DeepEqual(a.Lockfile, b.Lockfile) &&
 		slices.EqualFunc(a.Inputs, b.Inputs, func(x, y mapdoc.ResolutionInput) bool {
 			return x.Path == y.Path && x.Status == y.Status && x.SHA256 == y.SHA256 && slices.Equal(x.Roles, y.Roles)
 		})

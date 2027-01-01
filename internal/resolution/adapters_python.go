@@ -11,6 +11,13 @@ import (
 func (a *adapterInventory) pythonPlans() []*adapterPlan {
 	plans := []*adapterPlan{}
 	a.python = make(map[string]pythonManifest)
+	// Named locks such as pylock.dev.toml have no fixed path to look up.
+	a.pylocks = map[string][]string{}
+	for _, name := range a.paths {
+		if base := path.Base(name); base != "pylock.toml" && resolutionrules.Pylock(base) {
+			a.pylocks[path.Dir(name)] = append(a.pylocks[path.Dir(name)], base)
+		}
+	}
 	parents := map[string][]*adapterPlan{}
 	uncertain := map[string]bool{}
 	// A uv workspace groups only explicitly listed selected pyprojects. Other
@@ -125,6 +132,7 @@ func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 	if path.Base(name) == "Pipfile" {
 		bases = []string{"Pipfile.lock"}
 	} else {
+		bases = append(bases, a.pylocks[dir]...)
 		a.pythonBuildInputs(p, name)
 	}
 	for _, base := range bases {
@@ -138,7 +146,7 @@ func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 		if strings.HasSuffix(base, ".lock") && name != p.unit.Members[0] {
 			a.partial(p, "nested_lock_ownership")
 		}
-		if base == "pdm.lock" || base == "pylock.toml" {
+		if base == "pdm.lock" || resolutionrules.Pylock(base) {
 			a.partial(p, "unsupported_python_lockfile")
 		}
 		if base == "uv.toml" {

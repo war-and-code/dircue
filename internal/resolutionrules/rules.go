@@ -2,6 +2,8 @@
 // the reader can use for comparisons and per-unit routes.
 package resolutionrules
 
+import "github.com/war-and-code/dircue/v2/internal/ecosystems"
+
 const (
 	Version  = "1"
 	Legacy   = "maven-local-inputs-v1"
@@ -22,6 +24,12 @@ func Supported(version, ruleSet, ecosystem, adapterVersion string) bool {
 	switch ecosystem {
 	case "flyway", "liquibase", "terraform", "helm", "dbt", "bun", "swift", "mix", "sbt", "composer":
 		return ruleSet == Current && adapterVersion == ecosystem+"-local-inputs-v1"
+	}
+	if ruleSet == Current {
+		// Catalog entries share one reader. They never claim complete inputs.
+		if m := ecosystems.ByID(ecosystem); m != nil && !m.Dedicated {
+			return adapterVersion == ecosystem+"-local-inputs-v1"
+		}
 	}
 	if ecosystem == "cargo" && ruleSet == Current {
 		return adapterVersion == "cargo-local-inputs-v2"
