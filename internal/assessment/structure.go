@@ -152,6 +152,7 @@ var diagnosticRelationshipScopeTable = map[string]string{
 	"native-build-unresolved": "both",
 	"nuget-id-list-withheld":  "dependencies",
 	"version-withheld":        "dependencies",
+	"value-withheld":          "both",
 	// Cargo workspace membership.
 	"cargo-ambiguous-workspace":             "membership",
 	"cargo-conflicting-workspace":           "membership",

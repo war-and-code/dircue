@@ -62,7 +62,7 @@ func (s *SnapshotTargets) finish(ctx context.Context, root *os.Root, opts Option
 	s.Report.Omit("summarized_tree", int64(len(p.SummarizedTrees)))
 	for _, w := range p.Warnings {
 		switch w.Code {
-		case "permission_denied", "walk_error", "missing_git_object", "tree_size_limit", "file_read_error", "invalid_path":
+		case "permission_denied", "walk_error", "missing_git_object", "tree_size_limit", "file_read_error", "invalid_path", "nonportable_path":
 			s.Report.Omit(w.Code, 1)
 		}
 	}

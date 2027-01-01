@@ -140,3 +140,7 @@ type Report struct {
 func withheldVersionDiagnostic(name string) Diagnostic {
 	return Diagnostic{Path: name, Code: "version-withheld", Message: "A version contains an assignment, expression tail or credential-like text and was withheld."}
 }
+
+func withheldValueDiagnostic(name string) Diagnostic {
+	return Diagnostic{Path: name, Code: "value-withheld", Message: "A value contains URL credentials, a query or credential-like text and was withheld."}
+}

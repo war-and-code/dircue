@@ -139,6 +139,9 @@ type Options struct {
 	GitBoundary string
 	// GitEntry observes non-directory entries in stored tree order before worker dispatch.
 	GitEntry func(string, object.TreeEntry) error
+	// PortablePaths skips a top-level directory with a name such as "C:" and
+	// reports the inventory as incomplete. Scans for a map set it.
+	PortablePaths bool
 	// ExcludePaths is a set of root-relative file or directory paths to skip entirely
 	// during the directory walk. Used by forest mode to exclude nested roots
 	// from the residual scan.
@@ -585,6 +588,12 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			}
 			if entry.IsDir() {
 				if entry.Name() == ".git" {
+					return fs.SkipDir
+				}
+				if drive, found := driveRoot(filename); found && opts.PortablePaths {
+					if !send(nonportableTree(drive)) {
+						return ctx.Err()
+					}
 					return fs.SkipDir
 				}
 				// Recognize environment and build-output trees.
