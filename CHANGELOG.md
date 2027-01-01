@@ -15,6 +15,7 @@
 - Use the [Go API](docs/GO_API.md) through `dircuemap`, `pkg/mapdoc` and `schema` under `github.com/war-and-code/dircue/v2`.
 - Call the bundled executable through the typed [Python API](docs/PYTHON_API.md) with no extra runtime dependencies.
 - Verify installed wheel behavior and retry fresh `uvx` checks when a partial catalog omits the verified host wheel.
+- Prepare [prereleases](docs/DISTRIBUTION.md#try-a-prerelease) with the same signing, wheel verification and PyPI approval steps as final releases.
 - Add optional Linux cgroup v2 enforcement, fractional CPU limits, progress and Go runtime diagnostics.
 - Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
 - Carry the 1.12.3 directory fix and the 1.12.3 and 1.12.4 privacy fixes into snapshots. Content and targets are partial when a directory such as `C:` is left out.

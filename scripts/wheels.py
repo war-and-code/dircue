@@ -48,6 +48,11 @@ def python_version(version):
     return base + ({'alpha': 'a', 'beta': 'b', 'rc': 'rc'}[match[4]] + match[5] if match[4] else '')
 
 
+def is_prerelease(version):
+    """Only final releases keep their spelling in the Python distribution."""
+    return python_version(version) != version
+
+
 def validate_binary(content, target):
     """Check architecture and linkage before assigning compatibility platform tags."""
     operating_system, architecture = target

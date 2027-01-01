@@ -64,12 +64,16 @@ class MeasurementWorkflowTests(unittest.TestCase):
         installed = job.split("uv sync --locked --no-cache --no-config", 1)[1].split("      - name:", 1)[0]
         body = installed.split("uv run --locked --no-config --offline python -I - <<'PY'\n", 1)[1]
         check = textwrap.dedent(body.split("          PY\n", 1)[0])
-        for version in ("2.0.0", "2.0.1"):
-            with self.subTest(version=version):
-                stub = f"import sys, types\nsys.modules['dircue'] = types.SimpleNamespace(version=lambda: {version!r})\n"
-                result = subprocess.run([sys.executable, "-I", "-O", "-c", stub + check],
-                                        env=dict(os.environ, RELEASE_VERSION="2.0.0"), capture_output=True, text=True)
-                self.assertEqual(result.returncode == 0, version == "2.0.0", result.stderr)
+        for release, package in (("2.0.0", "2.0.0"), ("2.0.0-rc.1", "2.0.0rc1")):
+            for binary, metadata in ((release, package), ("2.0.1", package), (release, "2.0.1")):
+                with self.subTest(binary=binary, metadata=metadata):
+                    stub = ("import sys, types, importlib.metadata\n"
+                            f"sys.modules['dircue'] = types.SimpleNamespace(version=lambda: {binary!r})\n"
+                            f"importlib.metadata.version = lambda name: {metadata!r}\n")
+                    result = subprocess.run([sys.executable, "-I", "-O", "-c", stub + check],
+                                            env=dict(os.environ, RELEASE_VERSION=release, PACKAGE_VERSION=package),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, (binary, metadata) == (release, package), result.stderr)
 
     def test_per_runner_uvx_smoke_uses_verified_hashes_and_retains_failures(self):
         text = (WORKFLOWS / "publish-pypi.yml").read_text()

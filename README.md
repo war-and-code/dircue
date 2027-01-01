@@ -106,7 +106,9 @@ Check the exit status before consuming stdout:
 
 ## Install
 
-Each release has platform archives and Python wheels, which contain the same Go executable, plus a signed `SHA256SUMS` manifest. The wheels are also on [PyPI](https://pypi.org/project/dircue/). There is no published container image.
+[GitHub Releases](https://github.com/war-and-code/dircue/releases) carry platform archives and Python wheels with the same Go executable, plus a signed `SHA256SUMS` manifest. Wheels are published separately to [PyPI](https://pypi.org/project/dircue/). There is no published container image.
+
+The commands below use `2.0.0` as a placeholder. Choose a version available on the channel you use. To try a [release candidate](docs/DISTRIBUTION.md#try-a-prerelease) once published, pin it explicitly, for example `uvx dircue@2.0.0rc1 --version` or `go install github.com/war-and-code/dircue/v2@v2.0.0-rc.1`. For an untagged checkout, [build from source](#building-from-source).
 
 ```sh
 # Add dircue to a Python project's dependencies, then use its environment

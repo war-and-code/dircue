@@ -23,25 +23,25 @@ VERSION = '1.2.0'
 EXPECTED = {name: 'a' * 64 for name in pypi_release.expected_wheels(VERSION)}
 
 
-def catalog(simple=False, missing=0):
+def catalog(simple=False, missing=0, *, version=VERSION, expected=EXPECTED):
     entries = [{'filename': name, 'hashes' if simple else 'digests': {'sha256': digest}, 'yanked': False}
-               for name, digest in sorted(EXPECTED.items())[missing:]]
+               for name, digest in sorted(expected.items())[missing:]]
     if simple:
         return {'meta': {'api-version': '1.4'}, 'files': entries}
-    return {'info': {'name': 'dircue', 'version': VERSION}, 'urls': entries}
+    return {'info': {'name': 'dircue', 'version': version}, 'urls': entries}
 
 
-def lock(missing=0):
-    return {'package': [{'name': 'dircue', 'version': VERSION,
+def lock(missing=0, *, version=VERSION, expected=EXPECTED):
+    return {'package': [{'name': 'dircue', 'version': version,
                          'source': {'registry': 'https://pypi.org/simple'},
                          'wheels': [{'url': 'https://files.pythonhosted.org/packages/' + name,
                                      'hash': 'sha256:' + digest}
-                                    for name, digest in sorted(EXPECTED.items())[missing:]]}]}
+                                    for name, digest in sorted(expected.items())[missing:]]}]}
 
 
-def write_lock(directory, missing=0):
-    package = lock(missing)['package'][0]
-    lines = ['[[package]]', 'name = "dircue"', f'version = "{VERSION}"',
+def write_lock(directory, data):
+    package = data['package'][0]
+    lines = ['[[package]]', 'name = "dircue"', 'version = ' + json.dumps(package['version']),
              'source = { registry = "https://pypi.org/simple" }', 'wheels = [']
     lines.extend('  { url = ' + json.dumps(w['url']) + ', hash = ' + json.dumps(w['hash']) + ' },'
                  for w in package['wheels'])
@@ -120,6 +120,31 @@ class PyPIReadinessTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 ready.validate_lock(data, VERSION, EXPECTED)
 
+    def test_prerelease_catalogs_and_lock_require_python_version(self):
+        version = '2.0.0-rc.1'
+        expected = {name: 'a' * 64 for name in pypi_release.expected_wheels(version)}
+        self.assertEqual(ready.expected_inventory(version, json.dumps(expected)), expected)
+        release = 'https://pypi.org/pypi/dircue/2.0.0rc1/json'
+        simple = 'https://pypi.org/simple/dircue/'
+        catalogs = {release: catalog(version='2.0.0rc1', expected=expected),
+                    simple: catalog(True, expected=expected)}
+        catalogs[simple]['files'].append({'filename': 'dircue-2.0.0-py3-none-win_amd64.whl'})
+        data = lock(version='2.0.0rc1', expected=expected)
+
+        def run(command, **options):
+            write_lock(options['cwd'], data)
+            return subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ready.lock_ready(version, expected, Path(tmp), fetch=catalogs.__getitem__, run=run,
+                             sleep=lambda _: self.fail('complete catalogs and lock should not retry'))
+            data['package'][0]['version'] = version
+            with self.assertRaisesRegex(ValueError, 'lock does not bind'):
+                ready.lock_ready(version, expected, Path(tmp), fetch=catalogs.__getitem__, run=run)
+            catalogs[release]['info']['version'] = version
+            with self.assertRaisesRegex(ValueError, 'package identity'):
+                ready.lock_ready(version, expected, Path(tmp), fetch=catalogs.__getitem__, run=run)
+
     def test_incomplete_catalog_then_incomplete_lock_then_success(self):
         responses = iter([catalog(False, 2), catalog(), catalog(True), catalog(), catalog(True)])
         sleeps, calls = [], []
@@ -131,7 +156,7 @@ class PyPIReadinessTests(unittest.TestCase):
                 self.assertEqual(options['timeout'], ready.LOCK_TIMEOUT)
                 self.assertEqual(options['cwd'], directory)
                 calls.append(command)
-                write_lock(directory, missing=2 if len(calls) == 1 else 0)
+                write_lock(directory, lock(missing=2 if len(calls) == 1 else 0))
                 return subprocess.CompletedProcess(command, 0)
             with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
                 ready.lock_ready(VERSION, EXPECTED, directory,

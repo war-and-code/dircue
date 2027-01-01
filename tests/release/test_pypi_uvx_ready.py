@@ -39,18 +39,18 @@ MAC_RUNNER = {'GITHUB_ACTIONS': 'true', 'RUNNER_OS': 'macOS', 'RUNNER_ARCH': 'X6
 MAC_PLATFORMS = ('macosx_15_0_x86_64', 'macosx_15_0_universal2', 'macosx_12_0_x86_64', 'macosx_11_0_x86_64')
 
 
-def catalog(simple=False, missing=0, mutation=None):
+def catalog(simple=False, missing=0, mutation=None, *, version=VERSION, expected=EXPECTED):
     entries = [{'filename': name,
                 'hashes' if simple else 'digests': {'sha256': digest},
                 'yanked': False}
-               for name, digest in sorted(EXPECTED.items())[missing:]]
+               for name, digest in sorted(expected.items())[missing:]]
     if mutation == 'hash':
         entries[0]['hashes' if simple else 'digests']['sha256'] = 'b' * 64
     if mutation == 'malformed':
         entries[0] = None
     if simple:
         return {'meta': {'api-version': '1.4'}, 'files': entries}
-    return {'info': {'name': 'dircue', 'version': VERSION}, 'urls': entries}
+    return {'info': {'name': 'dircue', 'version': version}, 'urls': entries}
 
 
 def responses(*, missing=0):
@@ -65,6 +65,33 @@ def success(command, stdout=None, stderr=b''):
 
 
 class PyPIUvxReadinessTests(unittest.TestCase):
+    def test_prerelease_retries_python_pin_and_checks_binary_version(self):
+        version = '2.0.0-rc.1'
+        expected = {name: 'a' * 64 for name in pypi_release.expected_wheels(version)}
+        catalogs = {'https://pypi.org/pypi/dircue/2.0.0rc1/json': catalog(version='2.0.0rc1', expected=expected),
+                    'https://pypi.org/simple/dircue/': catalog(True, expected=expected)}
+        missing = (b'error: No solution found when resolving dependencies:\n'
+                   b'Because there is no version of dircue==2.0.0rc1 and you require it.')
+        run = mock.Mock(side_effect=[
+            subprocess.CompletedProcess(['uvx'], 1, b'', WRAPPED.replace(b'1.10.0', b'2.0.0rc1')),
+            subprocess.CompletedProcess(['uvx'], 1, b'', PARTIAL.replace(b'1.10.0', b'2.0.0rc1')),
+            subprocess.CompletedProcess(['uvx'], 2, b'', missing),
+            success(['uvx'], b'dircue 2.0.0-rc.1\n'),
+        ])
+        sleeps = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(ready.os.environ, MAC_RUNNER), \
+                mock.patch.object(ready, 'host_platforms', return_value=MAC_PLATFORMS):
+            ready.smoke(version, expected, Path(tmp) / 'success', fetch=catalogs.__getitem__,
+                        run=run, sleep=sleeps.append)
+            for call in run.call_args_list:
+                self.assertEqual(call.args[0][-4:], ['--from', 'dircue==2.0.0rc1', 'dircue', '--version'])
+            with self.assertRaisesRegex(ValueError, 'unexpected executable version'):
+                ready.smoke(version, expected, Path(tmp) / 'wrong', fetch=catalogs.__getitem__,
+                            run=mock.Mock(return_value=success(['uvx'], b'dircue 2.0.0rc1\n')), sleep=sleeps.append)
+            self.assertEqual(sleeps, [ready.RETRY_DELAY] * 3)
+            wrong = PARTIAL.replace(b'1.10.0', version.encode())
+            self.assertIsNone(ready.classify_uv_failure(version, 1, b'', wrong, expected=expected))
+
     def test_stale_catalog_then_current_catalog_runs_fresh_uvx_once(self):
         replies = [catalog(False, missing=1), catalog(False), catalog(True)]
         fetched, commands, sleeps = [], [], []

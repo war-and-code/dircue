@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Published GitHub Release version without v, such as 1.0.0'
+        description: 'Published GitHub Release version without v, such as 2.0.0 or 2.0.0-rc.1'
         required: true
         type: string
 
@@ -27,7 +27,7 @@ jobs:
       contents: read
       attestations: read
     outputs:
-      commit: ${{ steps.release.outputs.commit }}
+      package_version: ${{ steps.release.outputs.package_version }}
       manifest_sha256: ${{ steps.manifest.outputs.sha256 }}
       wheel_hashes: ${{ steps.manifest.outputs.wheel_hashes }}
     steps:
@@ -45,12 +45,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python - "$RELEASE_VERSION" <<'PY'
+          python - "$RELEASE_VERSION" >> "$GITHUB_OUTPUT" <<'PY'
           import sys
           sys.path.insert(0, 'scripts')
           import wheels
-          if wheels.python_version(sys.argv[1]) != sys.argv[1]:
-              raise SystemExit('PyPI publication requires a final X.Y.Z version')
+          print("package_version=" + wheels.python_version(sys.argv[1]))
           PY
           tag="v${RELEASE_VERSION}"
           test "$(git cat-file -t "refs/tags/${tag}")" = tag
@@ -58,15 +57,17 @@ jobs:
           git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
             --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/release.json"
-          python - "$RUNNER_TEMP/release.json" "$tag" <<'PY'
+          python - "$RUNNER_TEMP/release.json" "$RELEASE_VERSION" <<'PY'
           import json, pathlib, sys
-          release = json.loads(pathlib.Path(sys.argv[1]).read_text())
-          if release != {'tagName': sys.argv[2], 'isDraft': False, 'isPrerelease': False}:
-              raise SystemExit('tag must have a published, non-prerelease GitHub Release')
+          sys.path.insert(0, 'scripts')
+          import draft_release
+          state = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          draft_release.check_release(sys.argv[2], state, draft=False)
           PY
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Download the exact release wheels and signed manifest
         env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.package_version }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
@@ -74,7 +75,7 @@ jobs:
           mkdir -p dist/pypi
           gh release download "v${RELEASE_VERSION}" --repo "$GITHUB_REPOSITORY" \
             --dir dist/pypi \
-            --pattern "dircue-${RELEASE_VERSION}-py3-none-*.whl" \
+            --pattern "dircue-${PACKAGE_VERSION}-py3-none-*.whl" \
             --pattern SHA256SUMS \
             --pattern SHA256SUMS.sigstore.json \
             --pattern release-candidate.json
@@ -107,12 +108,14 @@ jobs:
           git restore --source="$RELEASE_COMMIT" --worktree -- python/dircue
           python scripts/pypi_release.py --directory dist/pypi --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT"
       - name: Install and run the Linux release wheel
+        env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.package_version }}
         shell: bash
         run: |
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/dircue-wheel-check"
           "$RUNNER_TEMP/dircue-wheel-check/bin/python" -m pip install --no-index \
-            "dist/pypi/dircue-${RELEASE_VERSION}-py3-none-manylinux_2_17_x86_64.whl"
+            "dist/pypi/dircue-${PACKAGE_VERSION}-py3-none-manylinux_2_17_x86_64.whl"
           test "$("$RUNNER_TEMP/dircue-wheel-check/bin/dircue" --version)" = "dircue ${RELEASE_VERSION}"
       - name: Bind the verified checksum manifest to the upload job
         id: manifest
@@ -149,28 +152,30 @@ jobs:
           path: dist/pypi
       - name: Recheck transferred wheel hashes
         env:
+          EXPECTED_WHEELS_JSON: ${{ needs.verify.outputs.wheel_hashes }}
           EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
           python - <<'PY'
           import hashlib
-          from pathlib import Path
+          import json
           import os
-          import re
+          from pathlib import Path
           root = Path('dist/pypi')
-          version = os.environ['RELEASE_VERSION']
+          expected = json.loads(os.environ['EXPECTED_WHEELS_JSON'])
           if hashlib.sha256((root / 'SHA256SUMS').read_bytes()).hexdigest() != os.environ['EXPECTED_MANIFEST_SHA256']:
               raise SystemExit('verified checksum manifest changed during transfer')
           wheels = sorted(root.glob('*.whl'))
-          if len(wheels) != 7 or any(not re.fullmatch(r'dircue-' + re.escape(version) + r'-py3-none-[a-z0-9_]+\.whl', p.name) for p in wheels):
+          if len(wheels) != 7 or [p.name for p in wheels] != sorted(expected):
               raise SystemExit('wheel inventory changed between verification and publication')
           checksums = {}
           for line in (root / 'SHA256SUMS').read_text().splitlines():
               digest, name = line.split('  ', 1)
               checksums[name] = digest
           for wheel in wheels:
-              if hashlib.sha256(wheel.read_bytes()).hexdigest() != checksums.get(wheel.name):
+              digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+              if digest != expected[wheel.name] or digest != checksums.get(wheel.name):
                   raise SystemExit(f'wheel changed between verification and publication: {wheel.name}')
           PY
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
@@ -198,6 +203,7 @@ jobs:
           enable-cache: false
       - name: Lock the published package for all supported hosts
         env:
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package_version }}
           EXPECTED_WHEELS_JSON: ${{ needs.verify.outputs.wheel_hashes }}
         shell: bash
         run: |
@@ -209,7 +215,7 @@ jobs:
           name = "dircue-pypi-install-smoke"
           version = "0.0.0"
           requires-python = ">=3.10"
-          dependencies = ["dircue==${RELEASE_VERSION}"]
+          dependencies = ["dircue==${PACKAGE_VERSION}"]
           EOF
           cd ..
           python scripts/pypi_index_ready.py --version "$RELEASE_VERSION" --directory smoke
@@ -249,6 +255,8 @@ jobs:
           name: pypi-uv-lock
           path: smoke
       - name: Install from public PyPI using the same lockfile on every host
+        env:
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package_version }}
         run: |
           set -euo pipefail
           cd smoke
@@ -257,7 +265,10 @@ jobs:
           test "$actual" = "dircue ${RELEASE_VERSION}"
           uv run --locked --no-config --offline python -I - <<'PY'
           import os
+          from importlib.metadata import version
           import dircue
+          if version('dircue') != os.environ['PACKAGE_VERSION']:
+              raise SystemExit('installed wheel differs from the verified Python version')
           if dircue.version() != os.environ['RELEASE_VERSION']:
               raise SystemExit('installed dircue.version() differs from the release version')
           PY

@@ -25,7 +25,9 @@ The variable is `Version` in `internal/cli/cli.go`. `scripts/release.py` applies
 
 Before creating a release tag, finalize the version entry in `CHANGELOG.md` and the release notes in `docs/releases/` (replace the `(candidate)` marker with the release date only as part of the release), review those notes, and confirm their claims and receipts describe the exact commit to tag.
 
-The release notes are copied into the draft GitHub Release as written.
+For a prerelease, commit notes for that exact tag (for example, `docs/releases/2.0.0-rc.1.md`), including installation pins and known limitations. Leave the final changelog entry and release date staged. The release notes are copied into the draft GitHub Release as written.
+
+Use the [same release procedure](docs/RELEASE_AUTOMATION.md) for each candidate. Supply `2.0.0-rc.1` to both workflows and push the annotated `v2.0.0-rc.1` tag only when the commit is ready for public Go installs. Untagged local builds default to a development version. The release build supplies the exact version explicitly.
 
 Compare the candidate with the most recent published executable using [`tests/compatibility_next/minor.py`](tests/compatibility_next/README.md#comparing-later-minor-releases). Verify the downloaded archive and pin the executable hash and reported release version. Include the pinned structural worker when native parsing is supported on the test host. Retain the receipt, candidate build command and source commit. Investigate any stdout, stderr or exit-code difference rather than normalizing it away. List intended interface changes in `CHANGELOG.md`.
 
@@ -100,7 +102,7 @@ On another host, use that host's matching archive and executable. For example, m
 
 ### Step 4: Publish
 
-When satisfied, publish the draft release through the GitHub UI.
+When satisfied, publish the draft release through the GitHub UI. For an alpha, beta or RC, confirm **This is a pre-release** is checked and leave the latest stable release in place. Give each subsequent candidate and the final release a fresh tag, build and review.
 
 Publishing is always a deliberate manual step; the workflow never does it.
 

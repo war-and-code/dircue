@@ -345,7 +345,17 @@ def read_signing_bundle(path):
     return data
 
 
+def check_release(version, state, *, draft):
+    """Check the exact tag and channel both before and after publication."""
+    prerelease = wheels.is_prerelease(version)
+    checked(isinstance(state, dict) and state.get('tagName') == 'v' + version
+            and state.get('isDraft') is draft and state.get('isPrerelease') is prerelease,
+            'release is no longer the expected draft' if draft else
+            'expected a published GitHub release with matching tag and prerelease status')
+
+
 def upload(output, version, commit, notes):
+    preview_flags = ['--prerelease', '--latest=false'] if wheels.is_prerelease(version) else []
     bundle = output.parent / SIGNING_BUNDLE
     bundle_hash = digest(read_signing_bundle(bundle))
     repo = github_context(commit)
@@ -366,17 +376,17 @@ def upload(output, version, commit, notes):
         path = Path(temp) / 'notes.md'
         path.write_bytes(notes)
         subprocess.run(['gh', 'release', 'create', 'v' + version, '--repo', repo, '--draft', '--verify-tag',
-                        '--title', 'dircue ' + version, '--notes-file', str(path),
+                        *preview_flags, '--title', 'dircue ' + version, '--notes-file', str(path),
                         *[str(output / name) for name in sorted(sums)], str(output / 'SHA256SUMS'), str(bundle)], check=True, env=dict(os.environ, GH_HOST='github.com'))
     verify_uploaded_draft(output, repo, version, bundle=bundle, bundle_sha256=bundle_hash,
                           asset_hashes={**sums, 'SHA256SUMS': digest(manifest_bytes)})
 
 
 def verify_uploaded_draft(output, repo, version, bundle=None, bundle_sha256=None, asset_hashes=None):
-    command = ['gh', 'release', 'view', 'v' + version, '--repo', repo, '--json', 'isDraft,tagName']
+    command = ['gh', 'release', 'view', 'v' + version, '--repo', repo, '--json', 'isDraft,isPrerelease,tagName']
     def require_draft():
         state = json.loads(subprocess.check_output(command, env=dict(os.environ, GH_HOST='github.com')))
-        checked(state.get('isDraft') is True and state.get('tagName') == 'v' + version, 'release is no longer the expected draft')
+        check_release(version, state, draft=True)
     require_draft()
     expected = {file.name: digest(file.read_bytes()) for file in output.iterdir()
                 if file.is_file() and not file.is_symlink()}
@@ -393,7 +403,8 @@ def verify_uploaded_draft(output, repo, version, bundle=None, bundle_sha256=None
         checked(all(file.is_file() and not file.is_symlink() and digest(file.read_bytes()) == expected[file.name]
                     for file in folder.iterdir()), 'downloaded release asset checksum mismatch')
     require_draft()
-    receipt = {'version': version, 'draft': True, 'downloaded_assets_sha256': expected}
+    receipt = {'version': version, 'draft': True, 'prerelease': wheels.is_prerelease(version),
+               'downloaded_assets_sha256': expected}
     (output.parent / 'download-verification.json').write_text(json.dumps(receipt, indent=2) + '\n')
 
 

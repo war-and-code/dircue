@@ -6,8 +6,48 @@ PyPI publication is separate from GitHub Releases; see the
 
 GitHub Release archives and platform-specific Python wheels contain the same Go executable bytes for a given operating system, architecture, and version. Existing releases include both formats. Versions before 1.0.1 remain available from GitHub Releases.
 
-The examples below use 2.0.0. Substitute a version consistently in commands and
-filenames.
+The stable examples below use `2.0.0` as a placeholder. Choose a published
+version for the channel you use. You can also [build locally](#prepare-archives-and-wheels-locally) before publication.
+
+## Try a prerelease
+
+Pin the exact candidate. The tag and the Go module use a leading `v`. The
+archive and the bundled executable drop it. The wheel filename and package
+metadata use the [Python version](https://packaging.python.org/en/latest/specifications/version-specifiers/#pre-releases).
+
+| Git tag and Go version | Workflow input, CLI and `dircue.version()` | Python distribution |
+| --- | --- | --- |
+| `v2.0.0-alpha.1` | `2.0.0-alpha.1` | `2.0.0a1` |
+| `v2.0.0-beta.1` | `2.0.0-beta.1` | `2.0.0b1` |
+| `v2.0.0-rc.1` | `2.0.0-rc.1` | `2.0.0rc1` |
+| `v2.0.0` | `2.0.0` | `2.0.0` |
+
+Once the RC tag is public, check that Go can find it and install either command.
+
+```sh
+go list -m github.com/war-and-code/dircue/v2@v2.0.0-rc.1
+go install github.com/war-and-code/dircue/v2@v2.0.0-rc.1
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0-rc.1
+```
+
+Pushing the tag makes the module discoverable even while the GitHub Release
+is a draft. [Go prefers a stable version](https://go.dev/ref/mod#version-queries)
+of the requested module. Until the first stable v2, `/v2@latest` can select a
+prerelease even when GitHub marks a v1 release as **Latest**.
+
+Once the wheels reach PyPI, run the same RC with `uvx` or install it in a
+virtual environment.
+
+```sh
+uvx dircue@2.0.0rc1 --version
+python -m pip install 'dircue==2.0.0rc1'
+python -c 'import dircue; print(dircue.version())'
+```
+
+Expect `dircue 2.0.0-rc.1` from the CLI and `2.0.0-rc.1` from Python.
+For a [direct GitHub download](#use-a-wheel-from-github), use the tag in
+the URL and the Python spelling in the filename, for example
+`v2.0.0-rc.1/dircue-2.0.0rc1-py3-none-manylinux_2_17_x86_64.whl`.
 
 ## Install from PyPI
 

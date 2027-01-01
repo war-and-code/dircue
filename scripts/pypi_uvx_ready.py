@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import pypi_index_ready
 import pypi_release
 import smoke_process
+import wheels
 
 
 MAX_ATTEMPTS = 6
@@ -124,7 +125,7 @@ def missing_platform(version, expected, message):
     """Return the single verified compatible wheel missing from uv's partial view."""
     if not isinstance(expected, dict) or not expected:
         return None
-    pin = re.escape(version)
+    pin = re.escape(wheels.python_version(version))
     tag = r'`[a-z0-9_]+`'
     match = re.fullmatch(
         r'× No solution found when resolving tool dependencies: '
@@ -177,6 +178,7 @@ def classify_uv_failure(version, returncode, stdout, stderr, *, expected=None):
     if returncode not in (1, 2) or stdout or len(stderr) > MAX_DIAGNOSTIC_BYTES:
         return
     output = stderr.decode('utf-8', errors='replace')
+    package_version = wheels.python_version(version)
     if returncode == 1:
         # Only the tool resolver's pinned-version diagnostic is known to
         # use exit 1. Do not extend transport retries to application errors.
@@ -184,8 +186,8 @@ def classify_uv_failure(version, returncode, stdout, stderr, *, expected=None):
         # middle of the explanation. Match every token and both pins.
         unavailable = (
             "× No solution found when resolving tool dependencies: "
-            f"╰─▶ Because there is no version of dircue=={version} and you require "
-            f"dircue=={version}, we can conclude that your requirements are unsatisfiable."
+            f"╰─▶ Because there is no version of dircue=={package_version} and you require "
+            f"dircue=={package_version}, we can conclude that your requirements are unsatisfiable."
         )
         message = ' '.join(output.split())
         if message == unavailable:
@@ -195,7 +197,7 @@ def classify_uv_failure(version, returncode, stdout, stderr, *, expected=None):
             raise RetryableUvFailure(f'uv listed only a subset of verified wheels, missing {missing}')
         return
     # A mixed diagnostic can include unrelated application errors.
-    pin = re.escape(version)
+    pin = re.escape(package_version)
     if re.fullmatch(
             r'\s*(?:×\s*)?(?:error:\s*)?No solution found when resolving dependencies\s*:\s*'
             rf'Because there is no version of dircue\s*==\s*{pin} and you require it\.\s*',
@@ -224,6 +226,8 @@ def save_attempt(directory, attempt, stdout=b'', stderr=b'', note=''):
 def smoke(version, expected, output, fetch=pypi_index_ready.fetch_json,
           run=smoke_process.run, sleep=time.sleep, monotonic=time.monotonic):
     """Check both public catalogs, then run a fresh exact-version uvx attempt."""
+    package_version = wheels.python_version(version)
+    release_url = f'https://pypi.org/pypi/dircue/{package_version}/json'
     if output.exists() or output.is_symlink():
         raise ValueError('diagnostics output directory must be fresh')
     output.mkdir(parents=True)
@@ -236,12 +240,11 @@ def smoke(version, expected, output, fetch=pypi_index_ready.fetch_json,
         if deadline - monotonic() <= 2 * pypi_index_ready.REQUEST_TIMEOUT:
             raise ValueError(f'PyPI uvx smoke reached its {RETRY_DEADLINE}s global retry deadline')
         try:
-            pypi_index_ready.validate_catalog(
-                fetch(f'https://pypi.org/pypi/dircue/{version}/json'), version, expected, False)
+            pypi_index_ready.validate_catalog(fetch(release_url), package_version, expected, False)
             if deadline - monotonic() <= pypi_index_ready.REQUEST_TIMEOUT:
                 raise ValueError('global retry deadline leaves no time for the second public catalog request')
             pypi_index_ready.validate_catalog(
-                fetch('https://pypi.org/simple/dircue/'), version, expected, True)
+                fetch('https://pypi.org/simple/dircue/'), package_version, expected, True)
         except pypi_index_ready.NotReady as error:
             note = f'public catalogs are not ready: {error}'
         except (ValueError, TypeError, OSError) as error:
@@ -249,7 +252,7 @@ def smoke(version, expected, output, fetch=pypi_index_ready.fetch_json,
             raise
         else:
             command = ['uvx', '--no-cache', '--no-config', '--default-index', PUBLIC_INDEX,
-                       '--from', f'dircue=={version}', 'dircue', '--version']
+                       '--from', f'dircue=={package_version}', 'dircue', '--version']
             remaining = deadline - monotonic()
             if remaining <= 0:
                 save_attempt(output, attempt, note='global retry deadline expired before uvx execution')
