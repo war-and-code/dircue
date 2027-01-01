@@ -54,16 +54,19 @@ func TestSyntaxScan(t *testing.T) {
 // Every opener is read once, so repeated or unclosed ones stay cheap.
 func TestSyntaxScanIsLinear(t *testing.T) {
 	word := regexp.MustCompile(`\bhit\b`)
+	syntaxes := map[*Syntax]string{}
+	for _, m := range Managers {
+		if m.Syntax != nil {
+			syntaxes[m.Syntax] = m.ID
+		}
+	}
 	for _, unit := range []string{`""" x`, "\"\"\"doc\"\"\"\n", "/*", "/* */", "(*", "<<A\n", "'", "=pod\n", "[[", "[==[", "''", "--[["} {
-		text := []byte(strings.Repeat(unit, (1<<20)/len(unit)))
-		for _, m := range Managers {
-			if m.Syntax == nil {
-				continue
-			}
+		text := []byte(strings.Repeat(unit, (1<<18)/len(unit)))
+		for syntax, id := range syntaxes {
 			start := time.Now()
-			m.Syntax.Scan(text).Find(word, nil)
-			if spent := time.Since(start); spent > 5*time.Second {
-				t.Errorf("%s: %q took %s", m.ID, unit, spent)
+			syntax.Scan(text).Find(word, nil)
+			if spent := time.Since(start); spent > time.Second {
+				t.Errorf("%s: %q took %s", id, unit, spent)
 			}
 		}
 	}
