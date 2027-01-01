@@ -19,6 +19,11 @@ import (
 const adapterMaxInputs = 4096
 const gradleOutputBytes = 16 << 20
 
+// ambiguousGroup holds manifest names that other tools use too. Their own
+// allowance keeps them from displacing distinctive names. They are evaluated
+// together with the catalog group.
+const ambiguousGroup = "ambiguous"
+
 type adapterInventory struct {
 	files map[string]AdapterFile
 	paths []string
@@ -28,13 +33,26 @@ type adapterInventory struct {
 	// ignored names an ambiguous manifest whose content rules it out.
 	ignored map[string]bool
 
-	// projects marks each directory that holds a catalog manifest.
+	// projects marks each directory that holds a catalog manifest, and catalog
+	// keeps what each one shows. Both start with the manager ID.
 	projects map[string]bool
-	enclosed map[string]map[string]bool
-	rush     map[string]rushConfig
-	angular  map[string]map[string]bool // Project roots by angular.json path; nil when unreadable.
+	catalog  map[string]catalogManifest
+	// lockUsers counts the catalog units that share one lockfile.
+	lockUsers map[string]int
+	enclosed  map[string]map[string]bool
+	rush      map[string]rushConfig
+	angular   map[string]map[string]bool // Project roots by angular.json path; nil when unreadable.
 	// Lockfile observations have allowances of their own.
 	lockWork, lockText int
+
+	// unreadRoots marks the directories of Composer and Pub manifests that could
+	// not be read. Each could own the projects below it.
+	unreadRoots map[string]bool
+	// local names the projects that another project uses by path.
+	local      map[string]bool
+	yarn       map[string]yarnConfig
+	pyprojects map[string]pythonProject
+	nuget      map[string]lockfiles.NuGetProject
 
 	node          map[string]nodePackage
 	python        map[string]pythonManifest
@@ -60,8 +78,12 @@ func AdapterGroup(p string) string {
 		return "migration"
 	}
 	switch b {
-	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json", "angular.json":
+	case "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", ".yarnrc", ".npmrc", ".pnpmfile.cjs", "pnpmfile.cjs", "bun.lock", "bun.lockb", "rush.json", "lerna.json", "turbo.json", "nx.json", "project.json", "angular.json", "bunfig.toml":
 		return "node"
+	case "subspaces.json":
+		if strings.HasSuffix(path.Dir(p), "common/config/rush") {
+			return "node"
+		}
 	case ".terraform.lock.hcl":
 		return "terraform"
 	case "Chart.yaml", "Chart.lock", "requirements.yaml":
@@ -106,6 +128,9 @@ func AdapterGroup(p string) string {
 		return "python"
 	}
 	if ecosystems.RoleOf(p) != ecosystems.NoRole {
+		if ecosystems.AmbiguousManifest(p) {
+			return ambiguousGroup
+		}
 		return "catalog"
 	}
 	if text, _ := resolutionrules.RequirementsPath(p); text {
@@ -154,14 +179,34 @@ func Extend(r *Fragment, files []AdapterFile, facts map[string]declarations.Pyth
 		qualifyInventory(g)
 	}
 	other, ou, ol := buildAdapters(files, facts, limits)
+	hidden, unknownNames := limits.Omitted["unrecognized"]
 	r.Units = append(append(r.Units, g...), other...)
 	r.SolutionGroups = buildSolutionGroups(files, r.Units, limits)
 	annotateMixedSolutionUnits(r.Units, r.SolutionGroups)
 	r.Unassigned = append(append(r.Unassigned, gu...), ou...)
-	questionMissing(r)
+	if limits.unnamedLocks(files) {
+		hidden, unknownNames = "", true
+	}
+	questionMissing(r, hidden, unknownNames)
+	boundLockfiles(r.Units)
 	slices.SortFunc(r.Units, func(x, y Unit) int { return strings.Compare(x.ID, y.ID) })
 	slices.SortFunc(r.Unassigned, func(x, y Unassigned) int { return strings.Compare(x.Path, y.Path) })
 	r.InventoryComplete = r.InventoryComplete && !gl && !ol && !limits.SourceIncomplete && len(limits.Omitted) == 0
+}
+
+// unnamedLocks reports whether the group of unrecognized lockfile names is over
+// its own limit, so that some were dropped here.
+func (l AdapterLimits) unnamedLocks(files []AdapterFile) bool {
+	if len(files) <= l.MaxFiles {
+		return false
+	}
+	count := 0
+	for _, f := range files {
+		if AdapterGroup(f.Path) == "unrecognized" {
+			count++
+		}
+	}
+	return count > l.MaxFiles
 }
 
 // Only a source-wide omission can hide files from every ecosystem.
@@ -204,8 +249,19 @@ func buildAdapters(files []AdapterFile, facts map[string]declarations.PythonInpu
 	units := []Unit{}
 	unassigned := []Unassigned{}
 	limited := false
+	if extra := groups[ambiguousGroup]; len(extra) > 0 {
+		groups["catalog"] = append(groups["catalog"], extra...)
+		delete(groups, ambiguousGroup)
+	}
 	for group, inputs := range groups {
+		limits := limits
 		cutoff, omitted := limits.Omitted[group]
+		if group == "catalog" {
+			limits.MaxFiles *= 2
+			if other, ok := limits.Omitted[ambiguousGroup]; ok && (!omitted || other < cutoff) {
+				cutoff, omitted = other, true
+			}
+		}
 		limits.FirstOmitted = cutoff
 		u, ua, hit := buildAdapterGroup(group, inputs, shared, facts, limits)
 		if hit || omitted || limits.SourceIncomplete {
@@ -254,7 +310,7 @@ func (l AdapterLimits) verified(f AdapterFile) AdapterFile {
 func buildAdapterGroup(group string, files []AdapterFile, shared map[string]AdapterFile, facts map[string]declarations.PythonInputFacts, limits AdapterLimits) ([]Unit, []Unassigned, bool) {
 	units := []Unit{}
 	unassigned := []Unassigned{}
-	a := &adapterInventory{files: map[string]AdapterFile{}, shared: shared, ignored: map[string]bool{}, limits: limits, textRemaining: declarations.MaxOutputBytes, lockWork: limits.Work, lockText: declarations.MaxOutputBytes}
+	a := &adapterInventory{files: map[string]AdapterFile{}, shared: shared, ignored: map[string]bool{}, lockUsers: map[string]int{}, unreadRoots: map[string]bool{}, limits: limits, textRemaining: declarations.MaxOutputBytes, lockWork: limits.Work, lockText: declarations.MaxOutputBytes}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	bytes := 0
 	truncated := false
@@ -281,12 +337,14 @@ func buildAdapterGroup(group string, files []AdapterFile, shared map[string]Adap
 		} else {
 			a.paths = append(a.paths, f.Path)
 		}
-		if fact, ok := facts[f.Path]; ok && f.Status == "complete" {
-			f.PythonFacts = &fact
-		}
 		// The digest above covers the original bytes. Package managers accept
 		// one leading byte order mark, and Windows editors often write it.
+		// Facts from the original bytes missed everything behind it.
+		original := len(f.Data)
 		f.Data = trimBOM(f.Data)
+		if fact, ok := facts[f.Path]; ok && f.Status == "complete" && len(f.Data) == original {
+			f.PythonFacts = &fact
+		}
 		a.files[f.Path] = f
 	}
 	var plans []*adapterPlan
@@ -316,6 +374,7 @@ func buildAdapterGroup(group string, files []AdapterFile, shared map[string]Adap
 	case "catalog":
 		plans = a.catalogPlans()
 	}
+	a.findLocal(plans)
 	claims := map[string]int{}
 	for _, p := range plans {
 		for _, m := range unique(slices.Clone(p.unit.Members)) {
@@ -366,16 +425,18 @@ func buildAdapterGroup(group string, files []AdapterFile, shared map[string]Adap
 		switch {
 		case claims[f.Path] > 1 && AdapterManifest(f.Path):
 			unassigned = append(unassigned, Unassigned{Path: f.Path, Reason: "competing_roots"})
-		case assigned[f.Path] || inputOwned[f.Path] || a.ignored[f.Path] || ecosystems.RoleOf(f.Path) == ecosystems.Companion && group == "catalog":
+		case assigned[f.Path] || inputOwned[f.Path] || a.ignored[f.Path]:
 			continue
-		case IsAdapterLock(f.Path) || strings.EqualFold(path.Base(f.Path), "packages.config"):
+		case group == "catalog" && ecosystems.RoleOf(f.Path) == ecosystems.Companion && !ecosystems.LooksLikeLock(f.Path):
+			continue // A common name such as Manifest.toml means nothing alone.
+		case IsAdapterLock(f.Path) || strings.EqualFold(path.Base(f.Path), "packages.config") || isNuGetProjectConfig(path.Base(f.Path)):
 			if len(f.Path)+160 > a.textRemaining {
 				truncated = true
 				continue
 			}
 			a.textRemaining -= len(f.Path) + 160
 			u := unownedInput(f.Path, a.files[f.Path])
-			if group == "unrecognized" {
+			if group == "unrecognized" || group == "catalog" && ecosystems.RoleOf(f.Path) == ecosystems.Companion {
 				u.Reason = "unrecognized_lockfile_name"
 			}
 			unassigned = append(unassigned, u)

@@ -260,6 +260,36 @@ func TestCargoInventoryVersionCompatibility(t *testing.T) {
 	}
 }
 
+func TestGradleAdapterVersionCompatibility(t *testing.T) {
+	makeReport := func(adapterVersion string) *mapdoc.ResolutionReport {
+		return &mapdoc.ResolutionReport{
+			Version: "1", RuleSet: resolutionrules.Current, InventoryComplete: true,
+			Units: []mapdoc.ResolutionUnit{{
+				ID: "gradle:settings.gradle", Ecosystem: "gradle", AdapterVersion: adapterVersion,
+				Fingerprint: mapdoc.ResolutionFingerprint{Status: "complete", RuleSet: mapdoc.ResolutionFingerprintRuleSet, Digest: "digest"},
+			}},
+			Unassigned: []mapdoc.ResolutionUnassigned{},
+		}
+	}
+	v1, v2 := makeReport("gradle-local-inputs-v1"), makeReport("gradle-local-inputs-v2")
+	// Same version on both sides: comparable.
+	if got := CompareUnits(v1, v1); got.Uncertain || got.Units[0].Status != "unchanged" {
+		t.Fatalf("v1 vs v1: %+v", got)
+	}
+	if got := CompareUnits(v2, v2); got.Uncertain || got.Units[0].Status != "unchanged" {
+		t.Fatalf("v2 vs v2: %+v", got)
+	}
+	// Different adapter versions: incompatible_rules for that unit.
+	got := CompareUnits(v1, v2)
+	if got.Reason != "" || !got.Uncertain || got.Units[0].Status != "unmappable" || got.Units[0].Reason != "incompatible_rules" {
+		t.Fatalf("v1 vs v2: %+v", got)
+	}
+	got = CompareUnits(v2, v1)
+	if got.Reason != "" || !got.Uncertain || got.Units[0].Status != "unmappable" || got.Units[0].Reason != "incompatible_rules" {
+		t.Fatalf("v2 vs v1: %+v", got)
+	}
+}
+
 func TestSolutionGroupComparison(t *testing.T) {
 	group := mapdoc.SolutionGroup{Version: "1", Path: "App.sln", SHA256: "a", Status: "complete", Members: []mapdoc.SolutionMember{{Path: "A.csproj", Kind: "managed", Status: "observed", Unit: "a"}}, Reasons: []string{}}
 	report := func(g ...mapdoc.SolutionGroup) *mapdoc.ResolutionReport {

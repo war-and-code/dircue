@@ -55,7 +55,11 @@ func unityPackage(raw map[string]any) bool {
 
 func parseNodePackage(f AdapterFile) nodePackage {
 	n := nodePackage{manager: "npm", valid: f.Status == "complete"}
-	if !n.valid || path.Base(f.Path) == "pnpm-workspace.yaml" {
+	if n.valid && path.Base(f.Path) == "pnpm-workspace.yaml" {
+		n.needs = dependenciesNone // It selects members and declares nothing.
+		return n
+	}
+	if !n.valid {
 		return n
 	}
 	raw, err := declarations.ValidateJSON(f.Data)
@@ -136,7 +140,7 @@ func parseNodePackage(f AdapterFile) nodePackage {
 			}
 		}
 	}
-	n.needs = keyFact(raw, "dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+	n.needs = stringFact(raw, dependenciesUnknown, "dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 	n.local = unique(n.local)
 	n.workspaceRefs = unique(n.workspaceRefs)
 	return n
@@ -387,6 +391,7 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 	}
 	switch n.manager {
 	case "bun":
+		a.optional(p, path.Join(dir, "bunfig.toml"), "manager-config")
 		a.optional(p, path.Join(dir, "bun.lock"), "lockfile")
 		a.optional(p, path.Join(dir, "bun.lockb"), "lockfile")
 		a.partial(p, "bun_lock_semantics_unmodeled")
@@ -515,13 +520,17 @@ func decodeAdapterYAML(data []byte, out any) error {
 }
 
 func parseBoundedYAML(data []byte, maxNodes int) (*yaml.Node, error) {
+	return parseBoundedYAMLKind(data, maxNodes, yaml.MappingNode)
+}
+
+func parseBoundedYAMLKind(data []byte, maxNodes int, kind yaml.Kind) (*yaml.Node, error) {
 	var root yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&root); err != nil {
 		return nil, err
 	}
-	if len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode || decoder.Decode(new(yaml.Node)) != io.EOF {
-		return nil, errors.New("expected one YAML mapping")
+	if len(root.Content) != 1 || root.Content[0].Kind != kind || decoder.Decode(new(yaml.Node)) != io.EOF {
+		return nil, errors.New("expected one YAML document of the requested kind")
 	}
 	count := 0
 	var check func(*yaml.Node, int) bool

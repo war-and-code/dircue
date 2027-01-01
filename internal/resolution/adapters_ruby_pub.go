@@ -177,6 +177,9 @@ func (a *adapterInventory) pubPlans() []*adapterPlan {
 		}
 		ids = append(ids, name)
 		manifests[name] = readPubManifest(a.files[name])
+		if !manifests[name].valid {
+			a.unreadRoots[path.Dir(name)] = true
+		}
 	}
 	plans := []*adapterPlan{}
 	claimed := map[string]bool{}

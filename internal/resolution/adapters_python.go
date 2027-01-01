@@ -140,11 +140,14 @@ func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 			return
 		}
 		target := path.Join(dir, base)
-		if _, ok := a.files[target]; !ok || !a.add(p, target, "environment-input") {
+		if !a.has(target) {
 			continue
 		}
-		if strings.HasSuffix(base, ".lock") && name != p.unit.Members[0] {
+		if (strings.HasSuffix(base, ".lock") || resolutionrules.Pylock(base)) && name != p.unit.Members[0] {
 			a.partial(p, "nested_lock_ownership")
+		}
+		if !a.add(p, target, "environment-input") {
+			continue
 		}
 		if base == "pdm.lock" || resolutionrules.Pylock(base) {
 			a.partial(p, "unsupported_python_lockfile")

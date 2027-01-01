@@ -5,6 +5,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
@@ -27,10 +28,43 @@ const (
 // segment matches every key or list item, and a trailing = expects a string.
 // A value of an unexpected type is unknown.
 func keyFact(doc any, keys ...string) dependencyFact {
+	return entryFact(doc, func(any) bool { return true }, keys...)
+}
+
+func isString(v any) bool { _, ok := v.(string); return ok }
+func notNull(v any) bool  { return v != nil }
+
+// stringFact is keyFact for the JSON formats that map each package name to one
+// string. A list has no names, so only an empty one says something.
+func stringFact(doc map[string]any, emptyList dependencyFact, sections ...string) dependencyFact {
+	fact := dependenciesNone
+	for _, section := range sections {
+		value, present := doc[section]
+		switch v := value.(type) {
+		case map[string]any:
+			fact = widen(fact, entryFact(doc, isString, section))
+		case []any:
+			if len(v) == 0 {
+				fact = widen(fact, emptyList)
+				continue
+			}
+			fact = widen(fact, dependenciesUnknown)
+		default:
+			if present {
+				fact = widen(fact, dependenciesUnknown)
+			}
+		}
+	}
+	return fact
+}
+
+// entryFact counts only the entries that accept allows. A table or list that has
+// no such entry, but is not empty either, is unknown.
+func entryFact(doc any, accept func(any) bool, keys ...string) dependencyFact {
 	fact := dependenciesNone
 	for _, key := range keys {
 		name, scalar := strings.CutSuffix(key, "=")
-		switch valueFact(doc, strings.Split(name, "."), scalar) {
+		switch valueFact(doc, accept, strings.Split(name, "."), scalar) {
 		case dependenciesDeclared:
 			return dependenciesDeclared
 		case dependenciesUnknown:
@@ -40,7 +74,7 @@ func keyFact(doc any, keys ...string) dependencyFact {
 	return fact
 }
 
-func valueFact(value any, keys []string, scalar bool) dependencyFact {
+func valueFact(value any, accept func(any) bool, keys []string, scalar bool) dependencyFact {
 	if len(keys) == 0 {
 		switch v := value.(type) {
 		case nil:
@@ -49,12 +83,18 @@ func valueFact(value any, keys []string, scalar bool) dependencyFact {
 			if len(v) == 0 {
 				return dependenciesNone
 			}
-			return dependenciesDeclared
+			for _, entry := range v {
+				if accept(entry) {
+					return dependenciesDeclared
+				}
+			}
 		case []any:
 			if len(v) == 0 {
 				return dependenciesNone
 			}
-			return dependenciesDeclared
+			if slices.ContainsFunc(v, accept) {
+				return dependenciesDeclared
+			}
 		case string:
 			if scalar && strings.TrimSpace(v) != "" {
 				return dependenciesDeclared
@@ -71,11 +111,11 @@ func valueFact(value any, keys []string, scalar bool) dependencyFact {
 			if !ok {
 				return dependenciesNone
 			}
-			return valueFact(next, keys[1:], scalar)
+			return valueFact(next, accept, keys[1:], scalar)
 		}
 		fact := dependenciesNone
 		for _, next := range v {
-			fact = widen(fact, valueFact(next, keys[1:], scalar))
+			fact = widen(fact, valueFact(next, accept, keys[1:], scalar))
 		}
 		return fact
 	case []any:
@@ -84,7 +124,7 @@ func valueFact(value any, keys []string, scalar bool) dependencyFact {
 		}
 		fact := dependenciesNone
 		for _, next := range v {
-			fact = widen(fact, valueFact(next, keys[1:], scalar))
+			fact = widen(fact, valueFact(next, accept, keys[1:], scalar))
 		}
 		return fact
 	}
@@ -120,104 +160,27 @@ func without(doc map[string]any, section string, platform func(string) bool) map
 
 func trimBOM(data []byte) []byte { return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")) }
 
-// uncommented blanks the lines that only hold a comment.
-func uncommented(text, comment string) string {
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), comment) {
-			lines[i] = ""
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// uncommentedXML drops comments. Comment markers inside CDATA are plain text,
-// so a document with a CDATA section keeps only the part before the first one.
-func uncommentedXML(text string) string {
-	if strings.Contains(text, "<![CDATA[") {
-		text, _, _ = strings.Cut(text, "<!--")
-		return text
-	}
-	var b strings.Builder
-	for {
-		before, rest, found := strings.Cut(text, "<!--")
-		b.WriteString(before)
-		if !found {
-			return b.String()
-		}
-		if _, text, found = strings.Cut(rest, "-->"); !found {
-			return b.String()
-		}
-		b.WriteByte(' ')
-	}
-}
-
-// programFact scans source text without evaluating it. A line that declares a
-// dependency is evidence. Its absence is not, and an opener for a comment or
-// string block could hide any line after it.
-func programFact(data []byte, declares *regexp.Regexp, comment string, block []string) dependencyFact {
-	if declares == nil {
-		return dependenciesUnknown
-	}
-	lines := strings.Split(withoutBlocks(string(data), block), "\n")
-	for _, line := range lines {
-		line = strings.TrimRight(line, " \t\r")
-		at := declares.FindStringIndex(line)
-		if at == nil {
-			continue
-		}
-		// The text up to the match can start a comment.
-		if comment == "" || !strings.Contains(line[:at[0]], comment) && !strings.HasPrefix(strings.TrimSpace(line[at[0]:]), comment) {
-			return dependenciesDeclared
-		}
-	}
-	if comment == "" {
-		return dependenciesUnknown
-	}
-	// A list can open on one line and name its first package on the next.
-	for i, line := range lines {
-		lines[i], _, _ = strings.Cut(line, comment)
-	}
-	if declares.MatchString(strings.Join(lines, "\n")) {
+// codeFact scans source text without evaluating it. Code that declares a
+// dependency is evidence. Its absence is not, because a program can build the
+// list in any other way.
+func codeFact(code ecosystems.Code, declares *regexp.Regexp, accept func([]byte) bool) dependencyFact {
+	if declares != nil && code.Find(declares, accept) {
 		return dependenciesDeclared
 	}
 	return dependenciesUnknown
 }
 
-// blockEnds pairs the openers of comments and docstrings with their closers.
-var blockEnds = map[string]string{`"""`: `"""`, "'''": "'''", "/*": "*/", "/-": "-/", "{-": "-}", "<!--": "-->", "#[": "]#"}
-
-// withoutBlocks removes the blocks that start a line of their own. It stops at
-// the first one that starts elsewhere, nests, escapes or never ends, because
-// the text after it could belong to a string or comment.
-func withoutBlocks(text string, openers []string) string {
-	var b strings.Builder
-	for {
-		at, open := -1, ""
-		for _, o := range openers {
-			if i := strings.Index(text, o); i >= 0 && (at < 0 || i < at) {
-				at, open = i, o
-			}
-		}
-		if at < 0 {
-			b.WriteString(text)
-			return b.String()
-		}
-		b.WriteString(text[:at])
-		closer := blockEnds[open]
-		body, rest, closed := strings.Cut(text[at+len(open):], closer)
-		alone := strings.TrimSpace(text[strings.LastIndexByte(text[:at], '\n')+1:at]) == ""
-		if closer == "" || !closed || !alone || strings.Contains(body, open) || strings.Contains(body, `\`) {
-			return b.String()
-		}
-		// Keep the rest of the line apart from what precedes the block.
-		b.WriteByte('\n')
-		text = rest
-	}
+// catalogManifest is what one manifest of a shared-reader manager shows.
+type catalogManifest struct {
+	// unrelated means that another tool owns this file name here. unconfirmed
+	// means that the content could not settle it.
+	unrelated, unconfirmed bool
+	needs                  dependencyFact
+	off, moved, unresolved bool
 }
 
-// catalogFact applies a catalog entry to one complete manifest.
-func catalogFact(m *ecosystems.Manager, name string, data []byte) dependencyFact {
+// readCatalog applies a catalog entry to one complete manifest.
+func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifest {
 	format := m.Format
 	switch ext := path.Ext(name); format {
 	case ecosystems.JSON, ecosystems.JSONC, ecosystems.TOML, ecosystems.YAML:
@@ -227,34 +190,132 @@ func catalogFact(m *ecosystems.Manager, name string, data []byte) dependencyFact
 		}
 	}
 	var doc map[string]any
+	var items []any
 	var err error
+	accept := func(any) bool { return true }
 	switch format {
-	case ecosystems.Lines:
-		fact := programFact(data, m.Declares, m.Comment, m.Block)
-		if fact == dependenciesUnknown && !m.Open {
-			fact = dependenciesNone
-		}
-		return fact
-	case ecosystems.JSON, ecosystems.JSONC:
+	case ecosystems.JSON:
+		doc, err = declarations.ValidateJSON(data)
+		accept = notNull
+	case ecosystems.JSONC:
 		doc, err = declarations.ValidateJSONC(data)
+		accept = notNull
 	case ecosystems.TOML:
 		doc, err = declarations.ValidateTOML(data)
 	case ecosystems.YAML:
-		err = decodeAdapterYAML(data, &doc)
+		doc, items, err = decodeYAMLDocument(data)
 	default:
-		return programFact(data, m.Declares, m.Comment, m.Block)
+		return readCatalogText(m, name, data, format == ecosystems.Lines && !m.Open)
 	}
 	if err != nil {
-		return dependenciesUnknown
+		if !m.Ambiguous() || m.Confirm != nil && m.Confirm.Match(data) {
+			return catalogManifest{}
+		}
+		// Without the name of an identifying field, the file is something else.
+		named := slices.ContainsFunc(slices.Concat(m.ConfirmKeys, m.ConfirmItems), func(key string) bool { return bytes.Contains(data, []byte(key)) })
+		return catalogManifest{unrelated: !named, unconfirmed: named}
 	}
-	fact := keyFact(doc, m.Keys...)
-	if fact == dependenciesDeclared && m.Remote != nil && !anyValue(doc, m.Keys, m.Remote.MatchString) {
-		fact = dependenciesUnknown
+	if m.Ambiguous() && !confirmed(m, doc, items) {
+		return catalogManifest{unrelated: true}
 	}
-	if fact == dependenciesNone && m.Open {
-		fact = dependenciesUnknown
+	var c catalogManifest
+	if len(items) > 0 {
+		c.needs = dependenciesDeclared
+		return c
 	}
-	return fact
+	c.needs = entryFact(doc, accept, m.Keys...)
+	if c.needs == dependenciesDeclared && m.Remote != nil && !anyValue(doc, m.Keys, m.Remote.MatchString) {
+		c.needs = dependenciesUnknown
+	}
+	if c.needs == dependenciesNone && m.Open {
+		c.needs = dependenciesUnknown
+	}
+	for _, s := range m.Settings {
+		if s.Key != "" {
+			value, present := doc[s.Key]
+			c.setting(value, present, ecosystems.LockPath(firstLock(m), name), name)
+		} else if s.File == "" && s.Match.Match(data) {
+			c.off, c.moved = c.off || s.Off, c.moved || !s.Off
+		}
+	}
+	return c
+}
+
+func readCatalogText(m *ecosystems.Manager, name string, data []byte, whole bool) catalogManifest {
+	var c catalogManifest
+	code := m.SyntaxOf(name).Scan(data)
+	if m.Confirm != nil && !code.Find(m.Confirm, nil) {
+		// An unfinished string or comment could hide the evidence.
+		return catalogManifest{unrelated: code.Whole, unconfirmed: !code.Whole}
+	}
+	c.needs = codeFact(code, m.Declares, nil)
+	if c.needs == dependenciesUnknown && whole && code.Whole {
+		c.needs = dependenciesNone
+	}
+	for _, s := range m.Settings {
+		if s.File == "" && s.Match != nil && code.Find(s.Match, nil) {
+			c.off, c.moved = c.off || s.Off, c.moved || !s.Off
+		}
+	}
+	return c
+}
+
+func firstLock(m *ecosystems.Manager) ecosystems.Lock {
+	for _, l := range m.Locks {
+		if l.Expected {
+			return l
+		}
+	}
+	return ecosystems.Lock{}
+}
+
+// setting applies a lockfile field that is false, a path, or an object with one.
+func (c *catalogManifest) setting(value any, present bool, usual, manifest string) {
+	if object, ok := value.(map[string]any); ok {
+		if value, present = object["path"]; !present {
+			return
+		}
+	}
+	switch v := value.(type) {
+	case nil:
+		c.unresolved = c.unresolved || present
+	case bool:
+		c.off = c.off || !v
+	case string:
+		c.moved = c.moved || path.Join(path.Dir(manifest), v) != usual
+	default:
+		c.unresolved = true
+	}
+}
+
+func confirmed(m *ecosystems.Manager, doc map[string]any, items []any) bool {
+	for _, key := range m.ConfirmKeys {
+		if _, ok := doc[key]; ok {
+			return true
+		}
+	}
+	for _, item := range items {
+		entry, _ := item.(map[string]any)
+		for _, key := range m.ConfirmItems {
+			if _, ok := entry[key]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// decodeYAMLDocument reads one bounded mapping or one list.
+func decodeYAMLDocument(data []byte) (doc map[string]any, items []any, err error) {
+	if err = decodeAdapterYAML(data, &doc); err == nil {
+		return doc, nil, nil
+	}
+	root, listErr := parseBoundedYAMLKind(data, 8192, yaml.SequenceNode)
+	if listErr != nil {
+		return nil, nil, err
+	}
+	err = root.Decode(&items)
+	return nil, items, err
 }
 
 // anyValue reports whether a string below one of the top-level keys matches.
@@ -291,25 +352,67 @@ func (a *adapterInventory) yamlMapping(name string) (map[string]any, bool) {
 	return doc, true
 }
 
-// iniSetting returns the last value of a key in an .npmrc style file. Keys are
-// compared without case, hyphens or underscores because pnpm accepts both
-// spellings.
-func iniSetting(data []byte, key string) (string, bool) {
-	value, found := "", false
-	for _, line := range strings.Split(string(data), "\n") {
+// setting is one option of a settings file.
+type setting struct {
+	value string
+	set   bool
+	// unresolved means that the value depends on a variable, or that two
+	// spellings of the option disagree.
+	unresolved bool
+}
+
+// flag reads a boolean option. Any other text is unresolved.
+func (s setting) flag() (value, known bool) {
+	if !s.set {
+		return false, true
+	}
+	value = s.value == "true"
+	return value, !s.unresolved && (value || s.value == "false")
+}
+
+func newSetting(value string) setting {
+	return setting{value: value, set: value != "" && value != "null", unresolved: strings.Contains(value, "${")}
+}
+
+// iniSetting returns the last value of a key in an .npmrc style file, before the
+// first section. Keys are compared without case, hyphens or underscores because
+// pnpm accepts both spellings. A value can have quotes and a trailing comment.
+func iniSetting(data []byte, key string) setting {
+	var s setting
+	for _, line := range strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
+		if line[0] == '[' && strings.HasSuffix(line, "]") {
+			break
+		}
 		k, v, ok := strings.Cut(line, "=")
-		if settingKey(k) == key {
-			value, found = strings.Trim(strings.TrimSpace(v), `"'`), true
+		if settingKey(iniValue(k)) == key {
 			if !ok {
-				value = "true"
+				v = "true"
 			}
+			s = newSetting(iniValue(v))
 		}
 	}
-	return value, found
+	return s
+}
+
+// iniValue unquotes a value or ends it at an unescaped comment mark.
+func iniValue(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) > 1 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+		return v[1 : len(v)-1]
+	}
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			i++
+		case ';', '#':
+			return strings.TrimSpace(v[:i])
+		}
+	}
+	return v
 }
 
 var settingSeparators = strings.NewReplacer("-", "", "_", "")
@@ -318,14 +421,29 @@ func settingKey(k string) string {
 	return strings.ToLower(settingSeparators.Replace(strings.TrimSpace(k)))
 }
 
-// yamlSetting reads one scalar setting with the same key rules.
-func yamlSetting(doc map[string]any, key string) (string, bool) {
+// yamlSetting reads one scalar option of pnpm-workspace.yaml. Releases differ in
+// whether they accept a spelling with hyphens, so its effect is unresolved.
+func yamlSetting(doc map[string]any, key string) setting {
+	var s setting
 	for k, v := range doc {
-		if settingKey(k) != key {
+		if settingKey(k) != key || v == nil {
 			continue
 		}
-		b, err := yaml.Marshal(v)
-		return strings.TrimSpace(string(b)), err == nil
+		next := setting{set: true, unresolved: true}
+		switch v := v.(type) {
+		case string:
+			next = newSetting(v)
+		case bool:
+			next = newSetting(strconv.FormatBool(v))
+		}
+		next.unresolved = next.unresolved || strings.ContainsAny(k, "-_")
+		if s.set && next.set && s.value != next.value {
+			return setting{set: true, unresolved: true}
+		}
+		if next.set {
+			next.unresolved = next.unresolved || s.unresolved
+			s = next
+		}
 	}
-	return "", false
+	return s
 }

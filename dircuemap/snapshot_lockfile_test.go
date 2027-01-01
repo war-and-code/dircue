@@ -121,7 +121,7 @@ func TestLockfileModuleRefinesUnits(t *testing.T) {
 		"packages/g/package.json": `{}`,
 	}
 	want := map[string][2]string{
-		"nuget:a/A.csproj": {"missing", "missing"}, "nuget:b/B.csproj": {"indeterminate", "not_applicable"}, "npm:c/package.json": {"missing", "missing"},
+		"nuget:a/A.csproj": {"missing", "missing"}, "nuget:b/B.csproj": {"not_applicable", "not_applicable"}, "npm:c/package.json": {"missing", "missing"},
 		"yarn:d/package.json": {"missing", "missing"}, "npm:e/package.json": {"observed", "observed"}, "nuget:f/F.csproj": {"indeterminate", "indeterminate"},
 		"npm:packages/g/package.json": {"not_applicable", "not_applicable"},
 	}

@@ -201,6 +201,11 @@ func normalizeResolution(r *ResolutionReport) {
 			return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Value, b.Value), strings.Compare(a.Reason, b.Reason))
 		})
 		u.ExternalReferences = slices.Compact(u.ExternalReferences)
+		if l := u.Lockfile; l != nil {
+			slices.Sort(l.ExpectedPaths)
+			slices.Sort(l.Paths)
+			slices.Sort(l.Reasons)
+		}
 	}
 	slices.SortFunc(r.Units, func(a, b ResolutionUnit) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(r.Unassigned, func(a, b ResolutionUnassigned) int {
@@ -238,6 +243,10 @@ func validateResolution(r *ResolutionReport) error {
 	digests := map[string]string{}
 	var namespaceDigest string
 	legacy := r.Version == resolutionrules.Version && r.RuleSet == resolutionrules.Legacy
+	unassignedPaths := make(map[string]bool, len(r.Unassigned))
+	for _, x := range r.Unassigned {
+		unassignedPaths[x.Path] = true
+	}
 	for _, u := range r.Units {
 		if u.ID == "" || ids[u.ID] || u.Ecosystem == "" || validatePath(u.Root) != nil || u.Members == nil || u.Inputs == nil || u.ReasonCodes == nil || u.Relationships == nil || u.ExternalReferences == nil {
 			return fmt.Errorf("invalid or duplicate unit")
@@ -339,7 +348,7 @@ func validateResolution(r *ResolutionReport) error {
 		if err := validateNuGetLinks(u, rolesByPath); err != nil {
 			return err
 		}
-		if err := validateLockfile(u, rolesByPath); err != nil {
+		if err := validateLockfile(u, rolesByPath, unassignedPaths); err != nil {
 			return err
 		}
 		localComplete := (r.InventoryComplete || known && !legacy) && u.Coverage.LocalInputs == "complete" && u.Coverage.LocalMembership == "complete"
@@ -540,9 +549,35 @@ func namespaceKind(ecosystem, kind string) bool {
 
 var resolutionCode = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,127}$`)
 
+// lockRoles are the input roles of a unit's own lockfiles. Python units list
+// theirs as environment inputs.
+var lockRoles = []string{"lockfile", "nested-lock", "environment-input", "dependency-lock", "additional-lockfile"}
+
+// lockDoubts are the reasons that contradict a missing lockfile. A reason from a
+// later release is not among them and stays valid.
+var lockDoubts = []string{
+	"adapter_limit", "ancestor_project", "ancestor_workspace_uninspected", "build_logic_uninspected", "competing_roots", "context_limit",
+	"dependencies_unknown", "expected_path_unknown", "git_subtree_ancestor_inputs_uninspected", "inventory_incomplete", "lockfile_association_unresolved",
+	"lockfile_location_configured", "lockfile_not_supported", "lockfile_settings_uninspected", "lockfile_settings_unresolved", "lockfile_uninspected",
+	"members_without_lockfile", "monorepo_tool_unevaluated", "nested_lockfiles", "no_declared_dependencies", "other_manager_lockfile",
+	"other_manager_project", "package_manager_unknown", "packages_config_lists_versions", "possible_owner_elsewhere", "root_module_unconfirmed",
+	"rush_configuration_unresolved", "several_package_managers", "unrecognized_lockfile_name", "vendored_source", "workspace_root_unobserved",
+}
+
+func hasDuplicate(values []string) bool {
+	seen := make(map[string]bool, len(values))
+	for _, v := range values {
+		if seen[v] {
+			return true
+		}
+		seen[v] = true
+	}
+	return false
+}
+
 // validateLockfile rejects observations that contradict themselves or the
 // inventory that they describe.
-func validateLockfile(u ResolutionUnit, inputs map[string][]string) error {
+func validateLockfile(u ResolutionUnit, inputs map[string][]string, unassigned map[string]bool) error {
 	l := u.Lockfile
 	if l == nil {
 		return nil
@@ -550,18 +585,29 @@ func validateLockfile(u ResolutionUnit, inputs map[string][]string) error {
 	if !resolutionCode.MatchString(l.Manager) || l.ExpectedPaths == nil || l.Paths == nil || l.Reasons == nil || len(l.ExpectedPaths) > 4096 || len(l.Paths) > 4096 || len(l.Reasons) > 64 {
 		return fmt.Errorf("invalid lockfile observation")
 	}
+	// Every path appears once, either as expected or as observed.
+	if hasDuplicate(slices.Concat(l.ExpectedPaths, l.Paths)) || hasDuplicate(l.Reasons) {
+		return fmt.Errorf("duplicate lockfile observation")
+	}
 	for _, reason := range l.Reasons {
 		if !resolutionCode.MatchString(reason) {
 			return fmt.Errorf("invalid lockfile reason")
 		}
 	}
+	linked := map[string]bool{}
+	for _, in := range u.Inputs {
+		linked[in.Path] = in.Status == "nonregular"
+	}
 	for _, p := range l.Paths {
-		if inputs[p] == nil {
-			return fmt.Errorf("observed lockfile is not a unit input")
+		if !slices.ContainsFunc(inputs[p], func(role string) bool { return slices.Contains(lockRoles, role) }) {
+			return fmt.Errorf("observed lockfile is not a lockfile input of the unit")
+		}
+		if linked[p] {
+			return fmt.Errorf("observed lockfile is not a regular file")
 		}
 	}
 	for _, p := range l.ExpectedPaths {
-		if !resolutionFilePath(p) || slices.Contains(l.Paths, p) {
+		if !resolutionFilePath(p) {
 			return fmt.Errorf("invalid expected lockfile path")
 		}
 	}
@@ -571,8 +617,11 @@ func validateLockfile(u ResolutionUnit, inputs map[string][]string) error {
 	case "observed":
 		valid = len(l.Paths) > 0 && l.Support != "none"
 	case "missing":
-		// An absent file is only missing when the whole inventory was read.
-		valid = supported && len(l.Paths) == 0 && len(l.ExpectedPaths) > 0 && !slices.Contains(u.ReasonCodes, "inventory_incomplete")
+		// The file is only missing when the whole inventory was read, nothing in
+		// it is the expected file and no reason leaves the answer open.
+		valid = supported && len(l.Paths) == 0 && len(l.ExpectedPaths) > 0 && !slices.Contains(u.ReasonCodes, "inventory_incomplete") &&
+			!slices.ContainsFunc(l.Reasons, func(reason string) bool { return slices.Contains(lockDoubts, reason) }) &&
+			!slices.ContainsFunc(l.ExpectedPaths, func(p string) bool { return inputs[p] != nil || unassigned[p] })
 	case "indeterminate":
 		valid = l.Support != "none" && len(l.Paths) == 0 && len(l.Reasons) > 0
 	case "not_applicable":

@@ -88,7 +88,7 @@ func TestLockfileStates(t *testing.T) {
 			"yarn:y/package.json":           "yarn default missing >y/yarn.lock",
 			"npm:y/tools/c/package.json":    "yarn default missing >y/tools/c/yarn.lock ?package_manager_assumed",
 			"pnpm:p/package.json":           "pnpm default observed =p/pkgs/a/pnpm-lock.yaml >p/pkgs/b/pnpm-lock.yaml ?members_without_lockfile",
-			"pnpm:q/package.json":           "pnpm default indeterminate >q/pnpm-lock.yaml ?lockfile_location_configured",
+			"pnpm:q/package.json":           "pnpm default indeterminate >q/pnpm-lock.yaml ?lockfile_settings_unresolved",
 			"pnpm:r/package.json":           "pnpm default observed =r/pnpm-lock.yaml",
 			"yarn:yc/package.json":          "yarn default missing >yc/yarn.lock",
 			"yarn:yd/package.json":          "yarn default missing >yd/yarn.lock ?disabled_by_setting",
@@ -99,11 +99,12 @@ func TestLockfileStates(t *testing.T) {
 			"npm:m/packages/a/package.json": "npm default indeterminate >m/packages/a/package-lock.json ?monorepo_tool_unevaluated,package_manager_assumed",
 		}},
 		{"rush", map[string]string{
-			"rush.json":                         "// comment\n{\"pnpmVersion\":\"9.0.0\",\"projects\":[{\"projectFolder\":\"apps/a\"},{\"projectFolder\":\"apps/b\",\"subspaceName\":\"s\"},],}",
-			"common/config/rush/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
-			"apps/a/package.json":               npmDeps, "apps/b/package.json": npmDeps, "apps/c/package.json": npmDeps,
+			"rush.json":                                      "// comment\n{\"pnpmVersion\":\"9.0.0\",\"projects\":[{\"projectFolder\":\"apps/a\"},{\"projectFolder\":\"apps/b\",\"subspaceName\":\"s\"},],}",
+			"common/config/rush/subspaces.json":              `{"subspacesEnabled":true,"subspaceNames":["s"]}`,
+			"common/config/subspaces/default/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+			"apps/a/package.json":                            npmDeps, "apps/b/package.json": npmDeps, "apps/c/package.json": npmDeps,
 		}, map[string]string{
-			"npm:apps/a/package.json": "rush default observed =common/config/rush/pnpm-lock.yaml",
+			"npm:apps/a/package.json": "rush default observed =common/config/subspaces/default/pnpm-lock.yaml",
 			"npm:apps/b/package.json": "rush default missing >common/config/subspaces/s/pnpm-lock.yaml",
 			"npm:apps/c/package.json": "npm default indeterminate >apps/c/package-lock.json ?monorepo_tool_unevaluated,package_manager_assumed",
 		}},
@@ -242,7 +243,7 @@ func TestLockfileStates(t *testing.T) {
 			"mix:a/mix.exs":        "mix default missing >a/mix.lock",
 			"mix:b/mix.exs":        "mix default indeterminate >b/mix.lock ?dependencies_unknown",
 			"mix:b/apps/c/mix.exs": "mix default indeterminate >b/apps/c/mix.lock ?ancestor_project,lockfile_location_configured",
-			"mix:d/mix.exs":        "mix default missing >d/mix.lock",
+			"mix:d/mix.exs":        "mix default indeterminate >d/mix.lock ?dependencies_unknown",
 			"mix:e/mix.exs":        "mix default observed =e/mix.lock",
 			"mix:f/mix.exs":        "mix default missing >f/mix.lock",
 		}},
@@ -278,7 +279,7 @@ func TestLockfileStates(t *testing.T) {
 			"gradle:b/build.gradle":    "gradle opt_in missing >b/gradle.lockfile ?locking_enabled",
 			"gradle:c/build.gradle":    "gradle opt_in missing >c/gradle.lockfile ?locking_not_enabled",
 			"gradle:d/build.gradle":    "gradle opt_in indeterminate >d/gradle.lockfile ?build_logic_uninspected,locking_not_enabled",
-			"gradle:e/build.gradle":    "gradle opt_in indeterminate >e/gradle.lockfile ?lockfile_location_configured,locking_enabled",
+			"gradle:e/build.gradle":    "gradle opt_in indeterminate >e/gradle.lockfile ?lockfile_location_configured,locking_not_enabled",
 			"gradle:f/build.gradle":    "gradle opt_in missing >f/gradle.lockfile ?locking_not_enabled",
 			"gradle:g/build.gradle":    "gradle opt_in observed =g/gradle/dependency-locks/compileClasspath.lockfile",
 			"gradle:h/build.gradle":    "gradle opt_in missing >h/gradle.lockfile ?locking_not_enabled",
@@ -292,18 +293,19 @@ func TestLockfileStates(t *testing.T) {
 			"e/E.csproj": `<Project/>`, "e/packages.config": `<packages><package id="X" version="1.0.0" /></packages>`,
 			"g/G.csproj": "\ufeff<Project><!-- NuGetLockFilePath is not set --><ItemGroup><!-- a --><PackageReference Include=\"X\" Version=\"1.0.0\" /></ItemGroup></Project>",
 			"h/H.csproj": `<Project><!-- <PackageReference Include="X" /> <!-- --><A/><!-- <PackageReference Include="X" /></Project>`,
-			"i/I.csproj": `<Project><A><![CDATA[<!-- ]]></A><ItemGroup><PackageReference Include="X" Version="1.0.0" /></ItemGroup><!-- --></Project>`,
+			"i/I.csproj": `<Project><PropertyGroup><A><![CDATA[<!-- ]]></A></PropertyGroup><ItemGroup><PackageReference Include="X" Version="1.0.0" /></ItemGroup><!-- --></Project>`,
 			"f/F.csproj": `<Project/>`, "f/packages.lock.json": `{"version":1,"dependencies":{}}`,
 		}, map[string]string{
 			"nuget:a/A.csproj": "nuget opt_in missing >a/packages.lock.json ?locking_not_enabled",
 			"nuget:b/B.csproj": "nuget opt_in missing >b/packages.lock.json ?locking_enabled",
-			"nuget:c/C.csproj": "nuget opt_in indeterminate >c/packages.lock.json ?lockfile_location_configured,locking_not_enabled",
-			"nuget:d/D.csproj": "nuget opt_in indeterminate >d/packages.lock.json ?dependencies_unknown,locking_not_enabled",
+			"nuget:c/C.csproj": "nuget opt_in indeterminate >c/x.json ?lockfile_location_configured,locking_not_enabled",
+			"nuget:d/D.csproj": "nuget opt_in not_applicable ?no_declared_dependencies",
 			"nuget:e/E.csproj": "nuget none not_applicable ?lockfile_not_supported,packages_config_lists_versions",
 			"nuget:g/G.csproj": "nuget opt_in missing >g/packages.lock.json ?locking_not_enabled",
-			"nuget:h/H.csproj": "nuget opt_in indeterminate >h/packages.lock.json ?dependencies_unknown,locking_not_enabled",
-			"nuget:i/I.csproj": "nuget opt_in indeterminate >i/packages.lock.json ?dependencies_unknown,lockfile_location_configured,locking_not_enabled",
-			"nuget:f/F.csproj": "nuget opt_in observed =f/packages.lock.json",
+			"nuget:h/H.csproj": "nuget opt_in indeterminate >h/packages.lock.json ?dependencies_unknown,lockfile_settings_unresolved,locking_unresolved",
+			"nuget:i/I.csproj": "nuget opt_in missing >i/packages.lock.json ?locking_not_enabled",
+			// H could not be parsed, so it could name any lockfile.
+			"nuget:f/F.csproj": "nuget opt_in observed =f/packages.lock.json ?lockfile_association_unresolved",
 		}},
 		{"without lockfiles", map[string]string{"a/go.mod": "module example.org/a\n", "a/go.sum": "", "b/build.sbt": "", "c/flyway.conf": ""}, map[string]string{
 			"go:a/go.mod": "go none not_applicable ?lockfile_not_supported", "sbt:b/build.sbt": "sbt none not_applicable ?lockfile_not_supported", "flyway:c/flyway.conf": "none",
@@ -398,7 +400,7 @@ func TestCatalogEntriesReachUnits(t *testing.T) {
 			sample := strings.NewReplacer("*", "sample").Replace(m.Manifests[0])
 			manifest := "project/" + sample
 			contents := map[string]string{manifest: catalogSample(m.ID)}
-			if AdapterGroup(manifest) != "catalog" || !AdapterManifest(manifest) || IsAdapterLock(manifest) {
+			if group := AdapterGroup(manifest); group != "catalog" && group != ambiguousGroup || m.Ambiguous() != (group == ambiguousGroup) || !AdapterManifest(manifest) || IsAdapterLock(manifest) {
 				t.Fatalf("%s is not a catalog manifest", manifest)
 			}
 			r := lockUnits(t, contents, AdapterLimits{})
@@ -455,7 +457,7 @@ func TestProgramFactReadsPastComments(t *testing.T) {
 		{lake, "lakefile.lean", "/-\nCopyright\n-/\nimport Lake\n/-! docs -/\nrequire std from git \"x\"", dependenciesDeclared},
 		{lake, "lakefile.lean", "/- /- -/\nrequire std from git \"x\"\n-/", dependenciesUnknown},
 	} {
-		if got := catalogFact(test.manager, test.name, []byte(test.text)); got != test.want {
+		if got := readCatalog(test.manager, test.name, []byte(test.text)).needs; got != test.want {
 			t.Errorf("%s: %d, want %d", test.text, got, test.want)
 		}
 	}
@@ -514,13 +516,13 @@ func catalogSample(id string) string {
 	case "zig":
 		return ".{ .dependencies = .{} }"
 	case "nimble":
-		return "requires \"nim >= 2.0.0\"\n"
+		return "requires \"nim >= 2.0.0\", \"chronos\"\n"
 	case "shards":
 		return "dependencies:\n  kemal:\n    github: kemalcr/kemal\n"
 	case "dub":
 		return `{"dependencies":{"vibe-d":"~>0.9"}}`
 	case "luarocks":
-		return "dependencies = { \"lua >= 5.1\" }\n"
+		return "dependencies = { \"lua >= 5.1\", \"lpeg\" }\n"
 	case "cpan":
 		return "requires 'Mojolicious';\n"
 	case "dep":

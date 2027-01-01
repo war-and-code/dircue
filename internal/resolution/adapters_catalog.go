@@ -16,6 +16,7 @@ func (a *adapterInventory) catalogPlans() []*adapterPlan {
 	var plans []*adapterPlan
 	byProject := map[string]*adapterPlan{}
 	a.projects = map[string]bool{}
+	a.catalog = map[string]catalogManifest{}
 	names := map[string][]string{}
 	for _, name := range a.paths {
 		dir := path.Dir(name)
@@ -25,16 +26,22 @@ func (a *adapterInventory) catalogPlans() []*adapterPlan {
 			if match.Role != ecosystems.Manifest || m.Dedicated {
 				continue
 			}
-			if m.Confirm != nil && f.Status != "complete" {
+			if m.Ambiguous() && f.Status != "complete" {
 				// Another tool can use the same name. Leave the file unassigned.
 				continue
 			}
-			if m.Confirm != nil && !m.Confirm.Match(f.Data) {
-				a.ignored[name] = true
-				continue
-			}
-			a.projects[m.ID+":"+dir] = true
 			key := m.ID + ":" + dir
+			if f.Status == "complete" {
+				c := readCatalog(m, name, f.Data)
+				if c.unrelated {
+					a.ignored[name] = true
+				}
+				if c.unrelated || c.unconfirmed {
+					continue
+				}
+				a.catalog[m.ID+":"+name] = c
+			}
+			a.projects[key] = true
 			if m.PerFile {
 				key = m.ID + ":" + name
 			}
@@ -77,6 +84,11 @@ func (a *adapterInventory) catalogPlans() []*adapterPlan {
 				a.optional(p, path.Join(p.unit.Root, c.File), "manager-config")
 			}
 		}
+		for name, roles := range p.inputs {
+			if roles["lockfile"] {
+				a.lockUsers[name]++
+			}
+		}
 	}
 	return plans
 }
@@ -86,11 +98,20 @@ func (a *adapterInventory) catalogLock(p *adapterPlan, m *ecosystems.Manager) lo
 	e := lockEvidence{manager: m.ID, support: m.Support}
 	slot := lockSlot{needs: dependenciesNone}
 	for _, name := range p.unit.Members {
-		fact := dependenciesUnknown
-		if f := a.files[name]; f.Status == "complete" {
-			fact = catalogFact(m, name, f.Data)
+		c, ok := a.catalog[m.ID+":"+name]
+		if !ok && len(m.Settings) > 0 {
+			e.doubt("lockfile_settings_uninspected")
 		}
-		slot.needs = widen(slot.needs, fact)
+		slot.needs = widen(slot.needs, c.needs)
+		if c.off {
+			e.note("disabled_by_setting")
+		}
+		if c.moved {
+			e.doubt("lockfile_location_configured")
+		}
+		if c.unresolved {
+			e.doubt("lockfile_settings_unresolved")
+		}
 	}
 	for _, l := range m.Locks {
 		if l.Expected {
@@ -98,26 +119,29 @@ func (a *adapterInventory) catalogLock(p *adapterPlan, m *ecosystems.Manager) lo
 		}
 	}
 	for name, roles := range p.inputs {
-		if roles["lockfile"] {
-			slot.observed = append(slot.observed, name)
+		if !roles["lockfile"] {
+			continue
+		}
+		e.see(&slot, a.files[name])
+		if m.PerFile && a.lockUsers[name] > 1 {
+			// Nothing says which of these manifests the file was made from.
+			e.remark("lockfile_association_unresolved")
 		}
 	}
 	e.slots = []lockSlot{slot}
 	for _, c := range m.Settings {
-		files := p.unit.Members
-		if c.File != "" {
-			files = []string{path.Join(p.unit.Root, c.File)}
+		if c.File == "" {
+			continue
 		}
-		for _, name := range files {
-			switch text, ok := a.text(name); {
-			case !ok && a.has(name):
-				e.doubt("lockfile_settings_uninspected")
-			case !c.Match.MatchString(text):
-			case c.Off:
-				e.note("disabled_by_setting")
-			default:
-				e.doubt("lockfile_location_configured")
-			}
+		name := path.Join(p.unit.Root, c.File)
+		switch text, ok := a.text(name); {
+		case !ok && a.has(name):
+			e.doubt("lockfile_settings_uninspected")
+		case !c.Match.MatchString(text):
+		case c.Off:
+			e.note("disabled_by_setting")
+		default:
+			e.doubt("lockfile_location_configured")
 		}
 	}
 	if !m.Single && a.above(m.ID, p.unit.Root, func(dir string) bool { return a.projects[m.ID+":"+dir] }) {

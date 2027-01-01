@@ -34,6 +34,11 @@ func Supported(version, ruleSet, ecosystem, adapterVersion string) bool {
 	if ecosystem == "cargo" && ruleSet == Current {
 		return adapterVersion == "cargo-local-inputs-v2"
 	}
+	if ecosystem == "gradle" && ruleSet == Current && adapterVersion == "gradle-local-inputs-v2" {
+		// Version 2 counts committed lockfiles as inputs. Version 1 is still
+		// readable, but the two cannot be compared.
+		return true
+	}
 	if adapterVersion != ecosystem+"-local-inputs-v1" {
 		return false
 	}
