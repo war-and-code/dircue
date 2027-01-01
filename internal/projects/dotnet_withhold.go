@@ -30,7 +30,7 @@ func dotnetVersion(kind, value string) string {
 func withholdDotnet(doc *Document, name string) {
 	values, versions := false, false
 	condition := func(s *string) {
-		if versiontext.Sensitive(*s) || versiontext.Credential(*s) {
+		if versiontext.Sensitive(*s) {
 			*s, values = withheldText, true
 		}
 	}

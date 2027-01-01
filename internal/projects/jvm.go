@@ -282,15 +282,20 @@ func (b *jvmObservationBudget) accept(fields ...string) bool {
 	b.observations++
 	return true
 }
-func (b *jvmObservationBudget) sensitive(s string) bool {
-	if !versiontext.SensitiveURL(s) {
-		return false
+
+// screen replaces each value that can hold a credential.
+func (b *jvmObservationBudget) screen(values ...*string) bool {
+	found := false
+	for _, s := range values {
+		if s != nil && versiontext.Sensitive(*s) {
+			*s, found = withheldText, true
+		}
 	}
-	if !b.withheldValue {
+	if found && !b.withheldValue {
 		b.withheldValue = true
 		b.document.Diagnostics = append(b.document.Diagnostics, withheldValueDiagnostic(b.name))
 	}
-	return true
+	return found
 }
 func (b *jvmObservationBudget) requirement(r Requirement) {
 	if b.accept(r.TextFields()...) {
@@ -308,8 +313,20 @@ func (b *jvmObservationBudget) requirement(r Requirement) {
 				b.withheld = true
 				b.document.Diagnostics = append(b.document.Diagnostics, withheldVersionDiagnostic(b.name))
 			}
-		} else if b.sensitive(r.Value) || b.sensitive(r.MavenLiteralVersion) {
+		} else if b.screen(&r.Value, &r.MavenLiteralVersion) {
 			r.Value, r.MavenLiteralVersion, r.State = withheldText, withheldText, "unresolved"
+		}
+		b.screen(&r.Condition)
+		if r.Maven != nil {
+			q := *r.Maven
+			for _, field := range []**string{&q.Scope, &q.Optional, &q.Type, &q.Classifier} {
+				if *field != nil {
+					text := **field
+					b.screen(&text)
+					*field = &text
+				}
+			}
+			r.Maven = &q
 		}
 		if b.project == nil {
 			b.document.Requirements = append(b.document.Requirements, r)
@@ -320,9 +337,10 @@ func (b *jvmObservationBudget) requirement(r Requirement) {
 }
 func (b *jvmObservationBudget) reference(r Reference) {
 	if b.accept(r.Kind, r.Value, r.Target, r.State, r.Evidence, r.Condition) {
-		if b.sensitive(r.Value) {
-			r.Value, r.Target, r.State = withheldText, "", "unresolved"
+		if b.screen(&r.Value) {
+			r.Target, r.State = "", "unresolved"
 		}
+		b.screen(&r.Condition)
 		if b.project == nil {
 			b.document.References = append(b.document.References, r)
 		} else {

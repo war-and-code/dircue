@@ -12,17 +12,18 @@ func TestProjectValuesAreWithheld(t *testing.T) {
 	}
 	url := "https://user:CANARY@example.invalid/a"
 	root := stagedFixture(t, map[string]string{
-		"url/A.csproj":    project("<NuGetLockFilePath>"+url+"/a.lock.json</NuGetLockFilePath>", ""),
-		"query/A.csproj":  project("<NuGetLockFilePath>$(Root)/a.lock.json?token=CANARY</NuGetLockFilePath>", ""),
-		"away/A.csproj":   project("<NuGetLockFilePath>../../CANARY/a.lock.json</NuGetLockFilePath>", ""),
-		"import/A.csproj": project("", `<Import Project="`+url+`.props" /><Import Project="$(Root)/u:CANARY@example.invalid/a.props" /><Import Project="a.props" Sdk="`+url+`" />`),
-		"item/A.csproj":   project("", `<ItemGroup Condition="'$(Feed)' == '`+url+`'"><PackageReference Include="$(Root)`+url+`" /><PackageReference Include="Other" Version="`+url+`" /><PackageReference Include="Token" Version="ghp_CANARY" /></ItemGroup>`),
-		"sdk/A.csproj":    `<Project Sdk="` + url + `/1.0"><Sdk Name="Extra" Version="1.0.0-ghp_CANARY" /></Project>`,
-		"target/A.csproj": project("", `<Target Name="`+url+`"><Exec Command="x"><Output TaskParameter="O" PropertyName="$(`+url+`)" ItemName="$(`+url+`)" /></Exec></Target>`),
-		"g/global.json":   `{"msbuild-sdks":{"Microsoft.NET.Sdk":"` + url + `"}}`,
-		"g/A.csproj":      project("", ""),
-		"maven/pom.xml": `<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>` + url + `</version><relativePath>` + url + `</relativePath></parent><artifactId>a</artifactId><properties><v>` + url + `</v></properties>` +
-			`<dependencies><dependency><groupId>g</groupId><artifactId>x</artifactId><version>${v}</version></dependency></dependencies><modules><module>` + url + `</module></modules></project>`,
+		"url/A.csproj":     project("<NuGetLockFilePath>"+url+"/a.lock.json</NuGetLockFilePath>", ""),
+		"query/A.csproj":   project("<NuGetLockFilePath>$(Root)/a.lock.json?token=CANARY</NuGetLockFilePath>", ""),
+		"away/A.csproj":    project("<NuGetLockFilePath>../../CANARY/a.lock.json</NuGetLockFilePath>", ""),
+		"import/A.csproj":  project("", `<Import Project="`+url+`.props" /><Import Project="$(Root)/u:CANARY@example.invalid/a.props" /><Import Project="a.props" Sdk="`+url+`" />`),
+		"item/A.csproj":    project("", `<ItemGroup Condition="'$(Feed)' == '`+url+`'"><PackageReference Include="$(Root)`+url+`" /><PackageReference Include="Other" Version="`+url+`" /><PackageReference Include="Token" Version="ghp_CANARY" /></ItemGroup>`),
+		"sdk/A.csproj":     `<Project Sdk="` + url + `/1.0"><Sdk Name="Extra" Version="1.0.0-ghp_CANARY" /></Project>`,
+		"target/A.csproj":  project("", `<Target Name="`+url+`"><Exec Command="x"><Output TaskParameter="O" PropertyName="$(`+url+`)" ItemName="$(`+url+`)" /></Exec></Target>`),
+		"g/global.json":    `{"msbuild-sdks":{"Microsoft.NET.Sdk":"` + url + `"}}`,
+		"g/A.csproj":       project("", ""),
+		"image/Dockerfile": "FROM user:CANARY@registry.example.invalid/app:1\n",
+		"maven/pom.xml": `<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>` + url + `</version><relativePath>` + url + `</relativePath></parent><artifactId>a</artifactId><profiles><profile><id>` + url + `</id><modules><module>user:CANARY@host/b</module></modules></profile></profiles><properties><v>` + url + `</v></properties>` +
+			`<dependencies><dependency><groupId>g</groupId><artifactId>x</artifactId><version>${v}</version><scope>` + url + `</scope><type>` + url + `</type><classifier>` + url + `</classifier></dependency><dependency><groupId>g</groupId><artifactId>y</artifactId><version>user:CANARY@host</version></dependency></dependencies><modules><module>` + url + `</module></modules></project>`,
 		"gradle/settings.gradle": "rootProject.name = '" + url + "'\ninclude '" + url + "'\n",
 		"gradle/build.gradle":    "dependencies { implementation 'g:a:1.0@aar' }\napply from: '" + url + "'\n",
 		"s/All.sln":              "Microsoft Visual Studio Solution File, Format Version 12.00\nProject(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"A\", \"" + url + ".csproj\", \"{1}\"\nEndProject\n",
