@@ -15,10 +15,11 @@ go install github.com/war-and-code/dircue/v2@v2.0.0
 go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0
 ```
 
-Some map values changed from 1.12.0 in two maintenance releases.
+Some report values changed from 1.12.0 in three maintenance releases.
 
 - [1.12.1](releases/1.12.1.md) removed user information, queries and fragments from supported deployment URLs. Terraform `ref=` and build context fragments can still retain recognizable Git revisions. Remote build contexts became `external`. The patch also screened sensitive Maven versions, archive names, registry labels and Python dependency markers.
 - [1.12.2](releases/1.12.2.md) restored Docker action tags and supported digests, excluded withheld images from relationship matching, and corrected project ownership and executable naming.
+- [1.12.3](releases/1.12.3.md) withheld credentials written in .NET, Maven and Gradle project files. It also maps a repository with a top-level directory named like a Windows drive, without that directory, where earlier versions failed.
 
 Version 2.0.0 carries these fixes into snapshots and extends version screening to credential-like prerelease and build identifiers, including Cargo package and workspace versions. A resolution condition can name one `package`. Gradle settings and build logic that can change dependency resolution qualify the unit fingerprint and version comparisons. Regenerate saved snapshots to capture the new conditions and use the same version for both sides of a comparison.
 

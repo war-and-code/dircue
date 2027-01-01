@@ -181,7 +181,7 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan, req
 	scanOpts := scanner.Options{
 		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
 		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes, GitSharedReadBytes: opts.GitSharedReadBytes,
-		SummarizeTrees: !opts.DisableTreeSummary, Discovery: true, Declarations: true, ResolutionOnly: scope != nil,
+		SummarizeTrees: !opts.DisableTreeSummary, PortablePaths: true, Discovery: true, Declarations: true, ResolutionOnly: scope != nil,
 		Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
 	}
 	if request != nil {

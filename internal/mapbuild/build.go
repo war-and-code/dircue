@@ -74,7 +74,7 @@ func Build(r *profile.Report, opts Options) (mapdoc.Document, error) {
 	contentReasons := reasons(r.Discovery.Omissions, r.Discovery.OmittedCandidates)
 	for _, warning := range r.Warnings {
 		switch warning.Code {
-		case "file_too_large", "file_read_error", "unsupported_gitattributes", "tree_size_limit", "permission_denied", "walk_error",
+		case "file_too_large", "file_read_error", "unsupported_gitattributes", "tree_size_limit", "permission_denied", "walk_error", "nonportable_path",
 			"git_subtree_ancestor_attributes_uninspected", "git_bare_directory":
 			contentStatus = mapdoc.CoveragePartial
 			contentReasons = append(contentReasons, warning.Code)

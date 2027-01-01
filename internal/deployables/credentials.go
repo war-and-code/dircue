@@ -25,6 +25,7 @@ var (
 	scpAddress   = regexp.MustCompile(`^[^/\\:@\s]+:[^\s]`)
 	hostAndPath  = regexp.MustCompile(`^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?/`)
 	gitRevision  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}(?::[A-Za-z0-9._/-]{0,100})?$`)
+	imageUser    = regexp.MustCompile(`^[^@/\\\s]*:[^/\\\s]*@[A-Za-z0-9.-]+(?::[0-9]+)?/`)
 	fieldName    = regexp.MustCompile(`^[a-z][A-Za-z_-]*$`)
 )
 
@@ -33,7 +34,7 @@ var (
 func withholdCredentials(defs []Definition) {
 	for i := range defs {
 		d := &defs[i]
-		d.Name = scrubURLs(d.Name)
+		d.Name = scrubText(d.Name)
 		for j := range d.Evidence {
 			e := &d.Evidence[j]
 			switch {
@@ -42,7 +43,7 @@ func withholdCredentials(defs []Definition) {
 			case (e.Field == "version" || e.Field == "parent.version" || e.Field == "appVersion" || e.Field == "finalName") && versiontext.Withhold(e.Value):
 				e.Value = withheldText
 			default:
-				e.Value = scrubURLs(e.Value)
+				e.Value = scrubText(e.Value)
 			}
 		}
 		for j := range d.References {
@@ -58,7 +59,7 @@ func withholdCredentials(defs []Definition) {
 			case "chart_dependency", "include":
 				r.Value, ok = cleanField(r.Value)
 			default:
-				r.Value = scrubURLs(r.Value)
+				r.Value = scrubText(r.Value)
 				ok = r.Value != withheldText
 			}
 			if !ok {
@@ -67,10 +68,19 @@ func withholdCredentials(defs []Definition) {
 			if r.Evidence.Value == original {
 				r.Evidence.Value = r.Value
 			} else {
-				r.Evidence.Value = scrubURLs(r.Evidence.Value)
+				r.Evidence.Value = scrubText(r.Evidence.Value)
 			}
 		}
 	}
+}
+
+// scrubText also withholds an image reference such as user:password@host/app. A
+// digest or a template after the at sign is not followed by a path.
+func scrubText(s string) string {
+	if imageUser.MatchString(s) {
+		return withheldText
+	}
+	return scrubURLs(s)
 }
 
 func scrubURLs(s string) string {

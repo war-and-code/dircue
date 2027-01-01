@@ -319,3 +319,17 @@ func TestHelmInvalidImageTagsWithheld(t *testing.T) {
 		}
 	}
 }
+
+func TestImageCredentials(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, image := range []string{"u:CANARY@reg.example.com/app:1", "u:CANARY@localhost:5000/app", "u:CANARY@h/app@" + digest} {
+		if got := scrubText(image); got != withheldText {
+			t.Errorf("%s: got %q", image, got)
+		}
+	}
+	for _, image := range []string{"alpine", "alpine:3.18@" + digest, "reg.example.com:5000/a/b:1.2@" + digest, "${BASE}:${TAG}@${DIGEST}", "alpine:3@sha256:abc", "{{ .image }}:{{ .tag }}@{{ .digest }}", "actions/checkout@v4"} {
+		if got := scrubText(image); got != image {
+			t.Errorf("%s: got %q", image, got)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -148,9 +149,23 @@ func nugetMSBuildStructuralCaseMismatch(name string) bool {
 func nugetSDKDetail(sdk string) string {
 	name, version, _ := strings.Cut(sdk, "/")
 	if versiontext.Withhold(version) {
-		return name + "/[value-withheld]"
+		return nugetRaw(name) + "/[value-withheld]"
 	}
-	return sdk
+	return nugetRaw(sdk)
+}
+
+// nugetPlain matches paths, package IDs and MSBuild expressions.
+var nugetPlain = regexp.MustCompile(`^[A-Za-z0-9_.$()\[\]'", \\/*?:+-]*$`)
+
+// nugetRaw keeps text from a project file out of a diagnostic unless it is a
+// plain path, identifier or expression. URLs, network shares, assignments and
+// known token formats can carry credentials.
+func nugetRaw(s string) string {
+	plain := strings.NewReplacer("@(", "(", "%(", "(").Replace(s)
+	if !nugetPlain.MatchString(plain) || strings.Contains(s, "//") || strings.Contains(s, `\\`) || versiontext.Withhold(s) {
+		return "[value-withheld]"
+	}
+	return s
 }
 
 // IsNuGetModeledSDK lists project SDKs bundled with the .NET SDK whose props
@@ -209,7 +224,7 @@ func (w *nugetWalker) nugetGlobalSDKOverride(e *nugetEval, manifest string, sdkN
 				continue
 			}
 			if version, exists := parsed.overrides[strings.ToLower(sdk)]; exists {
-				e.addUnmodeled(name, "global.json selects project SDK "+sdk+" version "+version)
+				e.addUnmodeled(name, "global.json selects project SDK "+nugetRaw(sdk)+" version "+nugetRaw(version))
 			}
 		}
 	}
@@ -810,7 +825,7 @@ func (w *nugetWalker) directoryTargets(e *nugetEval, pathControl, name string) (
 			out = append(out, target)
 		case nugetPathAbsent:
 		default:
-			e.addUnmodeled(v.file, pathControl+" "+v.raw)
+			e.addUnmodeled(v.file, pathControl+" "+nugetRaw(v.raw))
 		}
 	}
 	if p.unset {
@@ -870,7 +885,7 @@ func (w *nugetWalker) hookImport(e *nugetEval, property string, possible bool) e
 			}
 		case nugetPathAbsent:
 		default:
-			e.addUnmodeled(v.file, property+" "+v.raw)
+			e.addUnmodeled(v.file, property+" "+nugetRaw(v.raw))
 		}
 	}
 	return nil
@@ -1155,7 +1170,7 @@ func (w *nugetWalker) items(e *nugetEval, file string, items []*nugetMSNode, pos
 			}
 			for _, id := range splitMSBuildList(include) {
 				if !safeNuGetPackageID(id) {
-					e.idsDynamic = append(e.idsDynamic, NuGetCause{Reason: "nuget-package-reference-dynamic", Path: file, Detail: nugetDetail(item.name + " Include " + id)})
+					e.idsDynamic = append(e.idsDynamic, NuGetCause{Reason: "nuget-package-reference-dynamic", Path: file, Detail: nugetDetail(item.name + " Include " + nugetRaw(id))})
 					continue
 				}
 				key := strings.ToLower(id)
@@ -1178,7 +1193,7 @@ func (w *nugetWalker) items(e *nugetEval, file string, items []*nugetMSNode, pos
 				for key, state := range e.ids {
 					if state == nugetIDPresent {
 						e.ids[key] = nugetIDMaybe
-						e.idCause[key] = NuGetCause{Reason: "nuget-package-reference-dynamic", Path: file, Detail: nugetDetail(item.name + " Remove " + id)}
+						e.idCause[key] = NuGetCause{Reason: "nuget-package-reference-dynamic", Path: file, Detail: nugetDetail(item.name + " Remove " + nugetRaw(id))}
 					}
 				}
 				continue
@@ -1232,16 +1247,16 @@ func (w *nugetWalker) task(e *nugetEval, file, target string, node *nugetMSNode)
 	if node.name == "Output" {
 		property, item := strings.TrimSpace(node.attrs["propertyname"]), strings.TrimSpace(node.attrs["itemname"])
 		if strings.EqualFold(property, "NuGetLockFilePath") || strings.Contains(property, "$(") {
-			open("target " + target + " task output assigns " + property)
+			open("target " + nugetRaw(target) + " task output assigns " + nugetRaw(property))
 		}
 		if strings.EqualFold(item, "PackageReference") || strings.Contains(item, "$(") {
-			e.idsDynamic = append(e.idsDynamic, NuGetCause{Reason: "nuget-package-reference-dynamic", Path: file, Detail: nugetDetail("target " + target + " task output adds " + item + " items")})
+			e.idsDynamic = append(e.idsDynamic, NuGetCause{Reason: "nuget-package-reference-dynamic", Path: file, Detail: nugetDetail("target " + nugetRaw(target) + " task output adds " + nugetRaw(item) + " items")})
 		}
 		return
 	}
 	for key, value := range node.attrs {
 		if key != "condition" && nugetAssignsLockPath(value) {
-			open("target " + target + " task " + node.name + " passes NuGetLockFilePath")
+			open("target " + nugetRaw(target) + " task " + node.name + " passes NuGetLockFilePath")
 		}
 	}
 	for _, child := range node.children {
@@ -1295,7 +1310,7 @@ func (w *nugetWalker) importElement(e *nugetEval, file string, node *nugetMSNode
 		case modeled && isProject && !conditional && marker == "sdk.targets":
 			return w.targetsPhase(e)
 		default:
-			e.addUnmodeled(file, "Import "+project+" from SDK "+nugetSDKDetail(sdk))
+			e.addUnmodeled(file, "Import "+nugetRaw(project)+" from SDK "+nugetSDKDetail(sdk))
 			return nil
 		}
 	}
@@ -1323,12 +1338,12 @@ func (w *nugetWalker) importElement(e *nugetEval, file string, node *nugetMSNode
 		// A missing conditional import is skipped; a missing unconditional
 		// import stops evaluation (MSB4019), so restore cannot run.
 		if !conditional {
-			e.addInvalid(file, "imported file "+target+" is not in the snapshot")
+			e.addInvalid(file, "imported file "+nugetRaw(target)+" is not in the snapshot")
 		}
 	case nugetPathCaseVariant:
-		e.addUnmodeled(file, "Import "+project+" matches only a case variant; resolution depends on the file system")
+		e.addUnmodeled(file, "Import "+nugetRaw(project)+" matches only a case variant; resolution depends on the file system")
 	default:
-		e.addUnmodeled(file, "Import "+project)
+		e.addUnmodeled(file, "Import "+nugetRaw(project))
 	}
 	return nil
 }
@@ -1365,14 +1380,14 @@ func (w *nugetWalker) wildcardTargets(e *nugetEval, project, importer string) []
 	normalized := strings.ReplaceAll(project, `\`, "/")
 	dir, pattern := path.Split(normalized)
 	if strings.ContainsAny(nugetStripExpressions(dir), "*?") || strings.ContainsAny(pattern, "$@%") {
-		e.addUnmodeled(importer, "wildcard Import "+project)
+		e.addUnmodeled(importer, "wildcard Import "+nugetRaw(project))
 		return nil
 	}
 	base := path.Dir(importer)
 	if dir != "" {
 		resolved, anchored, status := resolveMSBuildAnchors(strings.TrimSuffix(dir, "/"), importer, e.manifest)
 		if status != anchorOK || !anchored && (path.IsAbs(resolved) || strings.Contains(resolved, ":")) {
-			e.addUnmodeled(importer, "wildcard Import "+project)
+			e.addUnmodeled(importer, "wildcard Import "+nugetRaw(project))
 			return nil
 		}
 		if !anchored {
@@ -1380,7 +1395,7 @@ func (w *nugetWalker) wildcardTargets(e *nugetEval, project, importer string) []
 		}
 		base = path.Clean(resolved)
 		if base == ".." || strings.HasPrefix(base, "../") {
-			e.addUnmodeled(importer, "wildcard Import "+project)
+			e.addUnmodeled(importer, "wildcard Import "+nugetRaw(project))
 			return nil
 		}
 	}
@@ -1610,7 +1625,7 @@ func nugetLockValues(raw, manifest, definedIn string) []nugetLockValue {
 
 func nugetLockValueFor(raw, manifest, definedIn string) nugetLockValue {
 	unresolved := func(kind nugetLockKind, detail string) nugetLockValue {
-		return nugetLockValue{kind: kind, cause: NuGetCause{Reason: "nuget-custom-lock-path-unresolved", Path: definedIn, Detail: nugetDetail(detail + ": " + raw)}}
+		return nugetLockValue{kind: kind, cause: NuGetCause{Reason: "nuget-custom-lock-path-unresolved", Path: definedIn, Detail: detail}}
 	}
 	expanded, anchored, status := resolveMSBuildAnchors(raw, definedIn, manifest)
 	switch status {
@@ -1620,7 +1635,7 @@ func nugetLockValueFor(raw, manifest, definedIn string) nugetLockValue {
 		// Remaining expressions become wildcards. A leading expression can
 		// expand to an absolute path, so it constrains nothing.
 		if pattern := nugetPatternFromExpressions(raw, definedIn, manifest); pattern != "" {
-			return nugetLockValue{kind: nugetLockPattern, value: pattern, cause: NuGetCause{Reason: "nuget-custom-lock-path-unresolved", Path: definedIn, Detail: nugetDetail("NuGetLockFilePath uses an unexpanded expression: " + raw)}}
+			return nugetLockValue{kind: nugetLockPattern, value: pattern, cause: NuGetCause{Reason: "nuget-custom-lock-path-unresolved", Path: definedIn, Detail: "NuGetLockFilePath uses an unexpanded expression"}}
 		}
 		return unresolved(nugetLockOpen, "NuGetLockFilePath uses an unexpanded expression")
 	}

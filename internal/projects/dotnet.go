@@ -10,8 +10,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-
-	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 // IsDotnet recognizes project, solution, and conventional .NET configuration files.
@@ -86,24 +84,16 @@ type dotnetNode struct {
 	children []*dotnetNode
 }
 
-func dotnetVersion(kind, value string) string {
-	switch kind {
-	case "package-reference":
-		_, version, _ := strings.Cut(value, "@")
-		return version
-	case "dotnet-sdk":
-		_, version, _ := strings.Cut(value, "/")
-		return version
-	case "target-framework-version", "language-version", "dotnet-sdk-version":
-		return value
-	}
-	return ""
-}
-
 // ParseDotnet reads declarations only. It does not evaluate MSBuild expressions,
 // restore dependencies, execute targets, or contact package registries.
 func ParseDotnet(name string, content []byte) Document {
 	name = strings.ReplaceAll(name, `\`, "/")
+	doc := parseDotnet(name, content)
+	withholdDotnet(&doc, name)
+	return doc
+}
+
+func parseDotnet(name string, content []byte) Document {
 	doc := Document{}
 	if !IsDotnet(name) {
 		return doc
@@ -152,13 +142,9 @@ func ParseDotnet(name string, content []byte) Document {
 	updatedAspireResources := map[string]string{}
 	unknownAspireResourceUpdate := false
 	budget := dotnetBudget{remaining: dotnetMaxExpandedBytes}
-	withheldIDs, withheldVersion := false, false
+	withheldIDs := false
 	addReq := func(kind, value, condition string) {
 		value = strings.TrimSpace(value)
-		if versiontext.Withhold(dotnetVersion(kind, value)) {
-			withheldVersion = true
-			return
-		}
 		if kind == "package-reference" {
 			if id, _, _ := strings.Cut(value, "@"); strings.Contains(id, ";") {
 				withheldIDs = true
@@ -515,9 +501,6 @@ func ParseDotnet(name string, content []byte) Document {
 		}
 	}
 	visit(root, "", "")
-	if withheldVersion {
-		doc.Diagnostics = append(doc.Diagnostics, withheldVersionDiagnostic(name))
-	}
 	if withheldIDs {
 		doc.Diagnostics = append(doc.Diagnostics, Diagnostic{Path: name, Code: "nuget-id-list-withheld", Message: "A semicolon-separated package ID list requires MSBuild item expansion and was omitted."})
 	}
@@ -888,12 +871,6 @@ func parseDotnetGlobal(name string, content []byte) Document {
 	}
 	budget := dotnetBudget{remaining: dotnetMaxExpandedBytes}
 	add := func(kind, value string) {
-		if versiontext.Withhold(dotnetVersion(kind, value)) {
-			if len(doc.Diagnostics) == 0 {
-				doc.Diagnostics = append(doc.Diagnostics, withheldVersionDiagnostic(name))
-			}
-			return
-		}
 		if value != "" && budget.observation(len(kind)+len(value)+len(name)+128) {
 			doc.Requirements = append(doc.Requirements, Requirement{Kind: kind, Value: value, State: dotnetState(value, ""), Evidence: name})
 		}

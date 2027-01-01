@@ -74,7 +74,7 @@ func (s *scopeScan) qualify(report *profile.Report) error {
 			return errors.New("Git range requires both committed trees below the inventory entry limit")
 		}
 		switch w.Code {
-		case "tree_size_limit", "file_read_error", "missing_git_object", "walk_error", "permission_denied",
+		case "tree_size_limit", "file_read_error", "missing_git_object", "walk_error", "permission_denied", "nonportable_path",
 			"git_bare_directory", "git_object_format_unsupported", "git_head_not_found", "git_no_commits_or_corrupt_gitdir":
 			if !slices.Contains(s.reasons, w.Code) {
 				s.reasons = append(s.reasons, w.Code)

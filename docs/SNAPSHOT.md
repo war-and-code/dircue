@@ -68,6 +68,8 @@ Use `--cache DIR` for an opt-in fact cache outside the selected source. As with 
 
 The graph and profile use one scanner selection. Worker observers [share eligible reads](SHARED_READS.md). Deferred observers can reopen files, especially for larger inputs, streaming readers and exhausted cache budgets. A directory can change between reads. A requested directory digest takes another walk and carries partial source binding with `live_directory_not_atomic`. Use immutable Git objects when consistency across sections matters.
 
+A top-level directory named like a Windows drive, such as `C:`, is left out. Content and targets then record a `nonportable_path` omission and are partial.
+
 For directories, `--summarize-trees=false` selects individual files under recognized environment and build-output trees. The default summarizes those trees and records `summarized_tree` omissions in content. In Go set `Map.DisableTreeSummary` to expand them. For Git, `--git-shared-read-bytes` controls deferred read reuse from 0 (disabled) through 64 MiB. The default is 4 MiB. In Go use `Map.GitSharedReadBytes: -1` to disable sharing because zero selects the default.
 
 The snapshot content observer retains up to 100,000 selected jobs and 32 MiB of path bytes. Exceeding either limit omits that population with `snapshot_inventory_limit` rather than reporting a scheduling-dependent subset. `content.overflow` is true when the inventory exceeds either cap or the scan reaches the tree size limit. Tree limits and summarized directories can reduce coverage earlier. For a streaming inventory above these bounds use `dircue analyze content --json` separately.

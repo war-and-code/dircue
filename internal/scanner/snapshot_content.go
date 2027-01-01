@@ -65,7 +65,7 @@ func (s *SnapshotContent) finish(ctx context.Context, root *os.Root, snap *gitSn
 			c.omit("directory_unreadable", 1)
 		case "missing_git_object":
 			c.omit("git_object_unreadable", 1)
-		case "tree_size_limit", "file_read_error":
+		case "tree_size_limit", "file_read_error", "nonportable_path":
 			c.omit(w.Code, 1)
 		}
 	}
