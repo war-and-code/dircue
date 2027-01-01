@@ -2,6 +2,7 @@ package resolution
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -130,5 +131,19 @@ func TestHiddenInputsNeverProveAbsence(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A map holds at most 4096 lockfiles for one unit.
+func TestObservedLockfilesAreBounded(t *testing.T) {
+	files := map[string]string{"build.gradle": "dependencies { implementation 'a:b:1.0' }\n"}
+	for i := range 4097 {
+		files[fmt.Sprintf("gradle/dependency-locks/c%04d.lockfile", i)] = ""
+	}
+	r := lockUnits(t, files, AdapterLimits{MaxFiles: 8192})
+	validateLockDocument(t, r)
+	l := lockfilesByUnit(r)["gradle:build.gradle"]
+	if l == nil || l.State != lockObserved || len(l.Paths) != 4096 || !slices.Contains(l.Reasons, "paths_truncated") {
+		t.Errorf("state %+v", l)
 	}
 }
