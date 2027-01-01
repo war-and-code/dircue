@@ -682,6 +682,10 @@ class HarmonizerTest(ExampleTest):
         # Overlapping output/base/repo is rejected by harmonizer CLI too (Claude 3.11).
         with self.assertRaisesRegex(ValueError, "outside the repository"):
             H.main(["--dircue", str(self.binary), "--base", str(self.dir / "base"), "--out", str(self.dir / "base" / "nested"), "--tool", f"syft={launcher}", str(self.repo)])
+        # A cache inside the repository or the saved bundle is refused too.
+        for n, cache in enumerate((self.repo / "cache", self.dir / "base" / "cache")):
+            with self.subTest(cache), self.assertRaisesRegex(ValueError, "outside the repository"):
+                H.main(["--dircue", str(self.binary), "--base", str(self.dir / "base"), "--cache-dir", str(cache), "--out", str(self.dir / f"out-cache-{n}"), "--tool", f"syft={launcher}", str(self.repo)])
 
     # Adversarial review regressions (H3, H4, H5, H6, H8, H9, H10, H11, Claude 2.1-2.10, Final Scenario)
 
@@ -830,6 +834,13 @@ class HarmonizerTest(ExampleTest):
             self.assertEqual(H.main(["--dircue", str(self.binary), "--base", str(moved_b), "--tool", f"syft={launcher}", "--cache-dir", str(cache_dir), "--cache-read-only", "--freshness-bucket", "2026-W52", "--out", str(self.dir / "bundle-c"), str(self.repo)]), 0)
         self.assertEqual(int(counter.read_text()), 3)  # ZERO new generator calls!
         self.assertEqual(json.loads(buf.getvalue())["decisions"], {"cache_hit_unit": 1, "carry_forward_unit": 1})
+
+        # An expired baseline generates everything again, even when the cache has an entry.
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(H.main(["--dircue", str(self.binary), "--base", str(moved_b), "--baseline-expired", "--tool", f"syft={launcher}", "--cache-dir", str(cache_dir), "--cache-read-only", "--freshness-bucket", "2026-W52", "--out", str(self.dir / "bundle-expired"), str(self.repo)]), 0)
+        self.assertEqual(json.loads(buf.getvalue())["decisions"], {"regenerate_unit": 2})
+        self.assertEqual(int(counter.read_text()), 5)
 
         # Claude 2.7: Upgrading syft version in descriptor invalidates carry-forward so output matches fresh run!
         upgraded_desc = self.dir / "upgraded-tiers.json"

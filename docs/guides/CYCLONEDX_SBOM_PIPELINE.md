@@ -304,6 +304,7 @@ Commit lockfiles wherever the package manager supports them (such as `package-lo
 When a snapshot includes `unit.lockfile` (see [Lockfile state](../RESOLUTION.md#lockfile-state) and [Lockfile observations](../LOCKFILES.md)), inspect `state` before routing or reporting lockfile hygiene:
 - Only `state == "missing"` establishes that a lockfile could exist and is absent. Keep `indeterminate` distinct from `not_applicable` (for example Maven, Go, or projects with no declared dependencies), and never treat `indeterminate` as either missing or passing.
 - On workspace units with per-member lockfiles, `state` is `"observed"` whenever any member has one, while `reasons` includes `"members_without_lockfile"` and `expected_paths` names the uncovered members.
+- For an `indeterminate` unit, `reasons` says what to check by hand. For example, `unrecognized_lockfile_name` points at a lockfile with a custom name next to the project, `build_logic_uninspected` at Gradle convention code, and `package_manager_unknown` at a project that names no tool. Later releases can add codes, so treat an unfamiliar one as a qualification.
 - An `"observed"` lockfile proves presence only, not freshness or validity. Newly recognized package managers can still have partial coverage and no generator route (such as `vcpkg.json`); keep those units `unresolved` until an adapter covers them.
 
 Find every committed unit (or workspace member) missing a supported lockfile from `snapshot.json`:
@@ -316,6 +317,17 @@ jq -r '
       or ((.lockfile.reasons // []) | index("members_without_lockfile"))
     ))
   | [.id, .lockfile.state, .lockfile.support, (.lockfile.expected_paths | join(","))]
+  | @tsv
+' /tmp/snapshot.json
+```
+
+List the units that need a manual look, with the reasons, so that they are not mistaken for a pass:
+
+```sh
+jq -r '
+  .map.resolution_units.units[]
+  | select(.lockfile.state? == "indeterminate")
+  | [.id, .lockfile.manager, (.lockfile.reasons | join(","))]
   | @tsv
 ' /tmp/snapshot.json
 ```
@@ -628,7 +640,7 @@ The self-contained, zero-runtime-dependency Python reference implementation and 
 - [`descriptors/`](../examples/sbom-pipeline/descriptors/all-tiers.json): `tier1-syft.json`, `tier2-build-aware.json`, `all-tiers.json`, and `cyclonedx-init.gradle` (3.6.1).
 - [`schemas/`](../examples/sbom-pipeline/schemas/README.md): vendored Apache-2.0 official CycloneDX `1.5`, `1.6`, and `1.7` JSON Schemas (`bom-1.5/1.6/1.7.schema.json`, `spdx.schema.json`, `jsf-0.82.schema.json`, `cryptography-defs.schema.json`) validated offline on every test run.
 - [`pinned-outputs/`](../examples/sbom-pipeline/pinned-outputs/provenance.json): genuine, unedited tool captures generated directly from [`fixtures/polyglot-demo/`](../examples/sbom-pipeline/fixtures/polyglot-demo/) by `cyclonedx-gomod` v1.12.0 (CycloneDX 1.5), `syft` v1.58.0 (CycloneDX 1.6), and `osv-scanner` v2.8.1 Setup B (CycloneDX 1.7, raw unedited output with empty `HOME`), plus a non-duplicated hash-pinned reference to [`tests/syft-oracle/fixtures/multi.syft.json`](../../tests/syft-oracle/fixtures/multi.syft.json) (Syft JSON `16.1.10`).
-- [`test_pipeline.py`](../examples/sbom-pipeline/test_pipeline.py), [`test_publication.py`](../examples/sbom-pipeline/test_publication.py), [`test_runner.py`](../examples/sbom-pipeline/test_runner.py): offline acceptance suites exercising routing, privacy/publication boundaries on delivered bytes, dispatch/export isolation, manifest conditions, reconciliation contradictions, schema validation, real captures, and CLI flows against the real `dircue` v2.0.0 binary.
+- [`test_pipeline.py`](../examples/sbom-pipeline/test_pipeline.py), [`test_cache.py`](../examples/sbom-pipeline/test_cache.py), [`test_publication.py`](../examples/sbom-pipeline/test_publication.py), [`test_runner.py`](../examples/sbom-pipeline/test_runner.py): offline acceptance suites exercising routing, privacy/publication boundaries on delivered bytes, dispatch/export isolation, manifest conditions, reconciliation contradictions, schema validation, real captures, and CLI flows against the real `dircue` v2.0.0 binary.
 
 Run the offline suite against any built `dircue` binary:
 
