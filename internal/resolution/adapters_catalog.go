@@ -69,12 +69,12 @@ func (a *adapterInventory) catalogPlans() []*adapterPlan {
 				role = "additional-lockfile"
 			}
 			target := ecosystems.LockPath(l, p.root())
-			if !ecosystems.Wild(target) {
+			if !l.Wild() {
 				a.adopt(p, target, role)
 				continue
 			}
 			for _, name := range names[path.Dir(target)] {
-				if ecosystems.MatchPath(target, name) {
+				if ecosystems.MatchPath(path.Base(l.Path), name) {
 					a.adopt(p, name, role)
 				}
 			}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -263,4 +264,44 @@ func FuzzLockfileSettings(f *testing.F) {
 		}, AdapterLimits{})
 		validateLockDocument(t, r)
 	})
+}
+
+// The name of a directory is ordinary text, so it never changes an answer.
+// MSBuild gives $ and % a meaning, so a NuGet answer can become less certain.
+func TestDirectoryNamesDoNotChangeAnswers(t *testing.T) {
+	below := func(c lockfileCase, dir string) map[string]string {
+		files := map[string]string{}
+		for name, text := range c.Files {
+			files[dir+"/"+name] = text
+		}
+		got := map[string]string{}
+		first := regexp.MustCompile(`([=>,])` + regexp.QuoteMeta(dir+"/"))
+		r := lockUnits(t, files, AdapterLimits{})
+		validateLockDocument(t, r)
+		for id, l := range lockfilesByUnit(r) {
+			got[strings.Replace(id, dir+"/", "", 1)] = first.ReplaceAllString(lockSummary(l), "$1")
+		}
+		for _, u := range r.Unassigned {
+			got["unassigned "+strings.TrimPrefix(u.Path, dir+"/")] = u.Reason
+		}
+		return got
+	}
+	for _, c := range lockfileCases(t) {
+		want := below(c, "plain")
+		for _, dir := range []string{"C#", "a*b", "[x]", "{stem}", "{file}", "a b", "$(X)", "${x}", ".dot", "é", "a.lock", "x.csproj", "a%20b", "!a", "#"} {
+			got := below(c, dir)
+			for id := range got {
+				if _, exists := want[id]; !exists {
+					want[id] = "nothing"
+				}
+			}
+			for _, id := range slices.Sorted(maps.Keys(want)) {
+				weaker := strings.ContainsAny(dir, "$%") && (strings.Contains(got[id], " indeterminate") && strings.HasPrefix(id, "nuget:") || got[id] == "unowned_lockfile")
+				if got[id] != want[id] && !weaker {
+					t.Errorf("%s in %s: %s is %q, not %q", c.Name, dir, id, got[id], want[id])
+				}
+			}
+			maps.DeleteFunc(want, func(_, v string) bool { return v == "nothing" })
+		}
+	}
 }

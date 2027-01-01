@@ -1391,6 +1391,9 @@ func (a *adapterInventory) pipenvLock(p *adapterPlan, name string) lockEvidence 
 		// Pipenv reads it, but another tool could have written it.
 		e.doubt("other_manager_lockfile")
 	}
+	if config.usual && config.pylock && !config.uncertain {
+		slot.expected = append(slot.expected, standard)
+	}
 	if !config.usual {
 		slot.expected = []string{standard}
 		if p.inputs[usual] != nil && len(slot.observed) == 0 {
