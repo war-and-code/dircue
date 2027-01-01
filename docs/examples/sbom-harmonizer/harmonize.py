@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE.parent / "sbom-pipeline"))
 
 import orchestrate  # noqa: E402
 from sbom_slices import (  # noqa: E402
-    RECONCILE_LIMITS, ROOT, Assembled, Check, FingerprintCache, GeneratorResult, Slice, Subject, _collect_refs, _locations,
+    RECONCILE_LIMITS, ROOT, Assembled, Check, FingerprintCache, GeneratorResult, Slice, Subject, _all_nodes_recursive, _locations,
     _rebase, accept_report, admit_slice_root, assemble, audit_slices, bindings_for, compute_reachable, contains_sensitive_text,
     default_unit_scope, dircue_json, document_problems, expected_root_identities, expected_unit_frameworks, expected_unit_runtimes,
     foreign_paths, has_moving_version, json_bytes, make_slice, plan_unit_configurations, population_gaps, reconcile, saved_contexts,
@@ -108,17 +108,6 @@ class _Baseline:
 
     def for_subject(self, subject_id: str) -> list[Slice]:
         return [p for p in self.pieces.values() if p.subject.id == subject_id]
-
-
-def _refs_in(component: dict[str, Any]) -> list[str]:
-    """The component's own bom-ref and those of the components inside it."""
-    refs: Counter[str] = Counter()
-    _collect_refs(component, refs)
-    return list(refs)
-
-
-def _component_paths(component: dict[str, Any], scan_root: str | None) -> set[str]:
-    return {p for p in (_rebase(loc, scan_root, "") for loc in _locations(component)) if p}
 
 
 def _resolve_attachment_ids(item: BaselineAttachment, units: dict[str, dict[str, Any]]) -> tuple[list[str], list[tuple[str, str]]]:
@@ -216,9 +205,8 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
         for sid, reason in root_conflicts.items():
             found.refuse([sid], reason)
         found.documents[index] = (raw, doc)
-        meta_ref = ((doc.get("metadata") or {}).get("component") or {}).get("bom-ref", "")
-        all_refs: Counter[str] = Counter()
-        _collect_refs([doc.get("metadata") or {}, doc.get("components") or [], doc.get("services") or []], all_refs)
+        meta = (doc.get("metadata") or {}).get("component")
+        meta_ref = meta.get("bom-ref", "") if meta else ""
         gen_rec = dict(item.generation_record or {})
         gen_rec.setdefault("origin_snapshot_sha256", item.snapshot_sha256 or snapshot_sha)
         gen_rec.setdefault("origin_source_tree", item.source_tree or tree)
@@ -258,106 +246,91 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
         def paths_of(subject_id: str) -> tuple[set[str], set[str]]:
             return (unit_paths(units[subject_id], snapshot), foreign_paths(subject_id, units, snapshot)) if subject_id in units else ({files[subject_id]}, set())
 
-        comp_refs = {c.get("bom-ref") for c in doc["components"] if c.get("bom-ref")}
-        single_root = canonical_roots.get(ids[0], "") if len(ids) == 1 else ""
-        has_non_meta_root = bool(single_root and single_root != meta_ref and single_root in comp_refs)
-        is_multi_root_doc = len(ids) > 1 or bool(unmapped_aliases) or len(item.root_refs) > 1 or has_non_meta_root
-        if len(ids) == 1 and not is_multi_root_doc:
+        edges = {e["ref"]: list(e.get("dependsOn") or []) for e in doc.get("dependencies") or []}
+        roots = {c["bom-ref"] for c in doc["components"] if c.get("bom-ref")}
+        if meta_ref:
+            roots.add(meta_ref)
+        orig_sha = item.original_report_sha256 or sha256_bytes(raw)
+        gen_rec.setdefault("original_report_sha256", orig_sha)
+
+        # A single mapping can still describe a shared report. A second application outside
+        # the admitted graph matters even if the producer supplied no adjacency for our root.
+        if len(ids) == 1 and not unmapped_aliases and not root_conflicts:
             sid = ids[0]
-            if sid in root_conflicts:
-                continue
-            subject = subject_of(sid)
-            expected, foreign = paths_of(sid)
-            _, path_issues = validate_report(raw, expected_paths=expected, foreign_paths=foreign, scan_root=item.scan_root, enforce_official_schema=False)
-            if path_issues:
-                found.refuse([sid], f"baseline_unusable:{','.join(path_issues)}")
-                continue
-            root = canonical_roots.get(sid, "")
-            if root and root not in all_refs:
+            root = canonical_roots.get(sid, meta_ref)
+            if root and root not in roots:
                 found.refuse([sid], "baseline_root_missing")
                 continue
-            # Even with one admitted subject, inspect the actual document for independent application roots
-            # or unowned subgraphs outside the admitted closure (preserving ordinary flat library inventories).
-            edges_single = {e["ref"]: list(e.get("dependsOn") or []) for e in doc.get("dependencies") or []}
-            start_single = root or meta_ref
-            kept_single: set[int] | None = None
-            if start_single and edges_single and start_single in edges_single:
-                reach_single = compute_reachable({start_single}, edges_single)
-                foreign_app_or_sub = [
-                    n for n, c in enumerate(doc["components"])
-                    if c.get("bom-ref") not in reach_single
-                    and (c.get("type") == "application" or c.get("bom-ref") in edges_single)
-                ]
-                if foreign_app_or_sub:
-                    by_ref_s = {ref: n for n, c in enumerate(doc["components"]) for ref in _refs_in(c)}
-                    owned_s = {by_ref_s[r] for r in reach_single if r in by_ref_s}
-                    for n, c in enumerate(doc["components"]):
-                        if _component_paths(c, item.scan_root) & expected:
-                            owned_s.add(n)
-                    rest_s = [c for n, c in enumerate(doc["components"]) if n not in owned_s]
-                    if rest_s:
-                        kept_single = owned_s
-                        found.leftover[index] = sorted(str(c.get("purl") or c.get("bom-ref") or c.get("name")) for c in rest_s)
-            orig_sha = item.original_report_sha256 or sha256_bytes(raw)
-            gen_rec.setdefault("original_report_sha256", orig_sha)
-            add(subject, make_slice(
-                subject, doc, replace(result, root_ref="" if root == meta_ref else root),
-                report_sha256=orig_sha, expected_paths=expected, kept=kept_single, provenance=gen_rec,
-            ))
-            continue
+            reachable = compute_reachable({root}, edges) if root else set()
+            shared = root != meta_ref or any(
+                c.get("bom-ref") not in reachable
+                and (c.get("type") == "application" or (root in edges and c.get("bom-ref") in edges))
+                for c in doc["components"]
+            )
+            if not shared:
+                expected, foreign = paths_of(sid)
+                _, path_issues = validate_report(raw, expected_paths=expected, foreign_paths=foreign, scan_root=item.scan_root, enforce_official_schema=False)
+                if path_issues:
+                    found.refuse([sid], f"baseline_unusable:{','.join(path_issues)}")
+                    continue
+                subject = subject_of(sid)
+                add(subject, make_slice(subject, doc, result, report_sha256=orig_sha, expected_paths=expected, provenance=gen_rec))
+                continue
+            if root:
+                canonical_roots[sid] = root
 
-        # One report for several subjects: ONLY credit ownership for canonical admitted subjects.
-        # Unmapped extra entries in item.root_refs (e.g. a removed/foreign root) are NEVER credited to `owned`,
-        # so their components surface in `leftover` and prevent verbatim reuse.
-        edges = {e["ref"]: list(e.get("dependsOn") or []) for e in doc.get("dependencies") or []}
-        roots = {c.get("bom-ref") for c in doc["components"]}
-        by_ref = {ref: n for n, c in enumerate(doc["components"]) for ref in _refs_in(c)}
-        located = [_component_paths(c, item.scan_root) for c in doc["components"]]
-
-        def closure(starts: Iterable[str]) -> set[int]:
-            return {by_ref[r] for r in compute_reachable(starts, edges) if r in by_ref}
-
+        # Index components and services together, including the application in metadata.
+        # A nested node reached by an edge travels with its containing component or service.
+        components = list(doc["components"])
+        if meta:
+            components.append(meta)
+        nodes = [*components, *(doc.get("services") or [])]
+        refs = [{n["bom-ref"] for n in _all_nodes_recursive([node]) if n.get("bom-ref")} for node in nodes]
+        by_ref = {ref: i for i, group in enumerate(refs) for ref in group}
+        by_path: dict[str, set[int]] = {}
+        for i, node in enumerate(nodes):
+            for loc in _locations(node):
+                path = _rebase(loc, item.scan_root, "")
+                if path:
+                    by_path.setdefault(path, set()).add(i)
         owned: set[int] = set()
-        for subject_id in [*ids, *(t for t in files if t not in ids)]:
+        for subject_id in [*ids, *(t for t, path in files.items() if path in by_path and t not in ids)]:
             if subject_id in root_conflicts:
                 continue
             subject = subject_of(subject_id)
             expected, foreign = paths_of(subject_id)
             root = canonical_roots.get(subject_id, "")
-            mine = {n for n, paths in enumerate(located) if paths & expected}
-            mine |= closure({root, *(r for n in mine for r in _refs_in(doc["components"][n]))})
             if subject.kind == "unit" and root not in roots:
-                if subject_id in ids:
-                    owned |= mine
                 found.refuse([subject_id], "baseline_root_missing" if root else "baseline_root_unknown")
                 continue
+            mine = {n for path in expected for n in by_path.get(path, ())}
+            starts = {r for n in mine for r in refs[n]}
+            if root:
+                starts.add(root)
+            mine.update(by_ref[r] for r in compute_reachable(starts, edges) if r in by_ref)
             if not mine:
                 if subject_id in ids:
                     found.refuse([subject_id], "subject_absent_from_baseline")
                 continue
-            # Validate locations of EVERY extracted shared slice identically to single-subject intake!
-            slice_nodes = [doc["components"][n] for n in sorted(mine)]
+            indices = sorted(mine)
+            slice_nodes = [nodes[n] for n in indices]
             path_issues = validate_node_locations(slice_nodes, expected_paths=expected, foreign_paths=foreign, scan_root=item.scan_root)
+            if not path_issues and any(_rebase(loc, item.scan_root, "") is None for node in slice_nodes for loc in _locations(node)):
+                path_issues.append("location_outside_repository")
             if path_issues:
-                if subject_id in ids:
-                    owned |= mine
                 found.refuse([subject_id], f"baseline_unusable:{','.join(path_issues)}")
                 continue
-            # Also reject any component in this extracted slice that carries an escaping ('..') location alongside a valid one.
-            if any(_rebase(loc, item.scan_root, "") is None for node in slice_nodes for loc in _locations(node)):
-                if subject_id in ids:
-                    owned |= mine
-                found.refuse([subject_id], "baseline_unusable:location_outside_repository")
-                continue
-            owned |= mine
-            orig_sha = item.original_report_sha256 or sha256_bytes(raw)
-            gen_rec_copy = {**gen_rec, "original_report_sha256": orig_sha}
-            add(subject, make_slice(
-                subject, doc, replace(result, root_ref=root),
-                report_sha256=orig_sha, expected_paths=expected, kept=mine, provenance=gen_rec_copy,
-            ))
-        # Components and services not owned by any admitted subject cannot be kept or dropped silently.
-        rest = [c for n, c in enumerate(doc["components"]) if n not in owned] + list(doc.get("services") or [])
+            selected = {
+                **doc,
+                "components": [nodes[n] for n in indices if n < len(components)],
+                "services": [nodes[n] for n in indices if n >= len(components)],
+            }
+            if add(subject, make_slice(
+                subject, selected, replace(result, root_ref=root),
+                report_sha256=orig_sha, expected_paths=expected, shared=True, provenance=gen_rec,
+            )):
+                owned.update(mine)
+        rest = [c for n, c in enumerate(nodes) if n not in owned]
         found.leftover[index] = sorted(str(c.get("purl") or c.get("bom-ref") or c.get("name")) for c in rest)
 
     for key, count in duplicates.items():
@@ -509,6 +482,7 @@ def harmonize(
         if sid and entry.get("subject_kind", "unit") == "unit" and entry.get("status") != "excluded":
             persisted_by_unit.setdefault(sid, []).append((str(entry.get("scope") or ""), str(entry.get("framework") or ""), str(entry.get("runtime") or "")))
 
+    exclusion_digest = sha256_bytes(json_bytes(sorted(excluded))) if excluded else ""
     decisions: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
     required_configs_out: list[dict[str, Any]] = []
@@ -573,15 +547,14 @@ def harmonize(
             old_mat = str(piece.provenance.get("materialization_mode") or "")
             if old_mat and old_mat != head_mat_mode:
                 reasons.append("materialization_mode_changed")
-            cur_excl_hash = sha256_bytes(json_bytes(sorted(excluded))) if excluded else ""
-            old_excl_hash = dict(piece.provenance.get("extra_input_digests") or ()).get("exclude_paths_sha256", "")
-            if old_excl_hash != cur_excl_hash:
+            # A standalone scan reads only the selected file. Exclusions elsewhere cannot change its inputs.
+            old_extras = dict(piece.provenance.get("extra_input_digests") or ())
+            if head_unit is not None and old_extras.get("exclude_paths_sha256", "") != exclusion_digest:
                 reasons.append("exclude_paths_changed")
             # Fail closed on nested standalone targets AND capped target enumeration for directory-scanned units.
             if head_unit is not None and subject_id in base_units:
                 if orchestrate.is_directory_scanner(piece.tool):
                     if _targets_enumeration_capped(base) or _targets_enumeration_capped(head):
-                        old_extras = dict(piece.provenance.get("extra_input_digests") or ())
                         cur_tree = orchestrate.unit_git_tree_oid(repo_root, head, head_unit["root"]) if repo_root is not None else ""
                         if not cur_tree or old_extras.get("unit_git_tree") != cur_tree:
                             reasons.append("nested_targets_omitted_unverified")
@@ -595,7 +568,6 @@ def harmonize(
                         reasons.append("nested_standalone_target_changed")
             # Source-reading tools (e.g. cyclonedx-gomod) require a verified unit Git tree OID; fail closed if absent.
             if head_unit is not None and orchestrate.TOOLS.get(piece.tool, orchestrate._UNKNOWN_TOOL).reads_source_files:
-                old_extras = dict(piece.provenance.get("extra_input_digests") or ())
                 if repo_root is None:
                     reasons.append("source_tree_unverified")
                 else:
@@ -613,7 +585,9 @@ def harmonize(
                     if piece.tool == exp_tool:
                         if exp_ver and piece.tool_version != exp_ver:
                             reasons.append("generator_upgraded_or_changed")
-                        elif exp_digest and old_digest and old_digest != exp_digest:
+                        elif not exp_digest or not old_digest:
+                            reasons.append("generator_identity_unverified")
+                        elif old_digest != exp_digest:
                             reasons.append("generator_binary_changed")
                         elif exp_argv and old_argv and old_argv != exp_argv:
                             reasons.append("generator_arguments_changed")
@@ -686,10 +660,10 @@ def harmonize(
                     failures.append(((scope, framework, runtime), ["scope_mismatch"]))
                     continue
                 strict_tuple = bool(scope or framework or runtime)
-                if (strict_tuple or framework) and result.framework != framework:
+                if strict_tuple and result.framework != framework:
                     failures.append(((scope, framework, runtime), ["framework_mismatch"]))
                     continue
-                if (strict_tuple or runtime) and result.runtime != runtime:
+                if strict_tuple and result.runtime != runtime:
                     failures.append(((scope, framework, runtime), ["runtime_mismatch"]))
                     continue
                 result = replace(result, doubts=(*result.doubts, *doubts))
@@ -765,6 +739,11 @@ def harmonize(
             )
             if retired_cfgs:
                 retired_or_removed = True
+            if not wanted_cfgs:
+                # Keep the empty explicit policy across reloads until the caller supplies a replacement.
+                record_req(unit_id, "unit", "", "", "", "unresolved", "explicit")
+                give_up(unit_id, ["explicit_configurations_retired"])
+                continue
             multi_cfg = any(fw or rt for _, fw, rt in wanted_cfgs)
 
             unit_reasons = subject_reuse_reasons(unit_id)
@@ -1096,23 +1075,8 @@ def harmonize(
                 else:
                     give_up(f"unassigned:{item['path']}", [item["reason"]], path=item["path"])
 
-        # Account explicitly for every caller --exclude selector even when it matched no unit/target/unassigned entry.
-        if excluded:
-            excl_rows = [d for d in decisions if d.get("action") == "exclude_by_policy"]
-            excl_paths = {str(d.get("path") or "") for d in excl_rows}
-            excl_reasons = " ".join(r for d in excl_rows for r in d.get("reasons") or [])
-            excl_roots = {orchestrate._norm_rel(head_units[d["subject_id"]]["root"]) for d in excl_rows if d["subject_id"] in head_units}
-            for raw_excl, reason in sorted(excluded.items()):
-                ex = orchestrate._norm_rel(raw_excl, strict=True) or "."
-                already = (
-                    ex in excl_paths
-                    or ex in excl_roots
-                    or f":{ex}:" in excl_reasons
-                    or any(p == ex or p.startswith(ex + "/") for p in excl_paths if p)
-                    or any(r == ex or r.startswith(ex + "/") or (ex != "." and ex.startswith(r + "/")) for r in excl_roots if r)
-                )
-                if not already:
-                    exclude(f"exclude:{ex}", reason, path=ex)
+        for path, reason in orchestrate.exclusion_selectors(excluded):
+            exclude(f"exclude:{path}", reason, path=path)
 
         # Components no admitted subject owns (including extra unmapped roots) cannot be kept or dropped quietly.
         reused_from = {id(saved.source[key]) for key in reused}
@@ -1131,10 +1095,7 @@ def harmonize(
     # zero fresh runs, zero cache hits, zero gaps/refusals/leftovers/unmapped roots, zero withheld/escaping locations,
     # zero sensitive text, valid official schema, and producer claims not overstated.
     delivered_keys = {p.subject.key for p in pieces}
-    had_location_strip = any(
-        "unobserved_location_withheld" in p.not_carried or "location_outside_repository" in p.not_carried
-        for p in pieces
-    )
+    withheld_locations = {"unobserved_location_withheld", "location_outside_repository", "historical_locations_withheld"}
     can_verbatim = (
         len(baselines) == 1
         and not baselines[0].original_report_sha256
@@ -1146,7 +1107,7 @@ def harmonize(
         and not any(saved.leftover.values())
         and not any(saved.unmapped_roots.values())
         and not retired_or_removed
-        and not had_location_strip
+        and not any(withheld_locations.intersection(p.not_carried) for p in pieces)
         and not any(p.doubts or p.gaps for p in pieces)
         and delivered_keys == reused == set(saved.pieces)
         and bool(reused)
@@ -1332,9 +1293,11 @@ def pipeline_unit_resolver(
             )
             if not ck:
                 return None
+            template = cmd_runner._template_for(tool_name, unit_id, unit["ecosystem"], "unit")
             hit = cache.lookup(
                 ck, subj, expected_paths=exp_paths, foreign_paths=for_paths, max_spec_version=spec_version,
                 expected_roots=exp_roots, expected_tool=tool_name, expected_tool_digest=tdigest,
+                expected_tool_version=template["tool_version"] if template else "",
                 expected_argv=norm_argv, expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
                 expected_extra_input_digests=extras, accepted_exit_codes=tmeta.ok_exit_codes,
                 expected_materialization_mode=mat_mode, expected_resolved=(tmeta.resolves if tool_name in orchestrate.TOOLS else None),
@@ -1351,9 +1314,9 @@ def pipeline_unit_resolver(
             if cfg_scope and result.scope != cfg_scope:
                 return None, ["scope_mismatch"]
             strict_tuple = bool(cfg_scope or cfg_fw or cfg_rt)
-            if (strict_tuple or cfg_fw) and result.framework != cfg_fw:
+            if strict_tuple and result.framework != cfg_fw:
                 return None, ["framework_mismatch"]
-            if (strict_tuple or cfg_rt) and result.runtime != cfg_rt:
+            if strict_tuple and result.runtime != cfg_rt:
                 return None, ["runtime_mismatch"]
             subject = orchestrate.subject_for_unit(snapshot, unit, result.scope, result.framework, result.runtime)
             extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, result.tool, exclude_paths=planner.caps.exclude_paths or None)

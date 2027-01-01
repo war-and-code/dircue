@@ -84,7 +84,7 @@ class PipelineTest(ExampleTest):
         return {
             API: pom("api", [("http-core", "2.4.1")]), WEB: package_json("web", {"chalk": "5.3.0"}), "web/package-lock.json": package_lock("web", {"chalk": "5.3.0"}),
             "examples/demo/package.json": package_json("demo", {"left-pad": "1.3.0"}), "Dockerfile": "FROM scratch\nCOPY vendor/helper.jar /app/\n",
-            "vcpkg.json": '{"name":"native-part","dependencies":["zlib"]}\n', "vendor/helper.jar": self.jar("helper", "1.0.0"), "vendor/bundle.zip": archive("nested/embedded.jar"),
+            "zz/yarn.lock": "# yarn lockfile v1\n", "vendor/helper.jar": self.jar("helper", "1.0.0"), "vendor/bundle.zip": archive("nested/embedded.jar"),
         }
 
     def generators(self, tool: str, subject: str, path: str, ecosystem: str, kind: str) -> O.GeneratorResult:
@@ -110,6 +110,9 @@ class PipelineTest(ExampleTest):
             parts += json.loads((DESCRIPTORS / name).read_text())["descriptors"]
         descriptors = json.loads(ALL_TIERS.read_text())["descriptors"]
         self.assertEqual(descriptors, parts)
+        maven = next(d for d in descriptors if d["tool"] == "cyclonedx-maven-plugin")
+        self.assertIn("-Dmaven.repo.local=/cache/m2", maven["argv"])
+        self.assertIn("-Dcyclonedx.skipNotDeployed=false", maven["argv"])
         self.assertEqual({d["tool"] for d in descriptors}, set(O.TOOLS))
         states = {(p["unit_id"], p["tool"]): p["state"] for p in O.route_snapshot(self.binary, path, ALL_TIERS)["proposals"]}
         self.assertEqual(states[f"maven:{API}", "syft"], "proposed")
@@ -193,11 +196,11 @@ class PipelineTest(ExampleTest):
         self.assertRow(res, "npm:examples/demo/package.json", status="excluded_by_policy", rationale="example code")
         self.assertRow(res, "vendor/helper.jar", status="handled")
         self.assertRow(res, "Dockerfile", status="unresolved", population_gaps=["container_context_unknown"])
-        self.assertRow(res, "vcpkg.json", status="unresolved")
+        self.assertRow(res, "zz/yarn.lock", status="unresolved")
         self.assertTrue(self.assertRow(res, "nested/embedded.jar", status="excluded_by_policy")["rationale"].startswith("covered_by_parent_archive:"))
         self.assertEqual(coverage(res["merged_sbom"]), "incomplete")
         self.assertEqual([p["value"] for p in res["merged_sbom"]["metadata"]["properties"]], res["handoff"]["unresolved"])
-        self.assertEqual(res["handoff"]["unresolved"], ["excluded_by_policy:npm:examples/demo/package.json", "unresolved:Dockerfile", "unresolved:vcpkg.json"])
+        self.assertEqual(res["handoff"]["unresolved"], ["excluded_by_policy:examples/demo", "excluded_by_policy:npm:examples/demo/package.json", "unresolved:Dockerfile", "unresolved:zz/yarn.lock"])
         matched = {(r["unit_id"], r["key"]) for r in res["reconciliation"]["reports"][0]["comparisons"] if r["status"] == "supported_match"}
         self.assertEqual(matched, {(f"maven:{API}", "org.example:http-core")})
         # Syft located chalk in the lockfile. Audited alone that is a match. In the combined file dircue
@@ -244,11 +247,20 @@ class PipelineTest(ExampleTest):
         )
         self.assertRow(res_no_child, "in/a.jar", status="unresolved", population_gaps=["parent_report_lacks_child_evidence"])
 
+    def test_manifest_without_a_generator_stays_unresolved(self) -> None:
+        self.commit({"vcpkg.json": '{"name":"native-part","dependencies":["zlib"]}\n'})
+        result = self.pipeline(self.generators)
+        # Older snapshots list the manifest as unassigned. A recognized unit still needs a route.
+        units = S.snapshot_units(json.loads((self.dir / "out" / "snapshot.json").read_bytes()))
+        subject = "vcpkg:vcpkg.json" if "vcpkg:vcpkg.json" in units else "vcpkg.json"
+        self.assertRow(result, subject, status="unresolved", attempted_generators=[])
+        self.assertEqual(result["handoff"]["unresolved"], [f"unresolved:{subject}"])
+
     def test_unowned_manifest_beyond_the_file_limit_is_still_listed(self) -> None:
-        self.commit({"a.jar": self.jar("a", "1.0.0"), "vcpkg.json": '{"name":"n"}\n'})
+        self.commit({"a.jar": self.jar("a", "1.0.0"), "zz/yarn.lock": "# yarn lockfile v1\n"})
         res = self.pipeline(self.generators, extra_snapshot_args=["--target-rows", "1"])
-        self.assertRow(res, "unassigned:vcpkg.json", status="unresolved")
-        self.assertIn("unresolved:vcpkg.json", res["handoff"]["unresolved"])
+        self.assertRow(res, "unassigned:zz/yarn.lock", status="unresolved")
+        self.assertIn("unresolved:zz/yarn.lock", res["handoff"]["unresolved"])
 
     def test_manifest_is_not_covered_by_a_unit_that_failed(self) -> None:
         self.commit({API: pom("api", [("http-core", "2.4.1")])})
@@ -650,7 +662,7 @@ class PipelineTest(ExampleTest):
         self.assertNotIn("left-behind.txt", git_files(self.repo))
 
     def test_build_command_gets_its_own_copy_and_may_choose_the_file_name(self) -> None:
-        runner, log, _ = self.stub_runner("cyclonedx-maven-plugin", "tier2-build-aware.json", {API: pom("api", [("http-core", "2.4.1")])}, {"doc": resolved_bom("api:1.0.0", API_GRAPH), "directory": True})
+        runner, log, _ = self.stub_runner("cyclonedx-maven-plugin", "tier2-build-aware.json", {API: pom("api", [("http-core", "2.4.1")])}, {"doc": resolved_bom("api:1.0.0", API_GRAPH), "directory": True}, caps=build_runner())
         results = [runner("cyclonedx-maven-plugin", f"maven:{API}", "services/api", "maven", "unit") for _ in range(2)]
         self.assertEqual([(r.exit_code, r.has_resolved_graph) for r in results], [(0, True)] * 2)
         calls = json.loads(log.read_text())
@@ -686,14 +698,14 @@ class PipelineTest(ExampleTest):
         # What the command started is stopped with it.
         orphan = self.dir / "orphan.txt"
         runner, _, _ = self.stub_runner("syft", "tier1-syft.json", files, {"sleep": 30, "child": str(orphan)}, timeout=1.5)
-        self.assertEqual(runner("syft", "x", ".", "maven", "unit").exit_code, 124)
+        self.assertEqual(runner("syft", f"maven:{API}", "services/api", "maven", "unit").exit_code, 124)
         time.sleep(3)
         self.assertFalse(orphan.exists())
         runner, _, _ = self.stub_runner("syft", "tier1-syft.json", files, {"doc": {"text": "x" * 100}})
         with mock.patch.object(O, "MAX_REPORT_BYTES", 50):
-            self.assertIn("larger than", runner("syft", "x", ".", "maven", "unit").error)
+            self.assertIn("larger than", runner("syft", f"maven:{API}", "services/api", "maven", "unit").error)
         runner.commands = {"syft": ["no-such-program"]}
-        self.assertEqual(runner("syft", "x", ".", "maven", "unit").exit_code, 127)
+        self.assertEqual(runner("syft", f"maven:{API}", "services/api", "maven", "unit").exit_code, 127)
 
     def test_command_line_from_checkout_to_bundle(self) -> None:
         # Under --base-path {source}, Syft writes paths relative to the repository root.
@@ -1512,7 +1524,7 @@ class PipelineTest(ExampleTest):
         for k in ("GOPROXY", "HTTPS_PROXY", "GOPRIVATE", "GOSUMDB"):
             self.addCleanup(os.environ.pop, k, None)
         cmd = [sys.executable, str(probe), str(probe_log)]
-        runner = O.CommandRunner(self.repo, snap_env, ALL_TIERS, self.dir / "env-work", commands={"syft": cmd, "cyclonedx-maven-plugin": cmd, "cyclonedx-gomod": cmd})
+        runner = O.CommandRunner(self.repo, snap_env, ALL_TIERS, self.dir / "env-work", caps=build_runner(), commands={"syft": cmd, "cyclonedx-maven-plugin": cmd, "cyclonedx-gomod": cmd})
         # Syft (static/offline) still runs with BOTH credentialed proxies and Go vars absent!
         r_syft = runner("syft", f"maven:{API}", "services/api", "maven", "unit")
         self.assertEqual(r_syft.exit_code, 0)
@@ -1533,7 +1545,7 @@ class PipelineTest(ExampleTest):
         os.environ["HTTPS_PROXY"] = "http://proxy.internal.example:8080"
         probe_log2 = self.dir / "env_probe_log2.json"
         cmd2 = [sys.executable, str(probe), str(probe_log2)]
-        runner2 = O.CommandRunner(self.repo, snap_env, ALL_TIERS, self.dir / "env-work-2", commands={"cyclonedx-maven-plugin": cmd2, "cyclonedx-gomod": cmd2})
+        runner2 = O.CommandRunner(self.repo, snap_env, ALL_TIERS, self.dir / "env-work-2", caps=build_runner(), commands={"cyclonedx-maven-plugin": cmd2, "cyclonedx-gomod": cmd2})
         self.assertEqual(runner2("cyclonedx-maven-plugin", f"maven:{API}", "services/api", "maven", "unit").exit_code, 0)
         self.assertEqual(runner2("cyclonedx-gomod", "go:go/go.mod", "go", "go", "unit").exit_code, 0)
         calls2 = json.loads(probe_log2.read_text(encoding="utf-8"))
@@ -1764,7 +1776,7 @@ class PipelineTest(ExampleTest):
         fail_script = self.dir / "fail_mvn.py"
         fail_script.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
         work = self.dir / "clean-work"
-        runner = O.CommandRunner(self.repo, snap, ALL_TIERS, work, commands={"cyclonedx-maven-plugin": [sys.executable, str(fail_script)]})
+        runner = O.CommandRunner(self.repo, snap, ALL_TIERS, work, caps=build_runner(), commands={"cyclonedx-maven-plugin": [sys.executable, str(fail_script)]})
         for _ in range(3):
             self.assertEqual(runner("cyclonedx-maven-plugin", f"maven:{API}", "services/api", "maven", "unit").exit_code, 2)
         leftover = [p.name for p in work.iterdir() if p.name.startswith(("tree-", "cwd-", "home-", "report-"))]
@@ -1931,7 +1943,7 @@ class PipelineTest(ExampleTest):
             with self.subTest(proxy_var=var):
                 os.environ[var] = val
                 try:
-                    runner = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / f"r5-p-{var}", commands={"syft": cmd, "cyclonedx-maven-plugin": cmd})
+                    runner = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / f"r5-p-{var}", caps=build_runner(private_feeds_accessible=True), commands={"syft": cmd, "cyclonedx-maven-plugin": cmd})
                     self.assertEqual(runner("cyclonedx-maven-plugin", f"maven:{API}", "services/api", "maven", "unit").exit_code, 126)
                     self.assertEqual(runner("syft", f"maven:{API}", "services/api", "maven", "unit").exit_code, 0)
                     last_env = json.loads(probe_log.read_text(encoding="utf-8"))[-1]["env"]
@@ -1944,7 +1956,7 @@ class PipelineTest(ExampleTest):
         self.addCleanup(os.environ.pop, "GOPROXY", None)
         probe_log_go = self.dir / "r5_go_log.json"
         cmd_go = [sys.executable, str(probe), str(probe_log_go)]
-        r_go = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / "r5-go-pass", pass_env=["GOPROXY"], commands={"syft": cmd_go, "cyclonedx-maven-plugin": cmd_go, "cyclonedx-gomod": cmd_go})
+        r_go = O.CommandRunner(self.repo, snap, ALL_TIERS, self.dir / "r5-go-pass", caps=build_runner(private_feeds_accessible=True), pass_env=["GOPROXY"], commands={"syft": cmd_go, "cyclonedx-maven-plugin": cmd_go, "cyclonedx-gomod": cmd_go})
         self.assertEqual(r_go("syft", f"maven:{API}", "services/api", "maven", "unit").exit_code, 0)
         self.assertEqual(r_go("cyclonedx-maven-plugin", f"maven:{API}", "services/api", "maven", "unit").exit_code, 0)
         self.assertEqual(r_go("cyclonedx-gomod", "go:go/go.mod", "go", "go", "unit").exit_code, 0)
@@ -1984,11 +1996,11 @@ class PipelineTest(ExampleTest):
         self.assertTrue((exp_dir / "go.mod").is_file())
         self.assertFalse((exp_dir / "tools" / "side.jar").exists())
 
-        # Capped --target-rows 1 with --exclude vcpkg.json records caller exclusion on unassigned fallback AND preserves target omission!
-        self.commit({"a.jar": self.jar("a", "1.0.0"), "vcpkg.json": '{"name":"n"}\n'})
-        res_cap = self.pipeline(self.generators, build_runner(exclude_paths={"vcpkg.json": "native out of scope"}), out="r5-cap-excl", extra_snapshot_args=["--target-rows", "1"])
-        self.assertRow(res_cap, "unassigned:vcpkg.json", status="excluded_by_policy", rationale="native out of scope")
-        self.assertIn("excluded_by_policy:vcpkg.json", res_cap["handoff"]["unresolved"])
+        # Capped --target-rows 1 with --exclude zz/yarn.lock records caller exclusion on unassigned fallback AND preserves target omission!
+        self.commit({"a.jar": self.jar("a", "1.0.0"), "zz/yarn.lock": "# yarn lockfile v1\n"})
+        res_cap = self.pipeline(self.generators, build_runner(exclude_paths={"zz/yarn.lock": "lockfile out of scope"}), out="r5-cap-excl", extra_snapshot_args=["--target-rows", "1"])
+        self.assertRow(res_cap, "unassigned:zz/yarn.lock", status="excluded_by_policy", rationale="lockfile out of scope")
+        self.assertIn("excluded_by_policy:zz/yarn.lock", res_cap["handoff"]["unresolved"])
         self.assertIn("target_enumeration_incomplete", res_cap["handoff"]["unresolved"])
 
     def test_typed_ref_sets_archive_only_occurrences_and_rfc3339_offset_r5_6(self) -> None:
@@ -2286,6 +2298,26 @@ class PipelineTest(ExampleTest):
         self.assertIn("excluded_by_policy:unmatched/dir", res_unm["handoff"]["unresolved"])
         self.assertNotEqual(coverage(res_unm["merged_sbom"]), "complete")
 
+    def test_npm_cache_checks_manifest_and_bounded_installed_versions(self) -> None:
+        for label, installed, name, eligible in (
+            ("compatible", "1.2.0", "lib", True),
+            ("leading-zero", "01.2.0", "lib", False),
+            ("oversize", "1." + "9" * 5000 + ".0", "lib", False),
+            ("foreign", "1.2.0", "other", False),
+            ("incompatible", "2.0.0", "lib", False),
+        ):
+            with self.subTest(label=label):
+                lock = json.loads(package_lock("web", {"lib": "^" + installed}))
+                lock["packages"]["node_modules/lib"] = {"name": name, "version": installed}
+                files = {WEB: package_json("web", {"lib": "1.2.0"}), "web/package-lock.json": json.dumps(lock)}
+                snap = json.loads(self.snapshot(files, label).read_bytes())
+                unit = S.snapshot_units(snap)["npm:" + WEB]
+                key = S.unit_cache_key(snap, unit, tool="cdxgen", tool_digest="a" * 64, repo_root=self.repo)
+                self.assertEqual(key is not None, eligible)
+                if eligible:
+                    with mock.patch.object(S, "MAX_REPORT_BYTES", 64):
+                        self.assertTrue(S.has_moving_version(unit, snap, repo_root=self.repo))
+
     def test_npm_lock_prerelease_peer_optional_and_exact_pin_contradiction_r6_6(self) -> None:
         tool_sha = "a" * 64
         cases = (
@@ -2365,6 +2397,7 @@ class PipelineTest(ExampleTest):
         for label, mut, want_reason in (
             ("unhashable-list", lambda m: m.__setitem__("producer", {"graph": []}), "invalid_producer_claims"),
             ("unhashable-dict", lambda m: m.__setitem__("producer", {"inventory": {}}), "invalid_producer_claims"),
+            ("wrong-descriptor", lambda m: m["provenance"].update(descriptor_tool_version="0.0.0"), "descriptor_tool_version_mismatch"),
             ("missing-exit", lambda m: m["provenance"].pop("exit_code", None), "missing_provenance_exit_code"),
             ("flipped-cdxgen-resolved", lambda m: m.__setitem__("caller_claims_resolved", True), "caller_claims_resolved_mismatch"),
         ):
@@ -2395,11 +2428,10 @@ class PipelineTest(ExampleTest):
         self.assertEqual(res_io.exit_code, 125)
         self.assertTrue(res_io.error.startswith("export_io_failed:"))
 
-        # Failed static attempt cleans up unused shared export immediately!
+        # Failed static attempt cleans up its export immediately.
         w_st = self.dir / "r6-static-fail"
         r_st = O.CommandRunner(self.repo, snap, ALL_TIERS, w_st, commands={"syft": [sys.executable, "-c", "import sys; sys.exit(2)"]})
         self.assertEqual(r_st("syft", f"maven:{API}", "services/api", "maven", "unit").exit_code, 2)
-        self.assertIsNone(r_st.shared)
         self.assertEqual([p.name for p in w_st.iterdir() if p.name.startswith("tree-")], [])
 
 

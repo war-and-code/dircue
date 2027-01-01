@@ -128,6 +128,24 @@ class HarmonizerTest(ExampleTest):
         self.assertFalse(res["verbatim_reuse"])
         self.assertEqual((self.calls, res["harmonized_sbom"]["metadata"]["component"]["bom-ref"], coverage(res["harmonized_sbom"])), ([], S.DOCUMENT_REF, "complete"))
 
+    def test_verbatim_reuse_cannot_restore_withheld_properties_or_historical_paths(self) -> None:
+        base = self.snapshot({"api/pom.xml": pom("api", [("core", "1.0.0")])}, "base")
+        for label, fields in (
+            ("property", {"properties": [{"name": "strange", "value": "CANARY"}]}),
+            ("history", {"pedigree": {"ancestors": [{"type": "library", "name": "prior", "evidence": {"occurrences": [{"location": "../CANARY"}]}}]}}),
+        ):
+            with self.subTest(label=label):
+                doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["core:1.0.0"], "core:1.0.0": []})
+                doc["components"][0].update(fields)
+                item = self.attach(doc, base, "maven:api/pom.xml", name=label)
+                res = self.update(base, base, [item], out=label)
+                self.assertFalse(res["verbatim_reuse"])
+                self.assertEqual(self.calls, [])
+                record = O.read_bundle(self.dir / label)["reports"][0]["generation_record"]
+                self.assertIsNone(record["exit_code"])  # The imported report has no observed exit code.
+                self.assertNotIn(b"CANARY", (self.dir / label / "harmonized.cdx.json").read_bytes())
+                self.assertEqual(component_purls(res["harmonized_sbom"]), purls("api:1.0.0", "core:1.0.0"))
+
     def test_old_report_is_not_returned_untouched_when_it_is_no_longer_the_whole_answer(self) -> None:
         api, gone = "maven:api/pom.xml", "maven:gone/pom.xml"
         files = {f"{n}/pom.xml": pom(n, [(f"lib-{n}", "1.0.0")]) for n in ("api", "gone")}
@@ -162,7 +180,7 @@ class HarmonizerTest(ExampleTest):
         self.assertEqual(self.calls, [api])
 
     def test_failures_and_exclusions_match_a_full_run_too(self) -> None:
-        files = {f"{n}/pom.xml": pom(n, [("lib", "1.0.0")]) for n in ("api", "bad", "demo")} | {"vendor/skip.jar": self.jar("skip", "1.0.0"), "vcpkg.json": '{"name":"n"}\n', "Dockerfile": "FROM scratch\n"}
+        files = {f"{n}/pom.xml": pom(n, [("lib", "1.0.0")]) for n in ("api", "bad", "demo")} | {"vendor/skip.jar": self.jar("skip", "1.0.0"), "zz/yarn.lock": "# yarn lockfile v1\n", "Dockerfile": "FROM scratch\n"}
         # What the first run recorded about a report has to survive being reused.
         files |= {"open/pom.xml": pom("open", [("lib", "1.0.0")])}
         caps = build_runner(tools=set(O.TOOLS) - {"cyclonedx-maven-plugin"}, exclude_paths={"demo": "example code", "vendor/skip.jar": "not shipped"})
@@ -183,7 +201,7 @@ class HarmonizerTest(ExampleTest):
         self.assertDecision(res, "maven:demo/pom.xml", "exclude_by_policy", "example code")
         self.assertDecision(res, "vendor/skip.jar", "exclude_by_policy", "not shipped")
         self.assertDecision(res, "maven:bad/pom.xml", "disclose_unresolved", "nonzero_exit")
-        self.assertEqual(res["gaps"], ["excluded_by_policy:maven:demo/pom.xml", "excluded_by_policy:vendor/skip.jar", "unresolved:Dockerfile", "unresolved:maven:bad/pom.xml", "unresolved:vcpkg.json"])
+        self.assertEqual(res["gaps"], ["excluded_by_policy:demo", "excluded_by_policy:maven:demo/pom.xml", "excluded_by_policy:vendor/skip.jar", "unresolved:Dockerfile", "unresolved:maven:bad/pom.xml", "unresolved:zz/yarn.lock"])
         self.assertDecision(res, "maven:open/pom.xml", "carry_forward_unit")
         kept = res["slices"]["maven:open/pom.xml;scope=runtime"]
         self.assertEqual((kept["gaps"], kept["doubts"]), (["tool_unavailable"], ["open_question"]))
@@ -523,7 +541,7 @@ class HarmonizerTest(ExampleTest):
 
     def test_mixed_change_is_judged_subject_by_subject(self) -> None:
         jars = {f"vendor/extra-{n}.jar": self.jar(f"extra-{n}", "1.0.0") for n in range(6)}
-        files = {"keep/pom.xml": pom("keep", [("k", "1.0.0")]), "gone/package.json": package_json("gone", {"x": "1.0.0"}), "Dockerfile": "FROM scratch\nCOPY run.sh /\n", "run.sh": "one", "zz/vcpkg.json": '{"name":"n"}\n', "a-big.jar": self.jar("big", "1.0.0", b"A" * 8192 + b"1"), **jars}
+        files = {"keep/pom.xml": pom("keep", [("k", "1.0.0")]), "gone/package.json": package_json("gone", {"x": "1.0.0"}), "Dockerfile": "FROM scratch\nCOPY run.sh /\n", "run.sh": "one", "zz/yarn.lock": "# yarn lockfile v1\n", "a-big.jar": self.jar("big", "1.0.0", b"A" * 8192 + b"1"), **jars}
         limits = {"extra_args": ["--target-file-bytes", "4096", "--target-rows", "5"]}
         base = self.snapshot(files, "base", **limits)
         changed = {**files, "keep/pom.xml": pom("keep", [("k", "2.0.0")]), "run.sh": "two", "a-big.jar": self.jar("big", "1.0.0", b"A" * 8192 + b"2")}
@@ -539,7 +557,7 @@ class HarmonizerTest(ExampleTest):
         # The archive differs only past the part dircue read, so it is unverified, not unchanged.
         self.assertDecision(res, "a-big.jar", "disclose_unresolved", "target_unverified")
         self.assertTrue(any(g.startswith("targets_omitted:") for g in res["gaps"]), res["gaps"])
-        self.assertDecision(res, "unassigned:zz/vcpkg.json", "disclose_unresolved")  # past the file limit, still listed
+        self.assertDecision(res, "unassigned:zz/yarn.lock", "disclose_unresolved")  # past the file limit, still listed
         self.assertEqual([r["harmonized_sha256"] for r in results], [res["harmonized_sha256"]] * 2)
 
     def test_fingerprint_cache_reuses_across_branches_and_refuses_incomplete_or_moving_units(self) -> None:
@@ -916,6 +934,7 @@ class HarmonizerTest(ExampleTest):
             raw_dn = cdx_bytes(dn_doc("1.0.0", n))
             slc = S.make_slice(subj, dn_doc("1.0.0", n), result("t", dn_doc("1.0.0", n), scope="all", framework=fw, has_resolved_graph=True, tool_digest=tool_sha), report_sha256=S.sha256_bytes(raw_dn))
             slc.provenance["origin_snapshot_sha256"] = snap_a_sha
+            slc.provenance["exit_code"] = 0
             slc.provenance["materialization_mode"] = "raw-git-tree-blobs-v1"
             ck = S.unit_cache_key(snap_a_doc, S.snapshot_units(snap_a_doc)[dn_unit], tool="t", tool_digest=tool_sha, scope="all", framework=fw, freshness_bucket="2026-W52")
             if ck:
@@ -1589,6 +1608,8 @@ class HarmonizerTest(ExampleTest):
         slc = S.make_slice(O.subject_for_unit(snap_d, u), doc, result("t", doc, tool_digest="a" * 64), report_sha256=S.sha256_bytes(b"{}"))
         slc.provenance["origin_snapshot_sha256"] = "d" * 64
         self.assertFalse(cache.store("c" * 64, slc, tool_digest="a" * 64, raw_report_bytes=b""))
+        self.assertFalse(cache.store("c" * 64, slc, tool_digest="a" * 64, raw_report_bytes=b"{}"))
+        slc.provenance["exit_code"] = 0
         slc.provenance["origin_snapshot_sha256"] = "bad"
         self.assertFalse(cache.store("c" * 64, slc, tool_digest="a" * 64, raw_report_bytes=b"{}"))
 
@@ -1761,10 +1782,10 @@ class HarmonizerTest(ExampleTest):
                 res = self.update(snap_go, snap_go, [], out=f"r5-h-go-{label}", exclude_paths=excl)
                 self.assertEqual(self.calls, [])
                 self.assertDecision(res, "go:go.mod", "exclude_by_policy")
-        snap_cap = self.snapshot({"a.jar": self.jar("a", "1.0.0"), "vcpkg.json": '{"name":"n"}\n'}, "r5-h-cap", extra_args=["--target-rows", "1"])
-        res_cap = self.update(snap_cap, snap_cap, [], out="r5-h-cap-out", exclude_paths={"vcpkg.json": "excluded native"})
-        self.assertDecision(res_cap, "unassigned:vcpkg.json", "exclude_by_policy", "excluded native")
-        self.assertIn("excluded_by_policy:vcpkg.json", res_cap["gaps"])
+        snap_cap = self.snapshot({"a.jar": self.jar("a", "1.0.0"), "zz/yarn.lock": "# yarn lockfile v1\n"}, "r5-h-cap", extra_args=["--target-rows", "1"])
+        res_cap = self.update(snap_cap, snap_cap, [], out="r5-h-cap-out", exclude_paths={"zz/yarn.lock": "excluded lockfile"})
+        self.assertDecision(res_cap, "unassigned:zz/yarn.lock", "exclude_by_policy", "excluded lockfile")
+        self.assertIn("excluded_by_policy:zz/yarn.lock", res_cap["gaps"])
         self.assertIn("target_enumeration_incomplete", res_cap["gaps"])
 
     # Round 6 adversarial regressions (Astra R6 #1, #3, #4, #5, #6, #7)
@@ -1836,6 +1857,92 @@ class HarmonizerTest(ExampleTest):
         self.assertEqual(set(asked_nrt), {("net8.0", ""), ("net9.0", "")})
         self.assertEqual(set(res_nrt["slices"]), {f"{unit};scope=all;framework=net8.0", f"{unit};scope=all;framework=net9.0"})
 
+    def test_shared_report_keeps_metadata_root_and_its_service(self) -> None:
+        api = "maven:api/pom.xml"
+        base = self.snapshot({"api/pom.xml": pom("api", [("lib", "1.0.0")])}, "base")
+        doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        root_ref = doc["metadata"]["component"]["bom-ref"]
+        doc["services"] = [{"name": "orders", "bom-ref": "orders"}]
+        next(d for d in doc["dependencies"] if d["ref"] == root_ref)["dependsOn"].append("orders")
+        doc["dependencies"].append({"ref": "orders", "dependsOn": []})
+        gone = resolved_bom("gone:1.0.0", {"gone:1.0.0": ["left:1.0.0"], "left:1.0.0": []})
+        doc["components"].extend([gone["metadata"]["component"], *gone["components"]])
+        doc["dependencies"].extend(gone["dependencies"])
+        res = self.update(base, base, [self.attach(doc, base, api)])
+        self.assertFalse(res["verbatim_reuse"])
+        self.assertIn("baseline_components_without_owner:2", res["gaps"])
+        merged = res["harmonized_sbom"]
+        self.assertEqual(component_purls(merged), purls("api:1.0.0", "lib:1.0.0"))
+        key = api + ";scope=runtime"
+        self.assertEqual([s["name"] for s in merged["services"]], ["orders"])
+        self.assertEqual(reachable_purl_edges(merged, key), {
+            (root_ref, doc["components"][0]["purl"]),
+            (root_ref, merged["services"][0]["bom-ref"]),
+        })
+
+        # Only lib has independent location evidence when api's adjacency disappears.
+        doc["components"][0]["evidence"] = {"occurrences": [{"location": "api/pom.xml"}]}
+        doc["dependencies"] = [d for d in doc["dependencies"] if d["ref"] != root_ref]
+        for label in ("partial", "flat"):
+            if label == "flat":
+                del doc["dependencies"]
+            with self.subTest(label=label):
+                res = self.update(base, base, [self.attach(doc, base, api)])
+                self.assertFalse(res["verbatim_reuse"])
+                self.assertTrue(any(g.startswith("baseline_components_without_owner:") for g in res["gaps"]))
+                self.assertEqual(component_purls(res["harmonized_sbom"]), purls("api:1.0.0", "lib:1.0.0"))
+
+    def test_retiring_the_last_explicit_pair_requires_a_replacement(self) -> None:
+        unit = "nuget:app/App.csproj"
+
+        def snapshot(fws: str, rts: str, label: str) -> Path:
+            return self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, fws, rts)}, label)
+
+        def generate(details):
+            fw, rt = details["framework"], details["runtime"]
+            native = f"N-{fw}-{rt}:1.0.0"
+            doc = resolved_bom("App:1.0.0", {"App:1.0.0": ["LibA:1.0.0"], "LibA:1.0.0": [native], native: []}, NUGET)
+            return result("t", doc, scope="all", framework=fw, runtime=rt, has_resolved_graph=True)
+
+        base = snapshot("net8.0;net9.0", "linux-x64;linux-arm64", "base")
+        head = snapshot("net9.0;net10.0", "linux-x64;linux-arm64", "head")
+        self.update(base, base, [], {unit: generate}, out="restricted", explicit_configurations={unit: [("all", "net8.0", "linux-x64")]})
+        for label in ("restricted", "retired"):
+            previous, items = H.baselines_from_bundle(self.dir / label)
+            res = self.update(previous, head, items, {unit: generate}, out="retired" if label == "restricted" else "retry")
+            self.assertEqual(self.calls, [])
+            self.assertDecision(res, unit, "disclose_unresolved", "explicit_configurations_retired")
+            self.assertEqual([(r["policy"], r["status"]) for r in res["required_configurations"]], [("explicit", "unresolved")])
+        renewed = self.update(previous, head, items, {unit: generate}, explicit_configurations={unit: [("all", "net9.0", "linux-arm64")]})
+        self.assertEqual(set(renewed["slices"]), {unit + ";scope=all;framework=net9.0;runtime=linux-arm64"})
+
+        # The same singleton declared at head must select the same native dependencies either way.
+        self.update(base, base, [], {unit: generate}, out="declared")
+        previous, items = H.baselines_from_bundle(self.dir / "declared")
+        single = snapshot("net9.0", "linux-arm64", "single")
+        clean = self.update(single, single, [], {unit: generate})
+        updated = self.update(previous, single, items, {unit: generate})
+        self.assertEqual(clean["required_configurations"], updated["required_configurations"])
+        self.assertEqual(set(clean["slices"]), set(renewed["slices"]))
+        self.assertEqual(component_purls(clean["harmonized_sbom"]), component_purls(updated["harmonized_sbom"]))
+        self.assertIn("pkg:nuget/N-net9.0-linux-arm64@1.0.0", component_purls(updated["harmonized_sbom"]))
+
+    def test_unchanged_exclusions_keep_independent_archives_and_each_reason(self) -> None:
+        base = self.snapshot({
+            "a.jar": self.jar("a", "1.0.0"), "b.jar": self.jar("b", "1.0.0"),
+            "api/pom.xml": pom("api", []), "api/src/A.java": "", "api/src/Z.java": "",
+        }, "base")
+        exclusions = {"b.jar": "test binary", "api/src/A.java": "sample A", "api/src/Z.java": "sample Z", "api/src": "example code"}
+        report = result("syft", syft_bom("a.jar", [("pkg:maven/org.example/a@1.0.0", "/a.jar")]), scope="all", scan_root="")
+        self.update(base, base, [], {"a.jar": report}, exclude_paths=exclusions, out="saved")
+        previous, items = H.baselines_from_bundle(self.dir / "saved")
+        res = self.update(previous, base, items, exclude_paths=exclusions)
+        self.assertEqual(self.calls, [])
+        self.assertDecision(res, "a.jar", "carry_forward_standalone_target")
+        self.assertIn("pkg:maven/org.example/a@1.0.0", component_purls(res["harmonized_sbom"]))
+        for path, reason in exclusions.items():
+            self.assertDecision(res, f"exclude:{path}", "exclude_by_policy", reason)
+
     def test_single_mapping_shared_report_sheds_unmapped_app_and_unresolved_maven_baseline_r6_1_r6_4_r6_7(self) -> None:
         # 1. Shared 2-root report with ONLY {api: roots[api]} mapped -> MUST NOT verbatim reuse; sheds gone & gonelib!
         api, gone = "maven:api/pom.xml", "maven:gone/pom.xml"
@@ -1867,6 +1974,20 @@ class HarmonizerTest(ExampleTest):
         self.assertFalse(res_esc["verbatim_reuse"])
         self.assertNotEqual(coverage(res_esc["harmonized_sbom"]), "complete")
         self.assertIn("location_outside_repository", res_esc["slices"][f"{api};scope=runtime"]["doubts"])
+
+    def test_manifest_and_installed_versions_must_agree_for_reuse(self) -> None:
+        unit = "npm:web/package.json"
+        report = resolved_bom("web:1.0.0", {"web:1.0.0": ["lib:1.2.0"], "lib:1.2.0": []}, NPM)
+        manifest = package_json("web", {"lib": "1.2.0"})
+        for installed, action in (("1.2.0", "carry_forward_unit"), ("2.0.0", "regenerate_unit")):
+            with self.subTest(installed=installed):
+                lock = json.loads(package_lock("web", {"lib": installed}))
+                lock["packages"][""]["dependencies"]["lib"] = "^" + installed
+                snapshot = self.snapshot({"web/package.json": manifest, "web/package-lock.json": json.dumps(lock)}, installed)
+                item = self.attach(report, snapshot, unit)
+                result = self.update(snapshot, snapshot, [item], {unit: report}, repo_root=self.repo)
+                self.assertDecision(result, unit, action)
+                self.assertEqual(self.calls, [] if installed == "1.2.0" else [unit])
 
     def test_colocated_exclusion_exclude_invalidation_and_npm_contradiction_carry_forward_r6_5_r6_6(self) -> None:
         # 1. Co-located src/go.mod + src/pom.xml + --exclude src/tools/main.go excludes Go in harmonizer!

@@ -78,12 +78,11 @@ _AUTH_SCHEME_RE = re.compile(
 )
 # Match secret KV pairs including compound identifiers (aws_secret_access_key=...) and JSON-in-string ("password":"...").
 _SECRET_WORDS = r"(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|credentials|authorization)"
-_JSON_SECRET_RE = re.compile(
-    rf"(?i)(\"[A-Za-z0-9_.-]*{_SECRET_WORDS}[A-Za-z0-9_.-]*\"\s*:\s*)(\"\[redacted\]\"|\"[^\"]*\"|'[^']*'|[^\s,}}\]]+)"
-)
 _SECRET_KV_RE = re.compile(
-    rf"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*{_SECRET_WORDS}[A-Za-z0-9_.-]*)\s*([:=])\s*(\[redacted\]|\"[^\"]*\"|'[^']*'|[^\s,;\"'<>}}\]]+)"
+    rf"""(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*{_SECRET_WORDS}[A-Za-z0-9_.-]*["']?\s*[:=]"""
 )
+_UUID_REF = re.compile(r"(?i)(?:urn:uuid:)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _SENSITIVE_PROP_NAME_RE = re.compile(
@@ -219,8 +218,8 @@ def redact_url_text(text: str) -> str:
     cleaned = _ANY_URL_RE.sub(_clean, text)
     cleaned = _AUTH_HEADER_RE.sub(lambda m: m.group(0) if m.group(2).strip() == "[redacted]" else f"{m.group(1)}: [redacted]", cleaned)
     cleaned = _AUTH_SCHEME_RE.sub(lambda m: m.group(0) if m.group(2).strip() == "[redacted]" else f"{m.group(1)} [redacted]", cleaned)
-    cleaned = _JSON_SECRET_RE.sub(lambda m: m.group(0) if m.group(2) == '"[redacted]"' else f'{m.group(1)}"[redacted]"', cleaned)
-    return _SECRET_KV_RE.sub(lambda m: m.group(0) if m.group(3) in ("[redacted]", '"[redacted]"', "'[redacted]'") else f"{m.group(1)}{m.group(2)}[redacted]", cleaned)
+    # A value can span escaped quotes, arrays, or objects. Withhold the entire field.
+    return "[redacted]" if _SECRET_KV_RE.search(cleaned) else cleaned
 
 
 def _is_sensitive_name(name: str) -> bool:
@@ -252,8 +251,8 @@ def _sanitize_purl(purl: str) -> tuple[str, bool]:
     Valid scoped npm PURLs such as pkg:npm/%40acme/api@1.0.0 and portable qualifiers (type=jar, classifier=...)
     pass through untouched.
     """
-    if not purl.lower().startswith("pkg:"):
-        return purl, False
+    if not _EMBEDDED_PURL_RE.fullmatch(purl):
+        return "", True
     head, hash_sep, subpath = purl.partition("#")
     base, q_sep, query = head.partition("?")
     decoded_base = unquote(base)
@@ -275,8 +274,9 @@ def _sanitize_purl(purl: str) -> tuple[str, bool]:
             k, eq, v = pair.partition("=")
             dec_v = unquote(v)
             if (
-                _is_sensitive_name(k)
-                or dec_v.lower().startswith("file:")
+                _is_sensitive_name(unquote(k))
+                or dec_v.lower().startswith(("file:", "/", "\\"))
+                or re.match(r"^[A-Za-z]:[/\\]", dec_v)
                 or redact_url_text(dec_v) != dec_v
                 or ("@" in dec_v and ("://" in dec_v or ":" in dec_v.split("@", 1)[0]))
             ):
@@ -318,6 +318,9 @@ def contains_sensitive_text(value: Any) -> bool:
         if _is_sensitive_property(value):
             return True
         for k, v in value.items():
+            if k == "properties" and isinstance(v, list):
+                if any(not isinstance(p, dict) or not _is_publishable_property_name(str(p.get("name"))) for p in v):
+                    return True
             if k == "purl" and isinstance(v, str):
                 if _purl_has_sensitive_content(v):
                     return True
@@ -762,10 +765,15 @@ def _collect_vulnerability_refs(doc: dict[str, Any]) -> set[str]:
     return refs
 
 
-def _is_shallow(value: Any, levels: int = MAX_NESTING) -> bool:
+def _valid_json_tree(value: Any, levels: int = MAX_NESTING) -> bool:
+    # json.loads accepts escaped lone surrogates that cannot be published as UTF-8.
+    if isinstance(value, str):
+        return not _SURROGATE.search(value)
+    if isinstance(value, dict) and any(_SURROGATE.search(k) for k in value):
+        return False
     if not isinstance(value, (dict, list)):
         return True
-    return levels > 0 and all(_is_shallow(item, levels - 1) for item in (value.values() if isinstance(value, dict) else value))
+    return levels > 0 and all(_valid_json_tree(item, levels - 1) for item in (value.values() if isinstance(value, dict) else value))
 
 
 def _is_text(owner: dict[str, Any], *names: str) -> bool:
@@ -937,7 +945,7 @@ def validate_report(
         return None, ["spec_version_newer_than_output"]
     doc.setdefault("components", [])  # the schema lets a report without packages leave it out
     sections = [doc[name] for name in ("components", "services", "dependencies", "compositions", "vulnerabilities") if name in doc]
-    if not isinstance(doc.get("metadata") or {}, dict) or any(s is None or not _is_list_of(dict, s) for s in sections) or not _is_shallow(doc):
+    if not isinstance(doc.get("metadata") or {}, dict) or any(s is None or not _is_list_of(dict, s) for s in sections) or not _valid_json_tree(doc):
         return None, ["malformed_document"]
     lists = (
         [(e, ("dependsOn", "provides")) for e in doc.get("dependencies") or []]
@@ -1014,20 +1022,46 @@ def _map_refs(value: Any, rename: Callable[[str], str], hide: Callable[[str], st
     return out
 
 
-def _strip_all_signatures(value: Any) -> bool:
-    """Recursively strip any signature block inside a component/service (including pedigree ancestors/descendants/variants)."""
-    stripped = False
-    if isinstance(value, dict):
-        if value.pop("signature", None) is not None:
-            stripped = True
-        for item in value.values():
-            if _strip_all_signatures(item):
-                stripped = True
-    elif isinstance(value, list):
+def _filter_publication_fields(value: Any, withheld: set[str], *, historical: bool = False) -> None:
+    """Apply the same publication rules inside licenses, pedigree, nested services and components."""
+    if isinstance(value, list):
         for item in value:
-            if _strip_all_signatures(item):
-                stripped = True
-    return stripped
+            _filter_publication_fields(item, withheld, historical=historical)
+        return
+    if not isinstance(value, dict):
+        return
+    if value.pop("signature", None) is not None:
+        withheld.add("component_signature")
+    if isinstance(value.get("purl"), str):
+        clean, changed = _sanitize_purl(value["purl"])
+        if changed:
+            if clean:
+                value["purl"] = clean
+                withheld.add("sensitive_purl_qualifier_withheld")
+            else:
+                del value["purl"]
+                withheld.add("sensitive_purl_withheld")
+    # A pedigree describes another revision. Its paths cannot establish current occurrences.
+    if historical and isinstance(value.get("evidence"), dict):
+        if value["evidence"].pop("occurrences", None):
+            withheld.add("historical_locations_withheld")
+            if not value["evidence"]:
+                del value["evidence"]
+    if isinstance(value.get("properties"), list):
+        kept = []
+        for prop in value.pop("properties"):
+            name = str(prop.get("name")) if isinstance(prop, dict) else ""
+            if not _is_publishable_property_name(name):
+                withheld.add("non_allowlisted_property_withheld")
+            elif historical and _SYFT_LOCATION.fullmatch(name):
+                withheld.add("historical_locations_withheld")
+            else:
+                kept.append(prop)
+        if kept:
+            value["properties"] = kept
+    for key, child in value.items():
+        if isinstance(child, (dict, list)):
+            _filter_publication_fields(child, withheld, historical=historical or key == "pedigree")
 
 
 def _producer_claims(doc: dict[str, Any], kept: set[str] | None) -> dict[str, str]:
@@ -1088,7 +1122,8 @@ def _describe_locations(
     if component.get("properties"):
         component["properties"] = properties
     if kept:
-        component["evidence"] = {**evidence, "occurrences": sorted(kept, key=lambda o: json.dumps(o, sort_keys=True))}
+        kept.sort(key=lambda o: json.dumps({k: v for k, v in o.items() if k != "bom-ref"}, sort_keys=True))
+        component["evidence"] = {**evidence, "occurrences": kept}
     elif "occurrences" in evidence:
         component["evidence"] = {k: v for k, v in evidence.items() if k != "occurrences"}
         if not component["evidence"]:
@@ -1097,67 +1132,31 @@ def _describe_locations(
 
 
 def _normalize_component_fields(
-    body: dict[str, Any],
-    scan_root: str | None,
-    checkout: str,
-    hide: Callable[[str], str],
-    not_carried: list[str],
+    source: dict[str, Any],
+    result: GeneratorResult,
+    withheld: set[str],
     expected: set[str],
-    unobserved_found: list[bool],
-    archive_paths: set[str] | None = None,
-    sensitive_purl_found: list[bool] | None = None,
-    outside_found: list[bool] | None = None,
+    archive_paths: set[str],
 ) -> dict[str, Any]:
-    """Single-pass normalization: PURL sanitization, Maven group:artifact, location rebasing, property allowlisting, recursive signature stripping, and identity cleanup."""
-    raw_purl = body.get("purl")
-    if isinstance(raw_purl, str) and raw_purl:
-        clean_p, purl_changed = _sanitize_purl(raw_purl)
-        if purl_changed:
-            if clean_p:
-                body["purl"] = clean_p
-                not_carried.append("sensitive_purl_qualifier_withheld")
-            else:
-                body.pop("purl", None)
-                not_carried.append("sensitive_purl_withheld")
-            if sensitive_purl_found is not None:
-                sensitive_purl_found.append(True)
-    purl = str(body.get("purl") or "")
-    if purl.startswith("pkg:maven/") and not body.get("group") and isinstance(body.get("name"), str) and ":" in body["name"]:
-        group, artifact = body["name"].split(":", 1)
-        if purl.startswith(f"pkg:maven/{group}/{artifact}@") or purl == f"pkg:maven/{group}/{artifact}":
-            body["group"], body["name"] = group, artifact
-    dropped_outside, withheld_unobserved = _describe_locations(body, scan_root, checkout, expected, archive_paths)
-    if dropped_outside:
-        not_carried.append("location_outside_repository")
-        if outside_found is not None:
-            outside_found.append(True)
-    if withheld_unobserved:
-        not_carried.append("unobserved_location_withheld")
-        unobserved_found.append(True)
-    if isinstance(body.get("properties"), list):
-        kept_props = []
-        for prop in body["properties"]:
-            if not isinstance(prop, dict):
-                continue
-            pname = str(prop.get("name") or "")
-            if _is_publishable_property_name(pname):
-                kept_props.append(prop)
-            else:
-                not_carried.append("non_allowlisted_property_withheld")
-        if kept_props:
-            body["properties"] = kept_props
-        else:
-            body.pop("properties", None)
-    if _strip_all_signatures(body):
-        not_carried.append("component_signature")
-    identities = (body.get("evidence") or {}).get("identity")
-    for identity in identities if isinstance(identities, list) else [identities] if isinstance(identities, dict) else []:
-        if identity.pop("tools", None):
-            not_carried.append("evidence.identity.tools")
-    for child in body.get("components") or []:
-        if isinstance(child, dict):
-            _normalize_component_fields(child, scan_root, checkout, hide, not_carried, expected, unobserved_found, archive_paths, sensitive_purl_found, outside_found)
-    return body
+    """Copy one component or service, then rebase each current graph node exactly once."""
+    copied = json.loads(json.dumps(source))
+    _filter_publication_fields(copied, withheld)
+    for body in _all_nodes_recursive([copied]):
+        purl = str(body.get("purl") or "")
+        if purl.startswith("pkg:maven/") and not body.get("group") and ":" in body["name"]:
+            group, artifact = body["name"].split(":", 1)
+            if purl.startswith(f"pkg:maven/{group}/{artifact}@") or purl == f"pkg:maven/{group}/{artifact}":
+                body["group"], body["name"] = group, artifact
+        outside, unobserved = _describe_locations(body, result.scan_root, result.checkout, expected, archive_paths)
+        if outside:
+            withheld.add("location_outside_repository")
+        if unobserved:
+            withheld.add("unobserved_location_withheld")
+        identities = (body.get("evidence") or {}).get("identity")
+        for identity in identities if isinstance(identities, list) else [identities] if isinstance(identities, dict) else []:
+            if identity.pop("tools", None):
+                withheld.add("evidence.identity.tools")
+    return copied
 
 
 def _canonical_component_id(body: dict[str, Any], hide: Callable[[str], str] = str) -> str:
@@ -1166,7 +1165,7 @@ def _canonical_component_id(body: dict[str, Any], hide: Callable[[str], str] = s
     Normalizes host paths, strips local file: qualifiers, and redacts sensitive properties BEFORE deriving
     the digest so moving a checkout between mount points yields identical component reference suffixes.
     """
-    basis = _map_refs({k: v for k, v in body.items() if k != "bom-ref"}, lambda ref: ref, hide)
+    basis = _map_refs({k: v for k, v in body.items() if k != "bom-ref"}, lambda ref: "" if _UUID_REF.fullmatch(ref) else ref, hide)
     return sha256_bytes(json_bytes(basis))[:16]
 
 
@@ -1200,7 +1199,7 @@ def _build_injective_names(
     subject_key: str,
     hide: Callable[[str], str],
     root_orig: str | None,
-    sensitive_found: list[bool] | None = None,
+    withheld: set[str],
 ) -> dict[str, str]:
     """Map every distinct original bom-ref to a strictly unique, sanitized local bom-ref."""
     names: dict[str, str] = {}
@@ -1212,8 +1211,8 @@ def _build_injective_names(
             continue
         raw_cand = ref[len(subject_key) + 1:] if ref.startswith(subject_key + "#") else ref
         candidate, was_sensitive = _sanitize_bom_ref_candidate(raw_cand, hide, ref)
-        if was_sensitive and sensitive_found is not None:
-            sensitive_found.append(True)
+        if was_sensitive:
+            withheld.add("sensitive_bom_ref_sanitized")
         if not candidate or candidate in used:
             candidate = f"{candidate or 'ref'}-{sha256_text(ref)[:8]}"
         while candidate in used:
@@ -1350,14 +1349,16 @@ def plan_unit_configurations(
     if explicit_configs is not None:
         wanted = sorted({(s or default_scope, fw, rt) for s, fw, rt in explicit_configs})
         retired = sorted(c for c in known if c not in wanted)
-        return wanted or [("", "", "")], retired
+        if not wanted:
+            raise ValueError("explicit configurations must include at least one (scope, framework, runtime) tuple")
+        return wanted, retired
 
     declared_fws = expected_unit_frameworks(snapshot, unit)
     declared_rts = expected_unit_runtimes(snapshot, unit)
     removed_all_fws = bool(base_declared_fws) and not declared_fws
     removed_all_rts = bool(base_declared_rts) and not declared_rts
 
-    if persisted_policy == "explicit" and known:
+    if persisted_policy == "explicit":
         kept_exp: set[tuple[str, str, str]] = set()
         retired_exp: set[tuple[str, str, str]] = set()
         for s, fw, rt in known:
@@ -1367,11 +1368,11 @@ def plan_unit_configurations(
                 kept_exp.add((s or default_scope, fw, rt))
             else:
                 retired_exp.add((s, fw, rt))
-        if kept_exp:
-            return sorted(kept_exp), sorted(retired_exp)
+        return sorted(kept_exp), sorted(retired_exp)
 
-    uses_fw = len(declared_fws) > 1 or (len(declared_fws) == 1 and any(fw for _, fw, _ in known))
-    uses_rt = len(declared_rts) > 1 or (len(declared_rts) == 1 and any(rt for _, _, rt in known))
+    # A declared runtime selects native dependencies even when only one framework/runtime pair remains.
+    uses_rt = bool(declared_rts)
+    uses_fw = len(declared_fws) > 1 or (bool(declared_fws) and (uses_rt or any(fw for _, fw, _ in known)))
 
     if not uses_fw and not uses_rt:
         if removed_all_fws or removed_all_rts:
@@ -1574,29 +1575,26 @@ def make_slice(
     report_sha256: str = "",
     expected_paths: Iterable[str] = (),
     archive_paths: Iterable[str] | None = None,
-    kept: set[int] | None = None,
+    shared: bool = False,
     provenance: dict[str, Any] | None = None,
 ) -> Slice:
     """Turn a validated report into a slice.
 
-    `kept` selects component positions when a report covers several subjects. The
-    root is then the component named by `result.root_ref`.
+    For shared reports the caller selects the owned components and services,
+    including the admitted root named by `result.root_ref`.
     """
     meta = (doc.get("metadata") or {}).get("component")
-    components = [c for n, c in enumerate(doc["components"]) if kept is None or n in kept]
+    components = doc["components"]
     root = next((c for c in components if result.root_ref and c.get("bom-ref") == result.root_ref), None)
     if root is not None:
         components = [c for c in components if c is not root]
-    elif kept is None and isinstance(meta, dict):
+    elif not shared and isinstance(meta, dict):
         root = meta
 
     hide = _path_hider(result.checkout, result.home)
     expected = set(expected_paths)
     archives = set(archive_paths) if archive_paths is not None else {p for p in expected if _is_archive_path(p)}
-    not_carried = sorted(set(doc) & {"annotations", "declarations", "definitions", "externalReferences", "formulation", "signature", "vulnerabilities"})
-    unobserved_found: list[bool] = []
-    sensitive_purl_found: list[bool] = []
-    outside_found: list[bool] = []
+    not_carried = set(doc) & {"annotations", "declarations", "definitions", "externalReferences", "formulation", "signature", "vulnerabilities"}
     raw_edges = list(doc.get("dependencies") or [])
     is_flat = not raw_edges
 
@@ -1605,39 +1603,30 @@ def make_slice(
     flat_canonical: dict[str, str] = {}
     flat_used: Counter[str] = Counter()
     for component in components:
-        copied = json.loads(json.dumps(component))
-        _normalize_component_fields(copied, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found, archives, sensitive_purl_found, outside_found)
+        copied = _normalize_component_fields(component, result, not_carried, expected, archives)
         orig_ref = copied.get("bom-ref")
         if orig_ref is None:
             digest = _canonical_component_id(copied, hide)
             unnamed[digest] += 1
             orig_ref = f"unnamed-{digest}-{unnamed[digest]}"
             copied["bom-ref"] = orig_ref
-        elif is_flat:
-            if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", orig_ref):
-                digest = _canonical_component_id(copied, hide)
-                flat_used[digest] += 1
-                flat_canonical[orig_ref] = f"pkg-{digest}-{flat_used[digest]}"
+        elif is_flat and _UUID_REF.fullmatch(orig_ref):
+            digest = _canonical_component_id(copied, hide)
+            flat_used[digest] += 1
+            flat_canonical[orig_ref] = f"pkg-{digest}-{flat_used[digest]}"
         bodies.append(copied)
 
-    services: list[dict[str, Any]] = []
-    if kept is None:
-        for svc in doc.get("services") or []:
-            copied = json.loads(json.dumps(svc))
-            _normalize_component_fields(copied, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found, archives, sensitive_purl_found, outside_found)
-            services.append(copied)
-
-    root_copy = None
-    if root is not None:
-        root_copy = json.loads(json.dumps(root))
-        _normalize_component_fields(root_copy, result.scan_root, result.checkout, hide, not_carried, expected, unobserved_found, archives, sensitive_purl_found, outside_found)
-
+    services = [_normalize_component_fields(svc, result, not_carried, expected, archives) for svc in doc.get("services") or []]
+    root_copy = _normalize_component_fields(root, result, not_carried, expected, archives) if root is not None else None
     found: Counter[str] = Counter()
     _collect_refs([root_copy or {}, bodies, services], found)
-    root_orig = root_copy.get("bom-ref") if isinstance(root_copy, dict) else None
-    names = _build_injective_names(found.keys(), subject.key, hide, root_orig, sensitive_found=sensitive_purl_found)
-    if sensitive_purl_found and "sensitive_purl_qualifier_withheld" not in not_carried:
-        not_carried.append("sensitive_bom_ref_sanitized")
+    root_orig = root_copy.get("bom-ref") if root_copy is not None else None
+    names = _build_injective_names(found.keys(), subject.key, hide, root_orig, not_carried)
+    if is_flat:
+        # Occurrences, nested components and services can also receive fresh UUIDs on every scan.
+        for i, ref in enumerate(found):
+            if _UUID_REF.fullmatch(ref):
+                flat_canonical.setdefault(ref, f"ref-{i}")
     if flat_canonical:
         used_names = set(names.values())
         for orig, canon in flat_canonical.items():
@@ -1684,25 +1673,19 @@ def make_slice(
                 if edge_name == "dependsOn" or edge_name in entry:
                     children = entry.get(edge_name) or []
                     dropped_children = [c for c in children if c not in known]
-                    if dropped_children and kept is not None:
+                    if dropped_children and shared:
                         cross_slice_lost.append(f"cross_slice_{edge_name}_dropped")
                     target[names[entry["ref"]]] = sorted({names[c] for c in children if c in known})
 
-    if cross_slice_lost:
-        not_carried.extend(cross_slice_lost)
-
-    extra_doubts: list[str] = []
-    if outside_found:
-        extra_doubts.append("location_outside_repository")
-    if unobserved_found:
-        extra_doubts.append("unobserved_location_withheld")
-    if sensitive_purl_found:
-        extra_doubts.append("sensitive_purl_qualifier_withheld")
+    not_carried.update(cross_slice_lost)
+    extra_doubts = not_carried & {"location_outside_repository", "unobserved_location_withheld"}
+    if not_carried & {"sensitive_purl_qualifier_withheld", "sensitive_purl_withheld", "sensitive_bom_ref_sanitized"}:
+        extra_doubts.add("sensitive_purl_qualifier_withheld")
     piece = Slice(
         subject=subject, tool=result.tool, tool_version=result.tool_version, report_sha256=report_sha256,
         spec_version=doc["specVersion"], root=body, components=[finalize_node(c) for c in bodies], services=[finalize_node(s) for s in services],
         dependencies=dependencies, provides=provides,
-        resolved=result.has_resolved_graph, producer=_producer_claims(doc, known if kept is not None else None),
+        resolved=result.has_resolved_graph, producer=_producer_claims(doc, known if shared else None),
         gaps=sorted({*result.gaps, *recorded["gap"], *cross_slice_lost}),
         doubts=sorted({*result.doubts, *recorded["doubt"], *extra_doubts}),
         provenance=dict(provenance or {}),
@@ -2198,11 +2181,13 @@ def assemble(binary: Path, snapshot: Path, pieces: list[Slice], gaps: Iterable[s
     problems: list[str] = []
     for _ in range(4):
         doc = combine(pieces, found, **options)
+        new: list[str] = document_problems(doc)
+        if "sensitive_text_present" in new:
+            raise ValueError("combined SBOM contains unredacted sensitive text")
         raw = json_bytes(doc)
         out.write_bytes(raw)
         rows = [row for p in sorted(pieces, key=lambda p: p.subject.key) for row in bindings_for(p, sha256_bytes(raw), snapshot_sha, "complete" if p.inventory == p.graph == "complete" else "partial")]
         bindings_out.write_bytes(json_bytes(rows))
-        new: list[str] = document_problems(doc)
         changed_slice = False
         result = None
         try:
@@ -2303,25 +2288,16 @@ def population_gaps(snapshot: dict[str, Any]) -> list[str]:
 # Content-addressed SBOM cache keyed on dircue's complete unit fingerprint
 
 
-def _member_has_lockfile_declaration_match(snapshot: dict[str, Any], member_id: str) -> bool:
-    """Whether dircue positively matched a lockfile's declaration table for this member in profile.lockfiles.
-
-    Note: dircue's npm/NuGet lockfile checks compare root declaration tables or direct presence only;
-    they do NOT validate the full installed package graph. Presence of an unparsed lockfile-role file
-    (such as Cargo.lock) is NOT a verified lockfile context.
-    """
-    contexts = [
+def _lockfile_contexts(snapshot: dict[str, Any], member_id: str) -> list[dict[str, Any]]:
+    return [
         c for c in ((snapshot.get("profile") or {}).get("lockfiles") or {}).get("contexts") or []
         if c.get("manifest_path") == member_id or c.get("project_id") == member_id
     ]
-    if not contexts:
-        return False
-    return all(
-        c.get("association_state") == "observed"
-        and bool(c.get("checks"))
-        and all(ch.get("status") == "match" for ch in c.get("checks") or [])
-        for c in contexts
-    )
+
+
+def _declarations_match(context: dict[str, Any]) -> bool:
+    checks = context.get("checks") or []
+    return context.get("association_state") == "observed" and bool(checks) and all(c.get("status") == "match" for c in checks)
 
 
 def _unit_has_verified_lockfile(snapshot: dict[str, Any], unit: dict[str, Any]) -> bool:
@@ -2329,14 +2305,29 @@ def _unit_has_verified_lockfile(snapshot: dict[str, Any], unit: dict[str, Any]) 
     members = list(unit.get("members") or [])
     if not members:
         return False
-    return all(_member_has_lockfile_declaration_match(snapshot, m) for m in members)
+    for member in members:
+        contexts = _lockfile_contexts(snapshot, member)
+        if not contexts or not all(map(_declarations_match, contexts)):
+            return False
+    return True
 
 
 def _parse_semver(version: str) -> tuple[int, int, int, str] | None:
-    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", version.strip())
+    text = version.strip()
+    if len(text) > 256:
+        return None
+    m = re.fullmatch(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?", text)
     if not m:
         return None
-    return int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or ""
+    major, minor, patch = (int(part) for part in m.groups()[:3])
+    if max(major, minor, patch) > 2**53 - 1:
+        return None
+    for suffix in (m[4], m[5]):
+        if suffix and not all(suffix.split(".")):
+            return None
+    if m[4] and any(part.isdigit() and len(part) > 1 and part.startswith("0") for part in m[4].split(".")):
+        return None
+    return major, minor, patch, m[4] or ""
 
 
 def _semver_satisfies(installed: str, spec: str) -> bool:
@@ -2431,118 +2422,110 @@ def _resolve_npm_hoisted(packages: dict[str, Any], pkg_path: str, dep_name: str)
         cur = cur[:idx] if idx >= 0 else ""
 
 
-def _verify_npm_lockfile_blob_status(repo_root: Path, tree_oid: str, lockfile_path: str) -> str:
-    """Verify committed npm lockfile v2/v3 installed graph: returns 'verified', 'unverified', or 'contradicted'.
-
-    Checks direct dependencies/devDependencies, transitive dependencies, installed optionalDependencies
-    (keeping absent platform-optional entries distinct from installed incompatible ones), and peerDependencies
-    (respecting peerDependenciesMeta[name].optional).
-    """
-    done = subprocess.run(
-        ["git", "-C", str(repo_root), "show", f"{tree_oid}:{lockfile_path}"],
-        capture_output=True, check=False,
-    )
-    if done.returncode != 0 or len(done.stdout) > MAX_REPORT_BYTES:
-        return "unverified"
+def _npm_json(repo_root: Path, tree_oid: str, path: str) -> dict[str, Any] | None:
+    """Read at most one bounded JSON blob from the same Git tree as the snapshot."""
+    if not _GIT_OID_RE.fullmatch(tree_oid) or not clean_path(path):
+        return None
+    with subprocess.Popen(
+        ["git", "-C", str(repo_root), "cat-file", "blob", f"{tree_oid}:{path}"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ) as proc:
+        assert proc.stdout is not None
+        raw = proc.stdout.read(MAX_REPORT_BYTES + 1)
+        if len(raw) > MAX_REPORT_BYTES:
+            proc.kill()
+            return None
+        if proc.wait():
+            return None
     try:
-        lock = json.loads(done.stdout.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return "contradicted"
-    if not isinstance(lock, dict):
-        return "contradicted"
-    if lock.get("lockfileVersion") not in (2, 3):
-        return "unverified"
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+_NPM_TABLES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+
+
+def _npm_edges_match(packages: dict[str, Any], path: str, package: dict[str, Any]) -> bool:
+    for table_name in _NPM_TABLES:
+        if path and table_name == "devDependencies":
+            continue
+        table = package.get(table_name, {})
+        if not isinstance(table, dict):
+            return False
+        for name, spec in table.items():
+            if not isinstance(name, str) or not isinstance(spec, str):
+                return False
+            # A peer must be available beside the requesting package or higher up.
+            peer = table_name == "peerDependencies"
+            parent = path.rpartition("/node_modules/")[0] if peer else path
+            installed = _resolve_npm_hoisted(packages, parent, name)
+            if installed is None:
+                if table_name == "optionalDependencies":
+                    continue
+                meta = package.get("peerDependenciesMeta")
+                if peer and isinstance(meta, dict) and isinstance(meta.get(name), dict) and meta[name].get("optional") is True:
+                    continue
+                return False
+            version = installed.get("version")
+            if installed.get("name", name) != name or not isinstance(version, str) or not _semver_satisfies(version, spec):
+                return False
+    return True
+
+
+def _npm_resolution_matches(repo_root: Path, tree: str, ctx: dict[str, Any], member_id: str) -> bool:
+    """Check both the installed graph and any root declarations that differ from the lock."""
+    lock = _npm_json(repo_root, tree, ctx.get("lockfile_path") or "")
+    if not lock or lock.get("lockfileVersion") not in (2, 3):
+        return False
     packages = lock.get("packages")
     if not isinstance(packages, dict) or not isinstance(packages.get(""), dict):
-        return "contradicted"
-    for pkg_path, pkg_obj in packages.items():
-        if not isinstance(pkg_path, str) or not isinstance(pkg_obj, dict):
-            return "contradicted"
-        if pkg_path != "":
-            ver = pkg_obj.get("version")
-            if not isinstance(ver, str) or _parse_semver(ver) is None:
-                return "contradicted"
-        required_tables = ("dependencies", "devDependencies") if pkg_path == "" else ("dependencies",)
-        for table_name in required_tables:
-            table = pkg_obj.get(table_name)
-            if table is None:
-                continue
-            if not isinstance(table, dict):
-                return "contradicted"
-            for dep_name, dep_spec in table.items():
-                if not isinstance(dep_name, str) or not isinstance(dep_spec, str):
-                    return "contradicted"
-                inst = _resolve_npm_hoisted(packages, pkg_path, dep_name)
-                if not isinstance(inst, dict) or not isinstance(inst.get("version"), str):
-                    return "contradicted"
-                if not _semver_satisfies(inst["version"], dep_spec):
-                    return "contradicted"
-        # Optional dependencies: absent is permissible (e.g. platform-specific), but installed MUST satisfy range!
-        opt_table = pkg_obj.get("optionalDependencies")
-        if opt_table is not None:
-            if not isinstance(opt_table, dict):
-                return "contradicted"
-            for dep_name, dep_spec in opt_table.items():
-                if not isinstance(dep_name, str) or not isinstance(dep_spec, str):
-                    return "contradicted"
-                inst = _resolve_npm_hoisted(packages, pkg_path, dep_name)
-                if inst is None:
-                    continue
-                if not isinstance(inst.get("version"), str) or not _semver_satisfies(inst["version"], dep_spec):
-                    return "contradicted"
-        # Peer dependencies: if installed, MUST satisfy range; if missing and not optional in peerDependenciesMeta, fail!
-        peer_table = pkg_obj.get("peerDependencies")
-        if peer_table is not None:
-            if not isinstance(peer_table, dict):
-                return "contradicted"
-            peer_meta = pkg_obj.get("peerDependenciesMeta")
-            if peer_meta is not None and not isinstance(peer_meta, dict):
-                return "contradicted"
-            for dep_name, dep_spec in peer_table.items():
-                if not isinstance(dep_name, str) or not isinstance(dep_spec, str):
-                    return "contradicted"
-                inst = _resolve_npm_hoisted(packages, pkg_path, dep_name)
-                if inst is None:
-                    is_opt = isinstance(peer_meta, dict) and isinstance(peer_meta.get(dep_name), dict) and peer_meta[dep_name].get("optional") is True
-                    if not is_opt:
-                        return "contradicted"
-                    continue
-                if not isinstance(inst.get("version"), str) or not _semver_satisfies(inst["version"], dep_spec):
-                    return "contradicted"
-    return "verified"
-
-
-def _verify_npm_lockfile_blob(repo_root: Path, tree_oid: str, lockfile_path: str) -> bool:
-    return _verify_npm_lockfile_blob_status(repo_root, tree_oid, lockfile_path) == "verified"
+        return False
+    for path, package in packages.items():
+        if not isinstance(package, dict):
+            return False
+        if path:
+            version = package.get("version")
+            if not isinstance(version, str) or _parse_semver(version) is None:
+                return False
+        if not _npm_edges_match(packages, path, package):
+            return False
+    if not _declarations_match(ctx):
+        # A textual difference can still specify the same installation. Never let a
+        # missing or incompatible entry fall through to the unlocked exact-pin rule.
+        manifest = _npm_json(repo_root, tree, member_id)
+        if not manifest or not _npm_edges_match(packages, "", manifest):
+            return False
+        for table in _NPM_TABLES:
+            wanted, recorded = manifest.get(table, {}), packages[""].get(table, {})
+            if wanted.keys() != recorded.keys():
+                return False
+            # A stale declaration cannot pin a moving manifest range. An exact
+            # manifest pin is safe only after checking the installed entry above.
+            if any(spec != recorded[name] and _parse_semver(spec) is None for name, spec in wanted.items()):
+                return False
+    return True
 
 
 def _member_lockfile_resolution_status(snapshot: dict[str, Any], member_id: str, repo_root: Path | None = None) -> str:
-    """Return 'verified', 'unverified', or 'contradicted' for a member's lockfile resolution proof."""
-    if not _member_has_lockfile_declaration_match(snapshot, member_id):
-        return "unverified"
-    contexts = [
-        c for c in ((snapshot.get("profile") or {}).get("lockfiles") or {}).get("contexts") or []
-        if c.get("manifest_path") == member_id or c.get("project_id") == member_id
-    ]
+    contexts = _lockfile_contexts(snapshot, member_id)
     source = (snapshot.get("map") or {}).get("source") or {}
-    tree_oid = str(source.get("tree") or "")
+    tree = source.get("tree") or ""
+    verified = bool(contexts)
     for ctx in contexts:
-        eco = str(ctx.get("ecosystem") or "")
-        lock_path = str(ctx.get("lockfile_path") or "")
-        if eco == "npm":
-            if repo_root is None or source.get("mode") != "git" or not tree_oid or not lock_path:
-                return "unverified"
-            status = _verify_npm_lockfile_blob_status(repo_root, tree_oid, lock_path)
-            if status != "verified":
-                return status
-        else:
-            # NuGet's lockfile check explicitly notes it does not validate requested/resolved versions.
-            return "unverified"
-    return "verified"
-
-
-def _member_has_verified_lockfile_resolution(snapshot: dict[str, Any], member_id: str, repo_root: Path | None = None) -> bool:
-    return _member_lockfile_resolution_status(snapshot, member_id, repo_root=repo_root) == "verified"
+        if ctx.get("ecosystem") != "npm" or ctx.get("association_state") != "observed":
+            # NuGet checks direct presence only.
+            verified = False
+            continue
+        if repo_root is None or source.get("mode") != "git" or not tree:
+            if any(c.get("status") == "different" for c in ctx.get("checks") or []):
+                return "contradicted"
+            verified = False
+            continue
+        if not _npm_resolution_matches(repo_root, tree, ctx, member_id):
+            return "contradicted"
+    return "verified" if verified else "unverified"
 
 
 def _is_exact_pin_unlocked(spec: str, ecosystem: str) -> bool:
@@ -2554,7 +2537,7 @@ def _is_exact_pin_unlocked(spec: str, ecosystem: str) -> bool:
         return not bool(_MAVEN_RANGE.search(v))
     if ecosystem in ("npm", "pnpm", "yarn", "bun"):
         # Only exact X.Y.Z semver is pinned; 1.x, 1.2, beta, ^1.0.0, ~1.0.0, >=, * are all moving!
-        return bool(_EXACT_SEMVER_RE.fullmatch(v))
+        return _parse_semver(v) is not None and not v.startswith("v")
     if ecosystem in ("python", "python-uv"):
         head = v.split(";", 1)[0].strip()
         if "==" not in head or any(op in head for op in (">=", "<=", "~=", "!=", ">", "<", ",")):
@@ -2613,7 +2596,7 @@ def has_moving_version(unit: dict[str, Any], snapshot: dict[str, Any] | None = N
                 pid = str(proj.get("id") or "")
                 if pid not in member_set:
                     continue
-                member_locked = _member_has_verified_lockfile_resolution(snapshot, pid, repo_root=repo_root)
+                member_locked = member_lock_statuses[pid] == "verified"
                 for req in [*(proj.get("requirements") or []), *(proj.get("references") or [])]:
                     kind = str(req.get("kind") or "")
                     if "dependency" not in kind and "package-reference" not in kind and "requirement" not in kind:
@@ -2773,7 +2756,9 @@ def _validate_cache_provenance(
             return f"invalid_provenance_{key}"
     if "tool" in prov and prov["tool"] != meta.get("tool"):
         return "mismatched_provenance_tool"
-    if "tool_version" in prov and prov["tool_version"] != meta.get("tool_version"):
+    if prov.get("descriptor_tool_version") != meta.get("tool_version"):
+        return "descriptor_tool_version_mismatch"
+    if prov.get("tool_version") != meta.get("tool_version"):
         return "mismatched_provenance_tool_version"
     if "original_report_sha256" in prov and prov["original_report_sha256"] != meta.get("original_report_sha256"):
         return "mismatched_provenance_original_report_sha256"
@@ -2827,6 +2812,10 @@ class FingerprintCache:
         origin_snap = str(piece.provenance.get("origin_snapshot_sha256") or "")
         if not _SHA256_RE.fullmatch(origin_snap):
             return False
+        if type(piece.provenance.get("exit_code")) is not int:
+            return False
+        if piece.provenance.get("descriptor_tool_version", piece.tool_version) != piece.tool_version:
+            return False
         self.directory.mkdir(parents=True, exist_ok=True)
         norm_bytes = json_bytes(subject_document(piece, spec_version=spec_version, timestamp=timestamp))
         eff_tdigest = tool_digest or str(piece.provenance.get("tool_digest") or "")
@@ -2838,11 +2827,11 @@ class FingerprintCache:
             "original_report_sha256": piece.report_sha256,
             "tool": piece.tool,
             "tool_version": piece.tool_version,
+            "descriptor_tool_version": piece.tool_version,
             "tool_digest": eff_tdigest,
             "normalized_argv": eff_argv,
             "osv_setup": eff_osv,
             "freshness_bucket": freshness_bucket,
-            "exit_code": piece.provenance["exit_code"] if "exit_code" in piece.provenance else 0,
         }
         clean_producer = {k: v for k, v in piece.producer.items() if k in ("inventory", "graph") and v in _WEAKEN_CLAIMS}
         _atomic_write(self._raw_path(cache_key), raw_report_bytes)
@@ -2884,6 +2873,7 @@ class FingerprintCache:
         max_spec_version: str = "1.7",
         expected_roots: set[tuple[str, str, str]] | None = None,
         expected_tool: str = "",
+        expected_tool_version: str = "",
         expected_tool_digest: str = "",
         expected_argv: Iterable[str] | None = None,
         expected_osv_setup: str | None = None,
@@ -2951,6 +2941,8 @@ class FingerprintCache:
                 return miss("invalid_producer_claims")
         if expected_tool and meta.get("tool") != expected_tool:
             return miss("tool_mismatch")
+        if expected_tool_version and meta["tool_version"] != expected_tool_version:
+            return miss("tool_version_mismatch")
         if expected_tool_digest and meta.get("tool_digest") != expected_tool_digest:
             return miss("tool_digest_mismatch")
         if expected_argv is not None and list(meta.get("normalized_argv") or []) != list(expected_argv):

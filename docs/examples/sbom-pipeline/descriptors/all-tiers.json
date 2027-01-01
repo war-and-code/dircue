@@ -121,6 +121,7 @@
         "mvn",
         "--batch-mode",
         "--offline",
+        "-Dmaven.repo.local=/cache/m2",
         "--file",
         "{unit_root}/pom.xml",
         "org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom",
@@ -134,6 +135,7 @@
         "-DincludeTestScope=false",
         "-DincludeSystemScope=false",
         "-DoutputReactorProjects=false",
+        "-Dcyclonedx.skipNotDeployed=false",
         "-Dcyclonedx.skipAttach=true"
       ]
     },
