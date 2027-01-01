@@ -113,7 +113,7 @@ Every boundary in `lockfiles.contexts[].boundaries[].reason` and every non-cover
 | `npm-workspace-lock-owner-incomplete` | indeterminate | A manifest above the project or beneath its workspace owner may have been omitted, or an ancestor is unparsed, incomplete, or has workspace diagnostics, so the owner is unknown |
 | `npm-workspace-lock-ownership-observed` | observed | The workspace owner was identified; the member is compared against its own lockfile entry |
 | `npm-workspace-root-lockfile-not-present` | missing, not_applicable | The identified workspace owner has no lockfile |
-| `nuget-custom-lock-path-unresolved` | indeterminate | A `NuGetLockFilePath` value is outside the snapshot or uses an expression that can name any path |
+| `nuget-custom-lock-path-unresolved` | indeterminate | A `NuGetLockFilePath` value is outside the snapshot, uses an expression that can name any path, or is too long or has a control character. A value that looks like a URL or a credential gets this code too, and is not repeated |
 | `nuget-lockfile-case-unresolved` | indeterminate | The lockfile name differs from the expected name only by case |
 | `nuget-lockfile-owner-unresolved` | indeterminate | The NuGet lockfile owner cannot be determined from the available candidates |
 | `nuget-lock-path-conditional` | indeterminate | Conditional, `Choose`, `Target`, or platform-dependent assignments leave several possible lockfiles, and at least one exists |

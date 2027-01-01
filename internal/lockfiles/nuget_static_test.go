@@ -2,6 +2,7 @@ package lockfiles
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path"
 	"reflect"
@@ -673,6 +674,41 @@ func TestReplaceFoldKeepsByteOffsetsWithNonASCIIText(t *testing.T) {
 	} {
 		if got := replaceFold(tc.in, "$(MSBuildProjectName)", "App"); got != tc.want {
 			t.Errorf("replaceFold(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// A value that no report may hold gives a doubt with a fixed text. It never
+// stops the analysis, and ordinary values keep their own answer.
+func TestNuGetLockPathThatCannotBeReported(t *testing.T) {
+	record := nugetRecord("src/App", "src/App/App.csproj", declarations.Requirement{Kind: "package-reference", Value: "A@1.0", State: "declared"})
+	for value, want := range map[string]string{
+		"https://example.invalid/CANARY.lock.json?token=x": "withheld", "https://example.invalid/CANARY.lock.json": "withheld", "https:%2F%2Fexample.invalid/CANARY": "withheld",
+		"CANARY.lock.json?token=x": "withheld", "CANARY%3Ftoken%3Dx": "withheld", "locks/token=CANARY": "withheld", "u:CANARY@host/a": "withheld", "ghp_CANARYCANARYCANARYCANARY/a": "withheld",
+		"CANARY&#9;a.lock.json": "control character", strings.Repeat("CANARY/", 3000) + "a.lock.json": "longer than a report can hold",
+		"locks/app.lock.json": "", "locks/a=b.lock.json": "", "locks/monkey.lock.json": "", "locks/author.lock.json": "", "locks/100%.lock.json": "unexpanded expression", "../../locks/@team/app.lock.json": "unexpanded expression",
+	} {
+		r, err := Analyze(context.Background(), testInput([]declarations.ProjectRecord{record}, map[string]string{
+			"src/App/App.csproj":         `<Project><PropertyGroup><NuGetLockFilePath>` + value + `</NuGetLockFilePath></PropertyGroup>` + pkgA + `</Project>`,
+			"src/App/packages.lock.json": `{"version":1,"dependencies":{"net8.0":{"A":{"type":"Direct"}}}}`,
+		}, true), Limits{})
+		if err != nil {
+			t.Errorf("%.60s: %v", value, err)
+			continue
+		}
+		text, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := r.Contexts[0]
+		if want == "" {
+			if c.AssociationState != "missing" || c.Boundaries[0].Path != "src/App/"+value {
+				t.Errorf("%s: %+v", value, c)
+			}
+			continue
+		}
+		if c.AssociationState != "indeterminate" || !strings.Contains(string(text), want) || strings.Contains(string(text), "CANARY") {
+			t.Errorf("%.60s: %.600s", value, text)
 		}
 	}
 }

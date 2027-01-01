@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.4 (2027-01-01)
+
+- Withhold a `NuGetLockFilePath` value that looks like a URL or a credential from `analyze lockfiles`, `analyze assessment` and `analyze all` with either module. 1.12.3 still repeated some of these values.
+- Report the lockfile of such a project as `indeterminate`. An overlong value no longer stops the analysis.
+- Affected reports can change. Regenerate baselines after upgrading and review earlier reports before sharing them. See the [release notes](docs/releases/1.12.4.md).
+
 ## 1.12.3 (2027-01-01)
 
 - Withhold URLs that carry credentials, a query or a fragment, and credential-like versions, from .NET, Maven and Gradle project observations, NuGet lockfile diagnostics and NuGet links. Withhold image references that start with `user:password@`. Ordinary paths, versions and URLs are unchanged.

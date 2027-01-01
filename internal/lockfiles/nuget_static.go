@@ -11,7 +11,9 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/war-and-code/dircue/internal/resolutionrules"
 	"github.com/war-and-code/dircue/internal/versiontext"
@@ -272,6 +274,9 @@ func parseNuGetMSBuildSDKOverrides(data []byte) (map[string]string, bool) {
 		key := strings.ToLower(name)
 		if _, duplicate := out[key]; duplicate {
 			return nil, false
+		}
+		if versiontext.Withhold(version) {
+			version = "[value-withheld]"
 		}
 		out[key] = version
 	}
@@ -1599,8 +1604,17 @@ func nugetLockValues(raw, manifest, definedIn string) []nugetLockValue {
 	if raw == "" {
 		return []nugetLockValue{{kind: nugetLockDefault}}
 	}
-	if strings.ContainsAny(raw, "\r\n\x00") {
-		return []nugetLockValue{{kind: nugetLockOpen, cause: NuGetCause{Reason: "nuget-custom-lock-path-unresolved", Path: definedIn, Detail: "NuGetLockFilePath contains a control character"}}}
+	open := func(detail string) []nugetLockValue {
+		return []nugetLockValue{{kind: nugetLockOpen, cause: NuGetCause{Reason: "nuget-custom-lock-path-unresolved", Path: definedIn, Detail: detail}}}
+	}
+	if strings.ContainsFunc(raw, unicode.IsControl) {
+		return open("NuGetLockFilePath contains a control character")
+	}
+	if sensitiveLockPath(raw) {
+		return open("NuGetLockFilePath looks like a URL or contains a credential, so its value is withheld")
+	}
+	if len(raw)+len(manifest)+len(definedIn) > maxNuGetLockPath {
+		return open("NuGetLockFilePath is longer than a report can hold")
 	}
 	if !strings.Contains(raw, `\`) {
 		return appendPossible(nil, nugetLockValueFor(raw, manifest, definedIn))
@@ -1619,6 +1633,26 @@ func nugetLockValues(raw, manifest, definedIn string) []nugetLockValue {
 	out := appendPossible(nil, windows)
 	return appendPossible(out, unix)
 }
+
+// maxNuGetLockPath leaves room for the directory that a value is joined to.
+const maxNuGetLockPath = 8192
+
+// lockPathCredential matches an assignment to a name that holds a credential.
+var lockPathCredential = regexp.MustCompile(`(?i)(token|secret|passw(or)?d|pwd|key|sig|signature|credentials?|auth)\s*=\s*[^\s=]`)
+
+// sensitiveLockPath reports whether a setting holds something other than a plain
+// path. It looks at the text with MSBuild escapes such as %3F decoded as well.
+func sensitiveLockPath(raw string) bool {
+	plain := msbuildEscape.ReplaceAllStringFunc(raw, func(s string) string {
+		n, _ := strconv.ParseUint(s[1:], 16, 8)
+		return string(rune(n))
+	})
+	return slices.ContainsFunc([]string{raw, plain}, func(s string) bool {
+		return strings.Contains(s, "://") || versiontext.Sensitive(s) || lockPathCredential.MatchString(s)
+	})
+}
+
+var msbuildEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 
 func nugetLockValueFor(raw, manifest, definedIn string) nugetLockValue {
 	unresolved := func(kind nugetLockKind, detail string) nugetLockValue {
