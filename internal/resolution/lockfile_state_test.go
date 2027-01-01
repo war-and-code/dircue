@@ -432,6 +432,19 @@ func TestCatalogEntriesReachUnits(t *testing.T) {
 					t.Errorf("%s: %s", target, lockSummary(l))
 				}
 				validateLockDocument(t, r)
+				// The same file as a link.
+				files := adapterFiles(contents)
+				for i := range files {
+					if files[i].Path == target {
+						files[i].Data, files[i].SHA256, files[i].Status = nil, "", "nonregular"
+					}
+				}
+				linked := &Fragment{Version: Version, RuleSet: RuleSet, Units: []Unit{}, Unassigned: []Unassigned{}, InventoryComplete: true}
+				Extend(linked, files, nil, AdapterLimits{})
+				validateLockDocument(t, linked)
+				if l := linked.Units[0].Lockfile; len(l.Paths) != 0 || l.State == "missing" && !lock.Partial {
+					t.Errorf("link %s: %s", target, lockSummary(l))
+				}
 				delete(contents, target)
 			}
 		})

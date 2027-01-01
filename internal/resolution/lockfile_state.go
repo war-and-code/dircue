@@ -1729,7 +1729,7 @@ func gradleLock(u *Unit, files map[string]AdapterFile, included bool) *mapdoc.Re
 		dir := path.Dir(m)
 		slot := lockSlot{expected: []string{path.Join(dir, "gradle.lockfile")}}
 		if own := observed[dir]; own != nil {
-			slot.observed = own.observed
+			slot.observed, slot.doubts = own.observed, own.doubts
 			delete(observed, dir)
 		}
 		if declared[m] {
