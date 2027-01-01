@@ -50,10 +50,10 @@ var (
 	hashText  = &Syntax{Line: []string{"#"}}
 	slashText = &Syntax{Line: []string{"//", "#"}}
 	Python    = &Syntax{Line: []string{"#"}, Spans: []Span{longQuote(`"""`), longQuote("'''"), quote(`"`), quote("'")}}
-	Ruby      = &Syntax{Line: []string{"#"}, Spans: []Span{{Open: "=begin", Close: "=end", Comment: true, LineStart: true}, quote(`"`), quote("'")}, Heredoc: true}
-	perl      = &Syntax{Line: []string{"#"}, Spans: []Span{quote(`"`), quote("'")}, Heredoc: true, Pod: true}
-	Elixir    = &Syntax{Line: []string{"#"}, Spans: []Span{longQuote(`"""`), longQuote("'''"), quote(`"`), quote("'")}}
-	erlang    = &Syntax{Line: []string{"%"}, Spans: []Span{quote(`"`), quote("'")}}
+	Ruby      = &Syntax{Line: []string{"#"}, Spans: []Span{{Open: "=begin", Close: "=end", Comment: true, LineStart: true}, longQuote(`"`), longQuote("'")}, Heredoc: true}
+	perl      = &Syntax{Line: []string{"#"}, Spans: []Span{longQuote(`"`), longQuote("'")}, Heredoc: true, Pod: true}
+	Elixir    = &Syntax{Line: []string{"#"}, Spans: []Span{longQuote(`"""`), longQuote("'''"), longQuote(`"`), longQuote("'")}}
+	erlang    = &Syntax{Line: []string{"%"}, Spans: []Span{longQuote(`"`), longQuote("'")}}
 	HCL       = &Syntax{Line: []string{"#", "//"}, Spans: []Span{comment("/*", "*/"), quote(`"`)}, Heredoc: true}
 	Swift     = &Syntax{Line: []string{"//"}, Spans: []Span{nestedComment("/*", "*/"), longQuote(`"""`), quote(`"`)}}
 	nix       = &Syntax{Line: []string{"#"}, Spans: []Span{comment("/*", "*/"), {Open: "''", Close: "''", Multiline: true, Skip: []string{"'''", "''$", "''\\"}}, longQuote(`"`)}}

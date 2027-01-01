@@ -277,7 +277,7 @@ func buildAdapters(files []AdapterFile, facts map[string]declarations.PythonInpu
 			owned[in.Path] = true
 		}
 	}
-	unassigned = slices.DeleteFunc(unassigned, func(u Unassigned) bool { return u.Reason == "unowned_lockfile" && owned[u.Path] })
+	unassigned = slices.DeleteFunc(unassigned, func(u Unassigned) bool { return (u.Reason == "unowned_lockfile" || u.Reason == "unrecognized_lockfile_name") && owned[u.Path] })
 	sort.Slice(units, func(i, j int) bool { return units[i].ID < units[j].ID })
 	sort.Slice(unassigned, func(i, j int) bool { return unassigned[i].Path < unassigned[j].Path })
 	return units, unassigned, limited

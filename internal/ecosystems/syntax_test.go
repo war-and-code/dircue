@@ -24,6 +24,8 @@ func TestSyntaxScan(t *testing.T) {
 		{"escaped quote", Python, "x = 'it\\'s' ; hit\n", true, true},
 		{"unclosed docstring", Python, "\"\"\"\nhit\n", false, false},
 		{"unclosed string", Python, "x = 'a\nhit\n", false, false},
+		{"ruby string over lines", Ruby, "x 'a\n  hit\n'\n", false, true},
+		{"ruby after a string over lines", Ruby, "x 'a\n  b'\nhit\n", true, true},
 		{"ruby heredoc", Ruby, "x = <<~TEXT\n  hit\nTEXT\n", false, true},
 		{"ruby after heredoc", Ruby, "x = <<~TEXT\n  a\nTEXT\nhit\n", true, true},
 		{"ruby block comment", Ruby, "=begin\nhit\n=end\n", false, true},

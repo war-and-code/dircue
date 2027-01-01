@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -150,6 +151,23 @@ func TestNuGetDiagnosticsWithholdRawText(t *testing.T) {
 			if out, _ := json.Marshal(part); strings.Contains(string(out), "CANARY") {
 				t.Errorf("%s\nrepeated in %s", text, out)
 			}
+		}
+	}
+}
+
+// A directory can have a name that looks like a Windows drive.
+func TestDriveLikeDirectoryIsOmitted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the name is a drive on Windows")
+	}
+	root := lockfileTree(t, map[string]string{"C:/package.json": lockNode, "C:/a.gradle": "", "C:/build.gradle": "", "C:/pom.xml": "<project/>", "app/package.json": lockNode}, nil)
+	r, l := scanLockfile(t, root, "npm:app/package.json", Options{})
+	if r.ResolutionUnits.InventoryComplete || l.State != "indeterminate" {
+		t.Errorf("complete %v, %+v", r.ResolutionUnits.InventoryComplete, l)
+	}
+	for _, u := range r.ResolutionUnits.Units {
+		if strings.Contains(u.ID, "C:") {
+			t.Errorf("unexpected unit %s", u.ID)
 		}
 	}
 }

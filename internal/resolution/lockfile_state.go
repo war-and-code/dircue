@@ -27,6 +27,10 @@ const (
 	maxObservedLocks = 4096
 )
 
+// nugetStepsPerWork lets a repository with a thousand projects share property
+// and package version files of several thousand lines.
+const nugetStepsPerWork = 100
+
 // lockSlot is one place where the package manager would write a lockfile.
 type lockSlot struct {
 	expected []string
@@ -261,6 +265,15 @@ func (a *adapterInventory) observeLockfile(p *adapterPlan) {
 		e = lockEvidence{manager: m.ID, support: m.Support}
 		if m.Support != ecosystems.None {
 			e = a.catalogLock(p, m)
+		}
+	}
+	if p.unit.Coverage.LocalMembership == "partial" {
+		switch p.unit.Ecosystem {
+		case "npm", "yarn", "pnpm", "bun", "cargo", "python", "pub":
+			// A member that was not found or read could declare a dependency.
+			for i := range e.slots {
+				e.slots[i].needs = widen(e.slots[i].needs, dependenciesUnknown)
+			}
 		}
 	}
 	for _, code := range p.unit.ReasonCodes {
@@ -1264,7 +1277,10 @@ func (a *adapterInventory) dbtLock(p *adapterPlan) lockEvidence {
 // evaluateNuGet applies the lockfile module's static evaluation to every
 // selected project, so that both reports name the same lockfile.
 func (a *adapterInventory) evaluateNuGet(projects []string) {
-	src := lockfiles.NuGetSource{Files: make(map[string]lockfiles.NuGetFile, len(a.shared)), Complete: !a.limits.SourceIncomplete, Work: &a.lockWork,
+	// Every project evaluates the files that it shares with others, and each
+	// element is cheap. Projects beyond the allowance stay unresolved.
+	work := a.limits.Work * nugetStepsPerWork
+	src := lockfiles.NuGetSource{Files: make(map[string]lockfiles.NuGetFile, len(a.shared)), Complete: !a.limits.SourceIncomplete, Work: &work,
 		Listed: func(name string) bool { return AdapterGroup(name) != "" || IsGradleInput(name) }}
 	for _, group := range []string{"nuget", "unrecognized", "catalog"} {
 		if _, omitted := a.limits.Omitted[group]; omitted {
