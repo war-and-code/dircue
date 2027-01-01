@@ -38,10 +38,10 @@ import orchestrate  # noqa: E402
 from sbom_slices import (  # noqa: E402
     RECONCILE_LIMITS, ROOT, Assembled, Check, FingerprintCache, GeneratorResult, Slice, Subject, _collect_refs, _locations,
     _rebase, accept_report, admit_slice_root, assemble, audit_slices, bindings_for, compute_reachable, contains_sensitive_text,
-    default_unit_scope, dircue_json, document_problems, expected_root_identities, foreign_paths, has_moving_version, json_bytes,
-    make_slice, plan_unit_configurations, population_gaps, reconcile, saved_contexts, settle, sha256_bytes, sha256_text,
-    snapshot_units, unit_cache_key, unit_paths, validate_node_locations, validate_official_cyclonedx, validate_report,
-    validate_timestamp,
+    default_unit_scope, dircue_json, document_problems, expected_root_identities, expected_unit_frameworks, expected_unit_runtimes,
+    foreign_paths, has_moving_version, json_bytes, make_slice, plan_unit_configurations, population_gaps, reconcile, saved_contexts,
+    settle, sha256_bytes, sha256_text, snapshot_units, unit_cache_key, unit_paths, validate_node_locations,
+    validate_official_cyclonedx, validate_report, validate_timestamp,
 )
 
 FreshSliceResult = GeneratorResult
@@ -258,7 +258,10 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
         def paths_of(subject_id: str) -> tuple[set[str], set[str]]:
             return (unit_paths(units[subject_id], snapshot), foreign_paths(subject_id, units, snapshot)) if subject_id in units else ({files[subject_id]}, set())
 
-        is_multi_root_doc = len(ids) > 1 or bool(unmapped_aliases) or len(item.root_refs) > 1
+        comp_refs = {c.get("bom-ref") for c in doc["components"] if c.get("bom-ref")}
+        single_root = canonical_roots.get(ids[0], "") if len(ids) == 1 else ""
+        has_non_meta_root = bool(single_root and single_root != meta_ref and single_root in comp_refs)
+        is_multi_root_doc = len(ids) > 1 or bool(unmapped_aliases) or len(item.root_refs) > 1 or has_non_meta_root
         if len(ids) == 1 and not is_multi_root_doc:
             sid = ids[0]
             if sid in root_conflicts:
@@ -273,11 +276,33 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
             if root and root not in all_refs:
                 found.refuse([sid], "baseline_root_missing")
                 continue
+            # Even with one admitted subject, inspect the actual document for independent application roots
+            # or unowned subgraphs outside the admitted closure (preserving ordinary flat library inventories).
+            edges_single = {e["ref"]: list(e.get("dependsOn") or []) for e in doc.get("dependencies") or []}
+            start_single = root or meta_ref
+            kept_single: set[int] | None = None
+            if start_single and edges_single and start_single in edges_single:
+                reach_single = compute_reachable({start_single}, edges_single)
+                foreign_app_or_sub = [
+                    n for n, c in enumerate(doc["components"])
+                    if c.get("bom-ref") not in reach_single
+                    and (c.get("type") == "application" or c.get("bom-ref") in edges_single)
+                ]
+                if foreign_app_or_sub:
+                    by_ref_s = {ref: n for n, c in enumerate(doc["components"]) for ref in _refs_in(c)}
+                    owned_s = {by_ref_s[r] for r in reach_single if r in by_ref_s}
+                    for n, c in enumerate(doc["components"]):
+                        if _component_paths(c, item.scan_root) & expected:
+                            owned_s.add(n)
+                    rest_s = [c for n, c in enumerate(doc["components"]) if n not in owned_s]
+                    if rest_s:
+                        kept_single = owned_s
+                        found.leftover[index] = sorted(str(c.get("purl") or c.get("bom-ref") or c.get("name")) for c in rest_s)
             orig_sha = item.original_report_sha256 or sha256_bytes(raw)
             gen_rec.setdefault("original_report_sha256", orig_sha)
             add(subject, make_slice(
                 subject, doc, replace(result, root_ref="" if root == meta_ref else root),
-                report_sha256=orig_sha, expected_paths=expected, provenance=gen_rec,
+                report_sha256=orig_sha, expected_paths=expected, kept=kept_single, provenance=gen_rec,
             ))
             continue
 
@@ -548,6 +573,10 @@ def harmonize(
             old_mat = str(piece.provenance.get("materialization_mode") or "")
             if old_mat and old_mat != head_mat_mode:
                 reasons.append("materialization_mode_changed")
+            cur_excl_hash = sha256_bytes(json_bytes(sorted(excluded))) if excluded else ""
+            old_excl_hash = dict(piece.provenance.get("extra_input_digests") or ()).get("exclude_paths_sha256", "")
+            if old_excl_hash != cur_excl_hash:
+                reasons.append("exclude_paths_changed")
             # Fail closed on nested standalone targets AND capped target enumeration for directory-scanned units.
             if head_unit is not None and subject_id in base_units:
                 if orchestrate.is_directory_scanner(piece.tool):
@@ -656,14 +685,15 @@ def harmonize(
                 if scope and result.scope != scope:
                     failures.append(((scope, framework, runtime), ["scope_mismatch"]))
                     continue
-                if framework and result.framework != framework:
+                strict_tuple = bool(scope or framework or runtime)
+                if (strict_tuple or framework) and result.framework != framework:
                     failures.append(((scope, framework, runtime), ["framework_mismatch"]))
                     continue
-                if runtime and result.runtime != runtime:
+                if (strict_tuple or runtime) and result.runtime != runtime:
                     failures.append(((scope, framework, runtime), ["runtime_mismatch"]))
                     continue
                 result = replace(result, doubts=(*result.doubts, *doubts))
-                extras = orchestrate.unit_extra_input_digests(repo_root, head, head_units[subject_id], result.tool) if subject_id in head_units else []
+                extras = orchestrate.unit_extra_input_digests(repo_root, head, head_units[subject_id], result.tool, exclude_paths=excluded or None) if subject_id in head_units else []
                 prov = {
                     "origin_snapshot_sha256": head_sha,
                     "origin_source_tree": head_tree,
@@ -692,9 +722,11 @@ def harmonize(
             pieces.extend(fresh)
             return fresh, failures
 
+        # Use the SINGLE recovered ledger (persisted_list) for BOTH policy and tuples so omitting optional
+        # required_configurations after baselines_from_bundle never changes policy from explicit to declared!
         persisted_policy_by_unit: dict[str, str] = {}
-        for req in required_configurations or []:
-            if isinstance(req, dict) and req.get("subject_kind") == "unit" and req.get("policy") == "explicit":
+        for req in persisted_list:
+            if isinstance(req, dict) and req.get("subject_kind", "unit") == "unit" and req.get("policy") == "explicit":
                 persisted_policy_by_unit[str(req.get("subject_id") or "")] = "explicit"
 
         cache = FingerprintCache(cache_dir, read_only=cache_read_only) if cache_dir is not None else None
@@ -711,15 +743,25 @@ def harmonize(
 
             explicit_for_unit = explicit_configurations.get(unit_id) if explicit_configurations else None
             unit_policy = "explicit" if explicit_for_unit is not None else persisted_policy_by_unit.get(unit_id, "declared")
-            # Separate any unqualified static fallback slice (framework=="" and runtime=="") when multi-config applies.
+            # Keep requested tuples separate from incidental fallback reports: when a persisted ledger exists for
+            # this unit (especially under explicit policy), plan from persisted_configs rather than letting a
+            # fallback runtime slice become a new requirement!
             qualified_old = [p for p in old if p.subject.framework or p.subject.runtime]
+            persisted_for_unit = persisted_by_unit.get(unit_id, [])
+            existing_for_plan = (
+                [] if (persisted_for_unit and unit_policy == "explicit")
+                else [(p.subject.scope, p.subject.framework, p.subject.runtime) for p in qualified_old or old]
+            )
             unqualified_old = [p for p in old if not p.subject.framework and not p.subject.runtime]
+            base_u = base_units.get(unit_id)
             wanted_cfgs, retired_cfgs = plan_unit_configurations(
                 head, unit,
-                existing_configs=[(p.subject.scope, p.subject.framework, p.subject.runtime) for p in qualified_old or old],
-                persisted_configs=persisted_by_unit.get(unit_id, []),
+                existing_configs=existing_for_plan,
+                persisted_configs=persisted_for_unit,
                 explicit_configs=explicit_for_unit,
                 persisted_policy=unit_policy,
+                base_declared_fws=expected_unit_frameworks(base, base_u) if base_u is not None else None,
+                base_declared_rts=expected_unit_runtimes(base, base_u) if base_u is not None else None,
             )
             if retired_cfgs:
                 retired_or_removed = True
@@ -860,7 +902,7 @@ def harmonize(
                         if not tool_name or not tdigest:
                             continue
                         subj = orchestrate.subject_for_unit(head, unit, cfg_scope or None, cfg_fw, cfg_rt)
-                        extras = orchestrate.unit_extra_input_digests(repo_root, head, unit, tool_name)
+                        extras = orchestrate.unit_extra_input_digests(repo_root, head, unit, tool_name, exclude_paths=excluded or None)
                         tmeta = orchestrate.TOOLS.get(tool_name, orchestrate._UNKNOWN_TOOL)
                         ck = unit_cache_key(
                             head, unit, tool=tool_name, tool_digest=tdigest,
@@ -879,7 +921,7 @@ def harmonize(
                             expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
                             expected_extra_input_digests=extras, accepted_exit_codes=tmeta.ok_exit_codes,
                             expected_materialization_mode=head_mat_mode if head_mat_mode else None,
-                            expected_resolved=(False if tmeta.kind == "static" else None),
+                            expected_resolved=(tmeta.resolves if tool_name in orchestrate.TOOLS else None),
                         )
                         if lookup_res is None:
                             continue
@@ -927,7 +969,7 @@ def harmonize(
                         tdigest = piece.provenance.get("tool_digest") or cache_tool_digest
                         norm_argv = tuple(piece.provenance.get("normalized_argv") or ())
                         osv_setup = str(piece.provenance.get("osv_setup") or "")
-                        extras = orchestrate.unit_extra_input_digests(repo_root, head, unit, piece.tool)
+                        extras = orchestrate.unit_extra_input_digests(repo_root, head, unit, piece.tool, exclude_paths=excluded or None)
                         tmeta = orchestrate.TOOLS.get(piece.tool, orchestrate._UNKNOWN_TOOL)
                         ck = unit_cache_key(
                             head, unit, tool=piece.tool, tool_digest=tdigest,
@@ -1054,6 +1096,24 @@ def harmonize(
                 else:
                     give_up(f"unassigned:{item['path']}", [item["reason"]], path=item["path"])
 
+        # Account explicitly for every caller --exclude selector even when it matched no unit/target/unassigned entry.
+        if excluded:
+            excl_rows = [d for d in decisions if d.get("action") == "exclude_by_policy"]
+            excl_paths = {str(d.get("path") or "") for d in excl_rows}
+            excl_reasons = " ".join(r for d in excl_rows for r in d.get("reasons") or [])
+            excl_roots = {orchestrate._norm_rel(head_units[d["subject_id"]]["root"]) for d in excl_rows if d["subject_id"] in head_units}
+            for raw_excl, reason in sorted(excluded.items()):
+                ex = orchestrate._norm_rel(raw_excl, strict=True) or "."
+                already = (
+                    ex in excl_paths
+                    or ex in excl_roots
+                    or f":{ex}:" in excl_reasons
+                    or any(p == ex or p.startswith(ex + "/") for p in excl_paths if p)
+                    or any(r == ex or r.startswith(ex + "/") or (ex != "." and ex.startswith(r + "/")) for r in excl_roots if r)
+                )
+                if not already:
+                    exclude(f"exclude:{ex}", reason, path=ex)
+
         # Components no admitted subject owns (including extra unmapped roots) cannot be kept or dropped quietly.
         reused_from = {id(saved.source[key]) for key in reused}
         for index, names in saved.leftover.items():
@@ -1087,6 +1147,7 @@ def harmonize(
         and not any(saved.unmapped_roots.values())
         and not retired_or_removed
         and not had_location_strip
+        and not any(p.doubts or p.gaps for p in pieces)
         and delivered_keys == reused == set(saved.pieces)
         and bool(reused)
         and saved.documents[0][1].get("specVersion", "1.6") <= spec_version
@@ -1259,7 +1320,7 @@ def pipeline_unit_resolver(
             if not tdigest:
                 return None
             subj = orchestrate.subject_for_unit(snapshot, unit, cfg_scope or None, cfg_fw, cfg_rt)
-            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, tool_name)
+            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, tool_name, exclude_paths=planner.caps.exclude_paths or None)
             tmeta = orchestrate.TOOLS.get(tool_name, orchestrate._UNKNOWN_TOOL)
             ck = unit_cache_key(
                 snapshot, unit, tool=tool_name, tool_digest=tdigest,
@@ -1276,7 +1337,7 @@ def pipeline_unit_resolver(
                 expected_roots=exp_roots, expected_tool=tool_name, expected_tool_digest=tdigest,
                 expected_argv=norm_argv, expected_osv_setup=osv_setup, expected_freshness_bucket=freshness_bucket,
                 expected_extra_input_digests=extras, accepted_exit_codes=tmeta.ok_exit_codes,
-                expected_materialization_mode=mat_mode, expected_resolved=(False if tmeta.kind == "static" else None),
+                expected_materialization_mode=mat_mode, expected_resolved=(tmeta.resolves if tool_name in orchestrate.TOOLS else None),
             )
             if hit is None:
                 return None
@@ -1289,12 +1350,13 @@ def pipeline_unit_resolver(
         def accept(result: GeneratorResult) -> tuple[Slice | None, list[str]]:
             if cfg_scope and result.scope != cfg_scope:
                 return None, ["scope_mismatch"]
-            if cfg_fw and result.framework != cfg_fw:
+            strict_tuple = bool(cfg_scope or cfg_fw or cfg_rt)
+            if (strict_tuple or cfg_fw) and result.framework != cfg_fw:
                 return None, ["framework_mismatch"]
-            if cfg_rt and result.runtime != cfg_rt:
+            if (strict_tuple or cfg_rt) and result.runtime != cfg_rt:
                 return None, ["runtime_mismatch"]
             subject = orchestrate.subject_for_unit(snapshot, unit, result.scope, result.framework, result.runtime)
-            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, result.tool)
+            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, result.tool, exclude_paths=planner.caps.exclude_paths or None)
             prov = {
                 "origin_snapshot_sha256": snapshot_sha,
                 "origin_source_tree": source_tree,
@@ -1325,7 +1387,7 @@ def pipeline_unit_resolver(
             tdigest = str(piece.provenance.get("tool_digest") or "")
             norm_argv = tuple(piece.provenance.get("normalized_argv") or ())
             osv_setup = str(piece.provenance.get("osv_setup") or "")
-            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, piece.tool)
+            extras = orchestrate.unit_extra_input_digests(repo_root, snapshot, unit, piece.tool, exclude_paths=planner.caps.exclude_paths or None)
             tmeta = orchestrate.TOOLS.get(piece.tool, orchestrate._UNKNOWN_TOOL)
             ck = unit_cache_key(
                 snapshot, unit, tool=piece.tool, tool_digest=tdigest,

@@ -1,11 +1,12 @@
 // Reference Gradle init script applying cyclonedx-gradle-plugin 3.6.1
 // (requires Gradle 8.4+) without modifying repository build scripts.
 //
-// Usage (inside an isolated, pre-warmed Phase 2 offline build runner):
+// Usage (inside an isolated, pre-warmed Phase 2 offline build runner with this
+// script baked into the image at /opt/sbom/cyclonedx-init.gradle):
 //   GRADLE_RO_DEP_CACHE=/cache/gradle/caches \
 //   gradle --no-daemon --offline \
 //     --project-dir "$SCRATCH_TREE_P2/$UNIT_ROOT" \
-//     --init-script docs/examples/sbom-pipeline/descriptors/cyclonedx-init.gradle \
+//     --init-script /opt/sbom/cyclonedx-init.gradle \
 //     -PcyclonedxOutput="$REPORT_PATH" \
 //     cyclonedxBom
 //

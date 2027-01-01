@@ -1767,6 +1767,142 @@ class HarmonizerTest(ExampleTest):
         self.assertIn("excluded_by_policy:vcpkg.json", res_cap["gaps"])
         self.assertIn("target_enumeration_incomplete", res_cap["gaps"])
 
+    # Round 6 adversarial regressions (Astra R6 #1, #3, #4, #5, #6, #7)
+
+    def test_incremental_planning_strict_tuple_bundle_reload_simultaneous_add_and_remove_all_rts_r6_3(self) -> None:
+        # 1. Explicit Maven ("all","","") rejects callback returning ("all","one","")!
+        m_unit = "maven:api/pom.xml"
+        s_m = self.snapshot({"api/pom.xml": pom("api", [("lib", "1.0.0")])}, "r6-m-scope")
+        m_doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        res_bad_fw = self.update(
+            s_m, s_m, [],
+            {m_unit: result("t", m_doc, scope="all", framework="one", has_resolved_graph=True)},
+            out="r6-m-bad-fw", explicit_configurations={m_unit: [("all", "", "")]},
+        )
+        self.assertEqual(res_bad_fw["slices"], {})
+        self.assertEqual(coverage(res_bad_fw["harmonized_sbom"]), "unknown")
+        self.assertIn(f"unresolved:{m_unit};scope=all", res_bad_fw["gaps"])
+        self.assertDecision(res_bad_fw, f"{m_unit};scope=all", "disclose_unresolved", "framework_mismatch")
+        # Passing exact control: ("all","","") succeeds cleanly!
+        res_ok_fw = self.update(
+            s_m, s_m, [],
+            {m_unit: result("t", m_doc, scope="all", framework="", has_resolved_graph=True)},
+            out="r6-m-ok-fw", explicit_configurations={m_unit: [("all", "", "")]},
+        )
+        self.assertEqual(coverage(res_ok_fw["harmonized_sbom"]), "complete")
+
+        # 2. Persist 1-pair explicit policy (all,net8.0,linux-x64) in 2x2 project -> reload via baselines_from_bundle
+        #    OMITTING required_configurations MUST preserve 1 pair with ZERO calls and policy=="explicit"!
+        unit = "nuget:app/App.csproj"
+        s_2x2 = self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0", "linux-x64;linux-arm64")}, "r6-2x2")
+        dn_pr = lambda fw, rt: resolved_bom("App:1.0.0", {"App:1.0.0": ["LibA:1.0.0"], "LibA:1.0.0": [f"N-{fw}-{rt or 'any'}:1.0.0"], f"N-{fw}-{rt or 'any'}:1.0.0": []}, NUGET)
+        self.update(
+            s_2x2, s_2x2, [],
+            {unit: lambda d: result("t", dn_pr(d["framework"], d["runtime"]), scope="all", framework=d["framework"], runtime=d["runtime"], has_resolved_graph=True)},
+            out="r6-exp-1pair", explicit_configurations={unit: [("all", "net8.0", "linux-x64")]},
+        )
+        b_snap, b_items = H.baselines_from_bundle(self.dir / "r6-exp-1pair")
+        res_omit = self.update(b_snap, s_2x2, b_items, {}, out="r6-exp-1pair-reload")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(set(res_omit["slices"]), {f"{unit};scope=all;framework=net8.0;runtime=linux-x64"})
+        self.assertEqual(res_omit["required_configurations"][0]["policy"], "explicit")
+
+        # 3. Declared 2x2 project adds net10.0 AND win-x64 simultaneously -> MUST request ALL 9 pairs (including net10.0/win-x64)!
+        s_3x3 = self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0;net10.0", "linux-x64;linux-arm64;win-x64")}, "r6-3x3")
+        self.update(
+            s_2x2, s_2x2, [],
+            {unit: lambda d: result("t", dn_pr(d["framework"], d["runtime"]), scope="all", framework=d["framework"], runtime=d["runtime"], has_resolved_graph=True)},
+            out="r6-decl-2x2",
+        )
+        d_snap, d_items = H.baselines_from_bundle(self.dir / "r6-decl-2x2")
+        asked_3x3: list[tuple[str, str]] = []
+        res_3x3 = self.update(
+            d_snap, s_3x3, d_items,
+            {unit: lambda d: (asked_3x3.append((d["framework"], d["runtime"])), result("t", dn_pr(d["framework"], d["runtime"]), scope="all", framework=d["framework"], runtime=d["runtime"], has_resolved_graph=True))[1]},
+            out="r6-decl-3x3",
+        )
+        self.assertEqual(len(res_3x3["slices"]), 9)
+        self.assertIn(f"{unit};scope=all;framework=net10.0;runtime=win-x64", res_3x3["slices"])
+        self.assertIn("pkg:nuget/N-net10.0-win-x64@1.0.0", component_purls(res_3x3["harmonized_sbom"]))
+
+        # 4. Remove ALL RuntimeIdentifiers while retaining 2 frameworks -> retires all 4 runtime pairs and produces 2 empty-runtime slices!
+        s_no_rt = self.snapshot({"app/App.csproj": csproj({"LibA": "[1.0.0]"}, "net8.0;net9.0")}, "r6-no-rt")
+        asked_nrt: list[tuple[str, str]] = []
+        res_nrt = self.update(
+            d_snap, s_no_rt, d_items,
+            {unit: lambda d: (asked_nrt.append((d["framework"], d["runtime"])), result("t", dn_pr(d["framework"], d["runtime"]), scope="all", framework=d["framework"], runtime=d["runtime"], has_resolved_graph=True))[1]},
+            out="r6-decl-no-rt",
+        )
+        self.assertEqual(set(asked_nrt), {("net8.0", ""), ("net9.0", "")})
+        self.assertEqual(set(res_nrt["slices"]), {f"{unit};scope=all;framework=net8.0", f"{unit};scope=all;framework=net9.0"})
+
+    def test_single_mapping_shared_report_sheds_unmapped_app_and_unresolved_maven_baseline_r6_1_r6_4_r6_7(self) -> None:
+        # 1. Shared 2-root report with ONLY {api: roots[api]} mapped -> MUST NOT verbatim reuse; sheds gone & gonelib!
+        api, gone = "maven:api/pom.xml", "maven:gone/pom.xml"
+        base = self.snapshot({"api/pom.xml": pom("api", [("apilib", "1.0.0")])}, "r6-s-base")
+        doc, roots = shared_report(
+            (api, resolved_bom("api:1.0.0", {"api:1.0.0": ["apilib:1.0.0"], "apilib:1.0.0": []})),
+            (gone, resolved_bom("gone:1.0.0", {"gone:1.0.0": ["gonelib:1.0.0"], "gonelib:1.0.0": []})),
+        )
+        doc["compositions"] = [{"aggregate": "complete"}]
+        item = self.attach(doc, base, api, name="r6-only-api-map", root_refs={api: roots[api]})
+        res = self.update(base, base, [item], out="r6-only-api-out")
+        self.assertFalse(res["verbatim_reuse"])
+        self.assertIn("baseline_components_without_owner:2", res["gaps"])
+        self.assertEqual(component_purls(res["harmonized_sbom"]), purls("api:1.0.0", "apilib:1.0.0"))
+        self.assertEqual(coverage(res["harmonized_sbom"]), "incomplete")
+
+        # 2. Explicitly unresolved Maven <version/> baseline intake stays uncertain (NEVER complete)!
+        s_ev = self.snapshot({"api/pom.xml": pom("api", [("apilib", "1.0.0")]).replace("<version>1.0.0</version>", "<version/>", 1)}, "r6-ev")
+        b_ev = self.attach(resolved_bom("api:9.9.9", {"api:9.9.9": ["apilib:1.0.0"], "apilib:1.0.0": []}), s_ev, api, name="r6-ev-doc")
+        res_ev = self.update(s_ev, s_ev, [b_ev], out="r6-ev-out")
+        self.assertNotEqual(coverage(res_ev["harmonized_sbom"]), "complete")
+        self.assertIn("root_identity_unverified", res_ev["slices"][f"{api};scope=runtime"]["doubts"])
+
+        # 3. Baseline with mixed valid + escaping occurrence disables verbatim reuse and adds location_outside_repository doubt!
+        esc_doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["apilib:1.0.0"], "apilib:1.0.0": []})
+        esc_doc["components"][0]["evidence"] = {"occurrences": [{"location": "/pom.xml"}, {"location": "../outside"}]}
+        b_esc = self.attach(esc_doc, base, api, name="r6-esc-doc", scan_root="api")
+        res_esc = self.update(base, base, [b_esc], out="r6-esc-out")
+        self.assertFalse(res_esc["verbatim_reuse"])
+        self.assertNotEqual(coverage(res_esc["harmonized_sbom"]), "complete")
+        self.assertIn("location_outside_repository", res_esc["slices"][f"{api};scope=runtime"]["doubts"])
+
+    def test_colocated_exclusion_exclude_invalidation_and_npm_contradiction_carry_forward_r6_5_r6_6(self) -> None:
+        # 1. Co-located src/go.mod + src/pom.xml + --exclude src/tools/main.go excludes Go in harmonizer!
+        demo = HERE.parent / "sbom-pipeline" / "fixtures" / "polyglot-demo" / "cmd" / "orders"
+        s_co = self.snapshot({
+            "src/go.mod": (demo / "go.mod").read_bytes(),
+            "src/go.sum": (demo / "go.sum").read_bytes(),
+            "src/tools/main.go": (demo / "main.go").read_bytes(),
+            "src/pom.xml": pom("api", [("lib", "1.0.0")]),
+        }, "r6-h-coloc")
+        res_co = self.update(s_co, s_co, [], out="r6-h-coloc-out", exclude_paths={"src/tools/main.go": "excluded go source"})
+        self.assertEqual(self.calls, [])
+        self.assertDecision(res_co, "go:src/go.mod", "exclude_by_policy")
+
+        # 2. Toggling exclude_paths between base and head invalidates baseline reuse (exclude_paths_changed)!
+        s_ex = self.snapshot({"api/pom.xml": pom("api", [("lib", "1.0.0")]), "other/x.jar": self.jar("x", "1.0.0")}, "r6-h-ex")
+        a_doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["lib:1.0.0"], "lib:1.0.0": []})
+        self.update(s_ex, s_ex, [], {"maven:api/pom.xml": result("t", a_doc, has_resolved_graph=True)}, out="r6-h-ex-b1", exclude_paths={"other/x.jar": "skip jar"})
+        b1_snap, b1_items = H.baselines_from_bundle(self.dir / "r6-h-ex-b1")
+        res_tog = self.update(b1_snap, s_ex, b1_items, {"maven:api/pom.xml": result("t", a_doc, has_resolved_graph=True), "other/x.jar": result("syft", syft_bom("x.jar", [("pkg:maven/org.example/x@1.0.0", "/x.jar")]), scope="all", scan_root="other")}, out="r6-h-ex-b2")
+        self.assertDecision(res_tog, "maven:api/pom.xml", "regenerate_unit", "exclude_paths_changed")
+
+        # 3. Exact-pin npm project with contradictory transitive lockfile refuses carry-forward (while valid control carries)!
+        web_unit = "npm:web/package.json"
+        w_doc = resolved_bom("w:1.0.0", {"w:1.0.0": ["lib:1.3.0"], "lib:1.3.0": []}, NPM)
+        bad_lock = json.dumps({"name": "w", "version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"name": "w", "version": "1.0.0", "dependencies": {"lib": "1.3.0"}}, "node_modules/lib": {"version": "1.3.0", "dependencies": {"other": "^2.0.0"}}, "node_modules/other": {"version": "3.0.0"}}}) + "\n"
+        s_bad_npm = self.snapshot({"web/package.json": package_json("w", {"lib": "1.3.0"}), "web/package-lock.json": bad_lock}, "r6-npm-bad")
+        res_bad_cf = self.update(s_bad_npm, s_bad_npm, [self.attach(w_doc, s_bad_npm, web_unit, name="r6-w-bad")], {web_unit: result("t", w_doc, has_resolved_graph=True)}, out="r6-npm-bad-out", repo_root=self.repo)
+        self.assertDecision(res_bad_cf, web_unit, "regenerate_unit", "moving_or_floating_version")
+
+        ok_lock = json.dumps({"name": "w", "version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"name": "w", "version": "1.0.0", "dependencies": {"lib": "1.3.0"}}, "node_modules/lib": {"version": "1.3.0", "dependencies": {"other": "^2.0.0"}}, "node_modules/other": {"version": "2.1.0"}}}) + "\n"
+        s_ok_npm = self.snapshot({"web/package.json": package_json("w", {"lib": "1.3.0"}), "web/package-lock.json": ok_lock}, "r6-npm-ok")
+        res_ok_cf = self.update(s_ok_npm, s_ok_npm, [self.attach(w_doc, s_ok_npm, web_unit, name="r6-w-ok")], {}, out="r6-npm-ok-out", repo_root=self.repo)
+        self.assertDecision(res_ok_cf, web_unit, "carry_forward_unit")
+        self.assertEqual(self.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
