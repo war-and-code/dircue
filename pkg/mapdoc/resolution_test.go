@@ -317,6 +317,36 @@ func TestLockfileValidation(t *testing.T) {
 			// The manifest is already an input; use it as expected path.
 			u.Lockfile.ExpectedPaths = []string{"package.json"}
 		},
+		"missing beside its own lockfile": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			lockfile := *u.Lockfile
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile = &lockfile
+			u.Lockfile.ExpectedPaths = []string{"other.lock"}
+		},
+		"gap that is a manifest": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile.ExpectedPaths = []string{"package.json"}
+			u.Lockfile.Reasons = []string{"members_without_lockfile"}
+		},
+		"gap without a path": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile.Reasons = []string{"members_without_lockfile"}
+		},
+		"gap without a reason": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile.ExpectedPaths = []string{"a/package-lock.json"}
+		},
+		"gap that is in the inventory": func(u *mapdoc.ResolutionUnit, r *mapdoc.ResolutionReport) {
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile.ExpectedPaths = []string{"a/package-lock.json"}
+			u.Lockfile.Reasons = []string{"members_without_lockfile"}
+			r.Unassigned = append(r.Unassigned, mapdoc.ResolutionUnassigned{Path: "a/package-lock.json", Reason: "unowned_lockfile"})
+		},
+		"indeterminate path that is a manifest": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			u.Lockfile.State = "indeterminate"
+			u.Lockfile.ExpectedPaths = []string{"package.json"}
+			u.Lockfile.Reasons = []string{"lockfile_uninspected"}
+		},
 		"missing expected path in unassigned": func(u *mapdoc.ResolutionUnit, r *mapdoc.ResolutionReport) {
 			r.Unassigned = append(r.Unassigned, mapdoc.ResolutionUnassigned{Path: "package-lock.json", Reason: "competing_roots"})
 		},
@@ -335,6 +365,15 @@ func TestLockfileValidation(t *testing.T) {
 	}
 	if _, err := mapdoc.Normalize(lockfileObservedDoc()); err != nil {
 		t.Fatalf("valid observed lockfile: %v", err)
+	}
+	// A confirmed gap, with or without a reason of a later release.
+	for _, reasons := range [][]string{{"members_without_lockfile"}, {"members_without_lockfile", "a_later_reason"}, {"a_later_reason"}} {
+		d := lockfileObservedDoc()
+		d.ResolutionUnits.Units[0].Lockfile.ExpectedPaths = []string{"a/package-lock.json"}
+		d.ResolutionUnits.Units[0].Lockfile.Reasons = reasons
+		if _, err := mapdoc.Normalize(d); err != nil {
+			t.Errorf("valid gap with %v: %v", reasons, err)
+		}
 	}
 	// Missing with a compatible reason is allowed.
 	d := lockfileDoc()

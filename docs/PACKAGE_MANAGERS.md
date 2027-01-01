@@ -47,7 +47,7 @@ Dircue says where the projects are and what each one is missing. It does not res
 | Helm | YAML | `Chart.yaml`, `requirements.yaml` | `Chart.lock`, `requirements.lock` | default | modeled | yes |  |  | yes |  |
 | Helmfile | YAML | `helmfile.yaml`, `helmfile.yml`, `helmfile.yaml.gotmpl` | `helmfile.lock` | opt_in | directory | yes |  |  |  |  |
 | Jsonnet Bundler | Jsonnet | `jsonnetfile.json` | `jsonnetfile.lock.json` | default | directory | yes |  |  |  |  |
-| Julia Pkg | Julia | `Project.toml`, `JuliaProject.toml` | `Manifest.toml`, `JuliaManifest.toml`, `Manifest-v*.toml`, `JuliaManifest-v*.toml` | default | directory | yes |  | yes | yes | `julia` |
+| Julia Pkg | Julia | `Project.toml`, `JuliaProject.toml` | `Manifest.toml`, `JuliaManifest.toml`, `Manifest-v<major>.<minor>.toml`, `JuliaManifest-v<major>.<minor>.toml` | default | directory | yes |  | yes | yes | `julia` |
 | Lake | Lean | `lakefile.toml`, `lakefile.lean` | `lake-manifest.json` | default | directory |  |  |  | yes |  |
 | Leiningen | Clojure | `project.clj` |  | none | directory | yes |  | yes | yes | `maven` |
 | Liquibase | SQL | `liquibase.properties` |  | none | modeled |  |  |  |  |  |
@@ -65,7 +65,7 @@ Dircue says where the projects are and what each one is missing. It does not res
 | Paket | C#, F# | `paket.dependencies` | `paket.lock` | default | directory | yes |  | yes | yes | `nuget` |
 | PDM | Python | `pyproject.toml` | `pdm.lock`, `pylock.toml` | default | modeled | yes | yes | yes | yes | `pypi` |
 | pip | Python | `requirements*.txt`, `requirements*.in`, `constraints*.txt`, `requirements/*.txt` |  | none | modeled | yes | yes | yes | yes | `pypi` |
-| Pipenv | Python | `Pipfile` | `Pipfile.lock` | default | modeled | yes | yes | yes | yes | `pypi` |
+| Pipenv | Python | `Pipfile` | `Pipfile.lock`, `pylock.toml`, `pylock.*.toml` | default | modeled | yes | yes | yes | yes | `pypi` |
 | Pixi | Python, C++, R, Rust | `pixi.toml` | `pixi.lock` | default | directory | yes |  |  | yes | `conda`, `pypi` |
 | pnpm | JavaScript, TypeScript | `package.json`, `pnpm-workspace.yaml` | `pnpm-lock.yaml` | default | modeled | yes | yes | yes | yes | `npm` |
 | Poetry | Python | `pyproject.toml` | `poetry.lock` | default | modeled | yes | yes | yes | yes | `pypi` |
@@ -98,7 +98,7 @@ Dircue says where the projects are and what each one is missing. It does not res
 - **Flyway**: Migration inputs, not packages.
 - **Go modules**: `go.sum` lists checksums and is reported with the role `checksum`.
 - **godep and govendor**: The manifest records exact revisions.
-- **Helmfile**: Other files in a `helmfile.d` directory are not read.
+- **Helmfile**: Only releases that name a chart of a declared repository are locked. A release inside a template condition or loop, or in another file, leaves the answer open.
 - **Liquibase**: Migration inputs, not packages.
 - **mise**: Tool versions, not libraries.
 - **NuGet**: The [project inventory](PROJECTS.md) lists `.sqlproj`, `.wixproj` and `.vcxproj` files, but they do not become units. A `packages.config` or lockfile next to one appears under `unassigned`.

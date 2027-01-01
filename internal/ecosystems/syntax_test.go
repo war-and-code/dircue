@@ -48,7 +48,7 @@ func TestSyntaxScan(t *testing.T) {
 		{"terraform heredoc ends anywhere", HCL, "x = <<EOT\na\n  EOT\nhit\n", true, true},
 		{"ruby quote in a pattern", Ruby, "x =~ /\"/\ny \"\nhit\n\"\n", false, true},
 		{"ruby division", Ruby, "x = a / b\nhit / c\n", true, true},
-		{"ruby data", Ruby, "a\n__END__\nhit\n", false, false},
+		{"ruby data", Ruby, "a\n__END__\nhit\n", false, true},
 		{"ruby unclosed percent string", Ruby, "x = %q{\nhit\n", false, false},
 		{"perl quote operators", perl, "x q{\nhit\n}; y qw(\nhit\n);\n", false, true},
 		{"perl substitution", perl, "$x =~ s/a/\"/;\nhit\n", true, true},
@@ -61,6 +61,41 @@ func TestSyntaxScan(t *testing.T) {
 		{"after lua long comment", lua, "--[===[ a ]===]\nhit\n", true, true},
 		{"lua index", lua, "a[b[1]] = 1\nhit\n", true, true},
 		{"unclosed lua long string", lua, "x = [=[\nhit\n]]\n", false, false},
+		// Ruby and Perl cases that an earlier scanner read differently from the
+		// languages themselves.
+		{"ruby percent string with any mark", Ruby, "x = %~\nhit\n~\n", false, true},
+		{"after ruby percent string with any mark", Ruby, "x = %-a\n-\nhit\n", true, true},
+		{"ruby percent string with space", Ruby, "x = %\nhit\n", false, true},
+		{"ruby percent string or remainder", Ruby, "x %~\nhit\n~\n", false, false},
+		{"ruby remainder without space", Ruby, "x = a %b\nhit\n", true, true},
+		{"ruby pattern over lines", Ruby, "x = /\nhit\n/\n", false, true},
+		{"ruby pattern after a keyword", Ruby, "x if /\nhit\n/ =~ y\n", false, true},
+		{"ruby pattern after a method", Ruby, "x.if /\n2\nhit\n", true, true},
+		{"ruby pattern or division", Ruby, "x /a\nhit/\n", false, false},
+		{"ruby similar comment marker", Ruby, "=begin\n=endnote\nhit\n=end\n", false, true},
+		{"ruby text after a comment", Ruby, "=begin\n=end hit\n", false, true},
+		{"after ruby text after a comment", Ruby, "=begin\n=end x\nhit\n", true, true},
+		{"ruby heredoc with trailing space", Ruby, "x = <<~TEXT\n TEXT \nhit\nTEXT\n", false, true},
+		{"ruby append is no heredoc", Ruby, "x<<TEXT\nhit\n", true, true},
+		{"ruby string in interpolation", Ruby, "x = \"#{\"\nhit\n\"}\"\n", false, true},
+		{"after ruby interpolation", Ruby, "x = \"#{y[\"}\"]}\"\nhit\n", true, true},
+		{"ruby unclosed interpolation", Ruby, "x = \"#{\"\nhit\n", false, false},
+		{"ruby character", Ruby, "x = ?\"\ny = \"\nhit\n\"\n", false, true},
+		{"ruby condition", Ruby, "x = y ? \"a\" : z\nhit\n", true, true},
+		{"ruby command", Ruby, "x = `\nhit\n`\n", false, true},
+		{"ruby variable of punctuation", Ruby, "x = $\"\nhit\n", true, true},
+		{"perl data after code", perl, "x; __END__ y\nhit\n", false, true},
+		{"perl name with an end", perl, "x__END__\nhit\n", true, true},
+		{"perl similar documentation end", perl, "=pod\n=cutter\nhit\n=cut\n", false, true},
+		{"perl text after documentation", perl, "=pod\n=cut hit\n", false, true},
+		{"perl pattern after a function", perl, "x = split /\"/, $y\nhit\n", true, true},
+		{"perl last index", perl, "x = $#y;\nhit\n", true, true},
+		{"elixir character", Elixir, "x = [?\", ?\\\"]\nhit\n", true, true},
+		{"elixir name with a question mark", Elixir, "x?(\"a\")\nhit\n", true, true},
+		{"erlang character", erlang, "x = $\".\nhit\n", true, true},
+		{"terraform template", HCL, "x = \"${y(\"}\")}\"\nhit\n", true, true},
+		{"terraform dollar sign", HCL, "x = \"$${\"\nhit\n", true, true},
+		{"swift interpolation", Swift, "x = \"\\(y(\")\"))\"\nhit\n", true, true},
 		{"only an opener", Swift, "/*", false, false},
 		{"trailing escape", Python, "'\\", false, false},
 		{"empty", Python, "", false, true},
@@ -88,7 +123,7 @@ func TestSyntaxScanIsLinear(t *testing.T) {
 		syntax.Scan(text).Find(word, nil)
 		return time.Since(start)
 	}
-	for _, unit := range []string{"%q{", "%q{}", "q{", "s{a}", "~s(", "[====", "--[==", "/", "(/", "= /a\n", "<<-A", `""" x`, "\"\"\"doc\"\"\"\n", "/*", "/* */", "(*", "<<A\n", "'", "=pod\n", "[[", "[==[", "''", "--[["} {
+	for _, unit := range []string{"%q{", "%q{}", "q{", "s{a}", "~s(", "[====", "--[==", "/", "(/", "= /a\n", "<<-A", `""" x`, "\"\"\"doc\"\"\"\n", "/*", "/* */", "(*", "<<A\n", "'", "=pod\n", "[[", "[==[", "''", "--[[", "\"#{", "\"#{\"", "\"#{}\"", "${", "\"${\"", "?\"", "$\"", "_", "__END__", "%~", "% ", "=begin\n", "`", "\n=cu"} {
 		for syntax, id := range syntaxes {
 			// A busy machine can slow down one try, but not all of them.
 			linear := false

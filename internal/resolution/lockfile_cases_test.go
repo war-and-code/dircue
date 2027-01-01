@@ -60,6 +60,7 @@ func TestLockfileCases(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			r := lockUnits(t, c.Files, AdapterLimits{})
 			validateLockDocument(t, r)
+			checkAbsence(t, c.Name, r, c.Files)
 			first, _ := json.Marshal(r)
 			for range 4 {
 				if again, _ := json.Marshal(lockUnits(t, c.Files, AdapterLimits{})); string(again) != string(first) {
@@ -106,6 +107,22 @@ func TestLockfileCases(t *testing.T) {
 	}
 }
 
+// checkAbsence reports a file of the repository that an answer calls absent. An
+// observed unit lists confirmed gaps, so its state alone does not show this.
+func checkAbsence(t *testing.T, name string, r *Fragment, files map[string]string) {
+	t.Helper()
+	for id, l := range lockfilesByUnit(r) {
+		if l.State == lockIndeterminate {
+			continue
+		}
+		for _, p := range l.ExpectedPaths {
+			if _, exists := files[p]; exists {
+				t.Errorf("%s: %s calls %s absent: %s", name, id, p, lockSummary(l))
+			}
+		}
+	}
+}
+
 // A file that could not be read, or that the inventory left out, must never
 // turn an uncertain answer into a missing lockfile.
 func TestHiddenInputsNeverProveAbsence(t *testing.T) {
@@ -122,6 +139,7 @@ func TestHiddenInputsNeverProveAbsence(t *testing.T) {
 				r := &Fragment{Version: Version, RuleSet: RuleSet, Units: []Unit{}, Unassigned: []Unassigned{}, InventoryComplete: true}
 				Extend(r, files, nil, AdapterLimits{})
 				validateLockDocument(t, r)
+				checkAbsence(t, c.Name+" "+hidden+" "+status, r, c.Files)
 				for id, l := range lockfilesByUnit(r) {
 					if old := before[id]; old != nil && old.State != "missing" && l.State == "missing" {
 						t.Errorf("%s: %s %s turned %s into %s", c.Name, hidden, status, lockSummary(old), lockSummary(l))
@@ -183,6 +201,7 @@ func TestOmittedInputsNeverStrengthenAnswers(t *testing.T) {
 			r := &Fragment{Version: Version, RuleSet: RuleSet, Units: []Unit{}, Unassigned: []Unassigned{}, InventoryComplete: true}
 			Extend(r, files, nil, limits)
 			validateLockDocument(t, r)
+			checkAbsence(t, fmt.Sprintf("%s with %d files of each group", c.Name, keep), r, c.Files)
 			for id, l := range lockfilesByUnit(r) {
 				old := full[id]
 				if old == nil || l.State == lockIndeterminate || slices.Contains(l.Reasons, "inventory_incomplete") {

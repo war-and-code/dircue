@@ -419,7 +419,7 @@ func TestCatalogEntriesReachUnits(t *testing.T) {
 			}
 			validateLockDocument(t, r)
 			for _, lock := range m.Locks {
-				target := strings.ReplaceAll(ecosystems.LockPath(lock, manifest), "*", "1.11")
+				target := strings.NewReplacer("*", "1.11", "#", "12").Replace(ecosystems.LockPath(lock, manifest))
 				if !IsAdapterLock(target) {
 					t.Errorf("%s is not selected as a lockfile", target)
 				}
@@ -534,7 +534,7 @@ func catalogSample(id string) string {
 	case "buf":
 		return "version: v2\ndeps:\n- buf.build/a/b\n"
 	case "jsonnet-bundler":
-		return `{"dependencies":[{"version":"main"}]}`
+		return `{"dependencies":[{"source":{"git":{"remote":"https://example.org/a.git"}},"version":"main"}]}`
 	case "devbox":
 		return `{"packages":["go@latest"]}`
 	case "mise":
@@ -544,9 +544,9 @@ func catalogSample(id string) string {
 	case "terragrunt":
 		return "terraform {\n  source = \"tfr:///a/b/c?version=1.0.0\"\n}\n"
 	case "helmfile":
-		return "repositories:\n- name: a\n"
+		return "repositories:\n- name: a\n  url: https://example.org/charts\nreleases:\n- name: b\n  chart: a/b\n"
 	case "vendir":
-		return "directories:\n- path: vendor\n"
+		return "directories:\n- path: vendor\n  contents:\n  - path: a\n    git:\n      url: https://example.org/a.git\n"
 	case "ansible":
 		return "collections:\n- name: a.b\n"
 	case "puppet":

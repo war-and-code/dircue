@@ -584,10 +584,11 @@ func managesOther(manager, ecosystem string) bool {
 	return manager != "pixi" || ecosystem != "python"
 }
 
-// hasNodeLock reports whether a Node unit has the lockfile of its own manager
-// beside one of its members. Such a unit has something to lock.
-func hasNodeLock(u ResolutionUnit) bool {
-	if u.Lockfile.Manager != u.Ecosystem || !slices.Contains(nodeManagers, u.Ecosystem) {
+// hasLock reports whether a unit has a lockfile of its own beside one of its
+// members. Such a unit has something to lock, and the file is not missing. NuGet
+// units also list the lockfiles of the projects that they reference.
+func hasLock(u ResolutionUnit) bool {
+	if m := ecosystems.ByID(u.Lockfile.Manager); m == nil || u.Lockfile.Manager == "rush" || u.Ecosystem == "nuget" {
 		return false
 	}
 	dirs := map[string]bool{}
@@ -653,7 +654,7 @@ func validateLockfile(u ResolutionUnit, inputs map[string][]string, unassigned m
 		}
 	}
 	for _, p := range l.ExpectedPaths {
-		if !resolutionFilePath(p) {
+		if !resolutionFilePath(p) || inputs[p] != nil && !ownLock(p, inputs[p]) {
 			return fmt.Errorf("invalid expected lockfile path")
 		}
 	}
@@ -661,20 +662,23 @@ func validateLockfile(u ResolutionUnit, inputs map[string][]string, unassigned m
 		return fmt.Errorf("lockfile manager belongs to another ecosystem")
 	}
 	supported := l.Support == "default" || l.Support == "opt_in"
+	// An absent file is neither an input nor left over.
+	absent := len(l.ExpectedPaths) > 0 && !slices.ContainsFunc(l.ExpectedPaths, func(p string) bool { return inputs[p] != nil || unassigned[p] })
 	valid := false
 	switch l.State {
 	case "observed":
-		valid = len(l.Paths) > 0 && l.Support != "none"
+		// The expected paths of an observed unit are confirmed gaps.
+		gaps := len(l.ExpectedPaths) > 0
+		valid = len(l.Paths) > 0 && l.Support != "none" && (gaps && absent && len(l.Reasons) > 0 || !gaps && !slices.Contains(l.Reasons, "members_without_lockfile"))
 	case "missing":
 		// The file is only missing when the whole inventory was read, nothing in
 		// it is the expected file and no reason leaves the answer open.
-		valid = supported && len(l.Paths) == 0 && len(l.ExpectedPaths) > 0 && !slices.Contains(u.ReasonCodes, "inventory_incomplete") &&
-			!slices.ContainsFunc(l.Reasons, func(reason string) bool { return slices.Contains(lockDoubts, reason) }) &&
-			!slices.ContainsFunc(l.ExpectedPaths, func(p string) bool { return inputs[p] != nil || unassigned[p] })
+		valid = supported && len(l.Paths) == 0 && absent && !hasLock(u) && !slices.Contains(u.ReasonCodes, "inventory_incomplete") &&
+			!slices.ContainsFunc(l.Reasons, func(reason string) bool { return slices.Contains(lockDoubts, reason) })
 	case "indeterminate":
 		valid = l.Support != "none" && len(l.Paths) == 0 && len(l.Reasons) > 0
 	case "not_applicable":
-		valid = len(l.Paths) == 0 && len(l.ExpectedPaths) == 0 && len(l.Reasons) > 0 && !hasNodeLock(u)
+		valid = len(l.Paths) == 0 && len(l.ExpectedPaths) == 0 && len(l.Reasons) > 0 && !hasLock(u)
 	}
 	if !valid || !supported && l.Support != "none" && l.Support != "unknown" {
 		return fmt.Errorf("inconsistent lockfile state")

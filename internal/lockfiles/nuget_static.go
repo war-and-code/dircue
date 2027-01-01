@@ -605,6 +605,15 @@ type nugetLocking struct {
 }
 
 func (l *nugetLocking) assign(raw string, certain, whenUnset bool) {
+	if raw == "" {
+		// An empty value is the same as none.
+		if certain {
+			*l = nugetLocking{}
+		} else if l.assigned && !whenUnset {
+			l.unresolved = true
+		}
+		return
+	}
 	if whenUnset {
 		if l.assigned && !l.unresolved {
 			return

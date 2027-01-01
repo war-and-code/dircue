@@ -26,33 +26,47 @@ const (
 
 // keyFact looks for a nonempty table or list at any of the dotted paths. A *
 // segment matches every key or list item, and a trailing = expects a string.
-// A value of an unexpected type is unknown.
-func keyFact(doc any, keys ...string) dependencyFact {
-	return entryFact(doc, notNull, keys...)
+// A value of an unexpected type is unknown. In a list, an object needs one of
+// the fields, which name its package.
+func keyFact(doc any, fields []string, keys ...string) dependencyFact {
+	return entryFact(doc, isEntry, fields, keys...)
 }
 
 func isString(v any) bool { _, ok := v.(string); return ok }
-func notNull(v any) bool  { return v != nil }
 
-// filled reports whether a list entry says anything. A table entry has a name
-// even when its value is empty, but an entry such as null or {} names nothing.
-func filled(v any) bool {
+// isEntry reports whether a named entry has a type that some manager accepts
+// for a package. No manager accepts a number or a truth value.
+func isEntry(v any) bool {
+	switch v.(type) {
+	case string, map[string]any, []any:
+		return true
+	}
+	return false
+}
+
+// isItem reports whether a list entry names a package.
+func isItem(v any, fields []string) bool {
+	if object, ok := v.(map[string]any); ok {
+		return slices.ContainsFunc(fields, func(field string) bool { return hasText(object[field]) })
+	}
+	return isString(v) && hasText(v)
+}
+
+// hasText reports whether any text is in a value.
+func hasText(v any) bool {
 	switch v := v.(type) {
-	case nil:
-		return false
 	case string:
 		return strings.TrimSpace(v) != ""
 	case map[string]any:
 		for _, next := range v {
-			if filled(next) {
+			if hasText(next) {
 				return true
 			}
 		}
-		return false
 	case []any:
-		return slices.ContainsFunc(v, filled)
+		return slices.ContainsFunc(v, hasText)
 	}
-	return true
+	return false
 }
 
 // stringFact is keyFact for the JSON formats that map each package name to one
@@ -63,7 +77,7 @@ func stringFact(doc map[string]any, emptyList dependencyFact, sections ...string
 		value, present := doc[section]
 		switch v := value.(type) {
 		case map[string]any:
-			fact = widen(fact, entryFact(doc, isString, section))
+			fact = widen(fact, entryFact(doc, isString, nil, section))
 		case []any:
 			if len(v) == 0 {
 				fact = widen(fact, emptyList)
@@ -79,13 +93,13 @@ func stringFact(doc map[string]any, emptyList dependencyFact, sections ...string
 	return fact
 }
 
-// entryFact counts only the entries that accept allows. A table or list that has
-// no such entry, but is not empty either, is unknown.
-func entryFact(doc any, accept func(any) bool, keys ...string) dependencyFact {
+// entryFact counts only the table entries that accept allows. A table or list
+// that has no such entry, but is not empty either, is unknown.
+func entryFact(doc any, accept func(any) bool, fields []string, keys ...string) dependencyFact {
 	fact := dependenciesNone
 	for _, key := range keys {
 		name, scalar := strings.CutSuffix(key, "=")
-		switch valueFact(doc, accept, strings.Split(name, "."), scalar) {
+		switch valueFact(doc, accept, fields, strings.Split(name, "."), scalar) {
 		case dependenciesDeclared:
 			return dependenciesDeclared
 		case dependenciesUnknown:
@@ -95,7 +109,7 @@ func entryFact(doc any, accept func(any) bool, keys ...string) dependencyFact {
 	return fact
 }
 
-func valueFact(value any, accept func(any) bool, keys []string, scalar bool) dependencyFact {
+func valueFact(value any, accept func(any) bool, fields, keys []string, scalar bool) dependencyFact {
 	if len(keys) == 0 {
 		switch v := value.(type) {
 		case nil:
@@ -113,7 +127,7 @@ func valueFact(value any, accept func(any) bool, keys []string, scalar bool) dep
 			if len(v) == 0 {
 				return dependenciesNone
 			}
-			if slices.ContainsFunc(v, func(entry any) bool { return accept(entry) && filled(entry) }) {
+			if slices.ContainsFunc(v, func(entry any) bool { return isItem(entry, fields) }) {
 				return dependenciesDeclared
 			}
 		case string:
@@ -132,11 +146,11 @@ func valueFact(value any, accept func(any) bool, keys []string, scalar bool) dep
 			if !ok {
 				return dependenciesNone
 			}
-			return valueFact(next, accept, keys[1:], scalar)
+			return valueFact(next, accept, fields, keys[1:], scalar)
 		}
 		fact := dependenciesNone
 		for _, next := range v {
-			fact = widen(fact, valueFact(next, accept, keys[1:], scalar))
+			fact = widen(fact, valueFact(next, accept, fields, keys[1:], scalar))
 		}
 		return fact
 	case []any:
@@ -145,7 +159,7 @@ func valueFact(value any, accept func(any) bool, keys []string, scalar bool) dep
 		}
 		fact := dependenciesNone
 		for _, next := range v {
-			fact = widen(fact, valueFact(next, accept, keys[1:], scalar))
+			fact = widen(fact, valueFact(next, accept, fields, keys[1:], scalar))
 		}
 		return fact
 	}
@@ -215,6 +229,20 @@ func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifes
 	var doc map[string]any
 	var items []any
 	var err error
+	if m.Templated {
+		doc, err = readTemplate(data)
+		c := readCatalogDocument(m, name, data, doc)
+		if err != nil || len(doc) == 0 {
+			c.needs = dependenciesUnknown
+		}
+		for _, s := range m.Settings {
+			// Only a part that might not apply, or that was not read, has it.
+			if _, present := doc[s.Key]; !present && bytes.Contains(data, []byte(s.Key)) {
+				c.unresolved = true
+			}
+		}
+		return c
+	}
 	switch format {
 	case ecosystems.JSON:
 		doc, err = declarations.ValidateJSON(data)
@@ -229,7 +257,7 @@ func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifes
 	}
 	if err != nil {
 		if !m.Ambiguous() || m.Confirm != nil && m.Confirm.Match(data) {
-			return catalogManifest{}
+			return catalogManifest{unresolved: mentionsSetting(m, data)}
 		}
 		// Without the name of an identifying field, the file is something else.
 		named := slices.ContainsFunc(slices.Concat(m.ConfirmKeys, m.ConfirmItems), func(key string) bool { return bytes.Contains(data, []byte(key)) })
@@ -241,16 +269,30 @@ func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifes
 	var c catalogManifest
 	if len(items) > 0 {
 		// Only a manager whose list entries have known fields reads a list.
-		if len(m.ConfirmItems) > 0 {
+		if len(m.ConfirmItems) > 0 && slices.ContainsFunc(items, func(item any) bool { return isItem(item, m.ConfirmItems) }) {
 			c.needs = dependenciesDeclared
 		}
 		return c
 	}
-	c.needs = keyFact(doc, m.Keys...)
+	return readCatalogDocument(m, name, data, doc)
+}
+
+func readCatalogDocument(m *ecosystems.Manager, name string, data []byte, doc map[string]any) catalogManifest {
+	c := catalogManifest{needs: keyFact(doc, m.Fields, m.Keys...)}
+	whole := false
+	if m.Declared != nil {
+		found := false
+		found, whole = m.Declared(doc)
+		// An expression could stand for more than one value.
+		whole = whole && !bytes.Contains(data, []byte("{{"))
+		if found {
+			c.needs = dependenciesDeclared
+		}
+	}
 	if c.needs == dependenciesDeclared && m.Remote != nil && !anyValue(doc, m.Keys, m.Remote.MatchString) {
 		c.needs = dependenciesUnknown
 	}
-	if c.needs == dependenciesNone && m.Open {
+	if c.needs == dependenciesNone && m.Open && !whole {
 		c.needs = dependenciesUnknown
 	}
 	for _, s := range m.Settings {
@@ -262,6 +304,12 @@ func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifes
 		}
 	}
 	return c
+}
+
+// mentionsSetting reports whether a manifest that cannot be read as a structure
+// has the name of a lockfile setting.
+func mentionsSetting(m *ecosystems.Manager, data []byte) bool {
+	return slices.ContainsFunc(m.Settings, func(s ecosystems.Setting) bool { return s.Key != "" && bytes.Contains(data, []byte(s.Key)) })
 }
 
 func readCatalogText(m *ecosystems.Manager, name string, data []byte, whole bool) catalogManifest {
@@ -305,7 +353,12 @@ func (c *catalogManifest) setting(value any, present bool, usual, manifest strin
 	case bool:
 		c.off = c.off || !v
 	case string:
-		c.moved = c.moved || path.Join(path.Dir(manifest), v) != usual
+		if strings.ContainsRune(v, templateMark) {
+			c.unresolved = true
+			return
+		}
+		// Joining would fold an absolute path into the directory.
+		c.moved = c.moved || path.IsAbs(v) || path.Join(path.Dir(manifest), v) != usual
 	default:
 		c.unresolved = true
 	}
@@ -313,7 +366,7 @@ func (c *catalogManifest) setting(value any, present bool, usual, manifest strin
 
 func confirmed(m *ecosystems.Manager, doc map[string]any, items []any) bool {
 	for _, key := range m.ConfirmKeys {
-		if value, ok := doc[key]; ok && (m.ConfirmEntries == nil || listsNames(value, m.ConfirmEntries)) {
+		if value, ok := doc[key]; ok && (!m.ConfirmEntries || listsNames(value, m.Fields)) {
 			return true
 		}
 	}

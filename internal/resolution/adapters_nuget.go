@@ -125,12 +125,17 @@ func isNuGetProjectConfig(base string) bool {
 	return len(base) > len(prefix)+len(suffix) && strings.EqualFold(base[:len(prefix)], prefix) && strings.EqualFold(base[len(base)-len(suffix):], suffix)
 }
 
-// NuGet versions have used both the literal project name and the legacy
-// underscore substitution for spaces. Include both when they differ.
 func (i *nugetIndex) projectConfigs(project string) []string {
 	if !i.hasProjectConfigs {
 		return nil
 	}
+	return legacyPackageConfigs(project)
+}
+
+// legacyPackageConfigs names the packages.<project>.config files of a project.
+// NuGet versions have used both the literal project name and the legacy
+// underscore substitution for spaces. Include both when they differ.
+func legacyPackageConfigs(project string) []string {
 	stem := strings.TrimSuffix(path.Base(project), path.Ext(project))
 	literal := path.Join(path.Dir(project), "packages."+stem+".config")
 	if !strings.Contains(stem, " ") {

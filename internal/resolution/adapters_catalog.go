@@ -69,7 +69,7 @@ func (a *adapterInventory) catalogPlans() []*adapterPlan {
 				role = "additional-lockfile"
 			}
 			target := ecosystems.LockPath(l, p.root())
-			if !strings.Contains(target, "*") {
+			if !ecosystems.Wild(target) {
 				a.adopt(p, target, role)
 				continue
 			}
@@ -140,7 +140,7 @@ func (a *adapterInventory) catalogLock(p *adapterPlan, m *ecosystems.Manager) lo
 		switch text, ok := a.text(name); {
 		case !ok && a.has(name):
 			e.question("lockfile_settings_uninspected")
-		case !c.Match.MatchString(text):
+		case !c.In(text):
 		case c.Off:
 			e.disable()
 		default:
