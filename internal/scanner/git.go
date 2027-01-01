@@ -910,12 +910,18 @@ func (s *gitSnapshot) walk(ctx context.Context, jobs chan<- job, send func(resul
 			return fmt.Errorf("walk Git tree: %w", err)
 		}
 		if entry.Mode == filemode.Dir {
+			if drive, found := driveRoot(filename); found && filename == drive && opts.PortablePaths && !send(nonportableTree(drive)) {
+				return ctx.Err()
+			}
 			continue
 		}
 		if opts.GitEntry != nil {
 			if err := opts.GitEntry(filename, entry); err != nil {
 				return err
 			}
+		}
+		if _, found := driveRoot(filename); found && opts.PortablePaths && len(filename) > 2 {
+			continue
 		}
 		if entry.Mode != filemode.Regular && entry.Mode != filemode.Executable && entry.Mode != filemode.Deprecated {
 			item := job{path: filename, size: -1}

@@ -416,6 +416,7 @@ func buildResidualMap(ctx context.Context, abs string, excludedPaths map[string]
 		SummarizeTrees:            false, // env trees already discovered in phase 1
 		ExcludePaths:              excludedPaths,
 		Detectors:                 append(detectors.Default(), deployObserver, intentObserver, mf),
+		PortablePaths:             true,
 		Discovery:                 true,
 		Declarations:              true,
 		Registries:                settings.RegistryLimitExplicit,
@@ -490,6 +491,7 @@ func buildRootMap(ctx context.Context, boundary, rootPath, tree string, settings
 		GitObjectCacheBytes:       settings.GitCacheBytes,
 		GitSharedReadBytes:        settings.GitSharedReadBytes,
 		Detectors:                 hooks,
+		PortablePaths:             true,
 		Discovery:                 true,
 		Declarations:              true,
 		DeclarationMaxDocuments:   settings.DeclarationMaxDocuments,
