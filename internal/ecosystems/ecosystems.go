@@ -106,7 +106,10 @@ type Manager struct {
 	// the objects in a top-level list. Confirm matches the text of any other
 	// format, and of a structured manifest that cannot be parsed.
 	ConfirmKeys, ConfirmItems []string
-	Confirm                   *regexp.Regexp
+	// ConfirmEntries requires a ConfirmKeys field to list plain names, or
+	// objects with one of these fields.
+	ConfirmEntries []string
+	Confirm        *regexp.Regexp
 	// Single means a nested project never shares the lockfile of an ancestor.
 	Single bool
 	// PerFile gives every manifest its own unit, even within one directory.

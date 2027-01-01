@@ -290,7 +290,7 @@ func (c *catalogManifest) setting(value any, present bool, usual, manifest strin
 
 func confirmed(m *ecosystems.Manager, doc map[string]any, items []any) bool {
 	for _, key := range m.ConfirmKeys {
-		if _, ok := doc[key]; ok {
+		if value, ok := doc[key]; ok && (m.ConfirmEntries == nil || listsNames(value, m.ConfirmEntries)) {
 			return true
 		}
 	}
@@ -303,6 +303,20 @@ func confirmed(m *ecosystems.Manager, doc map[string]any, items []any) bool {
 		}
 	}
 	return false
+}
+
+// listsNames reports whether a value is empty or a list with a plain name or an
+// object that has one of the fields.
+func listsNames(value any, fields []string) bool {
+	entries, isList := value.([]any)
+	if !isList || len(entries) == 0 {
+		return isList || value == nil
+	}
+	return slices.ContainsFunc(entries, func(entry any) bool {
+		object, _ := entry.(map[string]any)
+		_, name := entry.(string)
+		return name || slices.ContainsFunc(fields, func(field string) bool { return object[field] != nil })
+	})
 }
 
 // decodeYAMLDocument reads one bounded mapping or one list.
