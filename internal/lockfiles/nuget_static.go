@@ -1536,6 +1536,13 @@ const (
 	anchorOutside
 )
 
+// expandProjectNames replaces the two properties that hold the project name.
+func expandProjectNames(raw, manifest string) string {
+	base := path.Base(manifest)
+	raw = replaceFold(raw, "$(MSBuildProjectName)", strings.TrimSuffix(base, path.Ext(base)))
+	return replaceFold(raw, "$(MSBuildProjectFile)", base)
+}
+
 // resolveMSBuildAnchors expands the reserved properties the static model
 // supports. MSBuild property names are case-insensitive.
 // $(MSBuildThisFileDirectory) ends with a separator; $(MSBuildProjectDirectory)
@@ -1543,18 +1550,17 @@ const (
 // names a sibling path (SDK 10.0.401 check). Any other expression is dynamic.
 func resolveMSBuildAnchors(raw, definedIn, manifest string) (string, bool, anchorStatus) {
 	projectDir := path.Dir(manifest)
-	raw = replaceFold(raw, "$(MSBuildProjectName)", strings.TrimSuffix(path.Base(manifest), path.Ext(manifest)))
-	raw = replaceFold(raw, "$(MSBuildProjectFile)", path.Base(manifest))
+	raw = expandProjectNames(raw, manifest)
 	anchored := false
 	switch lower := strings.ToLower(raw); {
 	case strings.HasPrefix(lower, "$(msbuildthisfiledirectory)"):
-		raw = joinSnapshotAnchor(strings.TrimPrefix(path.Dir(definedIn), "."), raw[len("$(MSBuildThisFileDirectory)"):])
+		raw = joinSnapshotAnchor(snapshotDir(definedIn), raw[len("$(MSBuildThisFileDirectory)"):])
 		anchored = true
 	case strings.HasPrefix(lower, "$(msbuildprojectdirectory)"):
 		rest := raw[len("$(MSBuildProjectDirectory)"):]
 		switch {
 		case strings.HasPrefix(rest, "/"):
-			raw = joinSnapshotAnchor(strings.TrimPrefix(projectDir, "."), rest)
+			raw = joinSnapshotAnchor(snapshotDir(manifest), rest)
 		case projectDir == ".":
 			return "", true, anchorOutside
 		default:
@@ -1566,6 +1572,15 @@ func resolveMSBuildAnchors(raw, definedIn, manifest string) (string, bool, ancho
 		return "", anchored, anchorDynamic
 	}
 	return raw, anchored, anchorOK
+}
+
+// snapshotDir returns the directory of a file, or "" for the snapshot root. A
+// directory such as .src keeps its dot.
+func snapshotDir(name string) string {
+	if dir := path.Dir(name); dir != "." {
+		return dir
+	}
+	return ""
 }
 
 func joinSnapshotAnchor(base, suffix string) string {
@@ -1672,11 +1687,15 @@ func nugetLockValues(raw, manifest, definedIn string) []nugetLockValue {
 	if strings.ContainsFunc(raw, unicode.IsControl) {
 		return open("NuGetLockFilePath contains a control character")
 	}
-	if sensitiveLockPath(raw) {
-		return open("NuGetLockFilePath looks like a URL or contains a credential, so its value is withheld")
-	}
-	if len(raw)+len(manifest)+len(definedIn) > maxNuGetLockPath {
+	// The project name can complete a credential or repeat past the limit, so
+	// these checks need the expanded value. Count first to bound the expansion.
+	names := strings.Count(strings.ToLower(raw), "$(msbuildproject") * len(path.Base(manifest))
+	if len(raw)+names+len(manifest)+len(definedIn) > maxNuGetLockPath {
 		return open("NuGetLockFilePath is longer than a report can hold")
+	}
+	raw = expandProjectNames(raw, manifest)
+	if sensitiveLockPath(raw) {
+		return open(withheldLockPath)
 	}
 	if !strings.Contains(raw, `\`) {
 		return appendPossible(nil, nugetLockValueFor(raw, manifest, definedIn))
@@ -1695,6 +1714,8 @@ func nugetLockValues(raw, manifest, definedIn string) []nugetLockValue {
 	out := appendPossible(nil, windows)
 	return appendPossible(out, unix)
 }
+
+const withheldLockPath = "NuGetLockFilePath looks like a URL or contains a credential, so its value is withheld"
 
 // maxNuGetLockPath leaves room for the directory that a value is joined to.
 const maxNuGetLockPath = 8192
@@ -1732,6 +1753,10 @@ func nugetLockValueFor(raw, manifest, definedIn string) nugetLockValue {
 		}
 		return unresolved(nugetLockOpen, "NuGetLockFilePath uses an unexpanded expression")
 	}
+	if anchored && sensitiveLockPath(expanded) {
+		// $(MSBuildProjectDirectory) runs into the text after it.
+		return unresolved(nugetLockOpen, withheldLockPath)
+	}
 	if !anchored {
 		if path.IsAbs(expanded) || len(expanded) > 1 && expanded[1] == ':' {
 			return unresolved(nugetLockOutside, "NuGetLockFilePath is an absolute path")
@@ -1748,14 +1773,12 @@ func nugetLockValueFor(raw, manifest, definedIn string) nugetLockValue {
 // nugetPatternFromExpressions turns a value with unexpanded expressions into a
 // snapshot-relative glob, or "" when the value can name any path.
 func nugetPatternFromExpressions(raw, definedIn, manifest string) string {
-	projectDir := strings.TrimPrefix(path.Dir(manifest), ".")
 	raw = strings.ReplaceAll(raw, `\`, "/")
-	raw = replaceFold(raw, "$(MSBuildProjectName)", strings.TrimSuffix(path.Base(manifest), path.Ext(manifest)))
 	lower := strings.ToLower(raw)
-	prefix := projectDir
+	prefix := snapshotDir(manifest)
 	switch {
 	case strings.HasPrefix(lower, "$(msbuildthisfiledirectory)"):
-		prefix, raw = strings.TrimPrefix(path.Dir(definedIn), "."), raw[len("$(MSBuildThisFileDirectory)"):]
+		prefix, raw = snapshotDir(definedIn), raw[len("$(MSBuildThisFileDirectory)"):]
 	case strings.HasPrefix(lower, "$(msbuildprojectdirectory)/"):
 		raw = raw[len("$(MSBuildProjectDirectory)"):]
 	case strings.HasPrefix(raw, "$"), strings.HasPrefix(raw, "@"), strings.HasPrefix(raw, "%"):
