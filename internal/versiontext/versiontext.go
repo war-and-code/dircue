@@ -6,7 +6,11 @@ import (
 	"strings"
 )
 
-var credentialVersion = regexp.MustCompile(`(?i)(^|[[:space:]<>=~^|,!(\['"])(gh[opusr]_|github_pat_|glpat-|xox[baprs]-|npm_|sk-|AIza[[:alnum:]_-]{20}|(AKIA|ASIA)[A-Z0-9]{16})`)
+// SemVer identifiers can begin after a prerelease, build or dot separator.
+// Keep the short sk- prefix at ordinary token boundaries to allow e.g. 1.0-sk-lang.
+const tokenStart = `(^|[[:space:]<>=~^|,!(\['"])`
+
+var credentialVersion = regexp.MustCompile(`(?i)` + tokenStart + `(npm_|sk-)|(` + tokenStart + `|[.+-])(gh[opusr]_|github_pat_|glpat-|xox[baprs]-|AIza[[:alnum:]_-]{20}|(AKIA|ASIA)[A-Z0-9]{16})`)
 var versionAssignment = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*\s*=`)
 
 // Withhold excludes assignments, expression tails and recognizable

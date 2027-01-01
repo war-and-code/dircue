@@ -257,6 +257,7 @@ type jvmObservationBudget struct {
 	name                string
 	bytes, observations int
 	exceeded, withheld  bool
+	withheldValue       bool
 }
 
 func (b *jvmObservationBudget) fail() {
@@ -281,6 +282,16 @@ func (b *jvmObservationBudget) accept(fields ...string) bool {
 	b.observations++
 	return true
 }
+func (b *jvmObservationBudget) sensitive(s string) bool {
+	if !versiontext.SensitiveURL(s) {
+		return false
+	}
+	if !b.withheldValue {
+		b.withheldValue = true
+		b.document.Diagnostics = append(b.document.Diagnostics, withheldValueDiagnostic(b.name))
+	}
+	return true
+}
 func (b *jvmObservationBudget) requirement(r Requirement) {
 	if b.accept(r.TextFields()...) {
 		// Screen the resolved version, including property substitutions.
@@ -292,11 +303,13 @@ func (b *jvmObservationBudget) requirement(r Requirement) {
 			version = ""
 		}
 		if versiontext.Withhold(version) || versiontext.Withhold(r.MavenLiteralVersion) {
-			r.Value, r.MavenLiteralVersion, r.State = "[value-withheld]", "[value-withheld]", "unresolved"
+			r.Value, r.MavenLiteralVersion, r.State = withheldText, withheldText, "unresolved"
 			if !b.withheld {
 				b.withheld = true
-				b.document.Diagnostics = append(b.document.Diagnostics, Diagnostic{Path: b.name, Code: "version-withheld", Message: "A version contains an assignment, expression tail or credential-like text and was withheld."})
+				b.document.Diagnostics = append(b.document.Diagnostics, withheldVersionDiagnostic(b.name))
 			}
+		} else if b.sensitive(r.Value) || b.sensitive(r.MavenLiteralVersion) {
+			r.Value, r.MavenLiteralVersion, r.State = withheldText, withheldText, "unresolved"
 		}
 		if b.project == nil {
 			b.document.Requirements = append(b.document.Requirements, r)
@@ -307,6 +320,9 @@ func (b *jvmObservationBudget) requirement(r Requirement) {
 }
 func (b *jvmObservationBudget) reference(r Reference) {
 	if b.accept(r.Kind, r.Value, r.Target, r.State, r.Evidence, r.Condition) {
+		if b.sensitive(r.Value) {
+			r.Value, r.Target, r.State = withheldText, "", "unresolved"
+		}
 		if b.project == nil {
 			b.document.References = append(b.document.References, r)
 		} else {

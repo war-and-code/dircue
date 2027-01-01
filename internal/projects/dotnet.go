@@ -88,6 +88,12 @@ type dotnetNode struct {
 // restore dependencies, execute targets, or contact package registries.
 func ParseDotnet(name string, content []byte) Document {
 	name = strings.ReplaceAll(name, `\`, "/")
+	doc := parseDotnet(name, content)
+	withholdDotnet(&doc, name)
+	return doc
+}
+
+func parseDotnet(name string, content []byte) Document {
 	doc := Document{}
 	if !IsDotnet(name) {
 		return doc
