@@ -303,7 +303,7 @@ Commit lockfiles wherever the package manager supports them (such as `package-lo
 
 When a snapshot includes `unit.lockfile` (see [Lockfile state](../RESOLUTION.md#lockfile-state) and [Lockfile observations](../LOCKFILES.md)), inspect `state` before routing or reporting lockfile hygiene:
 - Only `state == "missing"` establishes that a lockfile could exist and is absent. Keep `indeterminate` distinct from `not_applicable` (for example Maven, Go, or projects with no declared dependencies), and never treat `indeterminate` as either missing or passing.
-- On workspace units with per-member lockfiles, `state` is `"observed"` whenever any member has one, while `reasons` includes `"members_without_lockfile"` and `expected_paths` names the uncovered members.
+- On workspace units with per-member lockfiles, `state` is `"observed"` whenever any member has one, while `reasons` includes `"members_without_lockfile"` and `expected_paths` names the members that certainly have none. Any other reason on such a unit means that more members could be uncovered.
 - For an `indeterminate` unit, `reasons` says what to check by hand. For example, `unrecognized_lockfile_name` points at a lockfile with a custom name next to the project, `build_logic_uninspected` at Gradle convention code, and `package_manager_unknown` at a project that names no tool. Later releases can add codes, so treat an unfamiliar one as a qualification.
 - An `"observed"` lockfile proves presence only, not freshness or validity. Newly recognized package managers can still have partial coverage and no generator route (such as `vcpkg.json`); keep those units `unresolved` until an adapter covers them.
 
