@@ -171,13 +171,15 @@ func CompareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 		next, has := right[id]
 		supported := (!had || resolutionrules.Supported(a.Version, a.RuleSet, old.Ecosystem, old.AdapterVersion)) &&
 			(!has || resolutionrules.Supported(b.Version, b.RuleSet, next.Ecosystem, next.AdapterVersion))
+		// Another adapter version can select other inputs for the same files.
+		sameAdapter := !had || !has || old.AdapterVersion == next.AdapterVersion
 		fingerprints := (!had || old.Fingerprint.RuleSet == mapdoc.ResolutionFingerprintRuleSet) &&
 			(!has || next.Fingerprint.RuleSet == mapdoc.ResolutionFingerprintRuleSet)
 		change := UnitChange{ID: id, Inputs: []InputChange{}, Status: "unmappable"}
 		switch {
 		case c.Reason != "" && (c.Reason != "incomplete_inventory" || (a.RuleSet != resolutionrules.Current && a.RuleSet != resolutionrules.Previous) || !had || !has):
 			change.Reason = c.Reason
-		case !supported:
+		case !supported || !sameAdapter:
 			change.Reason = "incompatible_rules"
 		case !fingerprints:
 			change.Reason = "incompatible_fingerprints"
@@ -207,7 +209,7 @@ func CompareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 		// A one-sided path or a moved owner never supplies a second digest.
 		// An incomplete legacy inventory still has comparable observations for
 		// shared paths. It retains its original unit-level reason and status.
-		compatible := had && has && a.RuleSet == b.RuleSet && supported && fingerprints
+		compatible := had && has && a.RuleSet == b.RuleSet && supported && sameAdapter && fingerprints
 		change.Inputs = inputChanges(old, next, change.Status == "unmappable", compatible)
 		if change.Status == "unchanged" && len(change.Inputs) > 0 {
 			change.Status = "changed"

@@ -1301,7 +1301,8 @@ func npmLockAt(paths []string) string {
 func hasDirectDeclarations(rec declarations.ProjectRecord, ecosystem string) bool {
 	if ecosystem == "npm" {
 		for _, ref := range rec.Project.References {
-			if strings.HasPrefix(ref.Kind, "npm-") {
+			// A workspace that only lists its members declares nothing to lock.
+			if strings.HasPrefix(ref.Kind, "npm-") && ref.Kind != "npm-workspace-member" {
 				return true
 			}
 		}

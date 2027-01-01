@@ -21,6 +21,9 @@ func (a *adapterInventory) composerPlans() []*adapterPlan {
 		}
 		p := a.newPlan("composer", name)
 		a.composerInputs(p, name)
+		if a.files[name].Status != "complete" || slices.Contains(p.unit.ReasonCodes, "unsupported_composer_json") {
+			a.unreadRoots[path.Dir(name)] = true
+		}
 		a.optional(p, path.Join(path.Dir(name), "composer.lock"), "lockfile")
 		plans = append(plans, p)
 	}

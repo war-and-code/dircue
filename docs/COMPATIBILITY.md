@@ -36,6 +36,7 @@ Version 2.0.0 adds a [`lockfile`](RESOLUTION.md#lockfile-state) object to depend
 - Known lockfiles without an owner appear under `unassigned` as `unowned_lockfile`.
 - Files named like a lockfile that no rule covers appear under `unassigned` as `unrecognized_lockfile_name`.
 - New reason codes, managers and units can appear in any later 2.x release. Accept values that you do not know.
+- The Gradle adapter moves from `gradle-local-inputs-v1` to `gradle-local-inputs-v2` because a complete digest now includes `buildscript-gradle.lockfile` and `settings-gradle.lockfile`. Readers accept both versions. Comparing a unit from each reports incompatible rules, not changed inputs. Maps from versions before 2.0.0 have no `lockfile` object and remain readable.
 
 Readers accept maps and snapshots without the `lockfile` object.
 

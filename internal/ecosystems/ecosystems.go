@@ -55,7 +55,11 @@ type Lock struct {
 
 // Setting is a committed option that changes where the lockfile is written.
 type Setting struct {
-	// File sits beside the manifest. An empty name is the manifest itself.
+	// Key is a top-level field of a structured manifest. The value false turns
+	// the lockfile off. A string, or the path field of an object, moves it.
+	Key string
+	// File sits beside the manifest. An empty name is the manifest itself. Match
+	// finds the setting in its text.
 	File  string
 	Match *regexp.Regexp
 	// Off means that the manager writes no lockfile. Otherwise the lockfile
@@ -84,19 +88,28 @@ type Manager struct {
 	// Open means dependencies can also be declared outside Keys, so an empty
 	// result does not prove that there are none.
 	Open bool
-	// Declares matches one line that declares a dependency.
+	// Declares matches text that names at least one dependency. An empty list is
+	// not a match, and neither is a requirement on the language itself.
 	Declares *regexp.Regexp
-	Comment  string
-	// Block lists comment or string openers that hide lines from the reader.
-	Block []string
+	// Syntax tells code from comments and strings. Syntaxes holds exceptions by
+	// manifest name.
+	Syntax   *Syntax
+	Syntaxes map[string]*Syntax
 	// Remote limits Keys to values that name a published package.
 	Remote *regexp.Regexp
 	// Settings can turn the lockfile off or move it.
 	Settings []Setting
 	// Unless names managers that can own the same project instead.
 	Unless []string
-	// Confirm must match before an ambiguous file name counts as a manifest.
-	Confirm *regexp.Regexp
+	// Other tools use some manifest names too. ConfirmKeys lists the fields of a
+	// structured manifest that identify this manager, and ConfirmItems those of
+	// the objects in a top-level list. Confirm matches the text of any other
+	// format, and of a structured manifest that cannot be parsed.
+	ConfirmKeys, ConfirmItems []string
+	// ConfirmEntries requires a ConfirmKeys field to list plain names, or
+	// objects with one of these fields.
+	ConfirmEntries []string
+	Confirm        *regexp.Regexp
 	// Single means a nested project never shares the lockfile of an ancestor.
 	Single bool
 	// PerFile gives every manifest its own unit, even within one directory.
@@ -113,7 +126,22 @@ func locks(expected string, others ...string) []Lock {
 	return out
 }
 
-func line(pattern string) *regexp.Regexp { return regexp.MustCompile(pattern) }
+// line compiles a pattern whose ^ and $ match at each line.
+func line(pattern string) *regexp.Regexp { return regexp.MustCompile("(?m)" + pattern) }
+
+// Ambiguous reports whether the manager has to confirm a manifest by content.
+func (m *Manager) Ambiguous() bool { return m.Confirm != nil || len(m.ConfirmKeys) > 0 }
+
+// SyntaxOf returns the syntax of one manifest.
+func (m *Manager) SyntaxOf(name string) *Syntax {
+	if s, ok := m.Syntaxes[path.Base(name)]; ok {
+		return s
+	}
+	if m.Syntax == nil {
+		return &Syntax{}
+	}
+	return m.Syntax
+}
 
 // Role says why a path was selected.
 type Role int
@@ -144,8 +172,19 @@ type index struct {
 
 var catalog = build(Managers)
 
-// placeholders turns a lock template into a file name pattern.
-var placeholders = strings.NewReplacer("{file}", "*", "{stem}", "*")
+// lockPatterns expands a lock template for each manifest name, so that
+// "{file}.locked" finds "a.opam.locked" and no other ".locked" file.
+func lockPatterns(template string, manifests []string) []string {
+	if !strings.Contains(template, "{") {
+		return []string{template}
+	}
+	var out []string
+	for _, m := range manifests {
+		base := path.Base(m)
+		out = append(out, strings.NewReplacer("{file}", base, "{stem}", strings.TrimSuffix(base, path.Ext(base))).Replace(template))
+	}
+	return out
+}
 
 func build(managers []Manager) *index {
 	x := &index{base: map[string][]entry{}, ext: map[string][]entry{}, prefix: map[string][]entry{}, byID: map[string]*Manager{}}
@@ -169,7 +208,9 @@ func build(managers []Manager) *index {
 			if l.Generic {
 				role = Companion
 			}
-			x.add(entry{m, role, path.Join(dir, placeholders.Replace(l.Path))})
+			for _, pattern := range lockPatterns(l.Path, m.Manifests) {
+				x.add(entry{m, role, path.Join(dir, pattern)})
+			}
 		}
 		for _, c := range m.Settings {
 			if c.File != "" {
@@ -290,14 +331,36 @@ func Uses(id, name string) bool {
 	return false
 }
 
-// LooksLikeLock reports whether a name follows a common lockfile convention.
+// AmbiguousManifest reports whether a name only counts as a manifest when its
+// content confirms it, for every manager that uses the name.
+func AmbiguousManifest(name string) bool {
+	matches := Find(name)
+	for _, m := range matches {
+		if m.Role != Manifest || !m.Manager.Ambiguous() {
+			return false
+		}
+	}
+	return len(matches) > 0
+}
+
+// LooksLikeLock reports whether a name follows a common lockfile convention,
+// without regard to case:
+//
+//	lockfile, *.lock, *.lockfile
+//	*-lock.EXT, *.lock.EXT where EXT is json, json5, yaml, yml or toml
+//	pnpm-lock.BRANCH.yaml
+//
 // It finds lockfiles of package managers that the catalog does not list.
 func LooksLikeLock(name string) bool {
-	base := path.Base(name)
-	if !strings.Contains(base, "lock") && !strings.Contains(base, "Lock") && !strings.Contains(base, "LOCK") {
+	base := name[strings.LastIndexByte(name, '/')+1:]
+	if !containsLock(base) {
 		return false
 	}
 	base = strings.ToLower(base)
+	// pnpm can keep one lockfile for each Git branch.
+	if strings.HasPrefix(base, "pnpm-lock.") && strings.HasSuffix(base, ".yaml") && len(base) > len("pnpm-lock..yaml") {
+		return true
+	}
 	for _, ext := range []string{".json", ".json5", ".yaml", ".yml", ".toml"} {
 		if stem, ok := strings.CutSuffix(base, ext); ok {
 			return len(stem) > len("-lock") && (strings.HasSuffix(stem, "-lock") || strings.HasSuffix(stem, ".lock"))
@@ -309,4 +372,13 @@ func LooksLikeLock(name string) bool {
 		}
 	}
 	return base == "lockfile"
+}
+
+func containsLock(s string) bool {
+	for i := 0; i+4 <= len(s); i++ {
+		if s[i]|0x20 == 'l' && strings.EqualFold(s[i:i+4], "lock") {
+			return true
+		}
+	}
+	return false
 }

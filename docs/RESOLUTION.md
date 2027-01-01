@@ -14,7 +14,7 @@ For end-to-end workflows that combine resolution-unit inventories with external 
 
 ## Reading the inventory
 
-The `multi-ecosystem-local-inputs-v2` rule set supports Maven, Gradle, npm, pnpm, Yarn, Bun, NuGet, Go, Python, Ruby, Pub, Cargo, Composer, Swift, Mix, sbt, Terraform/OpenTofu, Helm, dbt, Flyway and Liquibase with their own ownership rules. Since 2.0.0 the other entries in [supported package managers](PACKAGE_MANAGERS.md) form one unit for each directory. Check the rule set and `inventory_complete` before interpreting an empty inventory. For example, v2 enumerates [Cargo workspaces and lockfiles](CARGO_RESOLUTION.md) with or without a namespace rule. Earlier inventories cannot establish Cargo absence.
+The `multi-ecosystem-local-inputs-v2` rule set supports Maven, Gradle, npm, pnpm, Yarn, Bun, NuGet, Go, Python, Ruby, Pub, Cargo, Composer, Swift, Mix, sbt, Terraform/OpenTofu, Helm, dbt, Flyway and Liquibase with their own ownership rules. Since 2.0.0 the other entries in [supported package managers](PACKAGE_MANAGERS.md) form one unit for each directory. Conda and opam form one unit per manifest file. Check the rule set and `inventory_complete` before interpreting an empty inventory. For example, v2 enumerates [Cargo workspaces and lockfiles](CARGO_RESOLUTION.md) with or without a namespace rule. Earlier inventories cannot establish Cargo absence.
 
 See [Gradle inputs and solution groups](GRADLE_SOLUTION_INVENTORY.md), [Composer](COMPOSER_RESOLUTION.md) and [additional inputs](ADDITIONAL_RESOLUTION_INPUTS.md) for the supported forms. Some adapters always report partial coverage because evaluating build logic would require running inspected code.
 
@@ -41,7 +41,7 @@ Read `inventory_complete`, `unassigned`, unit coverage and reason codes before u
 
 ## Lockfile state
 
-Since 2.0.0 each unit has a `lockfile` object. It says whether the package manager supports a lockfile, whether the selected source contains one and, if not, where it would be. Flyway and Liquibase units omit it because migrations are not packages.
+Since 2.0.0 each unit has a `lockfile` object. It says whether the package manager supports a lockfile, whether the selected source contains one and, if not, where it would be. Flyway and Liquibase units omit it because migrations are not packages. Both `dircue map` and `dircue snapshot` need `--resolution-units` to include units.
 
 ```json
 "lockfile": {
@@ -67,22 +67,35 @@ Since 2.0.0 each unit has a `lockfile` object. It says whether the package manag
 
 An observed lockfile is present. Its content can still be stale or invalid. A workspace has one unit, so its members never appear as separate missing lockfiles. With separate lockfiles for each member, `state` is `observed` when any member has one, and `members_without_lockfile` and `expected_paths` name the others.
 
-| Reason | Effect |
-| --- | --- |
-| `disabled_by_setting`, `locking_enabled`, `locking_not_enabled` | Explain an absent lockfile. |
-| `package_manager_assumed` | No Node project file names a manager. Dircue uses the enclosing project's manager or npm. |
-| `members_without_lockfile` | Some members of an observed unit have no lockfile. |
-| `no_declared_dependencies`, `lockfile_not_supported`, `packages_config_lists_versions` | No lockfile is expected. |
-| `dependencies_unknown` | The manifest is a program, uses dynamic dependencies or could not be read. |
-| `package_manager_unknown`, `several_package_managers`, `other_manager_lockfile`, `other_manager_project` | More than one tool could own the project. |
-| `lockfile_location_configured`, `lockfile_settings_uninspected`, `rush_configuration_unresolved` | A setting can move or rename the lockfile. |
-| `ancestor_workspace_uninspected`, `ancestor_project`, `monorepo_tool_unevaluated`, `nested_lockfiles`, `workspace_root_unobserved`, `possible_owner_elsewhere`, `root_module_unconfirmed`, `competing_roots` | Another project can hold the lockfile. |
-| `unrecognized_lockfile_name` | A file next to the project is named like a lockfile but matches no rule. A plugin or another tool may have written it. |
-| `build_logic_uninspected` | Convention code can enable locking or move the lockfile. |
-| `vendored_source` | The project sits below a directory such as `vendor` or `third_party`. |
-| `inventory_incomplete`, `adapter_limit`, `git_subtree_ancestor_inputs_uninspected` | Not every relevant file was read. |
-| `expected_paths_truncated` | The list of expected paths is shortened. |
-| `lockfile_association_unresolved` | The npm and NuGet [lockfile module](LOCKFILES.md) could not tie the file to the project. |
+Gradle lockfile state covers the configurations of each project. `buildscript-gradle.lockfile` and `settings-gradle.lockfile` are unit inputs, but they lock plugins and do not count as the project's lockfile. Rye writes `requirements.lock` and `requirements-dev.lock`, and either one counts. A `pylock.toml` counts only when no other tool is configured or PDM selects that format, because other tools export it.
+
+NuGet units and [lockfile contexts](LOCKFILES.md) use the same static evaluation of project files. It follows property order, conditions and imports. A `NuGetLockFilePath` setting therefore changes the expected path, and a `packages.lock.json` that the project does not use is listed under `unassigned`. The unit inventory selects files by name. If the configured name does not look like a lockfile name, such as `locks/app.json`, the state is `indeterminate` even when the lockfile context can tell whether the file exists.
+
+Each answer other than a plain `missing` or `observed` names its reasons. A reason marked yes rules out `missing`. The others explain an answer without changing it.
+
+| Reason | Rules out `missing` | Meaning |
+| --- | --- | --- |
+| `disabled_by_setting` | no | A committed setting turns the lockfile off. |
+| `locking_enabled`, `locking_not_enabled`, `locking_unresolved` | no | Whether the project turns on Gradle or NuGet locking. It is unresolved when a condition or an import that dircue cannot evaluate decides. |
+| `package_manager_assumed` | no | No Node project file names a manager. Dircue uses the enclosing project's manager or npm. |
+| `expected_paths_truncated`, `paths_truncated` | no | The list was cut to 64 expected or 4096 observed paths. |
+| `members_without_lockfile` | n/a | Some members of an observed unit have no lockfile. `expected_paths` names them. |
+| `no_declared_dependencies`, `lockfile_not_supported`, `packages_config_lists_versions` | n/a | No lockfile is expected. |
+| `dependencies_unknown` | yes | The manifest is a program, uses dynamic dependencies or could not be read. |
+| `package_manager_unknown`, `several_package_managers`, `other_manager_lockfile`, `other_manager_project` | yes | Another tool could own the project. This includes a Deno configuration in or above a `package.json` that names no manager. |
+| `lockfile_uninspected` | yes | The lockfile is a symbolic link or was not read. A link never counts as observed. A regular file that was too large to read does, with this reason. |
+| `lockfile_location_configured` | yes | A setting moves or renames the lockfile. |
+| `lockfile_settings_uninspected`, `lockfile_settings_unresolved` | yes | A settings file was not read, or a setting uses a variable, an invalid value or spellings that disagree. |
+| `rush_configuration_unresolved` | yes | `rush.json` and `subspaces.json` do not settle which lockfile the project uses. |
+| `ancestor_workspace_uninspected`, `ancestor_project`, `monorepo_tool_unevaluated`, `nested_lockfiles`, `workspace_root_unobserved`, `possible_owner_elsewhere`, `root_module_unconfirmed`, `competing_roots` | yes | Another project can hold the lockfile. |
+| `unrecognized_lockfile_name` | yes | A file next to the project is named like a lockfile but matches no rule. A plugin or another tool may have written it. |
+| `build_logic_uninspected` | yes | Convention code can enable locking or move the lockfile. |
+| `vendored_source` | yes | The project sits below a directory such as `vendor` or `third_party`. |
+| `lockfile_association_unresolved` | yes | A lockfile exists but the files do not show that it belongs to this project alone. |
+| `expected_path_unknown` | yes | No single path follows from the files. |
+| `inventory_incomplete`, `adapter_limit`, `context_limit`, `git_subtree_ancestor_inputs_uninspected` | yes | Not every relevant file was read. |
+
+A snapshot can add the reasons for [missing parent inputs](SNAPSHOT_COMPARE.md), such as `parent_outside_inventory`. They rule out `missing` too.
 
 List each project that could commit a lockfile and has none:
 
@@ -93,7 +106,9 @@ dircue map --resolution-units --json . |
 
 Select a Git revision to ask what is committed. A directory scan also sees untracked and ignored files, so a lockfile that exists only on disk counts as observed there. Scan from the repository root. A directory scan of one workspace member cannot see the lockfile above it.
 
-Dircue does not install packages or generate lockfiles. The same page shows which other tools read each package manager, so you can pass a unit's `root` and `paths` to one of them.
+A tree ID does not say where the tree sits in a repository. With `--tree` and the ID of a subdirectory, dircue cannot know that parent workspaces and lockfiles exist. Pass a commit, or run dircue from the subdirectory.
+
+Dircue does not install packages or generate lockfiles. [Supported package managers](PACKAGE_MANAGERS.md) shows which other tools read each package manager, so you can pass a unit's `root` and `lockfile.paths` to one of them.
 
 ## Maven lookup and uncertainty
 
@@ -154,7 +169,7 @@ A selected `settings.gradle` or `settings.gradle.kts` creates a unit, even witho
 
 A build script can change what its own declarations resolve to. Forced versions, substitutions, component selection, dependency locking, exclusions on a configuration and unrecognized calls on a configuration record `gradle_build_logic_unresolved`. A loop, condition or other nested block inside `dependencies` records `gradle_declaration_unread`, because it can declare packages that the reader does not retain. So does one call that can name several packages, such as a list, a catalog bundle or a variable. A call that is retained without a usable coordinate, such as `project(":lib")`, records `gradle_dependency_unresolved` instead. Creating or reading a configuration, caching settings and an exclusion inside a single dependency leave the fingerprint complete.
 
-The `gradle-local-inputs-v1` adapter selects settings, member build scripts, root and member `gradle.properties`, `gradle.lockfile` and `gradle/dependency-locks/*.lockfile`. Root `gradle/wrapper/gradle-wrapper.properties` and `gradle/*.versions.toml` also contribute. A change to the default `gradle/libs.versions.toml` catalog therefore reaches the whole owning unit. A selected path under a root’s `buildSrc/` qualifies that build even when the convention code has no build script. Custom catalog wiring, included builds, applied scripts, settings `buildscript` or `dependencyResolutionManagement` blocks, plugins and computed build logic remain qualified. The reader never runs Gradle or reads user settings outside the selected source.
+The `gradle-local-inputs-v2` adapter selects settings, member build scripts, root and member `gradle.properties`, `gradle.lockfile`, `buildscript-gradle.lockfile`, `settings-gradle.lockfile` and `gradle/dependency-locks/*.lockfile`. Root `gradle/wrapper/gradle-wrapper.properties` and `gradle/*.versions.toml` also contribute. Readers accept both `v1` and `v2` units; comparing a `v1` unit with a `v2` unit reports `incompatible_rules` rather than changed inputs. A change to the default `gradle/libs.versions.toml` catalog therefore reaches the whole owning unit. A selected path under a root’s `buildSrc/` qualifies that build even when the convention code has no build script. Custom catalog wiring, included builds, applied scripts, settings `buildscript` or `dependencyResolutionManagement` blocks, plugins and computed build logic remain qualified. The reader never runs Gradle or reads user settings outside the selected source.
 
 `gradle_dependencies` retains the configuration name, literal coordinate or `libs.*` accessor, declaration kind, evidence path and state. For example, `testImplementation(platform("org.example:base:3"))` retains the literal configuration and platform kind. Constraints are distinct from direct dependencies. The adapter does not infer Maven scopes or optionality. Kotlin literal calls such as `"implementation"("org.example:base:3")` preserve the configuration. The default catalog supports literal versions, `version.ref` and rich constraints using `strictly`, `require`, `prefer` and `reject`. Missing versions, colliding accessors, unknown aliases and computed or conditional calls cannot establish unconditional declarations.
 

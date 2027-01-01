@@ -1,6 +1,8 @@
 package resolution
 
 import (
+	"bytes"
+	"context"
 	"path"
 	"regexp"
 	"slices"
@@ -22,7 +24,12 @@ const (
 	unknownManager    = "unknown"
 	// A Gradle or pnpm build can expect one lockfile for each member.
 	maxExpectedLocks = 64
+	maxObservedLocks = 4096
 )
+
+// nugetStepsPerWork lets a repository with a thousand projects share property
+// and package version files of several thousand lines.
+const nugetStepsPerWork = 100
 
 // lockSlot is one place where the package manager would write a lockfile.
 type lockSlot struct {
@@ -33,17 +40,48 @@ type lockSlot struct {
 
 // lockEvidence collects what one unit shows. Doubts are reasons that the
 // lockfile could exist somewhere else. Each one rules out "missing". Notes
-// explain an absent lockfile without changing the state.
+// explain an absent lockfile without changing the state. Remarks qualify an
+// observed one.
 type lockEvidence struct {
 	manager string
 	support ecosystems.Support
 	slots   []lockSlot
 	doubts  []string
 	notes   []string
+	remarks []string
+	// split means that each workspace member keeps a lockfile of its own.
+	split bool
 }
 
-func (e *lockEvidence) doubt(reason string) { e.doubts = append(e.doubts, reason) }
-func (e *lockEvidence) note(reason string)  { e.notes = append(e.notes, reason) }
+func (e *lockEvidence) doubt(reason string)  { e.doubts = append(e.doubts, reason) }
+func (e *lockEvidence) note(reason string)   { e.notes = append(e.notes, reason) }
+func (e *lockEvidence) remark(reason string) { e.remarks = append(e.remarks, reason) }
+
+// flag reads a boolean setting. A value that cannot be determined is a doubt.
+func (e *lockEvidence) flag(s setting, unset bool) bool {
+	value, known := s.flag()
+	if !known {
+		e.doubt("lockfile_settings_unresolved")
+	}
+	if !s.set || !known {
+		return unset
+	}
+	return value
+}
+
+// see adds an existing lockfile to a slot. A symbolic link shows neither that
+// its target exists nor that it is a lockfile. A file that was too large to read
+// is still there.
+func (e *lockEvidence) see(s *lockSlot, f AdapterFile) {
+	switch {
+	case f.Status == "nonregular":
+		e.doubt("lockfile_uninspected")
+		return
+	case f.Status != "complete":
+		e.remark("lockfile_uninspected")
+	}
+	s.observed = append(s.observed, f.Path)
+}
 
 // observation reduces the evidence to one state. "missing" needs a supported
 // lockfile, a declared dependency and no doubt about the location.
@@ -77,6 +115,7 @@ func (e *lockEvidence) observation() *mapdoc.ResolutionLockfile {
 	case len(o.Paths) > 0:
 		o.State = lockObserved
 		o.ExpectedPaths = append([]string{}, declared...)
+		o.Reasons = append(o.Reasons, e.remarks...)
 		if len(declared) > 0 {
 			o.Reasons = append(o.Reasons, "members_without_lockfile")
 			o.Reasons = append(o.Reasons, e.doubts...)
@@ -93,6 +132,9 @@ func (e *lockEvidence) observation() *mapdoc.ResolutionLockfile {
 		if e.support == ecosystems.Unknown {
 			o.Reasons = append(o.Reasons, "package_manager_unknown")
 		}
+		if len(o.Reasons) == 0 {
+			o.Reasons = append(o.Reasons, "expected_path_unknown")
+		}
 	default:
 		o.State = lockMissing
 	}
@@ -100,12 +142,26 @@ func (e *lockEvidence) observation() *mapdoc.ResolutionLockfile {
 		o.Reasons = append(o.Reasons, e.notes...)
 	}
 	o.ExpectedPaths = unique(o.ExpectedPaths)
-	if len(o.ExpectedPaths) > maxExpectedLocks {
-		o.ExpectedPaths = o.ExpectedPaths[:maxExpectedLocks]
-		o.Reasons = append(o.Reasons, "expected_paths_truncated")
-	}
 	o.Reasons = unique(o.Reasons)
 	return o
+}
+
+// boundLockfiles shortens long path lists after every check has used them.
+func boundLockfiles(units []Unit) {
+	for i := range units {
+		l := units[i].Lockfile
+		if l == nil {
+			continue
+		}
+		if len(l.ExpectedPaths) > maxExpectedLocks {
+			l.ExpectedPaths = slices.Clone(l.ExpectedPaths[:maxExpectedLocks])
+			l.Reasons = unique(append(l.Reasons, "expected_paths_truncated"))
+		}
+		if len(l.Paths) > maxObservedLocks {
+			l.Paths = slices.Clone(l.Paths[:maxObservedLocks])
+			l.Reasons = unique(append(l.Reasons, "paths_truncated"))
+		}
+	}
 }
 
 // qualifyLockfile withdraws answers that depend on having seen every file. An
@@ -135,8 +191,10 @@ func QualifyLockfiles(r *Fragment, reason string) {
 
 // questionMissing withdraws a missing lockfile next to a file that is named like
 // one but matches no rule. Plugins such as gradle-consistent-versions write
-// their own lockfile in place of the one that the build tool supports.
-func questionMissing(r *Fragment) {
+// their own lockfile in place of the one that the build tool supports. Names
+// from cutoff on were left out of the inventory, so any directory that could
+// hold one is in doubt too.
+func questionMissing(r *Fragment, cutoff string, omitted bool) {
 	const reason = "unrecognized_lockfile_name"
 	dirs := map[string]bool{}
 	for _, u := range r.Unassigned {
@@ -144,13 +202,26 @@ func questionMissing(r *Fragment) {
 			dirs[path.Dir(u.Path)] = true
 		}
 	}
-	if len(dirs) == 0 {
+	if len(dirs) == 0 && !omitted {
 		return
+	}
+	hidden := func(dir string) bool {
+		// "\xff" sorts after every name in the directory.
+		return omitted && (dir == "." || dir+"/\xff" >= cutoff)
 	}
 	for i := range r.Units {
 		u := &r.Units[i]
-		if l := u.Lockfile; l != nil && l.State == lockMissing && (dirs[u.Root] || slices.ContainsFunc(l.ExpectedPaths, func(p string) bool { return dirs[path.Dir(p)] })) {
+		l := u.Lockfile
+		if l == nil || l.State != lockMissing {
+			continue
+		}
+		near := func(found func(string) bool) bool {
+			return found(u.Root) || slices.ContainsFunc(l.ExpectedPaths, func(p string) bool { return found(path.Dir(p)) })
+		}
+		if near(func(dir string) bool { return dirs[dir] }) {
 			qualifyLockfile(u, reason)
+		} else if near(hidden) {
+			qualifyLockfile(u, "inventory_incomplete")
 		}
 	}
 }
@@ -196,10 +267,33 @@ func (a *adapterInventory) observeLockfile(p *adapterPlan) {
 			e = a.catalogLock(p, m)
 		}
 	}
-	for _, reason := range []string{"ancestor_workspace_uninspected", "competing_roots"} {
-		if slices.Contains(p.unit.ReasonCodes, reason) {
-			e.doubt(reason)
+	if p.unit.Coverage.LocalMembership == "partial" {
+		switch p.unit.Ecosystem {
+		case "npm", "yarn", "pnpm", "bun", "cargo", "python", "pub":
+			// A member that was not found or read could declare a dependency.
+			for i := range e.slots {
+				e.slots[i].needs = widen(e.slots[i].needs, dependenciesUnknown)
+			}
 		}
+	}
+	for _, code := range p.unit.ReasonCodes {
+		switch code {
+		case "ancestor_workspace_uninspected", "competing_roots":
+			e.doubt(code)
+		case "nested_lock_ownership":
+			if !e.split {
+				e.doubt("nested_lockfiles")
+			}
+		case "conflicting_package_manager":
+			e.doubt("other_manager_lockfile")
+		}
+	}
+	if a.local[p.root()] {
+		// Another project uses this one by path and locks its dependencies.
+		e.doubt("possible_owner_elsewhere")
+	}
+	if len(a.unreadRoots) > 0 && a.above("unread", p.unit.Root, func(dir string) bool { return a.unreadRoots[dir] }) {
+		e.doubt("ancestor_workspace_uninspected")
 	}
 	if vendored(p.unit.Root) {
 		e.doubt("vendored_source")
@@ -210,6 +304,14 @@ func (a *adapterInventory) observeLockfile(p *adapterPlan) {
 		for _, name := range s.expected {
 			if _, omitted := a.limits.Omitted[AdapterGroup(name)]; omitted {
 				e.doubt("inventory_incomplete")
+			}
+			if f, exists := a.shared[name]; exists && len(s.observed) == 0 {
+				// The file is there, but this unit does not own it.
+				if f.Status == "nonregular" {
+					e.doubt("lockfile_uninspected")
+				} else {
+					e.doubt("lockfile_association_unresolved")
+				}
 			}
 		}
 	}
@@ -237,14 +339,30 @@ func vendored(dir string) bool {
 
 // slot describes a lockfile beside one manifest directory. Only files that the
 // unit already owns count as observed.
-func (p *adapterPlan) slot(dir string, needs dependencyFact, expected string, others ...string) lockSlot {
+func (a *adapterInventory) slot(p *adapterPlan, e *lockEvidence, dir string, needs dependencyFact, expected string, others ...string) lockSlot {
 	s := lockSlot{needs: needs, expected: []string{path.Join(dir, expected)}}
 	for _, name := range append([]string{expected}, others...) {
 		if target := path.Join(dir, name); p.inputs[target] != nil {
-			s.observed = append(s.observed, target)
+			e.see(&s, a.files[target])
 		}
 	}
 	return s
+}
+
+// findLocal records each project that another project uses by path.
+func (a *adapterInventory) findLocal(plans []*adapterPlan) {
+	a.local = map[string]bool{}
+	for _, p := range plans {
+		for _, link := range p.unit.Relationships {
+			switch link.Kind {
+			case "local-path-dependency", "composer-path-repository", "local-package-dependency", "uv-source-path", "uv-local-dependency",
+				"python-path-dependency", "pub-path-dependency", "mix-path-dependency":
+				if !slices.Contains(p.unit.Members, link.To) {
+					a.local[link.To] = true
+				}
+			}
+		}
+	}
 }
 
 var nodeLocks = map[string][]string{
@@ -261,12 +379,11 @@ func (a *adapterInventory) nodeLock(p *adapterPlan) lockEvidence {
 	}
 	if lock, listed := a.rushLock(root); listed {
 		e.manager = "rush"
-		slot := lockSlot{needs: needs, expected: []string{lock.path}}
-		if a.adopt(p, lock.path, "lockfile") {
-			slot.observed = slot.expected
-		}
-		if lock.guess {
+		slot := lockSlot{needs: needs}
+		if lock == "" {
 			e.doubt("rush_configuration_unresolved")
+		} else if slot.expected = []string{lock}; a.adopt(p, lock, "lockfile") {
+			e.see(&slot, a.files[lock])
 		}
 		e.slots = []lockSlot{slot}
 		return e
@@ -280,11 +397,14 @@ func (a *adapterInventory) nodeLock(p *adapterPlan) lockEvidence {
 		// Nothing in the project names a manager. An enclosing project is
 		// the best evidence.
 		e.note("package_manager_assumed")
-		manager = a.nodeManagerAbove(root)
-		e.manager = manager
+		e.manager = a.nodeManagerAbove(&e, root)
+		if a.denoProject(root) {
+			// Deno can install the packages and lock them in deno.lock.
+			e.doubt("other_manager_project")
+		}
 	}
-	names := nodeLocks[manager]
-	e.slots = []lockSlot{p.slot(root, needs, names[0], names[1:]...)}
+	names := nodeLocks[e.manager]
+	e.slots = []lockSlot{a.slot(p, &e, root, needs, names[0], names[1:]...)}
 	if a.angularProject(root) {
 		// The workspace root installs its libraries. Their own manifests only
 		// describe what gets published.
@@ -294,12 +414,12 @@ func (a *adapterInventory) nodeLock(p *adapterPlan) lockEvidence {
 		// The project that uses the package holds packages-lock.json.
 		e.doubt("possible_owner_elsewhere")
 	}
-	split := a.nodeLockSettings(p, &e, pkg)
+	a.nodeLockSettings(p, &e, pkg)
 	if !pkg.workspace && (len(pkg.workspaceRefs) > 0 || pkg.catalogRefs) {
 		e.doubt("workspace_root_unobserved")
 	}
-	for _, roles := range p.inputs {
-		if roles["nested-lock"] && !split {
+	for name, roles := range p.inputs {
+		if roles["nested-lock"] && !(e.split && path.Base(name) == "pnpm-lock.yaml") {
 			e.doubt("nested_lockfiles")
 		}
 		if roles["conflicting-lock"] {
@@ -315,12 +435,32 @@ func (a *adapterInventory) nodeLock(p *adapterPlan) lockEvidence {
 	return e
 }
 
-// nodeManagerAbove returns the manager of the nearest enclosing project.
-func (a *adapterInventory) nodeManagerAbove(dir string) string {
+// denoProject reports whether a Deno configuration sits in or above a directory.
+func (a *adapterInventory) denoProject(root string) bool {
+	config := func(dir string) bool {
+		_, plain := a.shared[path.Join(dir, "deno.json")]
+		_, comments := a.shared[path.Join(dir, "deno.jsonc")]
+		return plain || comments
+	}
+	return config(root) || a.above("deno", root, config)
+}
+
+// nodeManagerAbove returns the manager of the project itself when its settings
+// show one, or that of the nearest enclosing project.
+func (a *adapterInventory) nodeManagerAbove(e *lockEvidence, dir string) string {
+	// Only Yarn reads these files.
+	if a.has(path.Join(dir, ".yarnrc.yml")) || a.has(path.Join(dir, ".yarnrc")) {
+		return "yarn"
+	}
 	for dir != "." {
 		dir = path.Dir(dir)
 		if a.lockWork--; a.lockWork < 0 {
 			break
+		}
+		if a.has(path.Join(dir, "pnpm-workspace.yaml")) {
+			// pnpm runs from the workspace, whose patterns leave this project out.
+			e.doubt("possible_owner_elsewhere")
+			return "pnpm"
 		}
 		if n, ok := a.node[path.Join(dir, "package.json")]; ok && !n.unsupportedManager {
 			return n.manager
@@ -333,64 +473,149 @@ func (a *adapterInventory) nodeManagerAbove(dir string) string {
 // lockfile. Classic Yarn has no option that moves it.
 var yarnLockOff = regexp.MustCompile(`(?m)^[ \t]*"?--([a-z]+\.)?(no|pure)-lockfile"?([ \t]+"?true"?)?[ \t\r]*$`)
 
+// yarnConfig is what one .yarnrc.yml or .yarnrc says about the lockfile.
+type yarnConfig struct {
+	name   setting
+	off    bool
+	unread bool
+}
+
+func (a *adapterInventory) yarnConfig(name string) yarnConfig {
+	if c, known := a.yarn[name]; known {
+		return c
+	}
+	var c yarnConfig
+	text, ok := a.text(name)
+	switch {
+	case !ok:
+		c.unread = true
+	case path.Base(name) == ".yarnrc":
+		c.off = yarnLockOff.MatchString(text)
+	case strings.TrimSpace(text) != "":
+		doc, readable := a.yamlMapping(name)
+		c.unread = !readable
+		if raw, present := doc["lockfileFilename"]; present {
+			value, isText := raw.(string)
+			c.name = newSetting(value)
+			c.name.unresolved = c.name.unresolved || !isText
+		}
+	}
+	if a.yarn == nil {
+		a.yarn = map[string]yarnConfig{}
+	}
+	a.yarn[name] = c
+	return c
+}
+
 // nodeLockSettings applies committed settings that turn a lockfile off, rename
-// it or split it across workspace members. It reports a split.
-func (a *adapterInventory) nodeLockSettings(p *adapterPlan, e *lockEvidence, pkg nodePackage) bool {
+// it or split it across workspace members.
+func (a *adapterInventory) nodeLockSettings(p *adapterPlan, e *lockEvidence, pkg nodePackage) {
 	root := p.unit.Root
-	npmrc, _ := a.text(path.Join(root, ".npmrc"))
-	switch p.unit.Ecosystem {
+	// open returns a settings file and doubts the answer if it was not read.
+	open := func(base string) []byte {
+		name := path.Join(root, base)
+		text, ok := a.text(name)
+		if !ok && a.has(name) {
+			e.doubt("lockfile_settings_uninspected")
+		}
+		return []byte(text)
+	}
+	switch e.manager {
 	case "npm":
-		if v, ok := iniSetting([]byte(npmrc), "packagelock"); ok && v == "false" {
+		if !e.flag(iniSetting(open(".npmrc"), "packagelock"), true) {
 			e.note("disabled_by_setting")
 		}
 	case "yarn":
-		if text, ok := a.text(path.Join(root, ".yarnrc.yml")); ok && strings.Contains(text, "lockfileFilename") {
-			e.doubt("lockfile_location_configured")
-		}
-		if text, ok := a.text(path.Join(root, ".yarnrc")); ok && yarnLockOff.MatchString(text) {
-			e.note("disabled_by_setting")
+		// Yarn merges the settings of every enclosing directory. The nearest wins.
+		named := false
+		for dir := root; ; dir = path.Dir(dir) {
+			for _, base := range []string{".yarnrc.yml", ".yarnrc"} {
+				name := path.Join(dir, base)
+				if !a.has(name) {
+					continue
+				}
+				c := a.yarnConfig(name)
+				if c.unread {
+					e.doubt("lockfile_settings_uninspected")
+				}
+				if c.off {
+					e.note("disabled_by_setting")
+				}
+				if c.name.unresolved && !named {
+					e.doubt("lockfile_settings_unresolved")
+				} else if c.name.set && !named && c.name.value != "yarn.lock" {
+					e.doubt("lockfile_location_configured")
+				}
+				named = named || c.name.set
+			}
+			if a.lockWork--; dir == "." || a.lockWork < 0 {
+				break
+			}
 		}
 	case "pnpm":
-		workspace, readable := a.yamlMapping(path.Join(root, "pnpm-workspace.yaml"))
-		if !readable {
-			e.doubt("lockfile_location_configured")
-		}
-		setting := func(key string) string {
-			if v, ok := yamlSetting(workspace, key); ok {
-				return v
+		npmrc := open(".npmrc")
+		var workspace map[string]any
+		if text := open("pnpm-workspace.yaml"); len(bytes.TrimSpace(text)) > 0 {
+			var readable bool
+			if workspace, readable = a.yamlMapping(path.Join(root, "pnpm-workspace.yaml")); !readable {
+				e.doubt("lockfile_settings_uninspected")
 			}
-			v, _ := iniSetting([]byte(npmrc), key)
-			return v
 		}
-		if setting("lockfile") == "false" {
+		option := func(key string) setting {
+			if s := yamlSetting(workspace, key); s.set {
+				return s
+			}
+			return iniSetting(npmrc, key)
+		}
+		if !e.flag(option("lockfile"), true) {
 			e.note("disabled_by_setting")
 		}
-		if setting("lockfiledir") != "" || setting("gitbranchlockfile") == "true" {
+		if dir := option("lockfiledir"); dir.unresolved {
+			e.doubt("lockfile_settings_unresolved")
+		} else if dir.set && path.Clean(dir.value) != "." {
 			e.doubt("lockfile_location_configured")
 		}
-		if setting("sharedworkspacelockfile") == "false" && pkg.workspace {
+		if e.flag(option("gitbranchlockfile"), false) {
+			e.doubt("lockfile_location_configured")
+		}
+		if pkg.workspace && !e.flag(option("sharedworkspacelockfile"), true) {
+			e.split = true
 			e.slots = nil
 			for _, m := range p.unit.Members {
-				e.slots = append(e.slots, p.slot(path.Dir(m), a.node[m].needs, "pnpm-lock.yaml"))
+				e.slots = append(e.slots, a.slot(p, e, path.Dir(m), a.node[m].needs, "pnpm-lock.yaml"))
 			}
-			return true
+		}
+	case "bun":
+		text := open("bunfig.toml")
+		doc, err := declarations.ValidateTOML(text)
+		if err != nil {
+			e.doubt("lockfile_settings_uninspected")
+		}
+		install, _ := doc["install"].(map[string]any)
+		lock, _ := install["lockfile"].(map[string]any)
+		switch save := lock["save"].(type) {
+		case nil:
+		case bool:
+			if !save {
+				e.note("disabled_by_setting")
+			}
+		default:
+			e.doubt("lockfile_settings_unresolved")
+		}
+		if lock["path"] != nil || lock["savePath"] != nil {
+			e.doubt("lockfile_location_configured")
 		}
 	}
-	return false
 }
 
 // rushConfig maps each project directory in rush.json to the lockfile that it
-// shares. Rush keeps lockfiles below common/config, never beside a project.
-type rushConfig map[string]rushLockfile
+// shares. Rush keeps lockfiles below common/config, never beside a project. An
+// empty path means that the files do not settle which one.
+type rushConfig map[string]string
 
-type rushLockfile struct {
-	path string
-	// guess means that rush.json does not name one supported manager.
-	guess bool
-}
-
-// angularProject reports whether the nearest enclosing angular.json lists root
-// as one of its projects. It assumes so when that file cannot be read.
+// angularProject reports whether the nearest enclosing angular.json lists root,
+// or a directory above it, as one of its projects. A library can have further
+// entry points below its root. It assumes so when that file cannot be read.
 func (a *adapterInventory) angularProject(root string) bool {
 	for dir := root; dir != "."; {
 		dir = path.Dir(dir)
@@ -409,7 +634,15 @@ func (a *adapterInventory) angularProject(root string) bool {
 			}
 			a.angular[name] = roots
 		}
-		return roots == nil || roots[root]
+		if roots == nil {
+			return true
+		}
+		for d := root; d != dir; d = path.Dir(d) {
+			if a.lockWork--; a.lockWork < 0 || roots[d] {
+				return true
+			}
+		}
+		return false
 	}
 	return false
 }
@@ -425,8 +658,12 @@ func (a *adapterInventory) readAngular(name string) map[string]bool {
 		if a.lockWork--; a.lockWork < 0 {
 			return nil
 		}
-		project, _ := item.(map[string]any)
-		if root, ok := project["root"].(string); ok {
+		// A project is an object, or the directory of its own project.json.
+		root, ok := item.(string)
+		if project, object := item.(map[string]any); object {
+			root, ok = project["root"].(string)
+		}
+		if ok {
 			roots[path.Join(path.Dir(name), root)] = true
 		}
 	}
@@ -435,7 +672,7 @@ func (a *adapterInventory) readAngular(name string) map[string]bool {
 
 // rushLock finds the shared lockfile when an enclosing rush.json lists a
 // project.
-func (a *adapterInventory) rushLock(root string) (rushLockfile, bool) {
+func (a *adapterInventory) rushLock(root string) (string, bool) {
 	for dir := root; dir != "."; {
 		dir = path.Dir(dir)
 		if a.lockWork--; a.lockWork < 0 {
@@ -456,8 +693,10 @@ func (a *adapterInventory) rushLock(root string) (rushLockfile, bool) {
 		lock, listed := config[root]
 		return lock, listed
 	}
-	return rushLockfile{}, false
+	return "", false
 }
+
+var rushSubspace = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 func (a *adapterInventory) readRush(name string) rushConfig {
 	config, dir := rushConfig{}, path.Dir(name)
@@ -465,15 +704,31 @@ func (a *adapterInventory) readRush(name string) rushConfig {
 	if err != nil {
 		return config
 	}
-	shared := rushLockfile{guess: true}
-	for field, base := range map[string]string{"pnpmVersion": "pnpm-lock.yaml", "yarnVersion": "yarn.lock", "npmVersion": "npm-shrinkwrap.json"} {
-		if doc[field] == nil {
+	// Rush requires exactly one package manager.
+	shared, managers := "", 0
+	for _, m := range []struct{ field, lock string }{{"pnpmVersion", "pnpm-lock.yaml"}, {"npmVersion", "npm-shrinkwrap.json"}, {"yarnVersion", "yarn.lock"}} {
+		value, present := doc[m.field]
+		if version, ok := value.(string); ok && version == "" || !present {
 			continue
 		}
-		shared = rushLockfile{path: path.Join(dir, "common/config/rush", base), guess: shared.path != ""}
+		managers++
+		shared = path.Join(dir, "common/config/rush", m.lock)
 	}
-	if shared.path == "" {
-		shared.path = path.Join(dir, "common/config/rush/pnpm-lock.yaml")
+	if managers != 1 {
+		shared = ""
+	}
+	// A subspace name counts only when the subspace configuration is enabled and
+	// lists it. A split workspace keeps its files in the project.
+	enabled, known := false, true
+	subspaces := []any{"default"}
+	if file := path.Join(dir, "common/config/rush/subspaces.json"); a.has(file) {
+		settings, err := declarations.ValidateJSONC(a.files[file].Data)
+		enabled, known = settings["subspacesEnabled"].(bool)
+		known = known && err == nil && settings["splitWorkspaceCompatibility"] != true
+		names, _ := settings["subspaceNames"].([]any)
+		subspaces = append(subspaces, names...)
+	} else if _, omitted := a.limits.Omitted["node"]; omitted {
+		known = false
 	}
 	projects, _ := doc["projects"].([]any)
 	for _, item := range projects {
@@ -483,18 +738,25 @@ func (a *adapterInventory) readRush(name string) rushConfig {
 		project, _ := item.(map[string]any)
 		folder, _ := project["projectFolder"].(string)
 		root := path.Join(dir, folder)
-		if folder == "" || !ValidPath(root) {
+		if _, below := relativeUnder(dir, root); folder == "" || !below || root == dir || !ValidPath(root) {
 			continue
 		}
 		lock := shared
-		// A subspace keeps its own lockfile in another directory.
-		space, named := project["subspaceName"].(string)
-		if !named {
-			space = "default"
+		space := "default"
+		if value, named := project["subspaceName"]; named {
+			space, _ = value.(string)
 		}
-		subspace := path.Join(dir, "common/config/subspaces", space, "pnpm-lock.yaml")
-		if (named || a.has(subspace)) && ValidPath(subspace) {
-			lock.path = subspace
+		switch {
+		case lock == "" || !known || !rushSubspace.MatchString(space) || enabled && !slices.Contains(subspaces, any(space)):
+			lock = ""
+		case enabled:
+			lock = path.Join(dir, "common/config/subspaces", space, path.Base(shared))
+		case !a.has(shared) && a.has(path.Join(dir, "common/config/subspaces", space, path.Base(shared))):
+			// The lockfile is where only an enabled subspace would keep it.
+			lock = ""
+		}
+		if _, repeated := config[root]; repeated {
+			lock = ""
 		}
 		config[root] = lock
 	}
@@ -512,19 +774,25 @@ func (a *adapterInventory) cargoLock(p *adapterPlan) lockEvidence {
 					e.doubt("workspace_root_unobserved")
 				}
 				fact = keyFact(doc, "dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies",
-					"target.*.dependencies", "target.*.dev-dependencies", "target.*.build-dependencies")
+					"target.*.dependencies", "target.*.dev-dependencies", "target.*.dev_dependencies", "target.*.build-dependencies", "target.*.build_dependencies")
 			}
 		}
 		needs = widen(needs, fact)
 	}
-	e.slots = []lockSlot{p.slot(p.unit.Root, needs, "Cargo.lock")}
+	e.slots = []lockSlot{a.slot(p, &e, p.unit.Root, needs, "Cargo.lock")}
 	for name, roles := range p.inputs {
 		if !roles["cargo-config"] {
 			continue
 		}
 		doc, err := declarations.ValidateTOML(a.files[name].Data)
-		if resolver, _ := doc["resolver"].(map[string]any); err != nil || resolver["lockfile-path"] != nil {
-			e.doubt("lockfile_location_configured")
+		if err != nil || a.files[name].Status != "complete" {
+			e.doubt("lockfile_settings_uninspected")
+		}
+		resolver, _ := doc["resolver"].(map[string]any)
+		for key := range resolver {
+			if settingKey(key) == "lockfilepath" {
+				e.doubt("lockfile_location_configured")
+			}
 		}
 	}
 	if slices.Contains(p.unit.ReasonCodes, "workspace_root_uninspected") {
@@ -547,9 +815,18 @@ func cargoInherits(doc map[string]any) bool {
 	if pkg["workspace"] != nil || inherited(pkg) {
 		return true
 	}
-	for _, section := range []string{"dependencies", "dev-dependencies", "build-dependencies"} {
-		if deps, _ := doc[section].(map[string]any); inherited(deps) {
-			return true
+	tables := []any{doc}
+	if targets, ok := doc["target"].(map[string]any); ok {
+		for _, table := range targets {
+			tables = append(tables, table)
+		}
+	}
+	for _, table := range tables {
+		sections, _ := table.(map[string]any)
+		for _, section := range []string{"dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies"} {
+			if deps, _ := sections[section].(map[string]any); inherited(deps) {
+				return true
+			}
 		}
 	}
 	lints, _ := doc["lints"].(map[string]any)
@@ -563,14 +840,15 @@ func (a *adapterInventory) composerLock(p *adapterPlan) lockEvidence {
 	needs := dependenciesUnknown
 	if f := a.files[p.root()]; f.Status == "complete" {
 		if doc, err := declarations.ValidateJSON(f.Data); err == nil {
-			needs = keyFact(without(doc, "require", composerPlatform.MatchString), "require")
-			needs = widen(needs, keyFact(without(doc, "require-dev", composerPlatform.MatchString), "require-dev"))
+			// PHP writes an empty table as an empty list.
+			needs = stringFact(without(doc, "require", composerPlatform.MatchString), dependenciesNone, "require")
+			needs = widen(needs, stringFact(without(doc, "require-dev", composerPlatform.MatchString), dependenciesNone, "require-dev"))
 			if config, _ := doc["config"].(map[string]any); config["lock"] == false {
 				e.note("disabled_by_setting")
 			}
 		}
 	}
-	e.slots = []lockSlot{p.slot(p.unit.Root, needs, "composer.lock")}
+	e.slots = []lockSlot{a.slot(p, &e, p.unit.Root, needs, "composer.lock")}
 	return e
 }
 
@@ -581,8 +859,11 @@ func isPythonItself(name string) bool { return strings.EqualFold(name, "python")
 func pythonDependencies(doc map[string]any) dependencyFact {
 	fact := keyFact(doc, "project.dependencies", "project.optional-dependencies.*", "dependency-groups.*",
 		"tool.uv.dev-dependencies", "tool.pdm.dev-dependencies.*", "tool.poetry.dev-dependencies", "tool.poetry.group.*.dependencies",
-		"tool.rye.dev-dependencies", "tool.pixi.dependencies", "tool.pixi.pypi-dependencies", "tool.pixi.feature.*.dependencies", "tool.pixi.feature.*.pypi-dependencies")
+		"tool.rye.dev-dependencies")
 	tool, _ := doc["tool"].(map[string]any)
+	if pixi, ok := tool["pixi"].(map[string]any); ok {
+		fact = widen(fact, keyFact(pixi, ecosystems.ByID("pixi").Keys...))
+	}
 	if poetry, ok := tool["poetry"].(map[string]any); ok {
 		fact = widen(fact, keyFact(without(poetry, "dependencies", isPythonItself), "dependencies"))
 	}
@@ -597,45 +878,102 @@ func pythonDependencies(doc map[string]any) dependencyFact {
 	return fact
 }
 
-var pythonTools = []struct{ id, lock string }{{"uv", "uv.lock"}, {"poetry", "poetry.lock"}, {"pdm", "pdm.lock"}, {"pixi", "pixi.lock"}, {"rye", "requirements.lock"}}
+var pythonTools = []struct{ id, lock string }{{"uv", "uv.lock"}, {"poetry", "poetry.lock"}, {"pdm", "pdm.lock"}, {"pixi", "pixi.lock"}, {"rye", ryeLocks[0]}}
+
+// Rye writes one file for all dependencies and one without the development group.
+var ryeLocks = []string{"requirements.lock", "requirements-dev.lock"}
+
+// pythonProject is what one pyproject.toml shows about its package manager.
+type pythonProject struct {
+	needs        dependencyFact
+	configured   map[string]bool
+	ryeWorkspace bool
+	// pdmPylock means that PDM writes pylock.toml.
+	pdmPylock bool
+	// inherits means that a source comes from a uv workspace root.
+	inherits bool
+}
+
+func (a *adapterInventory) pythonProject(name string) pythonProject {
+	if p, known := a.pyprojects[name]; known {
+		return p
+	}
+	p := pythonProject{configured: map[string]bool{}}
+	text, ok := a.text(name)
+	doc, err := declarations.ValidateTOML([]byte(text))
+	if ok && err == nil {
+		p.needs = pythonDependencies(doc)
+		tool, _ := doc["tool"].(map[string]any)
+		for _, t := range pythonTools {
+			_, p.configured[t.id] = tool[t.id].(map[string]any)
+		}
+		uv, _ := tool["uv"].(map[string]any)
+		if uv["managed"] == false {
+			p.configured["uv"] = false
+		}
+		if sources, _ := uv["sources"].(map[string]any); uv["workspace"] == nil {
+			for _, value := range sources {
+				// One source, or a list of sources with markers.
+				entries, several := value.([]any)
+				if !several {
+					entries = []any{value}
+				}
+				for _, entry := range entries {
+					table, _ := entry.(map[string]any)
+					p.inherits = p.inherits || table["workspace"] == true
+				}
+			}
+		}
+		rye, _ := tool["rye"].(map[string]any)
+		p.ryeWorkspace = rye["workspace"] != nil
+		pdm, _ := tool["pdm"].(map[string]any)
+		lock, _ := pdm["lock"].(map[string]any)
+		p.pdmPylock = lock["format"] == "pylock"
+	}
+	if a.pyprojects == nil {
+		a.pyprojects = map[string]pythonProject{}
+	}
+	a.pyprojects[name] = p
+	return p
+}
 
 func (a *adapterInventory) pythonLock(p *adapterPlan) lockEvidence {
 	name, root := p.root(), p.unit.Root
 	switch base := path.Base(name); base {
 	case "Pipfile":
 		e := lockEvidence{manager: "pipenv", support: ecosystems.Default}
-		e.slots = []lockSlot{p.slot(root, a.pipfileFact(name), "Pipfile.lock")}
+		needs, moved := a.readPipfile(name)
+		if moved {
+			e.doubt("lockfile_location_configured")
+		}
+		e.slots = []lockSlot{a.slot(p, &e, root, needs, "Pipfile.lock")}
 		return e
 	case "pyproject.toml", "setup.py", "setup.cfg":
 	default:
 		return lockEvidence{manager: "pip", support: ecosystems.None}
 	}
-	var tool map[string]any
+	var project pythonProject
 	needs := dependenciesNone
 	for _, m := range p.unit.Members {
 		fact := dependenciesUnknown
-		if text, ok := a.text(m); ok && path.Base(m) == "pyproject.toml" {
-			if doc, err := declarations.ValidateTOML([]byte(text)); err == nil {
-				fact = pythonDependencies(doc)
-				if fact == dependenciesNone && (a.has(path.Join(path.Dir(m), "setup.py")) || a.has(path.Join(path.Dir(m), "setup.cfg"))) {
-					fact = dependenciesUnknown
-				}
-				if m == name {
-					tool, _ = doc["tool"].(map[string]any)
-				}
+		if path.Base(m) == "pyproject.toml" {
+			member := a.pythonProject(m)
+			fact = member.needs
+			if fact == dependenciesNone && (a.has(path.Join(path.Dir(m), "setup.py")) || a.has(path.Join(path.Dir(m), "setup.cfg"))) {
+				fact = dependenciesUnknown
+			}
+			if m == name {
+				project = member
 			}
 		}
 		needs = widen(needs, fact)
 	}
 	configured, locked := map[string]bool{}, map[string]bool{}
-	for _, t := range pythonTools {
-		_, configured[t.id] = tool[t.id].(map[string]any)
+	for id, ok := range project.configured {
+		configured[id] = ok
 	}
 	if a.has(path.Join(root, "uv.toml")) {
 		configured["uv"] = true
-	}
-	if uv, _ := tool["uv"].(map[string]any); uv["managed"] == false {
-		configured["uv"] = false
 	}
 	// Pixi reads pixi.toml in preference to pyproject.toml.
 	if _, separate := a.shared[path.Join(root, "pixi.toml")]; separate {
@@ -643,10 +981,13 @@ func (a *adapterInventory) pythonLock(p *adapterPlan) lockEvidence {
 	} else if a.adopt(p, path.Join(root, "pixi.lock"), "environment-input") {
 		a.partial(p, "unsupported_python_lockfile")
 	}
-	for _, base := range []string{"requirements.lock", "requirements-dev.lock"} {
-		if a.has(path.Join(root, base)) {
-			a.add(p, path.Join(root, base), "environment-input")
-			a.partial(p, "unsupported_python_lockfile")
+	if _, chart := a.shared[path.Join(root, "Chart.yaml")]; !chart {
+		// Helm 2 charts use the name requirements.lock too.
+		for _, base := range ryeLocks {
+			if a.has(path.Join(root, base)) {
+				a.add(p, path.Join(root, base), "environment-input")
+				a.partial(p, "unsupported_python_lockfile")
+			}
 		}
 	}
 	var standard []string
@@ -660,20 +1001,35 @@ func (a *adapterInventory) pythonLock(p *adapterPlan) lockEvidence {
 		for _, t := range pythonTools {
 			locked[t.id] = locked[t.id] || path.Base(target) == t.lock
 		}
+		locked["rye"] = locked["rye"] || slices.Contains(ryeLocks, path.Base(target))
 	}
 	owner, several := pythonOwner(configured, locked)
 	e := lockEvidence{manager: owner, support: ecosystems.Default}
-	slot := lockSlot{needs: needs, observed: standard}
+	slot := lockSlot{needs: needs}
+	see := func(target string) {
+		if p.inputs[target] != nil {
+			e.see(&slot, a.files[target])
+		}
+	}
+	for _, target := range standard {
+		if owner == unknownManager || owner == "pdm" && project.pdmPylock && path.Base(target) == "pylock.toml" {
+			see(target)
+		} else {
+			// An export does not show that the tool's own lockfile exists.
+			e.doubt("other_manager_lockfile")
+		}
+	}
 	for _, t := range pythonTools {
 		target := path.Join(root, t.lock)
 		switch {
 		case owner == t.id:
 			slot.expected = []string{target}
-			if locked[t.id] {
-				slot.observed = append(slot.observed, target)
+			see(target)
+			if owner == "rye" {
+				see(path.Join(root, ryeLocks[1]))
 			}
 		case locked[t.id] && owner == unknownManager:
-			slot.observed = append(slot.observed, target)
+			see(target)
 		case locked[t.id]:
 			e.doubt("other_manager_lockfile")
 		case owner == unknownManager && t.id != "pixi" && t.id != "rye":
@@ -687,18 +1043,17 @@ func (a *adapterInventory) pythonLock(p *adapterPlan) lockEvidence {
 			e.doubt("several_package_managers")
 		}
 	}
-	if pdm, _ := tool["pdm"].(map[string]any); owner == "pdm" {
-		if lock, _ := pdm["lock"].(map[string]any); lock["format"] == "pylock" {
-			slot.expected = []string{path.Join(root, "pylock.toml")}
-		}
+	if owner == "pdm" && project.pdmPylock {
+		slot.expected = []string{path.Join(root, "pylock.toml")}
 	}
-	uv, _ := tool["uv"].(map[string]any)
-	if sources, _ := uv["sources"].(map[string]any); uv["workspace"] == nil {
-		for _, value := range sources {
-			if table, _ := value.(map[string]any); table["workspace"] == true {
-				e.doubt("workspace_root_unobserved")
-			}
-		}
+	if project.inherits {
+		e.doubt("workspace_root_unobserved")
+	}
+	if configured["rye"] && a.above("rye", root, func(dir string) bool {
+		parent := path.Join(dir, "pyproject.toml")
+		return a.has(parent) && a.pythonProject(parent).ryeWorkspace
+	}) {
+		e.doubt("ancestor_workspace_uninspected")
 	}
 	e.slots = []lockSlot{slot}
 	return e
@@ -731,12 +1086,15 @@ func pythonOwner(configured, locked map[string]bool) (owner string, several bool
 	return owner, locks > 1
 }
 
-func (a *adapterInventory) pipfileFact(name string) dependencyFact {
+// readPipfile also reports whether Pipenv can write pylock.toml instead.
+func (a *adapterInventory) readPipfile(name string) (needs dependencyFact, moved bool) {
 	text, ok := a.text(name)
 	doc, err := declarations.ValidateTOML([]byte(text))
 	if !ok || err != nil {
-		return dependenciesUnknown
+		return dependenciesUnknown, false
 	}
+	settings, _ := doc["pipenv"].(map[string]any)
+	use, present := settings["use_pylock"]
 	fact := keyFact(doc, "packages", "dev-packages")
 	for table := range doc {
 		switch table {
@@ -746,13 +1104,16 @@ func (a *adapterInventory) pipfileFact(name string) dependencyFact {
 			fact = widen(fact, dependenciesUnknown)
 		}
 	}
-	return fact
+	return fact, present && use != false
 }
 
 var (
-	rubyGem        = regexp.MustCompile(`^\s*(gem\s*\(?\s*["']|gemspec\b)`)
-	bundlerLockDSL = regexp.MustCompile(`(?m)^\s*lockfile\b`)
-	bundlerNoLock  = regexp.MustCompile(`(?m)^\s*lockfile\s*\(?\s*false\b`)
+	rubyGem = regexp.MustCompile(`(?m)^\s*(gem\s*\(?\s*["']|gemspec\b)`)
+	// A plain statement applies to every install. Inside a block or with a
+	// trailing condition it might not.
+	bundlerNoLock     = regexp.MustCompile(`^lockfile\s*\(?\s*false\s*\)?\s*$`)
+	bundlerLock       = regexp.MustCompile(`(?m)^lockfile\b.*$`)
+	bundlerNestedLock = regexp.MustCompile(`(?m)^[ \t]+lockfile\b`)
 )
 
 func (a *adapterInventory) rubyLock(p *adapterPlan) lockEvidence {
@@ -761,21 +1122,26 @@ func (a *adapterInventory) rubyLock(p *adapterPlan) lockEvidence {
 		return lockEvidence{manager: "rubygems", support: ecosystems.None}
 	}
 	e := lockEvidence{manager: "bundler", support: ecosystems.Default}
-	text, ok := a.text(name)
 	needs := dependenciesUnknown
-	if ok {
-		needs = programFact([]byte(text), rubyGem, "#", []string{"=begin", "<<"})
+	for input, roles := range p.inputs {
+		text, ok := a.text(input)
+		if !ok || !roles["manifest-or-gemspec"] || path.Ext(input) == ".gemspec" {
+			continue
+		}
+		code := ecosystems.Ruby.Scan([]byte(text))
+		needs = widen(needs, codeFact(code, rubyGem, nil))
+		switch {
+		case code.Find(bundlerNestedLock, nil), code.Find(bundlerLock, func(statement []byte) bool { return !bundlerNoLock.Match(statement) }):
+			e.doubt("lockfile_location_configured")
+		case code.Find(bundlerLock, nil):
+			e.note("disabled_by_setting")
+		}
 	}
 	lock := "Gemfile.lock"
 	if path.Base(name) == "gems.rb" {
 		lock = "gems.locked"
 	}
-	e.slots = []lockSlot{p.slot(p.unit.Root, needs, lock)}
-	if bundlerNoLock.MatchString(text) {
-		e.note("disabled_by_setting")
-	} else if bundlerLockDSL.MatchString(text) {
-		e.doubt("lockfile_location_configured")
-	}
+	e.slots = []lockSlot{a.slot(p, &e, p.unit.Root, needs, lock)}
 	return e
 }
 
@@ -789,12 +1155,11 @@ func (a *adapterInventory) pubLock(p *adapterPlan) lockEvidence {
 		}
 		needs = widen(needs, fact)
 	}
-	e.slots = []lockSlot{p.slot(p.unit.Root, needs, "pubspec.lock")}
-	if slices.Contains(p.unit.ReasonCodes, "pub_workspace_owner_unknown") {
+	e.slots = []lockSlot{a.slot(p, &e, p.unit.Root, needs, "pubspec.lock")}
+	doc, _ := a.yamlMapping(p.root())
+	if doc["resolution"] == "workspace" {
+		// Whatever its own workspace field says, this package is a member.
 		e.doubt("ancestor_workspace_uninspected")
-	}
-	if slices.Contains(p.unit.ReasonCodes, "nested_lock_ownership") {
-		e.doubt("nested_lockfiles")
 	}
 	return e
 }
@@ -808,9 +1173,9 @@ func (a *adapterInventory) swiftLock(p *adapterPlan) lockEvidence {
 	e := lockEvidence{manager: "swift", support: ecosystems.Default}
 	needs := dependenciesUnknown
 	if text, ok := a.text(name); ok {
-		needs = programFact([]byte(text), swiftRemotePackage, "//", []string{"/*", `"""`})
+		needs = codeFact(ecosystems.Swift.Scan([]byte(text)), swiftRemotePackage, nil)
 	}
-	e.slots = []lockSlot{p.slot(p.unit.Root, needs, "Package.resolved")}
+	e.slots = []lockSlot{a.slot(p, &e, p.unit.Root, needs, "Package.resolved")}
 	for _, other := range a.paths {
 		if a.lockWork--; a.lockWork < 0 {
 			break
@@ -824,7 +1189,12 @@ func (a *adapterInventory) swiftLock(p *adapterPlan) lockEvidence {
 	return e
 }
 
-var mixPackage = regexp.MustCompile(`\{\s*:[a-z][A-Za-z0-9_]*\s*,\s*("|~r|(git|github|path|hex|organization)\s*:)`)
+// A version requirement or a remote source makes a tuple a dependency. Other
+// tuples, such as {:ok, "text"}, look alike, and a path needs no lock entry.
+var (
+	mixPackage  = regexp.MustCompile(`\{\s*:[a-z][A-Za-z0-9_]*\s*,\s*("\s*(~>|[<>=!]=?)?\s*[0-9]|\[?\s*(git|github|hex|organization)\s*:)`)
+	mixLockfile = regexp.MustCompile(`\blockfile:|:lockfile\b`)
+)
 
 func (a *adapterInventory) mixLock(p *adapterPlan) lockEvidence {
 	name := p.root()
@@ -832,12 +1202,13 @@ func (a *adapterInventory) mixLock(p *adapterPlan) lockEvidence {
 	text, ok := a.text(name)
 	needs := dependenciesUnknown
 	if ok {
-		needs = programFact([]byte(text), mixPackage, "#", []string{`"""`, "'''"})
+		code := ecosystems.Elixir.Scan([]byte(text))
+		needs = codeFact(code, mixPackage, nil)
+		if code.Find(mixLockfile, nil) {
+			e.doubt("lockfile_location_configured")
+		}
 	}
-	e.slots = []lockSlot{p.slot(p.unit.Root, needs, "mix.lock")}
-	if code := uncommented(text, "#"); strings.Contains(code, "lockfile:") || strings.Contains(code, ":lockfile") {
-		e.doubt("lockfile_location_configured")
-	}
+	e.slots = []lockSlot{a.slot(p, &e, p.unit.Root, needs, "mix.lock")}
 	if a.above("mix", p.unit.Root, func(dir string) bool { return a.has(path.Join(dir, "mix.exs")) }) {
 		e.doubt("ancestor_project")
 	}
@@ -845,9 +1216,9 @@ func (a *adapterInventory) mixLock(p *adapterPlan) lockEvidence {
 }
 
 var (
-	terraformBackend  = regexp.MustCompile(`^\s*(backend\s+"|cloud\s*\{)`)
-	terraformProvider = regexp.MustCompile(`^\s*(provider\s+"|(resource|data|ephemeral)\s+"[a-z0-9-]+_|required_providers\b)`)
-	terraformBuiltin  = regexp.MustCompile(`^\s*(resource|data)\s+"terraform_(data|remote_state)"`)
+	terraformBackend  = regexp.MustCompile(`(?m)^\s*(backend\s+"|cloud\s*\{)`)
+	terraformProvider = regexp.MustCompile(`(?m)^\s*(provider\s+"|(resource|data|ephemeral)\s+"[a-z0-9-]+_[a-z0-9_]*"|required_providers\s*\{\s*[A-Za-z_"])`)
+	terraformBuiltin  = regexp.MustCompile(`^(resource|data)\s+"terraform_(data|remote_state)"`)
 )
 
 // Only a root module has a lockfile. A backend or cloud block proves that a
@@ -860,19 +1231,11 @@ func (a *adapterInventory) terraformLock(p *adapterPlan) lockEvidence {
 		if !ok || strings.HasSuffix(m, ".json") {
 			continue
 		}
-		kept := []string{}
-		for _, line := range strings.Split(text, "\n") {
-			if !terraformBuiltin.MatchString(line) && !strings.HasPrefix(strings.TrimSpace(line), "//") {
-				kept = append(kept, line)
-			}
-		}
-		data := []byte(strings.Join(kept, "\n"))
-		if programFact(data, terraformProvider, "#", []string{"/*", "<<"}) == dependenciesDeclared {
-			needs = dependenciesDeclared
-		}
-		root = root || programFact(data, terraformBackend, "#", []string{"/*", "<<"}) == dependenciesDeclared
+		code := ecosystems.HCL.Scan([]byte(text))
+		needs = widen(needs, codeFact(code, terraformProvider, func(block []byte) bool { return !terraformBuiltin.Match(block) }))
+		root = root || code.Find(terraformBackend, nil)
 	}
-	e.slots = []lockSlot{p.slot(p.unit.Root, needs, ".terraform.lock.hcl")}
+	e.slots = []lockSlot{a.slot(p, &e, p.unit.Root, needs, ".terraform.lock.hcl")}
 	if !root {
 		e.doubt("root_module_unconfirmed")
 	}
@@ -895,8 +1258,9 @@ func (a *adapterInventory) helmLock(p *adapterPlan) lockEvidence {
 		if readable {
 			needs = keyFact(requirements, "dependencies")
 		}
+		a.adopt(p, path.Join(root, lock), "lockfile")
 	}
-	e.slots = []lockSlot{p.slot(root, needs, lock, "Chart.lock", "requirements.lock")}
+	e.slots = []lockSlot{a.slot(p, &e, root, needs, lock, "Chart.lock", "requirements.lock")}
 	return e
 }
 
@@ -910,50 +1274,81 @@ func (a *adapterInventory) dbtLock(p *adapterPlan) lockEvidence {
 		}
 		needs = widen(needs, fact)
 	}
-	e.slots = []lockSlot{p.slot(p.unit.Root, needs, "package-lock.yml")}
+	e.slots = []lockSlot{a.slot(p, &e, p.unit.Root, needs, "package-lock.yml")}
 	return e
 }
 
-var (
-	nugetPackageReference = regexp.MustCompile(`<PackageReference\s[^>]*\bInclude\s*=`)
-	nugetLockEnabled      = regexp.MustCompile(`(?i)<RestorePackagesWithLockFile>\s*true\s*<`)
-)
+// evaluateNuGet applies the lockfile module's static evaluation to every
+// selected project, so that both reports name the same lockfile.
+func (a *adapterInventory) evaluateNuGet(projects []string) {
+	// Every project evaluates the files that it shares with others, and each
+	// element is cheap. Projects beyond the allowance stay unresolved.
+	work := a.limits.Work * nugetStepsPerWork
+	src := lockfiles.NuGetSource{Files: make(map[string]lockfiles.NuGetFile, len(a.shared)), Complete: !a.limits.SourceIncomplete, Work: &work,
+		Listed: func(name string) bool { return AdapterGroup(name) != "" || IsGradleInput(name) }}
+	for _, group := range []string{"nuget", "unrecognized", "catalog"} {
+		if _, omitted := a.limits.Omitted[group]; omitted {
+			src.Complete = false
+		}
+	}
+	for name, f := range a.shared {
+		if own, ok := a.files[name]; ok {
+			f = own
+		}
+		src.Files[name] = lockfiles.NuGetFile{Data: f.Data, Unread: f.Status != "complete" && f.Status != "nonregular", NonRegular: f.Status == "nonregular"}
+	}
+	a.nuget, _ = lockfiles.EvaluateNuGet(context.Background(), src, projects)
+}
 
-// nugetLock answers without the lockfile module. JoinLockfiles replaces it with
-// the module's fuller evaluation when that ran.
 func (a *adapterInventory) nugetLock(p *adapterPlan) lockEvidence {
 	name := p.root()
 	e := lockEvidence{manager: "nuget", support: ecosystems.OptIn}
-	needs, enabled, legacy := dependenciesUnknown, false, false
-	slot := lockSlot{expected: []string{path.Join(p.unit.Root, "packages.lock.json")}}
-	locks := map[string]bool{path.Join(p.unit.Root, "packages.lock.json"): true, path.Join(p.unit.Root, resolutionrules.NuGetProjectLockName(name)): true}
-	for target, roles := range p.inputs {
-		if roles["lockfile"] && locks[target] {
-			slot.observed = append(slot.observed, target)
+	project, evaluated := a.nuget[name]
+	if !evaluated {
+		e.doubt("adapter_limit")
+		e.slots = []lockSlot{{}}
+		return e
+	}
+	if !project.Packages {
+		for target, roles := range p.inputs {
+			if roles["legacy-packages"] && path.Dir(target) == p.unit.Root {
+				return lockEvidence{manager: "nuget", support: ecosystems.None, notes: []string{"packages_config_lists_versions"}}
+			}
 		}
-		legacy = legacy || roles["legacy-packages"] && path.Dir(target) == p.unit.Root
-		if !roles["manifest-or-import"] || nugetProject(target) && target != name {
-			continue
+	}
+	slot := lockSlot{needs: dependenciesNone, expected: project.Paths}
+	switch {
+	case project.Packages:
+		slot.needs = dependenciesDeclared
+	case project.PackagesUnknown:
+		slot.needs = dependenciesUnknown
+	}
+	if project.LockPath != "" && a.adopt(p, project.LockPath, "lockfile") {
+		e.see(&slot, a.files[project.LockPath])
+		if project.State != lockObserved {
+			// Another project could write the same file.
+			e.remark("lockfile_association_unresolved")
 		}
-		original, _ := a.text(target)
-		text := uncommentedXML(original)
-		if nugetPackageReference.MatchString(text) {
-			needs = dependenciesDeclared
-		}
-		enabled = enabled || nugetLockEnabled.MatchString(text)
-		if strings.Contains(text, "NuGetLockFilePath") || strings.Contains(original, "<![CDATA[") {
+	} else if project.State == lockIndeterminate {
+		switch {
+		case project.Unread:
+			e.doubt("lockfile_settings_uninspected")
+		case strings.HasPrefix(project.Reason, "nuget-custom-lock-path"), project.Reason == "nuget-lock-path-conditional":
 			e.doubt("lockfile_location_configured")
+		case project.Reason == "nuget-msbuild-input-unmodeled", project.Reason == "nuget-project-config-unresolved":
+			e.doubt("lockfile_settings_unresolved")
+		default:
+			e.doubt("lockfile_association_unresolved")
 		}
 	}
-	if legacy && needs != dependenciesDeclared {
-		return lockEvidence{manager: "nuget", support: ecosystems.None, notes: []string{"packages_config_lists_versions"}}
-	}
-	if enabled {
+	switch {
+	case project.LockingUnresolved:
+		e.note("locking_unresolved")
+	case project.LockingEnabled:
 		e.note("locking_enabled")
-	} else {
+	default:
 		e.note("locking_not_enabled")
 	}
-	slot.needs = needs
 	e.slots = []lockSlot{slot}
 	return e
 }
@@ -966,16 +1361,21 @@ func gradleLock(u *Unit, files map[string]AdapterFile, included bool) *mapdoc.Re
 	for _, d := range u.GradleDependencies {
 		declared[d.Evidence] = true
 	}
-	observed := map[string][]string{}
+	observed := map[string]*lockSlot{}
 	for _, in := range u.Inputs {
 		dir := path.Dir(in.Path)
 		switch {
 		case isLegacyGradleLock(in.Path):
 			dir = path.Dir(path.Dir(dir))
-			observed[dir] = append(observed[dir], in.Path)
-		case path.Base(in.Path) == "gradle.lockfile":
-			observed[dir] = append(observed[dir], in.Path)
+		case path.Base(in.Path) != "gradle.lockfile":
+			continue
 		}
+		if observed[dir] == nil {
+			observed[dir] = &lockSlot{}
+		}
+		f := files[in.Path]
+		f.Path = in.Path
+		e.see(observed[dir], f)
 	}
 	enabled := false
 	for _, in := range u.Inputs {
@@ -1010,14 +1410,25 @@ func gradleLock(u *Unit, files map[string]AdapterFile, included bool) *mapdoc.Re
 			continue
 		}
 		dir := path.Dir(m)
-		slot := lockSlot{expected: []string{path.Join(dir, "gradle.lockfile")}, observed: observed[dir]}
+		slot := lockSlot{expected: []string{path.Join(dir, "gradle.lockfile")}}
+		if own := observed[dir]; own != nil {
+			slot.observed = own.observed
+			delete(observed, dir)
+		}
 		if declared[m] {
 			slot.needs = dependenciesDeclared
 		}
 		e.slots = append(e.slots, slot)
 	}
+	// A project without a build script of its own can still be locked.
+	for _, own := range observed {
+		e.slots = append(e.slots, *own)
+	}
 	if len(e.slots) == 0 {
-		e.slots = []lockSlot{{expected: []string{path.Join(u.Root, "gradle.lockfile")}, observed: observed[u.Root]}}
+		e.slots = []lockSlot{{expected: []string{path.Join(u.Root, "gradle.lockfile")}}}
+	}
+	if slices.Contains(u.ReasonCodes, "competing_roots") {
+		e.doubt("competing_roots")
 	}
 	if vendored(u.Root) {
 		e.doubt("vendored_source")
@@ -1025,37 +1436,59 @@ func gradleLock(u *Unit, files map[string]AdapterFile, included bool) *mapdoc.Re
 	return e.observation()
 }
 
-// gradleLocking looks for the locking block outside comments and strings.
+// gradleLocking looks for lock settings outside comments and strings. Only the
+// calls that activate locking for configurations turn it on. The block alone,
+// or a lock mode, does not.
 func gradleLocking(name string, data []byte) (enabled, moved, external bool) {
 	text := string(data)
-	external = strings.Contains(text, "dependency-lock") // Third-party plugins write their own files.
-	if !strings.Contains(text, "ependencyLocking") && !strings.Contains(text, "apply") {
-		return false, false, external
+	if !strings.Contains(text, "ependencyLocking") && !strings.Contains(text, "lockAllConfigurations") && !strings.Contains(text, "apply") && !strings.Contains(text, "dependency-lock") {
+		return false, false, false
 	}
 	tokens, ok := gradlelexer.Script(data, strings.HasSuffix(name, ".kts"))
 	if !ok {
 		return false, false, true
 	}
+	value := func(i int) string {
+		if i < 0 || i >= len(tokens) || tokens[i].Literal {
+			return ""
+		}
+		return tokens[i].Value
+	}
+	block := false
 	for i, t := range tokens {
 		if t.Literal {
+			// A third-party plugin writes its own files. Its ID follows id,
+			// plugin: or classpath, perhaps with an opening bracket.
+			if strings.Contains(t.Value, "dependency-lock") {
+				for back := 1; back <= 3; back++ {
+					switch value(i - back) {
+					case "id", "plugin", "classpath":
+						external = true
+					}
+				}
+			}
 			continue
 		}
 		switch t.Value {
-		case "dependencyLocking", "activateDependencyLocking", "lockAllConfigurations":
+		case "dependencyLocking", "getDependencyLocking":
+			block = true
+		case "activateDependencyLocking", "lockAllConfigurations":
 			enabled = true
-		case "lockFile":
+		case "lockFile", "setLockFile":
 			moved = true
 		case "from":
-			// apply from: "file" and apply(from = "file") load another script.
-			external = external || i > 0 && tokens[i-1].Value == "apply" || i > 1 && tokens[i-2].Value == "apply"
+			// apply from: "file", apply(from = "file") and apply { from("file") }
+			// load another script.
+			next := value(i + 1)
+			external = external || next == ":" || next == "=" || value(i-1) == "apply" || value(i-2) == "apply"
 		}
 	}
-	return enabled, enabled && moved, external
+	return enabled, (block || enabled) && moved, external
 }
 
-// JoinLockfiles keeps this observation consistent with the lockfile module,
-// which evaluates npm and NuGet projects in more depth. Where they differ, the
-// module supplies the NuGet answer and the more cautious npm answer wins.
+// JoinLockfiles compares this observation with the lockfile module, which also
+// reads the lockfiles of npm and NuGet projects. Where they differ, the more
+// cautious answer wins.
 func JoinLockfiles(r *Fragment, report *lockfiles.Report) {
 	if r == nil || report == nil {
 		return
@@ -1071,30 +1504,19 @@ func JoinLockfiles(r *Fragment, report *lockfiles.Report) {
 			continue
 		}
 		c := contexts[strings.TrimPrefix(u.ID, u.Ecosystem+":")]
-		if c == nil || c.Ecosystem != u.Ecosystem || c.AssociationState == l.State || c.AssociationState == "unsupported" {
+		if c == nil || c.Ecosystem != u.Ecosystem || c.AssociationState == "unsupported" {
 			continue
 		}
-		switch {
-		case l.State == lockObserved:
-			// The file is present, but the module could not tie it to the project.
-			l.Reasons = unique(append(l.Reasons, "lockfile_association_unresolved"))
-		case u.Ecosystem == "nuget" && c.AssociationState == lockMissing:
-			// The module does not name the path that a custom setting selects,
-			// and it knows nothing about the remaining doubts.
-			reasons := slices.DeleteFunc(slices.Clone(l.Reasons), func(s string) bool { return s == "dependencies_unknown" })
-			if c.NuGetEvidence == nil || c.NuGetEvidence.LockPathBasis != "conventional" || slices.ContainsFunc(reasons, func(s string) bool { return s != "locking_enabled" && s != "locking_not_enabled" }) {
-				continue
-			}
-			l.State, l.Reasons = lockMissing, reasons
-			if len(l.ExpectedPaths) == 0 {
-				l.ExpectedPaths = []string{path.Join(u.Root, "packages.lock.json")}
-			}
-		case u.Ecosystem == "nuget" && c.AssociationState == lockNotApplicable:
-			l.State, l.ExpectedPaths = lockNotApplicable, []string{}
-			l.Reasons = []string{"no_declared_dependencies"}
-		case l.State == lockMissing:
-			l.State = lockIndeterminate
-			l.Reasons = unique(append(l.Reasons, "lockfile_association_unresolved"))
+		agree := c.AssociationState == l.State
+		if agree && l.State == lockObserved {
+			agree = slices.Contains(l.Paths, c.LockfilePath)
 		}
+		if agree || l.State != lockObserved && l.State != lockMissing {
+			continue
+		}
+		if l.State == lockMissing {
+			l.State = lockIndeterminate
+		}
+		l.Reasons = unique(append(l.Reasons, "lockfile_association_unresolved"))
 	}
 }

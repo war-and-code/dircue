@@ -255,11 +255,10 @@
         "binary": "installed or built software, not source manifests",
         "bitnami": "installed or built software, not source manifests",
         "common": "helper without a file format",
-        "conda": [
-          "conda"
-        ],
+        "conda": "installed or built software, not source manifests",
         "cpp": [
-          "conan"
+          "conan",
+          "vcpkg"
         ],
         "dart": [
           "pub"
@@ -305,9 +304,7 @@
         "ocaml": [
           "opam"
         ],
-        "perl": [
-          "cpan"
-        ],
+        "perl": "installed or built software, not source manifests",
         "php": [
           "composer"
         ],
@@ -478,15 +475,9 @@
         "lua/luarocks": [
           "luarocks"
         ],
-        "nim/nimble": [
-          "nimble"
-        ],
-        "ocaml/opam": [
-          "opam"
-        ],
-        "perl/cpan": [
-          "cpan"
-        ],
+        "nim/nimble": "installed or built software, not source manifests",
+        "ocaml/opam": "installed or built software, not source manifests",
+        "perl/cpan": "installed or built software, not source manifests",
         "php/composerinstalled": "installed or built software, not source manifests",
         "php/composerlock": [
           "composer"

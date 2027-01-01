@@ -260,6 +260,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 				f.Data = nil
 			}
 		}
+		f.Data = trimBOM(f.Data) // Gradle accepts it. The digest covers the original bytes.
 		byPath[f.Path] = f
 	}
 	// A buildSrc settings file can include standalone composite builds, even
@@ -336,6 +337,9 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		relationships []Relationship
 		composites    []string
 		catalogs      []string
+		// includesBuild means that the settings name another build, perhaps on
+		// a condition or with a computed path.
+		includesBuild bool
 	}
 	var candidates []*candidate
 	// Flat includes can refer to siblings outside the settings directory.
@@ -434,6 +438,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 					c.reasons = append(c.reasons, "settings_build_logic_unresolved", "gradle_build_logic_unresolved")
 				}
 			case "includeBuild":
+				c.includesBuild = true
 				if target := scope.composite(c.root, tokens, i); target != "" {
 					c.composites = append(c.composites, target)
 					compositeRoots[target] = true
@@ -642,7 +647,7 @@ composites:
 	outputBudget := gradleOutputBytes - (1 << 20)
 	omittedAt := len(candidates)
 	for candidateIndex, c := range candidates {
-		u := Unit{AdapterVersion: "gradle-local-inputs-v1", ID: "gradle:" + c.key, Ecosystem: "gradle", Root: c.root, Members: []string{}, Inputs: []Input{}, ExternalReferences: []ExternalReference{}, Relationships: []Relationship{}, ReasonCodes: []string{}, Coverage: Coverage{LocalMembership: "complete", LocalInputs: "complete", ExternalInputs: "unknown"}}
+		u := Unit{AdapterVersion: "gradle-local-inputs-v2", ID: "gradle:" + c.key, Ecosystem: "gradle", Root: c.root, Members: []string{}, Inputs: []Input{}, ExternalReferences: []ExternalReference{}, Relationships: []Relationship{}, ReasonCodes: []string{}, Coverage: Coverage{LocalMembership: "complete", LocalInputs: "complete", ExternalInputs: "unknown"}}
 		if buildSrcRoots[c.root] {
 			c.reasons = append(c.reasons, "gradle_buildsrc_uninspected")
 			u.Conditions = append(u.Conditions, condition(c.key, "gradle_buildsrc_uninspected"))
@@ -797,7 +802,7 @@ composites:
 		}
 		sort.Strings(u.Members)
 		sort.Slice(u.Inputs, func(i, j int) bool { return u.Inputs[i].Path < u.Inputs[j].Path })
-		u.Lockfile = gradleLock(&u, byPath, len(c.composites) > 0)
+		u.Lockfile = gradleLock(&u, byPath, c.includesBuild || len(c.composites) > 0)
 		sort.Slice(u.Relationships, func(i, j int) bool { return u.Relationships[i].To < u.Relationships[j].To })
 		sort.Slice(u.GradleDependencies, func(i, j int) bool {
 			a, b := u.GradleDependencies[i], u.GradleDependencies[j]

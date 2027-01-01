@@ -23,6 +23,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	if len(projects) == 0 {
 		return nil
 	}
+	a.evaluateNuGet(projects)
 	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}, directories: map[string][]nugetConfig{}, links: map[string]nugetSource{}, linkWork: a.limits.Work, linkText: a.textRemaining, redirects: map[string]bool{}}
 	for _, name := range a.paths {
 		key := strings.ToLower(name)
@@ -199,7 +200,12 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 			a.add(p, observed, "legacy-packages")
 		}
 	}
-	for _, lock := range index.locks(name) {
+	locks := index.locks(name)
+	if project, ok := a.nuget[name]; ok && !project.Conventional && project.State != lockIndeterminate {
+		// Restore uses the configured file and ignores the usual name.
+		locks = nil
+	}
+	for _, lock := range locks {
 		key := strings.ToLower(lock)
 		if index.owners[key] > 1 {
 			a.partial(p, "ambiguous_nuget_lockfile_owner")
