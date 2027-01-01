@@ -35,7 +35,7 @@ NuGet reports keep three questions separate:
 - `ownership_state` records the project-to-path ownership decision before lockfile bytes are parsed. It can remain `observed` when the selected file is unreadable, invalid JSON, or an unsupported lockfile version; those are content outcomes and do not undo the ownership observation. It is otherwise the same state as `association_state`, and `ownership_reasons` explain it. `lock_path_basis` says how the path was decided: `conventional`, `custom_literal`, `conditional`, `pattern`, `outside_snapshot`, `open_evidence` (an expression or task can name any path), `open_unmodeled` (an SDK or import outside the model can set it), or `unresolved` (the project file could not be evaluated).
 - `check_state` is the named check's status, or `not_compared` when no check ran. `check_reasons` uses the codes below plus `no-direct-declarations` when the evaluation kept no package references and `lockfile-not-associated` when no lockfile was associated. A `match` never establishes version consistency or a successful NuGet restore.
 
-`causes` names up to eight selected files behind these qualifications, each with a reason code from the table below and a short detail such as the SDK name, the import, or the conditional assignment; `omitted_causes` counts the rest. A cause is always a path in the snapshot, so a reader can fix or inspect the file that made a result uncertain.
+`causes` names up to eight selected files behind these qualifications, each with a reason code from the table below and a short detail such as the SDK name, the import, or the conditional assignment; `omitted_causes` counts the rest. A cause is always a path in the snapshot, so a reader can fix or inspect the file that made a result uncertain. Text that is not a plain path, name or expression reads `[value-withheld]`, and an unresolved `NuGetLockFilePath` is not repeated.
 
 ### Static MSBuild evaluation
 
@@ -115,7 +115,7 @@ Every boundary in `lockfiles.contexts[].boundaries[].reason` and every non-cover
 | `npm-workspace-lock-owner-incomplete` | indeterminate | A manifest above the project or beneath its workspace owner may have been omitted, or an ancestor is unparsed, incomplete, or has workspace diagnostics, so the owner is unknown |
 | `npm-workspace-lock-ownership-observed` | observed | The workspace owner was identified; the member is compared against its own lockfile entry |
 | `npm-workspace-root-lockfile-not-present` | missing, not_applicable | The identified workspace owner has no lockfile |
-| `nuget-custom-lock-path-unresolved` | indeterminate | A `NuGetLockFilePath` value is outside the snapshot or uses an expression that can name any path |
+| `nuget-custom-lock-path-unresolved` | indeterminate | A `NuGetLockFilePath` value is outside the snapshot, uses an expression that can name any path, or is too long or has a control character. A value that looks like a URL or a credential gets this code too, and is not repeated |
 | `nuget-lockfile-case-unresolved` | indeterminate | The lockfile name differs from the expected name only by case |
 | `nuget-lockfile-owner-unresolved` | indeterminate | The NuGet lockfile owner cannot be determined from the available candidates |
 | `nuget-lock-path-conditional` | indeterminate | Conditional, `Choose`, `Target`, or platform-dependent assignments leave several possible lockfiles, and at least one exists |

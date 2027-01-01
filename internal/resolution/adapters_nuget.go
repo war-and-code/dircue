@@ -204,6 +204,9 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 	if project, ok := a.nuget[name]; ok && !project.Conventional && project.State != lockIndeterminate {
 		// Restore uses the configured file and ignores the usual name.
 		locks = nil
+		if project.LockPath != "" {
+			a.adopt(p, project.LockPath, "lockfile")
+		}
 	}
 	for _, lock := range locks {
 		key := strings.ToLower(lock)

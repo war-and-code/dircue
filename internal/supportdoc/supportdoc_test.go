@@ -126,7 +126,8 @@ func packageManagers(t *testing.T) string {
 	b.WriteString("Dircue says where the projects are and what each one is missing. It does not resolve versions, list transitive packages, propose updates or look up vulnerabilities. Use the linked tools for that. The last columns show which of them handle the same package manager, so you can choose what to run on each unit.\n\n")
 	b.WriteString("- **Lockfile** is `default` when normal use writes one, `opt_in` when the project or a separate command has to ask for it, `none` when the manager has no lockfile, and `unknown` with an unrecognized manager.\n")
 	b.WriteString("- **Ownership** is `modeled` when dircue follows workspaces, includes or local references for that manager. For `directory`, the manifests in one directory form one unit and its coverage is always partial. Conda and opam create one unit per manifest file.\n")
-	b.WriteString("- A lockfile name that no row covers is still reported, as `unrecognized_lockfile_name`.\n\n")
+	b.WriteString("- A **yes** under another tool means that it tracks the same package manager. It does not promise support for every manifest or lockfile name in the row.\n")
+	b.WriteString("- Other names that follow a [lockfile naming pattern](RESOLUTION.md#names-that-look-like-lockfiles) are still reported, as `unrecognized_lockfile_name`.\n\n")
 
 	tools := []string{"Renovate", "Syft", "OSV-SCALIBR", "Bibliothecary"}
 	handled := map[string]map[string]bool{}

@@ -40,6 +40,27 @@ func TestSyntaxScan(t *testing.T) {
 		{"after perl documentation", perl, "=head1 A\n\n=cut\nhit\n", true, true},
 		{"opam comment", opam, "(* (* *) hit *)\n", false, true},
 		{"windows lines", Python, "\"\"\"\r\nhit\r\n\"\"\"\r\n", false, true},
+		{"ruby percent string", Ruby, "x = %q{\nhit {a}\nhit\n}\n", false, true},
+		{"after ruby percent string", Ruby, "x = %w[a [b] \\]]\nhit\n", true, true},
+		{"ruby remainder", Ruby, "x = 7 % 3\nhit %\n", true, true},
+		{"ruby plain heredoc ends at the margin", Ruby, "x = <<TEXT\n  TEXT\nhit\nTEXT\n", false, true},
+		{"ruby dash heredoc ends anywhere", Ruby, "x = <<-TEXT\n  TEXT\nhit\n", true, true},
+		{"terraform heredoc ends anywhere", HCL, "x = <<EOT\na\n  EOT\nhit\n", true, true},
+		{"ruby quote in a pattern", Ruby, "x =~ /\"/\ny \"\nhit\n\"\n", false, true},
+		{"ruby division", Ruby, "x = a / b\nhit / c\n", true, true},
+		{"ruby data", Ruby, "a\n__END__\nhit\n", false, false},
+		{"ruby unclosed percent string", Ruby, "x = %q{\nhit\n", false, false},
+		{"perl quote operators", perl, "x q{\nhit\n}; y qw(\nhit\n);\n", false, true},
+		{"perl substitution", perl, "$x =~ s/a/\"/;\nhit\n", true, true},
+		{"perl substitution with brackets", perl, "$x =~ s{a} {\"};\nhit\n", true, true},
+		{"perl hash key", perl, "{ q => 1 }\nhit\n", true, true},
+		{"elixir sigil", Elixir, "x ~S(\nhit\n)\n", false, true},
+		{"elixir sigil with quotes", Elixir, "x ~s\"\"\"\nhit \"\n\"\"\"\nhit\n", true, true},
+		{"swift raw string", Swift, "x = #\"a \"b\"#\nhit\n", true, true},
+		{"lua long comment at any level", lua, "--[===[\nhit\n]==]\n]===]\n", false, true},
+		{"after lua long comment", lua, "--[===[ a ]===]\nhit\n", true, true},
+		{"lua index", lua, "a[b[1]] = 1\nhit\n", true, true},
+		{"unclosed lua long string", lua, "x = [=[\nhit\n]]\n", false, false},
 		{"only an opener", Swift, "/*", false, false},
 		{"trailing escape", Python, "'\\", false, false},
 		{"empty", Python, "", false, true},
@@ -51,7 +72,8 @@ func TestSyntaxScan(t *testing.T) {
 	}
 }
 
-// Every opener is read once, so repeated or unclosed ones stay cheap.
+// Every opener is read once, so repeated or unclosed ones stay cheap. Four
+// times the text may take about four times as long, never sixteen times.
 func TestSyntaxScanIsLinear(t *testing.T) {
 	word := regexp.MustCompile(`\bhit\b`)
 	syntaxes := map[*Syntax]string{}
@@ -60,14 +82,35 @@ func TestSyntaxScanIsLinear(t *testing.T) {
 			syntaxes[m.Syntax] = m.ID
 		}
 	}
-	for _, unit := range []string{`""" x`, "\"\"\"doc\"\"\"\n", "/*", "/* */", "(*", "<<A\n", "'", "=pod\n", "[[", "[==[", "''", "--[["} {
-		text := []byte(strings.Repeat(unit, (1<<18)/len(unit)))
+	spend := func(syntax *Syntax, unit string, size int) time.Duration {
+		text := []byte(strings.Repeat(unit, size/len(unit)))
+		start := time.Now()
+		syntax.Scan(text).Find(word, nil)
+		return time.Since(start)
+	}
+	for _, unit := range []string{"%q{", "%q{}", "q{", "s{a}", "~s(", "[====", "--[==", "/", "(/", "= /a\n", "<<-A", `""" x`, "\"\"\"doc\"\"\"\n", "/*", "/* */", "(*", "<<A\n", "'", "=pod\n", "[[", "[==[", "''", "--[["} {
 		for syntax, id := range syntaxes {
-			start := time.Now()
-			syntax.Scan(text).Find(word, nil)
-			if spent := time.Since(start); spent > time.Second {
-				t.Errorf("%s: %q took %s", id, unit, spent)
+			// A busy machine can slow down one try, but not all of them.
+			linear := false
+			var small, large time.Duration
+			for try := 0; try < 5 && !linear; try++ {
+				large = spend(syntax, unit, 1<<16)
+				if linear = large < 50*time.Millisecond; !linear {
+					small = spend(syntax, unit, 1<<14)
+					linear = large < 10*small
+				}
 			}
+			if !linear {
+				t.Errorf("%s: %q took %s, a quarter of it %s", id, unit, large, small)
+			}
+		}
+	}
+}
+
+func TestBlank(t *testing.T) {
+	for text, want := range map[string]bool{"": true, " \n# a\n\n": true, "a": false, "\"\"\"\na\n\"\"\"\n": false, "''": false, "\"\"\"a": false} {
+		if got := Python.Scan([]byte(text)).Blank(); got != want {
+			t.Errorf("%q: %v", text, got)
 		}
 	}
 }
@@ -75,7 +118,7 @@ func TestSyntaxScanIsLinear(t *testing.T) {
 func FuzzSyntaxScan(f *testing.F) {
 	f.Add("x = <<~A\n'\\\nA\n/* */ \"\"\"")
 	f.Fuzz(func(t *testing.T, text string) {
-		for _, s := range []*Syntax{Python, Ruby, perl, HCL, Swift, nix, lua, opam, xml} {
+		for _, s := range []*Syntax{Python, Ruby, perl, Elixir, HCL, Swift, nix, lua, opam, xml} {
 			code := s.Scan([]byte(text))
 			if want := strings.ReplaceAll(text, "\r\n", "\n"); len(code.text) != len(want) || strings.Count(string(code.text), "\n") != strings.Count(want, "\n") {
 				t.Fatal("scanning moved the text")

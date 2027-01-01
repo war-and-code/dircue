@@ -17,6 +17,13 @@
 - Verify installed wheel behavior and retry fresh `uvx` checks when a partial catalog omits the verified host wheel.
 - Add optional Linux cgroup v2 enforcement, fractional CPU limits, progress and Go runtime diagnostics.
 - Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
+- Carry the 1.12.3 privacy and directory fixes into snapshots. Content and targets are partial when a directory such as `C:` is left out.
+
+## 1.12.3 (2027-01-01)
+
+- Withhold URLs that carry credentials, a query or a fragment, and credential-like versions, from .NET, Maven and Gradle project observations, NuGet lockfile diagnostics and NuGet links. Withhold image references that start with `user:password@`. Ordinary paths, versions and URLs are unchanged.
+- Produce a map when a repository has a top-level directory named like a Windows drive, such as `C:`. The directory is left out with a `nonportable_path` warning and coverage is partial. Earlier versions failed.
+- Affected reports can change. Regenerate baselines after upgrading and review earlier reports before sharing them. See the [release notes](docs/releases/1.12.3.md).
 
 ## 1.12.2 (2026-12-30)
 

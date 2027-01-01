@@ -23,7 +23,7 @@ With `--resolution-units`, `resolution_units.unassigned` lists the files that be
 | Reason | Meaning |
 | --- | --- |
 | `unowned_lockfile` | A known lockfile without a manifest that claims it. |
-| `unrecognized_lockfile_name` | A name such as `tool.lock` or `tool-lock.json` that no supported package manager uses. The repository may use one that dircue does not know. The name alone does not prove that the file is a lockfile. |
+| `unrecognized_lockfile_name` | A [name that looks like a lockfile](#names-that-look-like-lockfiles), such as `tool.lock` or `tool-lock.json`, that no supported package manager uses. The repository may use one that dircue does not know. The name alone does not prove that the file is a lockfile. |
 | `unmodeled_manifest` | A Gradle version catalog without a build, or a `packages.config` without a C#, F# or Visual Basic project. |
 | `adapter_manifest_uninspected` | A manifest that could not be read or grouped. |
 
@@ -65,11 +65,15 @@ Since 2.0.0 each unit has a `lockfile` object. It says whether the package manag
 
 `missing` is the only state that says a lockfile could exist and does not. It requires a declared dependency, a manager that supports lockfiles and no sign that the lockfile is elsewhere. `indeterminate` means that dircue cannot tell. Never read it as `missing` or as a pass. `not_applicable` covers managers without lockfiles, such as Maven and Go, and projects without declared dependencies.
 
-An observed lockfile is present. Its content can still be stale or invalid. A workspace has one unit, so its members never appear as separate missing lockfiles. With separate lockfiles for each member, `state` is `observed` when any member has one, and `members_without_lockfile` and `expected_paths` name the others.
+An observed lockfile is present. Its content can still be stale or invalid. When a setting names another lockfile, a file at the usual place does not count. When a setting only might do so, or turns the lockfile off, the file counts and `reasons` names the setting. A workspace has one unit, so its members never appear as separate missing lockfiles. With separate lockfiles for each member, `state` is `observed` when any member has one, and `members_without_lockfile` and `expected_paths` name the others.
 
-Gradle lockfile state covers the configurations of each project. `buildscript-gradle.lockfile` and `settings-gradle.lockfile` are unit inputs, but they lock plugins and do not count as the project's lockfile. Rye writes `requirements.lock` and `requirements-dev.lock`, and either one counts. A `pylock.toml` counts only when no other tool is configured or PDM selects that format, because other tools export it.
+The names in `expected_paths` of an observed unit are confirmed gaps. A member beside a file with an unrecognized lockfile name is left out, and the reason says so.
 
-NuGet units and [lockfile contexts](LOCKFILES.md) use the same static evaluation of project files. It follows property order, conditions and imports. A `NuGetLockFilePath` setting therefore changes the expected path, and a `packages.lock.json` that the project does not use is listed under `unassigned`. The unit inventory selects files by name. If the configured name does not look like a lockfile name, such as `locks/app.json`, the state is `indeterminate` even when the lockfile context can tell whether the file exists.
+Gradle lockfile state covers the configurations of each project. An included project counts even without a build script. Locking is `locking_enabled` only when a script calls `lockAllConfigurations` or `activateDependencyLocking` in code that always runs. Inside a condition, a method or a task it is `locking_unresolved`. The same applies when another call turns locking off. Calls in a `buildscript` block only lock plugins and do not count. `buildscript-gradle.lockfile` and `settings-gradle.lockfile` are unit inputs, but they lock plugins and do not count as the project's lockfile. Rye writes `requirements.lock` and `requirements-dev.lock`, and either one counts. A `pylock.toml` counts only when no other tool is configured or PDM selects that format, because other tools export it. PDM then uses `pdm.lock` only while `pylock.toml` is absent.
+
+NuGet units and [lockfile contexts](LOCKFILES.md) use the same static evaluation of project files. It follows property order, conditions and imports. A `NuGetLockFilePath` setting therefore changes the expected path, and a `packages.lock.json` that the project does not use is listed under `unassigned`. The unit inventory selects files by name. If the configured name does not look like a lockfile name, such as `locks/app.json`, the state is `indeterminate` even when the lockfile context can tell whether the file exists. The same applies to a value with a backslash, which is a directory separator only on Windows, and to a value that looks like a URL or a credential. The output never repeats the latter.
+
+Node projects name their manager in `packageManager` or, without that field, in `devEngines.packageManager`. Since version 11, pnpm takes only registry, credential and network settings from `.npmrc`, so dircue ignores lockfile settings there when the project names such a version.
 
 Each answer other than a plain `missing` or `observed` names its reasons. A reason marked yes rules out `missing`. The others explain an answer without changing it.
 
@@ -82,9 +86,9 @@ Each answer other than a plain `missing` or `observed` names its reasons. A reas
 | `members_without_lockfile` | n/a | Some members of an observed unit have no lockfile. `expected_paths` names them. |
 | `no_declared_dependencies`, `lockfile_not_supported`, `packages_config_lists_versions` | n/a | No lockfile is expected. |
 | `dependencies_unknown` | yes | The manifest is a program, uses dynamic dependencies or could not be read. |
-| `package_manager_unknown`, `several_package_managers`, `other_manager_lockfile`, `other_manager_project` | yes | Another tool could own the project. This includes a Deno configuration in or above a `package.json` that names no manager. |
+| `package_manager_unknown`, `several_package_managers`, `other_manager_lockfile`, `other_manager_project` | yes | Another tool could own the project. This includes a Deno configuration in or above a `package.json` that names no manager, and a `bunfig.toml` beside it. |
 | `lockfile_uninspected` | yes | The lockfile is a symbolic link or was not read. A link never counts as observed. A regular file that was too large to read does, with this reason. |
-| `lockfile_location_configured` | yes | A setting moves or renames the lockfile. |
+| `lockfile_location_configured` | yes | A setting moves or renames the lockfile. On an observed lockfile, the setting might not apply to it. |
 | `lockfile_settings_uninspected`, `lockfile_settings_unresolved` | yes | A settings file was not read, or a setting uses a variable, an invalid value or spellings that disagree. |
 | `rush_configuration_unresolved` | yes | `rush.json` and `subspaces.json` do not settle which lockfile the project uses. |
 | `ancestor_workspace_uninspected`, `ancestor_project`, `monorepo_tool_unevaluated`, `nested_lockfiles`, `workspace_root_unobserved`, `possible_owner_elsewhere`, `root_module_unconfirmed`, `competing_roots` | yes | Another project can hold the lockfile. |
@@ -109,6 +113,16 @@ Select a Git revision to ask what is committed. A directory scan also sees untra
 A tree ID does not say where the tree sits in a repository. With `--tree` and the ID of a subdirectory, dircue cannot know that parent workspaces and lockfiles exist. Pass a commit, or run dircue from the subdirectory.
 
 Dircue does not install packages or generate lockfiles. [Supported package managers](PACKAGE_MANAGERS.md) shows which other tools read each package manager, so you can pass a unit's `root` and `lockfile.paths` to one of them.
+
+### Names that look like lockfiles
+
+Case does not matter. A file matches when its name has one of these forms:
+
+- `lockfile`, `*.lock` or `*.lockfile`
+- `*-lock` or `*.lock`, followed by `.json`, `.json5`, `.yaml`, `.yml` or `.toml`
+- `pnpm-lock.*.yaml`, which pnpm writes for a Git branch
+
+Other names, such as `custom.locked` or `versions.txt`, are not reported.
 
 ## Maven lookup and uncertainty
 

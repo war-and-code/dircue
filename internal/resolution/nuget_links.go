@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"io"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -414,6 +415,13 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 		}
 	}
 	appendLink := func(x mapdoc.NuGetLink) bool {
+		// The link is left out when its text can hold a credential.
+		if versiontext.Sensitive(x.PackageID) || versiontext.Sensitive(x.TargetGroup) || slices.ContainsFunc([]string{x.ReferenceVersion, x.CentralVersion, x.Requested, x.Resolved}, func(v string) bool {
+			return versiontext.Sensitive(v) || versiontext.Withhold(v)
+		}) {
+			result.Status = "partial"
+			return true
+		}
 		if len(result.Links) >= nugetLinkLimit || !index.retainLink(256+len(x.Project)+len(x.PackageID)+len(x.CentralPath)+len(x.LockPath)+len(x.TargetGroup)+len(x.Requested)+len(x.Resolved)+len(x.CentralVersion)+len(x.ReferenceVersion)) {
 			result.Status = "partial"
 			return false

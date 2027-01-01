@@ -28,11 +28,32 @@ const (
 // segment matches every key or list item, and a trailing = expects a string.
 // A value of an unexpected type is unknown.
 func keyFact(doc any, keys ...string) dependencyFact {
-	return entryFact(doc, func(any) bool { return true }, keys...)
+	return entryFact(doc, notNull, keys...)
 }
 
 func isString(v any) bool { _, ok := v.(string); return ok }
 func notNull(v any) bool  { return v != nil }
+
+// filled reports whether a list entry says anything. A table entry has a name
+// even when its value is empty, but an entry such as null or {} names nothing.
+func filled(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(v) != ""
+	case map[string]any:
+		for _, next := range v {
+			if filled(next) {
+				return true
+			}
+		}
+		return false
+	case []any:
+		return slices.ContainsFunc(v, filled)
+	}
+	return true
+}
 
 // stringFact is keyFact for the JSON formats that map each package name to one
 // string. A list has no names, so only an empty one says something.
@@ -92,7 +113,7 @@ func valueFact(value any, accept func(any) bool, keys []string, scalar bool) dep
 			if len(v) == 0 {
 				return dependenciesNone
 			}
-			if slices.ContainsFunc(v, accept) {
+			if slices.ContainsFunc(v, func(entry any) bool { return accept(entry) && filled(entry) }) {
 				return dependenciesDeclared
 			}
 		case string:
@@ -176,7 +197,9 @@ type catalogManifest struct {
 	// means that the content could not settle it.
 	unrelated, unconfirmed bool
 	needs                  dependencyFact
-	off, moved, unresolved bool
+	// moved means that a setting names another location, and movable that one
+	// might.
+	off, moved, movable, unresolved bool
 }
 
 // readCatalog applies a catalog entry to one complete manifest.
@@ -192,14 +215,11 @@ func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifes
 	var doc map[string]any
 	var items []any
 	var err error
-	accept := func(any) bool { return true }
 	switch format {
 	case ecosystems.JSON:
 		doc, err = declarations.ValidateJSON(data)
-		accept = notNull
 	case ecosystems.JSONC:
 		doc, err = declarations.ValidateJSONC(data)
-		accept = notNull
 	case ecosystems.TOML:
 		doc, err = declarations.ValidateTOML(data)
 	case ecosystems.YAML:
@@ -220,10 +240,13 @@ func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifes
 	}
 	var c catalogManifest
 	if len(items) > 0 {
-		c.needs = dependenciesDeclared
+		// Only a manager whose list entries have known fields reads a list.
+		if len(m.ConfirmItems) > 0 {
+			c.needs = dependenciesDeclared
+		}
 		return c
 	}
-	c.needs = entryFact(doc, accept, m.Keys...)
+	c.needs = keyFact(doc, m.Keys...)
 	if c.needs == dependenciesDeclared && m.Remote != nil && !anyValue(doc, m.Keys, m.Remote.MatchString) {
 		c.needs = dependenciesUnknown
 	}
@@ -235,7 +258,7 @@ func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifes
 			value, present := doc[s.Key]
 			c.setting(value, present, ecosystems.LockPath(firstLock(m), name), name)
 		} else if s.File == "" && s.Match.Match(data) {
-			c.off, c.moved = c.off || s.Off, c.moved || !s.Off
+			c.off, c.movable = c.off || s.Off, c.movable || !s.Off
 		}
 	}
 	return c
@@ -244,7 +267,7 @@ func readCatalog(m *ecosystems.Manager, name string, data []byte) catalogManifes
 func readCatalogText(m *ecosystems.Manager, name string, data []byte, whole bool) catalogManifest {
 	var c catalogManifest
 	code := m.SyntaxOf(name).Scan(data)
-	if m.Confirm != nil && !code.Find(m.Confirm, nil) {
+	if m.Confirm != nil && !code.Find(m.Confirm, nil) && !(m.ConfirmBlank && code.Blank()) {
 		// An unfinished string or comment could hide the evidence.
 		return catalogManifest{unrelated: code.Whole, unconfirmed: !code.Whole}
 	}
@@ -254,7 +277,7 @@ func readCatalogText(m *ecosystems.Manager, name string, data []byte, whole bool
 	}
 	for _, s := range m.Settings {
 		if s.File == "" && s.Match != nil && code.Find(s.Match, nil) {
-			c.off, c.moved = c.off || s.Off, c.moved || !s.Off
+			c.off, c.movable = c.off || s.Off, c.movable || !s.Off
 		}
 	}
 	return c
@@ -360,10 +383,21 @@ func (a *adapterInventory) yamlMapping(name string) (map[string]any, bool) {
 		return nil, true
 	}
 	var doc map[string]any
-	if f.Status != "complete" || decodeAdapterYAML(f.Data, &doc) != nil {
+	if f.Status != "complete" || !blankYAML(f.Data) && decodeAdapterYAML(f.Data, &doc) != nil {
 		return nil, false
 	}
 	return doc, true
+}
+
+// blankYAML reports whether a file has nothing but space and comments. The YAML
+// reader finds no document in it.
+func blankYAML(data []byte) bool {
+	for line := range bytes.Lines(data) {
+		if line = bytes.TrimSpace(line); len(line) > 0 && line[0] != '#' {
+			return false
+		}
+	}
+	return true
 }
 
 // setting is one option of a settings file.
@@ -446,7 +480,9 @@ func yamlSetting(doc map[string]any, key string) setting {
 		next := setting{set: true, unresolved: true}
 		switch v := v.(type) {
 		case string:
+			// A quoted "null" is text. Only an INI file spells null that way.
 			next = newSetting(v)
+			next.set = v != ""
 		case bool:
 			next = newSetting(strconv.FormatBool(v))
 		}

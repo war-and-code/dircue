@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/war-and-code/dircue/v2/internal/declarations"
@@ -22,6 +24,8 @@ type nodePackage struct {
 	overridden                 []string // Packages named by override fields.
 	overridesUnscoped          bool
 	unsupportedManager         bool
+	severalManagers            bool // The manifest names more than one manager.
+	major                      int  // Major version of the manager; 0 when unknown.
 	catalogRefs                bool // Versions come from a workspace file.
 	unity                      bool // A Unity package, which npm does not install.
 	needs                      dependencyFact
@@ -53,6 +57,32 @@ func unityPackage(raw map[string]any) bool {
 	return false
 }
 
+// devEngineManager reads devEngines.packageManager, which Corepack, npm and pnpm
+// use when the packageManager field is absent. Corepack ignores other shapes.
+func devEngineManager(raw map[string]any) (name, version string, named bool) {
+	engines, _ := raw["devEngines"].(map[string]any)
+	manager, _ := engines["packageManager"].(map[string]any)
+	name, _ = manager["name"].(string)
+	version, _ = manager["version"].(string)
+	return name, version, name != "" && !strings.Contains(name, "@")
+}
+
+var exactMajor = regexp.MustCompile(`^(?:[~^]|>=)?v?([0-9]{1,4})(?:\.[0-9A-Za-z.+-]*)?$`)
+
+// majorVersion returns the major version that a pin or a simple range selects,
+// or 0. An open range such as >=9 can select any later one.
+func majorVersion(version string) int {
+	m := exactMajor.FindStringSubmatch(strings.TrimSpace(version))
+	if m == nil {
+		return 0
+	}
+	major, _ := strconv.Atoi(m[1])
+	if strings.HasPrefix(strings.TrimSpace(version), ">=") && major < 11 {
+		return 0
+	}
+	return major
+}
+
 func parseNodePackage(f AdapterFile) nodePackage {
 	n := nodePackage{manager: "npm", valid: f.Status == "complete"}
 	if n.valid && path.Base(f.Path) == "pnpm-workspace.yaml" {
@@ -72,10 +102,15 @@ func parseNodePackage(f AdapterFile) nodePackage {
 	if field, exists := raw["packageManager"]; exists {
 		manager, ok := field.(string)
 		name, version, pinned := strings.Cut(manager, "@")
-		n.manager, n.explicitManager = name, true
+		n.manager, n.explicitManager, n.major = name, true, majorVersion(version)
 		if !ok || !pinned || strings.TrimSpace(version) == "" {
 			n.partial = true
 		}
+	}
+	if name, version, named := devEngineManager(raw); named && !n.explicitManager {
+		n.manager, n.explicitManager, n.major = name, true, majorVersion(version)
+	} else if named && name != n.manager {
+		n.severalManagers = true
 	}
 	if ws, ok := raw["workspaces"]; ok {
 		n.workspace = true

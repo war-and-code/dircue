@@ -171,3 +171,15 @@ func TestDriveLikeDirectoryIsOmitted(t *testing.T) {
 		}
 	}
 }
+
+// The members of a workspace declare its dependencies. The lockfile checks must
+// not turn the missing lockfile of such a workspace into a doubt.
+func TestWorkspaceWithoutRootDependencies(t *testing.T) {
+	root := lockfileTree(t, map[string]string{"package.json": `{"name":"root","workspaces":["p/*"]}`, "p/a/package.json": lockNode}, nil)
+	for _, module := range []bool{false, true} {
+		_, l := scanLockfile(t, root, "npm:package.json", Options{Lockfiles: module})
+		if l.State != "missing" || !slices.Equal(l.ExpectedPaths, []string{"package-lock.json"}) {
+			t.Errorf("lockfile checks %v: %+v", module, l)
+		}
+	}
+}
