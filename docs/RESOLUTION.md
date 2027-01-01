@@ -67,7 +67,7 @@ An observed lockfile is present. Its content can still be stale or invalid. A wo
 
 Gradle lockfile state covers the configurations of each project. `buildscript-gradle.lockfile` and `settings-gradle.lockfile` are unit inputs, but they lock plugins and do not count as the project's lockfile. Rye writes `requirements.lock` and `requirements-dev.lock`, and either one counts. A `pylock.toml` counts only when no other tool is configured or PDM selects that format, because other tools export it.
 
-NuGet units and [lockfile contexts](LOCKFILES.md) use the same static evaluation of project files. It follows property order, conditions and imports. A `NuGetLockFilePath` setting therefore changes the expected path, and a `packages.lock.json` that the project does not use is listed under `unassigned`.
+NuGet units and [lockfile contexts](LOCKFILES.md) use the same static evaluation of project files. It follows property order, conditions and imports. A `NuGetLockFilePath` setting therefore changes the expected path, and a `packages.lock.json` that the project does not use is listed under `unassigned`. The unit inventory selects files by name. If the configured name does not look like a lockfile name, such as `locks/app.json`, the state is `indeterminate` even when the lockfile context can tell whether the file exists.
 
 Each answer other than a plain `missing` or `observed` names its reasons. A reason marked yes rules out `missing`. The others explain an answer without changing it.
 
