@@ -448,7 +448,8 @@ func (a *adapterInventory) denoProject(root string) bool {
 // nodeManagerAbove returns the manager of the project itself when its settings
 // show one, or that of the nearest enclosing project.
 func (a *adapterInventory) nodeManagerAbove(e *lockEvidence, dir string) string {
-	if a.has(path.Join(dir, ".yarnrc.yml")) {
+	// Only Yarn reads these files.
+	if a.has(path.Join(dir, ".yarnrc.yml")) || a.has(path.Join(dir, ".yarnrc")) {
 		return "yarn"
 	}
 	for dir != "." {
