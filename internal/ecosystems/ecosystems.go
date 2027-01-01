@@ -315,8 +315,9 @@ func MatchPath(pattern, name string) bool {
 // need at least one character.
 const wildcards = "*#"
 
-// Wild reports whether a lockfile path still has a wildcard.
-func Wild(p string) bool { return strings.ContainsAny(p, wildcards) }
+// Wild reports whether the lockfile has more than one possible name. A wildcard
+// character in the name of a manifest or a directory is ordinary text.
+func (l Lock) Wild() bool { return strings.ContainsAny(l.Path, wildcards) }
 
 func matchSegment(pattern, name string) bool {
 	wild := strings.IndexAny(pattern, wildcards)
