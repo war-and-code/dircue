@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/war-and-code/dircue/v2/internal/versiontext"
 	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
@@ -851,7 +852,7 @@ func skaffoldDefinitions(doc map[interface{}]interface{}, content []byte) ([]Def
 			continue
 		}
 		image, imageOK := stringValue(artifact, "image")
-		if !imageOK || image == "" {
+		if !imageOK || blank(image) {
 			continue
 		}
 		contextDir, contextOK := stringValue(artifact, "context")
@@ -912,7 +913,7 @@ func composeDefinitions(filename string, doc map[interface{}]interface{}, conten
 	defs := []Definition{}
 	for _, name := range sortedKeys(services) {
 		body, ok := asObject(services[name])
-		if !ok {
+		if !ok || blank(name) {
 			continue
 		}
 		d := Definition{Kind: "service", Provider: "compose", Name: bounded(name), Coverage: "complete", Evidence: []Evidence{{Field: "service", Value: bounded(name), Line: lineOf(content, name+":"), Basis: "compose-services-map"}}, References: []Reference{}}
@@ -955,7 +956,7 @@ func githubDefinitions(doc map[interface{}]interface{}, content []byte) ([]Defin
 		return nil, false, nil
 	}
 	workflowName, _ := stringValue(doc, "name")
-	if workflowName == "" {
+	if blank(workflowName) {
 		workflowName = path.Base("workflow")
 	}
 	d := Definition{Kind: "workflow", Provider: "github-actions", Name: bounded(workflowName), Coverage: "qualified", Evidence: []Evidence{{Field: "jobs", Value: fmt.Sprint(len(jobs)), Line: lineOf(content, "jobs:"), Basis: "github-workflow-map"}}, References: []Reference{}}
@@ -1132,7 +1133,7 @@ func gitlabDefinitions(doc map[interface{}]interface{}, content []byte) ([]Defin
 func helmChartDefinition(doc map[interface{}]interface{}, content []byte) ([]Definition, bool, error) {
 	api, a := stringValue(doc, "apiVersion")
 	name, n := stringValue(doc, "name")
-	if !a || !n {
+	if !a || !n || blank(name) {
 		return nil, false, nil
 	}
 	// Helm chart type: absent or "application" → infrastructure (entry point);
@@ -1229,7 +1230,7 @@ func parseHelmValuesRefs(content []byte) []Reference {
 
 func serverlessDefinitions(doc map[interface{}]interface{}, content []byte) ([]Definition, bool, error) {
 	service, ok := stringValue(doc, "service")
-	if !ok {
+	if !ok || blank(service) {
 		return nil, false, nil
 	}
 	d := Definition{Kind: "service", Provider: "serverless-framework", Name: bounded(service), Coverage: "qualified", Evidence: []Evidence{{Field: "service", Value: bounded(service), Line: lineOf(content, "service:"), Basis: "serverless-field"}}, References: []Reference{}}
@@ -1283,7 +1284,7 @@ func resourceDefinition(doc map[interface{}]interface{}, content []byte, kind, p
 			namespace = ns
 		}
 	}
-	if name == "" {
+	if blank(name) {
 		return nil, false, nil
 	}
 	d := Definition{
@@ -1392,7 +1393,7 @@ func cloudFormationDefinitions(doc map[interface{}]interface{}, content []byte) 
 	defs := []Definition{}
 	for _, n := range sortedKeys(resources) {
 		r, ok := asObject(resources[n])
-		if !ok {
+		if !ok || blank(n) {
 			continue
 		}
 		typ, _ := stringValue(r, "Type")
@@ -1586,6 +1587,13 @@ func dockerDestinationPath(destination string) string {
 func safeRelative(s string) bool {
 	return s != "" && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "\\") && !strings.Contains(s, "\\") && !strings.HasPrefix(path.Clean(s), "../") && !regexp.MustCompile(`^[A-Za-z]:`).MatchString(s)
 }
+
+// blank reports whether a name has no visible character. Tools that require a
+// name reject such a definition, so it deploys nothing.
+func blank(name string) bool {
+	return strings.IndexFunc(name, func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }) < 0
+}
+
 func bounded(s string) string {
 	if len(s) > DefaultStringBytes {
 		// A truncated credential can lose the @ that marks its end.
