@@ -750,6 +750,9 @@ func (a *adapterInventory) readRush(name string) rushConfig {
 			lock = ""
 		case enabled:
 			lock = path.Join(dir, "common/config/subspaces", space, path.Base(shared))
+		case !a.has(shared) && a.has(path.Join(dir, "common/config/subspaces", space, path.Base(shared))):
+			// The lockfile is where only an enabled subspace would keep it.
+			lock = ""
 		}
 		if _, repeated := config[root]; repeated {
 			lock = ""
