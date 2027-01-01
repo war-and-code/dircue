@@ -220,7 +220,7 @@ func TestOmittedInputsNeverStrengthenAnswers(t *testing.T) {
 
 // Whatever a setting says, the map that holds the answer can be read back.
 func FuzzLockfileSettings(f *testing.F) {
-	for _, value := range []string{"a.lock.json", `locks\a.lock.json`, "./C:/a.lock.json", "../a", "https://u:p@h/a?b=c", "a\tb", "a%2Fb", "$(X)/a", "é", ""} {
+	for _, value := range []string{"a.lock.json", `locks\a.lock.json`, "./C:/a.lock.json", "../a", "https://u:p@h/a?b=c", "a\tb", "a%2Fb", "$(X)/a", "é", "", "{{ .a }}", "{{ if .a }}", "\n---\na: 1", "common --lockfile_mode=off", "dev", "both"} {
 		f.Add(value)
 	}
 	f.Fuzz(func(t *testing.T, value string) {
@@ -240,8 +240,16 @@ func FuzzLockfileSettings(f *testing.F) {
 			"p/pnpm-workspace.yaml":    "lockfileDir: " + q + "\n",
 			"p/pnpm-lock.yaml":         "lockfileVersion: '9.0'\n",
 			"v/package.json":           `{"devEngines":{"packageManager":{"name":` + q + `}},"dependencies":{"x":"1.0.0"}}`,
-			"y/package.json":           `{"packageManager":"yarn@4.0.0","dependencies":{"x":"1.0.0"}}`,
+			"y/package.json":           `{"packageManager":"yarn@3.6.0","dependencies":{"x":"1.0.0"}}`,
 			"y/.yarnrc.yml":            "lockfileFilename: " + q + "\n",
+			"c/package.json":           `{"packageManager":"yarn@1.22.22","dependencies":{"x":"1.0.0"}}`,
+			"c/.yarnrc":                value + "\n--install.lockfile " + value + "\n",
+			"e/Pipfile":                "[packages]\nx='*'\n[pipenv]\nlock_format='pylock'\npylock_name=" + q + "\n",
+			"e/pylock.toml":            "lock-version = '1.0'\n",
+			"f/Pipfile":                "[packages]\nx='*'\n[pipenv]\nlock_format=" + q + "\n",
+			"b/MODULE.bazel":           "bazel_dep(name = \"a\", version = \"1\")\n",
+			"b/.bazelrc":               value + "\ncommon --config=" + value + "\n",
+			"l/helmfile.yaml.gotmpl":   "repositories:\n- name: a\nreleases:\n- chart: a/b\n  version: " + value + "\nlockFilePath: " + q + "\n",
 			"d/deno.json":              `{"imports":{"x":"npm:x@1"},"lock":` + q + `}`,
 			"r/rush.json":              `{"pnpmVersion":"9.0.0","projects":[{"projectFolder":` + q + `,"subspaceName":` + q + `},{"projectFolder":"a","subspaceName":` + q + `}]}`,
 			"r/a/package.json":         `{"dependencies":{"x":"1.0.0"}}`,
