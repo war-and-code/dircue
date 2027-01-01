@@ -8,7 +8,8 @@ Dircue says where the projects are and what each one is missing. It does not res
 
 - **Lockfile** is `default` when normal use writes one, `opt_in` when the project or a separate command has to ask for it, `none` when the manager has no lockfile, and `unknown` with an unrecognized manager.
 - **Ownership** is `modeled` when dircue follows workspaces, includes or local references for that manager. For `directory`, the manifests in one directory form one unit and its coverage is always partial. Conda and opam create one unit per manifest file.
-- A lockfile name that no row covers is still reported, as `unrecognized_lockfile_name`.
+- A **yes** under another tool means that it tracks the same package manager. It does not promise support for every manifest or lockfile name in the row.
+- Other names that follow a [lockfile naming pattern](RESOLUTION.md#names-that-look-like-lockfiles) are still reported, as `unrecognized_lockfile_name`.
 
 | Package manager | Languages | Manifests | Lockfile names | Lockfile | Ownership | Renovate | Syft | OSV-SCALIBR | Bibliothecary | Package URL |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -97,7 +98,7 @@ Dircue says where the projects are and what each one is missing. It does not res
 - **Flyway**: Migration inputs, not packages.
 - **Go modules**: `go.sum` lists checksums and is reported with the role `checksum`.
 - **godep and govendor**: The manifest records exact revisions.
-- **Helmfile**: Files in a `helmfile.d` directory are not read.
+- **Helmfile**: Other files in a `helmfile.d` directory are not read.
 - **Liquibase**: Migration inputs, not packages.
 - **mise**: Tool versions, not libraries.
 - **NuGet**: The [project inventory](PROJECTS.md) lists `.sqlproj`, `.wixproj` and `.vcxproj` files, but they do not become units. A `packages.config` or lockfile next to one appears under `unassigned`.

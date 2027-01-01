@@ -92,7 +92,7 @@ func TestLockfileStates(t *testing.T) {
 			"pnpm:r/package.json":           "pnpm default observed =r/pnpm-lock.yaml",
 			"yarn:yc/package.json":          "yarn default missing >yc/yarn.lock",
 			"yarn:yd/package.json":          "yarn default missing >yd/yarn.lock ?disabled_by_setting",
-			"yarn:s/package.json":           "yarn default indeterminate >s/yarn.lock ?lockfile_location_configured",
+			"yarn:s/package.json":           "yarn default indeterminate ?lockfile_location_configured",
 			"bun:u/package.json":            "bun default missing >u/bun.lock",
 			"npm:w/package.json":            "npm default missing >w/package-lock.json ?package_manager_assumed",
 			"npm:w/x/package.json":          "npm default indeterminate >w/x/package-lock.json ?ancestor_workspace_uninspected,package_manager_assumed",
@@ -553,4 +553,40 @@ func catalogSample(id string) string {
 		return "mod 'puppetlabs/stdlib', '9.0.0'\n"
 	}
 	return ""
+}
+
+// A file that decides the lockfile of a unit is one of its inputs.
+func TestLockfileDecisionsAreInputs(t *testing.T) {
+	sdk := `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework>%s</PropertyGroup><ItemGroup>%s</ItemGroup></Project>`
+	lock := `{"version":1,"dependencies":{"net8.0":{}}}`
+	r := lockUnits(t, map[string]string{
+		"rush.json":                         `{"pnpmVersion":"9.0.0","projects":[{"projectFolder":"apps/a"}]}`,
+		"common/config/rush/subspaces.json": `{"subspacesEnabled":true}`,
+		"apps/a/package.json":               `{"dependencies":{"x":"1.0.0"}}`,
+		"app/App.csproj":                    fmt.Sprintf(sdk, "", `<ProjectReference Include="../lib/Lib.csproj" /><ProjectReference Include="../usual/Usual.csproj" />`),
+		"lib/Lib.csproj":                    fmt.Sprintf(sdk, "<NuGetLockFilePath>custom.lock.json</NuGetLockFilePath>", `<PackageReference Include="X" Version="1.0.0" />`),
+		"lib/custom.lock.json":              lock,
+		"usual/Usual.csproj":                fmt.Sprintf(sdk, "", `<PackageReference Include="X" Version="1.0.0" />`),
+		"usual/packages.lock.json":          lock,
+	}, AdapterLimits{})
+	validateLockDocument(t, r)
+	want := map[string][]string{
+		"npm:apps/a/package.json": {"rush.json", "common/config/rush/subspaces.json"},
+		"nuget:app/App.csproj":    {"lib/custom.lock.json", "usual/packages.lock.json"},
+		"nuget:lib/Lib.csproj":    {"lib/custom.lock.json"},
+	}
+	for _, u := range r.Units {
+		for _, name := range want[u.ID] {
+			if !slices.ContainsFunc(u.Inputs, func(in Input) bool { return in.Path == name }) {
+				t.Errorf("%s does not list %s", u.ID, name)
+			}
+		}
+		if u.ID == "nuget:app/App.csproj" && len(u.Lockfile.Paths) != 0 {
+			t.Errorf("the lockfile of a referenced project counts for its consumer: %v", u.Lockfile.Paths)
+		}
+		delete(want, u.ID)
+	}
+	if len(want) != 0 {
+		t.Errorf("no unit for %v", want)
+	}
 }

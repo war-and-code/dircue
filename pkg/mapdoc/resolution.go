@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/war-and-code/dircue/v2/internal/ecosystems"
 	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
@@ -549,9 +550,54 @@ func namespaceKind(ecosystem, kind string) bool {
 
 var resolutionCode = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,127}$`)
 
-// lockRoles are the input roles of a unit's own lockfiles. Python units list
-// theirs as environment inputs.
-var lockRoles = []string{"lockfile", "nested-lock", "environment-input", "dependency-lock", "additional-lockfile"}
+// ownLock reports whether an input can be the lockfile of a unit. A role can
+// cover more than that: Gradle also locks its plugins, and an environment input
+// of a Python unit can be a settings file.
+func ownLock(p string, roles []string) bool {
+	return slices.ContainsFunc(roles, func(role string) bool {
+		switch role {
+		case "lockfile", "nested-lock":
+			return true
+		case "dependency-lock":
+			base := path.Base(p)
+			return base != "buildscript-gradle.lockfile" && base != "settings-gradle.lockfile"
+		case "environment-input":
+			return resolutionrules.Pylock(path.Base(p)) || ecosystems.NamesLock("python", p) || ecosystems.NamesLock("pixi", p)
+		}
+		return false
+	})
+}
+
+var nodeManagers = []string{"npm", "yarn", "pnpm", "bun", "rush"}
+
+// managesOther reports whether a known manager belongs to another known
+// ecosystem. Node managers share manifests, and Pixi also reads pyproject.toml.
+// A manager or ecosystem of a later release is not known here.
+func managesOther(manager, ecosystem string) bool {
+	m := ecosystems.ByID(manager)
+	switch {
+	case m == nil || m.Ecosystem == ecosystem || !ecosystems.Known(ecosystem):
+		return false
+	case slices.Contains(nodeManagers, manager):
+		return !slices.Contains(nodeManagers, ecosystem)
+	}
+	return manager != "pixi" || ecosystem != "python"
+}
+
+// hasNodeLock reports whether a Node unit has the lockfile of its own manager
+// beside one of its members. Such a unit has something to lock.
+func hasNodeLock(u ResolutionUnit) bool {
+	if u.Lockfile.Manager != u.Ecosystem || !slices.Contains(nodeManagers, u.Ecosystem) {
+		return false
+	}
+	dirs := map[string]bool{}
+	for _, m := range u.Members {
+		dirs[path.Dir(m)] = true
+	}
+	return slices.ContainsFunc(u.Inputs, func(in ResolutionInput) bool {
+		return in.Status != "nonregular" && slices.Contains(in.Roles, "lockfile") && dirs[path.Dir(in.Path)]
+	})
+}
 
 // lockDoubts are the reasons that contradict a missing lockfile. A reason from a
 // later release is not among them and stays valid.
@@ -599,7 +645,7 @@ func validateLockfile(u ResolutionUnit, inputs map[string][]string, unassigned m
 		linked[in.Path] = in.Status == "nonregular"
 	}
 	for _, p := range l.Paths {
-		if !slices.ContainsFunc(inputs[p], func(role string) bool { return slices.Contains(lockRoles, role) }) {
+		if !ownLock(p, inputs[p]) {
 			return fmt.Errorf("observed lockfile is not a lockfile input of the unit")
 		}
 		if linked[p] {
@@ -610,6 +656,9 @@ func validateLockfile(u ResolutionUnit, inputs map[string][]string, unassigned m
 		if !resolutionFilePath(p) {
 			return fmt.Errorf("invalid expected lockfile path")
 		}
+	}
+	if managesOther(l.Manager, u.Ecosystem) {
+		return fmt.Errorf("lockfile manager belongs to another ecosystem")
 	}
 	supported := l.Support == "default" || l.Support == "opt_in"
 	valid := false
@@ -625,7 +674,7 @@ func validateLockfile(u ResolutionUnit, inputs map[string][]string, unassigned m
 	case "indeterminate":
 		valid = l.Support != "none" && len(l.Paths) == 0 && len(l.Reasons) > 0
 	case "not_applicable":
-		valid = len(l.Paths) == 0 && len(l.ExpectedPaths) == 0 && len(l.Reasons) > 0
+		valid = len(l.Paths) == 0 && len(l.ExpectedPaths) == 0 && len(l.Reasons) > 0 && !hasNodeLock(u)
 	}
 	if !valid || !supported && l.Support != "none" && l.Support != "unknown" {
 		return fmt.Errorf("inconsistent lockfile state")

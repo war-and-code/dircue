@@ -53,6 +53,8 @@ type adapterInventory struct {
 	yarn       map[string]yarnConfig
 	pyprojects map[string]pythonProject
 	nuget      map[string]lockfiles.NuGetProject
+	// nugetReason explains a project that has no entry in nuget.
+	nugetReason string
 
 	node          map[string]nodePackage
 	python        map[string]pythonManifest

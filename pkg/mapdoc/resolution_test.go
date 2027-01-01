@@ -342,13 +342,52 @@ func TestLockfileValidation(t *testing.T) {
 	if _, err := mapdoc.Normalize(d); err != nil {
 		t.Fatalf("missing with locking_not_enabled should be valid: %v", err)
 	}
-	// environment-input, additional-lockfile, dependency-lock, and nested-lock roles count as lock roles.
-	for _, role := range []string{"environment-input", "additional-lockfile", "dependency-lock", "nested-lock"} {
+	// A role alone does not make an input the lockfile of the unit.
+	for _, tc := range []struct {
+		ecosystem, manager, file, role string
+		valid                          bool
+	}{
+		{"npm", "npm", "package-lock.json", "lockfile", true},
+		{"pnpm", "pnpm", "a/pnpm-lock.yaml", "nested-lock", true},
+		{"npm", "rush", "common/config/rush/pnpm-lock.yaml", "lockfile", true},
+		{"nuget", "nuget", "locks/custom.json", "lockfile", true},
+		{"python", "uv", "uv.lock", "environment-input", true},
+		{"python", "pixi", "pixi.lock", "environment-input", true},
+		{"python", "unknown", "pylock.dev.toml", "environment-input", true},
+		{"python", "uv", "uv.toml", "environment-input", false},
+		{"gradle", "gradle", "gradle.lockfile", "dependency-lock", true},
+		{"gradle", "gradle", "gradle/dependency-locks/a.lockfile", "dependency-lock", true},
+		{"gradle", "gradle", "buildscript-gradle.lockfile", "dependency-lock", false},
+		{"gradle", "gradle", "settings-gradle.lockfile", "dependency-lock", false},
+		{"bazel", "bazel", "maven_install.json", "additional-lockfile", false},
+		{"npm", "nuget", "package-lock.json", "lockfile", false},
+		{"python", "npm", "uv.lock", "environment-input", false},
+		// A later release can add managers and ecosystems.
+		{"npm", "later", "package-lock.json", "lockfile", true},
+		{"later", "npm", "package-lock.json", "lockfile", true},
+	} {
 		d := lockfileObservedDoc()
 		u := &d.ResolutionUnits.Units[0]
-		u.Inputs[0].Roles = []string{role}
-		if _, err := mapdoc.Normalize(d); err != nil {
-			t.Errorf("role %q should be accepted: %v", role, err)
+		u.Ecosystem, u.AdapterVersion, u.ID = tc.ecosystem, "later", tc.ecosystem+":package.json"
+		u.Inputs[0].Path, u.Inputs[0].Roles = tc.file, []string{tc.role}
+		u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+		u.Lockfile.Manager, u.Lockfile.Paths = tc.manager, []string{tc.file}
+		if _, err := mapdoc.Normalize(d); (err == nil) != tc.valid {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	// A Node unit with a lockfile of its own has something to lock.
+	for _, status := range []string{"complete", "nonregular"} {
+		d := lockfileObservedDoc()
+		u := &d.ResolutionUnits.Units[0]
+		u.Lockfile.State, u.Lockfile.Paths, u.Lockfile.Reasons = "not_applicable", []string{}, []string{"no_declared_dependencies"}
+		if status != "complete" {
+			u.Inputs[0].Status, u.Inputs[0].SHA256 = status, ""
+			u.Fingerprint.Status, u.Fingerprint.Digest, u.Coverage.LocalInputs = "partial", "", "partial"
+			u.ReasonCodes = []string{"input_" + status}
+		}
+		if _, err := mapdoc.Normalize(d); (err == nil) != (status != "complete") {
+			t.Errorf("not_applicable beside a %s lockfile: %v", status, err)
 		}
 	}
 	// Legacy maps without a lockfile object still read.

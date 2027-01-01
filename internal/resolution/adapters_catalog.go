@@ -100,17 +100,20 @@ func (a *adapterInventory) catalogLock(p *adapterPlan, m *ecosystems.Manager) lo
 	for _, name := range p.unit.Members {
 		c, ok := a.catalog[m.ID+":"+name]
 		if !ok && len(m.Settings) > 0 {
-			e.doubt("lockfile_settings_uninspected")
+			e.question("lockfile_settings_uninspected")
 		}
 		slot.needs = widen(slot.needs, c.needs)
 		if c.off {
-			e.note("disabled_by_setting")
+			e.disable()
 		}
 		if c.moved {
-			e.doubt("lockfile_location_configured")
+			e.relocate()
+		}
+		if c.movable {
+			e.question("lockfile_location_configured")
 		}
 		if c.unresolved {
-			e.doubt("lockfile_settings_unresolved")
+			e.question("lockfile_settings_unresolved")
 		}
 	}
 	for _, l := range m.Locks {
@@ -136,12 +139,12 @@ func (a *adapterInventory) catalogLock(p *adapterPlan, m *ecosystems.Manager) lo
 		name := path.Join(p.unit.Root, c.File)
 		switch text, ok := a.text(name); {
 		case !ok && a.has(name):
-			e.doubt("lockfile_settings_uninspected")
+			e.question("lockfile_settings_uninspected")
 		case !c.Match.MatchString(text):
 		case c.Off:
-			e.note("disabled_by_setting")
+			e.disable()
 		default:
-			e.doubt("lockfile_location_configured")
+			e.question("lockfile_location_configured")
 		}
 	}
 	if !m.Single && a.above(m.ID, p.unit.Root, func(dir string) bool { return a.projects[m.ID+":"+dir] }) {

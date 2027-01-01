@@ -46,6 +46,11 @@ type NuGetProject struct {
 	Unread bool
 }
 
+func portableLockPath(p string) bool {
+	drive := len(p) > 1 && p[1] == ':' && (p[0]|0x20) >= 'a' && (p[0]|0x20) <= 'z' && (len(p) == 2 || p[2] == '/')
+	return !drive && validRelative(p)
+}
+
 // EvaluateNuGet applies the static MSBuild evaluation behind lockfile contexts
 // to files in memory. Every project counts as a possible lockfile owner.
 func EvaluateNuGet(ctx context.Context, src NuGetSource, projects []string) (map[string]NuGetProject, error) {
@@ -97,7 +102,11 @@ func EvaluateNuGet(ctx context.Context, src NuGetSource, projects []string) (map
 			case nugetLockLiteral:
 				p.Conventional = false
 				p.Paths = append(p.Paths, v.value)
-				if w.unlisted(v.value) && a.state == "missing" {
+				// A report cannot name a path with a backslash or a drive, so the
+				// inventory would not list the file either.
+				unportable := !portableLockPath(v.value)
+				open = open || unportable
+				if (unportable || w.unlisted(v.value)) && a.state == "missing" {
 					p.State, p.Reason = "indeterminate", "nuget-custom-lock-path-unresolved"
 				}
 			case nugetLockPattern, nugetLockOutside, nugetLockOpen:

@@ -340,6 +340,9 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 		// includesBuild means that the settings name another build, perhaps on
 		// a condition or with a computed path.
 		includesBuild bool
+		// scriptless lists included projects without a build script. Gradle
+		// accepts them, and they can have a lockfile.
+		scriptless []string
 	}
 	var candidates []*candidate
 	// Flat includes can refer to siblings outside the settings directory.
@@ -352,6 +355,7 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 	for _, s := range settings {
 		settingsByRoot[path.Dir(s)]++
 	}
+	scriptlessOwners := map[string]int{}
 	for _, s := range settings {
 		c := &candidate{key: s, root: path.Dir(s), members: []string{s}}
 		candidates = append(candidates, c)
@@ -480,6 +484,10 @@ func buildGradle(files []AdapterFile, limits AdapterLimits) ([]mapdoc.Resolution
 			}
 			if len(matches) != 1 {
 				c.reasons = append(c.reasons, "gradle_member_uninspected")
+				if len(matches) == 0 && settingsByRoot[ref.Target] == 0 {
+					c.scriptless = append(c.scriptless, ref.Target)
+					scriptlessOwners[ref.Target]++
+				}
 				continue
 			}
 			c.members = append(c.members, matches[0])
@@ -733,17 +741,25 @@ composites:
 		for _, p := range shared[c.root] {
 			roles[p] = gradleRole(p)
 		}
+		var projectDirs []string
 		for _, m := range u.Members {
-			if !gradleBuild(m) {
-				continue
+			if gradleBuild(m) {
+				projectDirs = append(projectDirs, path.Dir(m))
 			}
-			for _, p := range shared[path.Dir(m)] {
+		}
+		for _, dir := range unique(c.scriptless) {
+			if scriptlessOwners[dir] == 1 {
+				projectDirs = append(projectDirs, dir)
+			}
+		}
+		for _, dir := range projectDirs {
+			for _, p := range shared[dir] {
 				if path.Base(path.Dir(p)) == "dependency-locks" {
 					roles[p] = gradleRole(p)
 				}
 			}
 			for _, name := range []string{"gradle.properties", "gradle.lockfile", "buildscript-gradle.lockfile"} {
-				p := path.Join(path.Dir(m), name)
+				p := path.Join(dir, name)
 				if _, ok := byPath[p]; ok {
 					roles[p] = gradleRole(p)
 				}
@@ -858,6 +874,7 @@ composites:
 				delete(unowned, in.Path)
 			}
 		}
+		questionGradleGaps(units, unowned)
 		for name := range unowned {
 			unassigned = append(unassigned, unownedInput(name, byPath[name]))
 		}

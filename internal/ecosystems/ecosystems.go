@@ -8,6 +8,7 @@ package ecosystems
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -110,6 +111,9 @@ type Manager struct {
 	// objects with one of these fields.
 	ConfirmEntries []string
 	Confirm        *regexp.Regexp
+	// ConfirmBlank accepts a file without any code. An empty WORKSPACE file
+	// marks the root of a Bazel workspace.
+	ConfirmBlank bool
 	// Single means a nested project never shares the lockfile of an ancestor.
 	Single bool
 	// PerFile gives every manifest its own unit, even within one directory.
@@ -301,6 +305,19 @@ func matchSegment(pattern, name string) bool {
 
 // ByID returns the manager with this ID, or nil.
 func ByID(id string) *Manager { return catalog.byID[id] }
+
+// Known reports whether any manager here forms units of this ecosystem.
+func Known(ecosystem string) bool {
+	return slices.ContainsFunc(Managers, func(m Manager) bool { return m.Ecosystem == ecosystem })
+}
+
+// NamesLock reports whether a path has the name of a lockfile that a manager of
+// this ecosystem writes.
+func NamesLock(ecosystem, name string) bool {
+	return slices.ContainsFunc(Managers, func(m Manager) bool {
+		return m.Ecosystem == ecosystem && slices.ContainsFunc(m.Locks, func(l Lock) bool { return MatchPath(l.Path, name) })
+	})
+}
 
 // LockPath expands a lock pattern for one manifest. The result can still
 // contain a * when the exact name depends on the environment.

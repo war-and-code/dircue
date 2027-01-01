@@ -2,6 +2,7 @@ package resolution
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"maps"
 	"os"
@@ -146,4 +147,93 @@ func TestObservedLockfilesAreBounded(t *testing.T) {
 	if l == nil || l.State != lockObserved || len(l.Paths) != 4096 || !slices.Contains(l.Reasons, "paths_truncated") {
 		t.Errorf("state %+v", l)
 	}
+}
+
+// cutInventory drops every file of a group after the first keep, as a file limit
+// does during a scan.
+func cutInventory(files []AdapterFile, keep int) ([]AdapterFile, AdapterLimits) {
+	slices.SortFunc(files, func(x, y AdapterFile) int { return strings.Compare(x.Path, y.Path) })
+	limits := AdapterLimits{Omitted: map[string]string{}}
+	count := map[string]int{}
+	files = slices.DeleteFunc(files, func(f AdapterFile) bool {
+		group := AdapterGroup(f.Path)
+		count[group]++
+		if group == "" || count[group] <= keep {
+			return false
+		}
+		if _, known := limits.Omitted[group]; !known {
+			limits.Omitted[group] = f.Path
+		}
+		return true
+	})
+	return files, limits
+}
+
+// A smaller inventory can lose an answer, but it never gives a firmer one.
+func TestOmittedInputsNeverStrengthenAnswers(t *testing.T) {
+	cuts := 0
+	for _, c := range lockfileCases(t) {
+		full := lockfilesByUnit(lockUnits(t, c.Files, AdapterLimits{}))
+		for keep := range len(c.Files) {
+			files, limits := cutInventory(adapterFiles(c.Files), keep)
+			if len(limits.Omitted) == 0 {
+				continue
+			}
+			cuts++
+			r := &Fragment{Version: Version, RuleSet: RuleSet, Units: []Unit{}, Unassigned: []Unassigned{}, InventoryComplete: true}
+			Extend(r, files, nil, limits)
+			validateLockDocument(t, r)
+			for id, l := range lockfilesByUnit(r) {
+				old := full[id]
+				if old == nil || l.State == lockIndeterminate || slices.Contains(l.Reasons, "inventory_incomplete") {
+					continue
+				}
+				if lockSummary(old) != lockSummary(l) {
+					t.Errorf("%s: %d files of each group turned %s into %s", c.Name, keep, lockSummary(old), lockSummary(l))
+				}
+			}
+		}
+	}
+	if cuts < 100 {
+		t.Errorf("only %d cut inventories", cuts)
+	}
+}
+
+// Whatever a setting says, the map that holds the answer can be read back.
+func FuzzLockfileSettings(f *testing.F) {
+	for _, value := range []string{"a.lock.json", `locks\a.lock.json`, "./C:/a.lock.json", "../a", "https://u:p@h/a?b=c", "a\tb", "a%2Fb", "$(X)/a", "é", ""} {
+		f.Add(value)
+	}
+	f.Fuzz(func(t *testing.T, value string) {
+		var text strings.Builder
+		if xml.EscapeText(&text, []byte(value)) != nil {
+			return
+		}
+		quoted, err := json.Marshal(value)
+		if err != nil {
+			return
+		}
+		q := string(quoted)
+		r := lockUnits(t, map[string]string{
+			"n/A.csproj":               `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><NuGetLockFilePath>` + text.String() + `</NuGetLockFilePath></PropertyGroup><ItemGroup><PackageReference Include="X" Version="1.0.0" /></ItemGroup></Project>`,
+			"n/packages.lock.json":     `{"version":1,"dependencies":{"net8.0":{}}}`,
+			"p/package.json":           `{"packageManager":` + q + `,"dependencies":{"x":"1.0.0"}}`,
+			"p/pnpm-workspace.yaml":    "lockfileDir: " + q + "\n",
+			"p/pnpm-lock.yaml":         "lockfileVersion: '9.0'\n",
+			"v/package.json":           `{"devEngines":{"packageManager":{"name":` + q + `}},"dependencies":{"x":"1.0.0"}}`,
+			"y/package.json":           `{"packageManager":"yarn@4.0.0","dependencies":{"x":"1.0.0"}}`,
+			"y/.yarnrc.yml":            "lockfileFilename: " + q + "\n",
+			"d/deno.json":              `{"imports":{"x":"npm:x@1"},"lock":` + q + `}`,
+			"r/rush.json":              `{"pnpmVersion":"9.0.0","projects":[{"projectFolder":` + q + `,"subspaceName":` + q + `},{"projectFolder":"a","subspaceName":` + q + `}]}`,
+			"r/a/package.json":         `{"dependencies":{"x":"1.0.0"}}`,
+			"g/settings.gradle":        "include(" + q + ")\n",
+			"g/build.gradle":           "dependencyLocking { lockFile = file(" + q + ") }\n",
+			"g/a/gradle.lockfile":      "empty=\n",
+			"u/pyproject.toml":         "[project]\ndependencies=['x']\n[tool.pdm.lock]\nformat=" + q + "\n",
+			"u/pylock.toml":            "lock-version = '1.0'\n",
+			"h/helmfile.yaml":          "repositories:\n- name: a\nlockFilePath: " + q + "\n",
+			"k/Packages/manifest.json": `{"dependencies":{"com.a":"1.0.0"},"enableLockFile":` + q + `}`,
+		}, AdapterLimits{})
+		validateLockDocument(t, r)
+	})
 }
