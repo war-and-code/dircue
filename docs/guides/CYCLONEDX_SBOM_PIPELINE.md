@@ -297,7 +297,30 @@ A repository containing 40 loose `.jar` files and no build manifest needs no syn
 
 No single OSS generator is optimal across every ecosystem and runner policy.
 
-When a snapshot includes `unit.lockfile`, check `state` before routing. Only `missing` establishes absence. Keep `indeterminate` distinct from `not_applicable` (e.g. Maven), and check `expected_paths` and `reasons` for workspace members. An `observed` lockfile proves presence only. A newly recognized package manager can still have partial coverage and no generator route (e.g. `vcpkg.json`). Keep that unit `unresolved` until an adapter covers it.
+### Check lockfile state and encourage committed lockfiles
+
+Commit lockfiles wherever the package manager supports them (such as `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `uv.lock`, `poetry.lock`, `Gemfile.lock`, `composer.lock`, `Podfile.lock`, or opt-in NuGet `packages.lock.json`). Committed lockfiles pin transitive versions deterministically and make Tier 1 offline static scanning far more reliable without running install scripts or build plugins.
+
+When a snapshot includes `unit.lockfile` (see [Lockfile state](../RESOLUTION.md#lockfile-state) and [Lockfile observations](../LOCKFILES.md)), inspect `state` before routing or reporting lockfile hygiene:
+- Only `state == "missing"` establishes that a lockfile could exist and is absent. Keep `indeterminate` distinct from `not_applicable` (for example Maven, Go, or projects with no declared dependencies), and never treat `indeterminate` as either missing or passing.
+- On workspace units with per-member lockfiles, `state` is `"observed"` whenever any member has one, while `reasons` includes `"members_without_lockfile"` and `expected_paths` names the uncovered members.
+- An `"observed"` lockfile proves presence only, not freshness or validity. Newly recognized package managers can still have partial coverage and no generator route (such as `vcpkg.json`); keep those units `unresolved` until an adapter covers them.
+
+Find every committed unit (or workspace member) missing a supported lockfile from `snapshot.json`:
+
+```sh
+jq -r '
+  .map.resolution_units.units[]
+  | select(.lockfile? and (
+      .lockfile.state == "missing"
+      or ((.lockfile.reasons // []) | index("members_without_lockfile"))
+    ))
+  | [.id, .lockfile.state, .lockfile.support, (.lockfile.expected_paths | join(","))]
+  | @tsv
+' /tmp/snapshot.json
+```
+
+(Scan a committed Git revision from the repository root rather than a single subdirectory or dirty working tree, so untracked local files do not mask missing lockfiles and workspace-root lockfiles stay visible.)
 
 Follow a clear tiered policy per resolution unit:
 
@@ -605,7 +628,7 @@ The self-contained, zero-runtime-dependency Python reference implementation and 
 - [`descriptors/`](../examples/sbom-pipeline/descriptors/all-tiers.json): `tier1-syft.json`, `tier2-build-aware.json`, `all-tiers.json`, and `cyclonedx-init.gradle` (3.6.1).
 - [`schemas/`](../examples/sbom-pipeline/schemas/README.md): vendored Apache-2.0 official CycloneDX `1.5`, `1.6`, and `1.7` JSON Schemas (`bom-1.5/1.6/1.7.schema.json`, `spdx.schema.json`, `jsf-0.82.schema.json`, `cryptography-defs.schema.json`) validated offline on every test run.
 - [`pinned-outputs/`](../examples/sbom-pipeline/pinned-outputs/provenance.json): genuine, unedited tool captures generated directly from [`fixtures/polyglot-demo/`](../examples/sbom-pipeline/fixtures/polyglot-demo/) by `cyclonedx-gomod` v1.12.0 (CycloneDX 1.5), `syft` v1.58.0 (CycloneDX 1.6), and `osv-scanner` v2.8.1 Setup B (CycloneDX 1.7, raw unedited output with empty `HOME`), plus a non-duplicated hash-pinned reference to [`tests/syft-oracle/fixtures/multi.syft.json`](../../tests/syft-oracle/fixtures/multi.syft.json) (Syft JSON `16.1.10`).
-- [`test_pipeline.py`](../examples/sbom-pipeline/test_pipeline.py): offline acceptance suite exercising routing, privacy/permission gates, manifest conditions, reconciliation contradictions, schema validation, real captures, and CLI flows against the real `dircue` v2.0.0 binary.
+- [`test_pipeline.py`](../examples/sbom-pipeline/test_pipeline.py), [`test_publication.py`](../examples/sbom-pipeline/test_publication.py), [`test_runner.py`](../examples/sbom-pipeline/test_runner.py): offline acceptance suites exercising routing, privacy/publication boundaries on delivered bytes, dispatch/export isolation, manifest conditions, reconciliation contradictions, schema validation, real captures, and CLI flows against the real `dircue` v2.0.0 binary.
 
 Run the offline suite against any built `dircue` binary:
 
@@ -619,4 +642,4 @@ Omit `DIRCUE_CANDIDATE` to build `dircue` automatically from the current Go chec
 
 - [Incremental SBOM Harmonization Guide](INCREMENTAL_SBOM_HARMONIZATION.md) (companion v2.0.0 guide)
 - [One repository snapshot](../SNAPSHOT.md) · [Saved target inventory](../TARGETS.md) · [Offline report reconciliation](../RECONCILE.md)
-- [Dependency inputs](../RESOLUTION.md) · [Package namespaces](../NAMESPACES.md) · [Scoped inputs](../SCOPED_INPUTS.md)
+- [Dependency inputs](../RESOLUTION.md) · [Lockfile observations](../LOCKFILES.md) · [Supported package managers](../PACKAGE_MANAGERS.md) · [Package namespaces](../NAMESPACES.md) · [Scoped inputs](../SCOPED_INPUTS.md)

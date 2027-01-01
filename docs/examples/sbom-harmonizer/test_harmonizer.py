@@ -2024,6 +2024,50 @@ class HarmonizerTest(ExampleTest):
         self.assertDecision(res_ok_cf, web_unit, "carry_forward_unit")
         self.assertEqual(self.calls, [])
 
+    def test_hierarchical_umbrella_metadata_component_vs_unowned_metadata_app(self) -> None:
+        api, bill = "maven:api/pom.xml", "maven:billing/pom.xml"
+        base_files = {"api/pom.xml": pom("api", [("apilib", "1.0.0")]), "billing/pom.xml": pom("billing", [("billlib", "1.0.0")])}
+        base = self.snapshot(base_files, "hier-base")
+        head_only_api = self.snapshot({"api/pom.xml": base_files["api/pom.xml"]}, "hier-head")
+        api_doc = resolved_bom("api:1.0.0", {"api:1.0.0": ["apilib:1.0.0"], "apilib:1.0.0": []})
+        bill_doc = resolved_bom("billing:1.0.0", {"billing:1.0.0": ["billlib:1.0.0"], "billlib:1.0.0": []})
+        hier, roots = shared_report((api, api_doc), (bill, bill_doc))
+        hier["metadata"] = {"component": {"type": "application", "name": "monorepo", "bom-ref": "monorepo"}}
+        hier["dependencies"].append({"ref": "monorepo", "dependsOn": [roots[api], roots[bill]]})
+
+        # 1. Clean hierarchical umbrella with all roots admitted -> verbatim reuse, zero gaps.
+        item = self.attach(hier, base, api, bill, name="hier-clean", root_refs=roots)
+        res_same = self.update(base, base, [item], out="hier-same")
+        self.assertTrue(res_same["verbatim_reuse"])
+        self.assertEqual(res_same["gaps"], [])
+        self.assertEqual(self.calls, [])
+
+        # 2. Removing billing at head retires billing cleanly and keeps complete coverage on api.
+        res_ret = self.update(base, head_only_api, [item], out="hier-ret")
+        self.assertFalse(res_ret["verbatim_reuse"])
+        self.assertEqual(res_ret["gaps"], [])
+        self.assertEqual(coverage(res_ret["harmonized_sbom"]), "complete")
+        self.assertEqual(component_purls(res_ret["harmonized_sbom"]), purls("api:1.0.0", "apilib:1.0.0"))
+        self.assertDecision(res_ret, bill, "retire_removed_unit")
+
+        # 3. Negative controls: metadata.component with a PURL, without edges, or pointing to an unmapped root stays unowned.
+        with_purl = json.loads(json.dumps(hier))
+        with_purl["metadata"]["component"]["purl"] = "pkg:maven/org.example/extra-app@1.0.0"
+        res_purl = self.update(base, base, [self.attach(with_purl, base, api, bill, name="hier-purl", root_refs=roots)], out="hier-purl-out")
+        self.assertFalse(res_purl["verbatim_reuse"])
+        self.assertIn("baseline_components_without_owner:1", res_purl["gaps"])
+
+        no_edge = json.loads(json.dumps(hier))
+        no_edge["dependencies"] = [d for d in no_edge["dependencies"] if d["ref"] != "monorepo"]
+        res_noedge = self.update(base, base, [self.attach(no_edge, base, api, bill, name="hier-noedge", root_refs=roots)], out="hier-noedge-out")
+        self.assertFalse(res_noedge["verbatim_reuse"])
+        self.assertIn("baseline_components_without_owner:1", res_noedge["gaps"])
+
+        res_unmapped = self.update(base, base, [self.attach(hier, base, api, name="hier-unmapped", root_refs={api: roots[api]})], out="hier-unmapped-out")
+        self.assertFalse(res_unmapped["verbatim_reuse"])
+        self.assertIn("baseline_components_without_owner:3", res_unmapped["gaps"])
+        self.assertEqual(component_purls(res_unmapped["harmonized_sbom"]), purls("api:1.0.0", "apilib:1.0.0"))
+
 
 if __name__ == "__main__":
     unittest.main()

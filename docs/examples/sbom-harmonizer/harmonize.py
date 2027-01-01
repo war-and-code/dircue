@@ -294,6 +294,7 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
                 if path:
                     by_path.setdefault(path, set()).add(i)
         owned: set[int] = set()
+        admitted_roots: set[str] = set()
         for subject_id in [*ids, *(t for t, path in files.items() if path in by_path and t not in ids)]:
             if subject_id in root_conflicts:
                 continue
@@ -330,7 +331,27 @@ def _read_baselines(baselines: list[BaselineAttachment], snapshot: dict[str, Any
                 report_sha256=orig_sha, expected_paths=expected, shared=True, provenance=gen_rec,
             )):
                 owned.update(mine)
-        rest = [c for n, c in enumerate(nodes) if n not in owned]
+                if root:
+                    admitted_roots.add(root)
+        # A pure hierarchical repository umbrella in metadata.component (no package identity,
+        # no locations, no nested components, no provides, pointing solely at admitted unit roots)
+        # wraps the slices rather than representing an unowned application.
+        meta_idx = len(components) - 1 if meta else -1
+        meta_deps = edges.get(meta_ref) or [] if meta_ref else []
+        meta_provides = any(e.get("provides") for e in doc.get("dependencies") or [] if e.get("ref") == meta_ref) if meta_ref else False
+        meta_is_umbrella = (
+            meta is not None
+            and meta_idx not in owned
+            and bool(meta_ref)
+            and not meta.get("purl")
+            and not meta.get("cpe")
+            and not meta.get("components")
+            and not _locations(meta)
+            and bool(meta_deps)
+            and not meta_provides
+            and set(meta_deps).issubset(admitted_roots)
+        )
+        rest = [c for n, c in enumerate(nodes) if n not in owned and not (meta_is_umbrella and n == meta_idx)]
         found.leftover[index] = sorted(str(c.get("purl") or c.get("bom-ref") or c.get("name")) for c in rest)
 
     for key, count in duplicates.items():
