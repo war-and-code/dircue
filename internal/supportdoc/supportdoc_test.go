@@ -198,7 +198,7 @@ func packageManagers(t *testing.T) string {
 func codes(values []string) string {
 	out := make([]string, len(values))
 	for i, v := range values {
-		out[i] = "`" + strings.NewReplacer("{stem}", "<name>", "{file}", "<file>").Replace(v) + "`"
+		out[i] = "`" + strings.NewReplacer("{stem}", "<name>", "{file}", "<file>", "#.#", "<major>.<minor>").Replace(v) + "`"
 	}
 	return strings.Join(out, ", ")
 }

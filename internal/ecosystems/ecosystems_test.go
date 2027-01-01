@@ -28,7 +28,7 @@ func TestCatalogEntries(t *testing.T) {
 		if m.Ecosystem != m.ID {
 			t.Errorf("%s: a shared entry names its own ecosystem", m.ID)
 		}
-		if m.Format == "" || len(m.Keys) == 0 && m.Declares == nil && m.ID != "terragrunt" {
+		if m.Format == "" || len(m.Keys) == 0 && m.Declares == nil && m.Declared == nil && m.ID != "terragrunt" {
 			t.Errorf("%s: no way to read declared dependencies", m.ID)
 		}
 		for _, other := range m.Unless {
@@ -56,6 +56,8 @@ func TestMatchPathUsesWholeSegments(t *testing.T) {
 		{"Packages/manifest.json", "Packages/manifest.json", true}, {"Packages/manifest.json", "game/Packages/manifest.json", true},
 		{"Packages/manifest.json", "MyPackages/manifest.json", false}, {"Packages/manifest.json", "manifest.json", false},
 		{"*.opam", "a/x.opam", true}, {"*.opam", "a/.opam", false}, {"Manifest-v*.toml", "Manifest-v1.11.toml", true}, {"Manifest-v*.toml", "Manifest-v.toml", false},
+		{"Manifest-v#.#.toml", "a/Manifest-v1.11.toml", true}, {"Manifest-v#.#.toml", "Manifest-v1.toml", false}, {"Manifest-v#.#.toml", "Manifest-v1.x.toml", false},
+		{"Manifest-v#.#.toml", "Manifest-v1.2.3.toml", false}, {"Manifest-v#.#.toml", "Manifest-vendor.toml", false}, {"Manifest-v#.#.toml", "Manifest-v.2.toml", false},
 	} {
 		if got := MatchPath(test.pattern, test.name); got != test.want {
 			t.Errorf("%s against %s: %t", test.pattern, test.name, got)

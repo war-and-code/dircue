@@ -23,7 +23,7 @@ The variable is `Version` in `internal/cli/cli.go`. `scripts/release.py` applies
 
 ## Pre-tag checklist
 
-Before creating a release tag, finalize the version entry in `CHANGELOG.md` (remove the `(unreleased)` marker only as part of the release), review the committed release notes for that version, and confirm their claims and receipts describe the exact commit to tag.
+Before creating a release tag, finalize the version entry in `CHANGELOG.md` and the release notes in `docs/releases/` (replace the `(candidate)` marker with the release date only as part of the release), review those notes, and confirm their claims and receipts describe the exact commit to tag.
 
 The release notes are copied into the draft GitHub Release as written.
 

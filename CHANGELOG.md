@@ -18,6 +18,7 @@
 - Add optional Linux cgroup v2 enforcement, fractional CPU limits, progress and Go runtime diagnostics.
 - Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
 - Carry the 1.12.3 directory fix and the 1.12.3 and 1.12.4 privacy fixes into snapshots. Content and targets are partial when a directory such as `C:` is left out.
+- Check a `NuGetLockFilePath` value after property expansion as well. An expanded value that is too long no longer stops the analysis. Keep the leading dot of a directory such as `.src` in `$(MSBuildProjectDirectory)` and `$(MSBuildThisFileDirectory)`.
 
 ## 1.12.4 (2027-01-01)
 

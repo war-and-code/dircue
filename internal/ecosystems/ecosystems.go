@@ -41,8 +41,8 @@ const (
 )
 
 // Lock names one lockfile relative to the directory of the manifest. {file} is
-// the manifest name and {stem} is that name without its extension. A single *
-// matches within one path segment.
+// the manifest name and {stem} is that name without its extension. A * matches
+// within one path segment and a # matches digits.
 type Lock struct {
 	Path string
 	// Expected marks the name that current versions write.
@@ -60,9 +60,10 @@ type Setting struct {
 	// the lockfile off. A string, or the path field of an object, moves it.
 	Key string
 	// File sits beside the manifest. An empty name is the manifest itself. Match
-	// finds the setting in its text.
-	File  string
-	Match *regexp.Regexp
+	// or Applies finds the setting in its text.
+	File    string
+	Match   *regexp.Regexp
+	Applies func(text string) bool
 	// Off means that the manager writes no lockfile. Otherwise the lockfile
 	// has another name or location.
 	Off bool
@@ -86,6 +87,14 @@ type Manager struct {
 	// Keys are dotted paths to the declared dependencies of a structured
 	// manifest. A * segment matches any key. A trailing = expects a string.
 	Keys []string
+	// Fields name the package of a list entry that is an object. Without them
+	// only plain strings count.
+	Fields []string
+	// Declared replaces Keys when a field alone does not show a dependency. The
+	// second result means that the document cannot declare one elsewhere.
+	Declared func(doc map[string]any) (found, whole bool)
+	// Templated means that {{ }} can change the structure of the manifest.
+	Templated bool
 	// Open means dependencies can also be declared outside Keys, so an empty
 	// result does not prove that there are none.
 	Open bool
@@ -107,9 +116,9 @@ type Manager struct {
 	// the objects in a top-level list. Confirm matches the text of any other
 	// format, and of a structured manifest that cannot be parsed.
 	ConfirmKeys, ConfirmItems []string
-	// ConfirmEntries requires a ConfirmKeys field to list plain names, or
-	// objects with one of these fields.
-	ConfirmEntries []string
+	// ConfirmEntries requires a ConfirmKeys field to list plain names or
+	// objects with one of the Fields.
+	ConfirmEntries bool
 	Confirm        *regexp.Regexp
 	// ConfirmBlank accepts a file without any code. An empty WORKSPACE file
 	// marks the root of a Bazel workspace.
@@ -132,6 +141,14 @@ func locks(expected string, others ...string) []Lock {
 
 // line compiles a pattern whose ^ and $ match at each line.
 func line(pattern string) *regexp.Regexp { return regexp.MustCompile("(?m)" + pattern) }
+
+// In reports whether the text of the settings file has this setting.
+func (s Setting) In(text string) bool {
+	if s.Applies != nil {
+		return s.Applies(text)
+	}
+	return s.Match.MatchString(text)
+}
 
 // Ambiguous reports whether the manager has to confirm a manifest by content.
 func (m *Manager) Ambiguous() bool { return m.Confirm != nil || len(m.ConfirmKeys) > 0 }
@@ -227,14 +244,13 @@ func build(managers []Manager) *index {
 
 func (x *index) add(e entry) {
 	base := path.Base(e.pattern)
-	prefix, _, wild := strings.Cut(base, "*")
-	switch {
-	case !wild:
+	switch wild := strings.IndexAny(base, wildcards); wild {
+	case -1:
 		x.base[base] = append(x.base[base], e)
-	case prefix == "":
+	case 0:
 		x.ext[path.Ext(base)] = append(x.ext[path.Ext(base)], e)
 	default:
-		x.prefix[prefix] = append(x.prefix[prefix], e)
+		x.prefix[base[:wild]] = append(x.prefix[base[:wild]], e)
 	}
 }
 
@@ -295,12 +311,31 @@ func MatchPath(pattern, name string) bool {
 	}
 }
 
+// wildcards of a path pattern. * matches any text and # matches digits. Both
+// need at least one character.
+const wildcards = "*#"
+
+// Wild reports whether a lockfile path still has a wildcard.
+func Wild(p string) bool { return strings.ContainsAny(p, wildcards) }
+
 func matchSegment(pattern, name string) bool {
-	prefix, suffix, wild := strings.Cut(pattern, "*")
-	if !wild {
+	wild := strings.IndexAny(pattern, wildcards)
+	if wild < 0 {
 		return pattern == name
 	}
-	return len(name) > len(prefix)+len(suffix) && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix)
+	if !strings.HasPrefix(name, pattern[:wild]) {
+		return false
+	}
+	rest := pattern[wild+1:]
+	for i := wild; i < len(name); i++ {
+		if pattern[wild] == '#' && (name[i] < '0' || name[i] > '9') {
+			return false
+		}
+		if matchSegment(rest, name[i+1:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // ByID returns the manager with this ID, or nil.
@@ -320,7 +355,7 @@ func NamesLock(ecosystem, name string) bool {
 }
 
 // LockPath expands a lock pattern for one manifest. The result can still
-// contain a * when the exact name depends on the environment.
+// contain a wildcard when the exact name depends on the environment.
 func LockPath(l Lock, manifest string) string {
 	base := path.Base(manifest)
 	name := strings.NewReplacer("{file}", base, "{stem}", strings.TrimSuffix(base, path.Ext(base))).Replace(l.Path)
