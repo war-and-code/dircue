@@ -1703,7 +1703,7 @@ func nugetLockValues(raw, manifest, definedIn string) []nugetLockValue {
 		return open("NuGetLockFilePath is longer than a report can hold")
 	}
 	raw = expandProjectNames(raw, manifest)
-	if sensitiveLockPath(raw) {
+	if SensitiveLockPath(raw) {
 		return open(withheldLockPath)
 	}
 	if !strings.Contains(raw, `\`) {
@@ -1732,9 +1732,9 @@ const maxNuGetLockPath = 8192
 // lockPathCredential matches an assignment to a name that holds a credential.
 var lockPathCredential = regexp.MustCompile(`(?i)(token|secret|passw(or)?d|pwd|key|sig|signature|credentials?|auth)\s*=\s*[^\s=]`)
 
-// sensitiveLockPath reports whether a setting holds something other than a plain
+// SensitiveLockPath reports whether a setting holds something other than a plain
 // path. It looks at the text with MSBuild escapes such as %3F decoded as well.
-func sensitiveLockPath(raw string) bool {
+func SensitiveLockPath(raw string) bool {
 	plain := msbuildEscape.ReplaceAllStringFunc(raw, func(s string) string {
 		n, _ := strconv.ParseUint(s[1:], 16, 8)
 		return string(rune(n))
@@ -1762,7 +1762,7 @@ func nugetLockValueFor(raw, manifest, definedIn string) nugetLockValue {
 		}
 		return unresolved(nugetLockOpen, "NuGetLockFilePath uses an unexpanded expression")
 	}
-	if anchored && sensitiveLockPath(expanded) {
+	if anchored && SensitiveLockPath(expanded) {
 		// $(MSBuildProjectDirectory) runs into the text after it.
 		return unresolved(nugetLockOpen, withheldLockPath)
 	}

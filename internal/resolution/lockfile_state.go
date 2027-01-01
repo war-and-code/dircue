@@ -1338,7 +1338,7 @@ func (a *adapterInventory) readPipfile(name string) pipfile {
 	if value, named := settings["pylock_name"]; named && p.pylock {
 		label, _ := value.(string)
 		p.name = "pylock." + label + ".toml"
-		if !resolutionrules.Pylock(p.name) || strings.ContainsAny(label, `/\`) {
+		if !resolutionrules.Pylock(p.name) || strings.ContainsAny(label, `/\`) || lockfiles.SensitiveLockPath(p.name) {
 			p.name, p.uncertain = "", true
 		}
 	}
