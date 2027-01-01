@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.3 (2027-01-01)
+
+- Withhold URLs that carry credentials, a query or a fragment, and credential-like versions, from .NET, Maven and Gradle project observations, NuGet lockfile diagnostics and NuGet links. Withhold image references that start with `user:password@`. Ordinary paths, versions and URLs are unchanged.
+- Produce a map when a repository has a top-level directory named like a Windows drive, such as `C:`. The directory is left out with a `nonportable_path` warning and coverage is partial. Earlier versions failed.
+- Affected reports can change. Regenerate baselines after upgrading and review earlier reports before sharing them. See the [release notes](docs/releases/1.12.3.md).
+
 ## 1.12.2 (2026-12-30)
 
 - Preserve Docker action image tags and supported digests while screening credential-bearing references. Exclude withheld image values from relationship matching.

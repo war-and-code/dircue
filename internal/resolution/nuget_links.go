@@ -6,10 +6,12 @@ import (
 	"encoding/xml"
 	"io"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/internal/versiontext"
 	"github.com/war-and-code/dircue/internal/xmlencoding"
 	"github.com/war-and-code/dircue/pkg/mapdoc"
 )
@@ -402,6 +404,13 @@ func (a *adapterInventory) observeNuGetLinks(p *adapterPlan, project string, ind
 		}
 	}
 	appendLink := func(x mapdoc.NuGetLink) bool {
+		// The link is left out when its text can hold a credential.
+		if versiontext.Sensitive(x.PackageID) || versiontext.Sensitive(x.TargetGroup) || slices.ContainsFunc([]string{x.ReferenceVersion, x.CentralVersion, x.Requested, x.Resolved}, func(v string) bool {
+			return versiontext.Sensitive(v) || versiontext.Withhold(v)
+		}) {
+			result.Status = "partial"
+			return true
+		}
 		if len(result.Links) >= nugetLinkLimit || !index.retainLink(256+len(x.Project)+len(x.PackageID)+len(x.CentralPath)+len(x.LockPath)+len(x.TargetGroup)+len(x.Requested)+len(x.Resolved)+len(x.CentralVersion)+len(x.ReferenceVersion)) {
 			result.Status = "partial"
 			return false

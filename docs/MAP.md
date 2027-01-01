@@ -158,6 +158,8 @@ Successful execution means dircue produced a valid map; it does not imply that e
 
 The default inventory budget is 100,000 source entries. `--budget-files N` and `--tree-size N` set the same inventory limit and cannot be combined. Crossing the map budget returns a valid partial map and exit status `0`; the content coverage reasons record `tree_size_limit`. `--max-file-bytes N` changes which files can contribute content evidence and therefore changes coverage. It is not a hard process-memory limit.
 
+A top-level directory named like a Windows drive, such as `C:`, is left out of the map because a path below it reads as an absolute Windows path. A `nonportable_path` warning names the directory and content coverage is partial.
+
 Warnings go to stderr. JSON remains on stdout. Treat a zero exit status, warning-free stderr, and complete coverage as separate facts.
 
 The component, deployable, interface, and capability catalogs are bounded static recognizers. Their question coverage stays `partial` even after a successful scan, because recognized forms cannot prove that no other project, entry point, or dependency declaration exists. A filename-only content role is also partial until content evidence verifies it. Nodes under common test, fixture, example, and vendor paths remain in JSON with a path-derived `role` hint; the summary and default route planner leave them out of headlines.
