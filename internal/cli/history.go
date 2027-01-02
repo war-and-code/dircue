@@ -12,13 +12,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/internal/factcache"
-	"github.com/war-and-code/dircue/internal/maphooks"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/maphooks"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 type historyRevision struct{ Name, Commit string }
@@ -72,8 +72,7 @@ func newHistoryCommand(name string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			restore := applyMapRuntimeSettings(settings)
-			defer restore()
+			defer settings.runtimeLimits.apply()()
 			return opts.run(cmd, root, settings, scan)
 		},
 	}

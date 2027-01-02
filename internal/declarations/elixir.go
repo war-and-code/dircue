@@ -25,10 +25,7 @@ func ParseElixir(name string, content []byte) *Document {
 		AddDiagnostic(d, "missing-elixir-app-name", "A static app: :atom declaration was not found in mix.exs; the file was not executed.")
 	}
 	if m := elixirVersionRE.FindSubmatch(content); m != nil {
-		ver := string(m[1])
-		if len(ver) <= MaxStringBytes {
-			d.Project.Version = ver
-		}
+		setProjectVersion(d, string(m[1]))
 	}
 	return d
 }

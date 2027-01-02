@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 
@@ -22,6 +23,17 @@ class MeasurementWorkflowTests(unittest.TestCase):
             for script in run_sections:
                 self.assertNotRegex(script, r"\$\{\{\s*inputs\.", name)
         self.assertNotIn("|| true", (WORKFLOWS / "mutation.yml").read_text())
+
+    def test_compatibility_lists_schema_families(self):
+        docs = (ROOT / "docs/COMPATIBILITY.md").read_text()
+        families = next(line for line in docs.splitlines() if "**JSON schema families.**" in line)
+        for schema in (ROOT / "schema").glob("*.schema.json"):
+            self.assertIn("`" + schema.name.removesuffix(".schema.json") + "`", families)
+
+    def test_event_ci_checks_module_tidiness(self):
+        workflow = (WORKFLOWS / "ci.yml").read_text()
+        job = workflow.split("  test:\n", 1)[1].split("\n  counter-regression:", 1)[0]
+        self.assertIn("run: go mod tidy -diff\n", job)
 
     def test_full_ci_exercises_mutations_and_real_cli_benchmark(self):
         text = (WORKFLOWS / "ci.yml").read_text()
@@ -45,6 +57,23 @@ class MeasurementWorkflowTests(unittest.TestCase):
         self.assertIn("--tier ci", text)
         manual = (WORKFLOWS / "map-corpus.yml").read_text()
         self.assertIn("--tier manual", manual)
+
+    def test_install_smoke_checks_the_locked_python_api_even_with_optimization(self):
+        workflow = (WORKFLOWS / "publish-pypi.yml").read_text()
+        job = workflow.split("  install-smoke:\n", 1)[1]
+        installed = job.split("uv sync --locked --no-cache --no-config", 1)[1].split("      - name:", 1)[0]
+        body = installed.split("uv run --locked --no-config --offline python -I - <<'PY'\n", 1)[1]
+        check = textwrap.dedent(body.split("          PY\n", 1)[0])
+        for release, package in (("2.0.0", "2.0.0"), ("2.0.0-rc.1", "2.0.0rc1")):
+            for binary, metadata in ((release, package), ("2.0.1", package), (release, "2.0.1")):
+                with self.subTest(binary=binary, metadata=metadata):
+                    stub = ("import sys, types, importlib.metadata\n"
+                            f"sys.modules['dircue'] = types.SimpleNamespace(version=lambda: {binary!r})\n"
+                            f"importlib.metadata.version = lambda name: {metadata!r}\n")
+                    result = subprocess.run([sys.executable, "-I", "-O", "-c", stub + check],
+                                            env=dict(os.environ, RELEASE_VERSION=release, PACKAGE_VERSION=package),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, (binary, metadata) == (release, package), result.stderr)
 
     def test_per_runner_uvx_smoke_uses_verified_hashes_and_retains_failures(self):
         text = (WORKFLOWS / "publish-pypi.yml").read_text()

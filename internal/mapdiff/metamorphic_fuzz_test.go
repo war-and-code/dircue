@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/mapdiff"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/mapdiff"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func FuzzCompareInputOrderInvariant(f *testing.F) {

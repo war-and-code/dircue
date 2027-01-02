@@ -47,6 +47,25 @@ class CounterCompareTests(unittest.TestCase):
             "limit_hits.tree_size": 0,
         }, counters)
 
+    def test_physical_measurements_are_validated_but_never_gated(self):
+        doc = stats_doc()
+        fields = counter_compare.MEASUREMENTS["properties"]
+        for group in ("git", "workers"):
+            doc["measurements"][group] = dict.fromkeys(fields[group]["required"], 42)
+        doc["measurements"]["peak_rss_bytes"] = 1234
+        self.assertEqual(counter_compare.validate_stats(stats_doc(), "base", FIXTURES),
+                         counter_compare.validate_stats(doc, "head", FIXTURES))
+        for group, field in (("git", "object_reads"), ("workers", "idle_ns")):
+            counts = doc["measurements"][group]
+            for value in (False, -1, 0.5, None):
+                counts[field] = value
+                with self.assertRaises(counter_compare.GateError):
+                    counter_compare.validate_stats(doc, "head", FIXTURES)
+            del counts[field]
+            with self.assertRaises(counter_compare.GateError):
+                counter_compare.validate_stats(doc, "head", FIXTURES)
+            counts[field] = 0
+
     def test_worker_io_is_optional_but_must_be_a_pair_of_counts(self):
         doc = stats_doc()
         costs = doc["deterministic_costs"]

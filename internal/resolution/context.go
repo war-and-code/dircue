@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 	"golang.org/x/mod/module"
 )
 
@@ -226,24 +226,34 @@ func Annotate(r *mapdoc.ResolutionReport, codes map[string][]string, markerLimit
 			}
 		}
 		if limited {
-			if ns := u.NamespaceEvidence; ns != nil && ns.Status == "complete" {
-				ns.Status = "partial"
-			}
-			if m := u.MavenManagement; m != nil {
-				m.Status = "partial"
-				m.Reasons = unique(append(m.Reasons, "resolution_incomplete"))
-			}
-			u.ReasonCodes = unique(append(u.ReasonCodes, "context_limit"))
-			u.Coverage.LocalInputs = "partial"
-			u.Fingerprint.Status = "partial"
-			u.Fingerprint.Digest = ""
+			QualifyInputs(u, "context_limit")
 		}
 		slices.SortFunc(u.Conditions, func(a, b mapdoc.ResolutionCondition) int {
 			if a.Path != b.Path {
 				return strings.Compare(a.Path, b.Path)
 			}
-			return strings.Compare(a.Code, b.Code)
+			if a.Code != b.Code {
+				return strings.Compare(a.Code, b.Code)
+			}
+			return strings.Compare(a.Package, b.Package)
 		})
 		u.Conditions = slices.Compact(u.Conditions)
 	}
+}
+
+// QualifyInputs withdraws the fingerprint and any dependent claims when a
+// unit's local resolution inputs cannot be established completely.
+func QualifyInputs(u *mapdoc.ResolutionUnit, reason string) {
+	if ns := u.NamespaceEvidence; ns != nil && ns.Status == "complete" {
+		ns.Status = "partial"
+	}
+	if m := u.MavenManagement; m != nil {
+		m.Status = "partial"
+		m.Reasons = unique(append(m.Reasons, "resolution_incomplete"))
+	}
+	u.ReasonCodes = unique(append(u.ReasonCodes, reason))
+	qualifyLockfile(u, reason)
+	u.Coverage.LocalInputs = "partial"
+	u.Fingerprint.Status = "partial"
+	u.Fingerprint.Digest = ""
 }

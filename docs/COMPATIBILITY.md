@@ -1,15 +1,59 @@
-# 1.x compatibility policy
+# Compatibility policy
+
+## Version 2
+
+The Go module is `github.com/war-and-code/dircue/v2`. The complete supported Go library surface is `github.com/war-and-code/dircue/v2/dircuemap`, `github.com/war-and-code/dircue/v2/pkg/mapdoc` and `github.com/war-and-code/dircue/v2/schema`. Go treats v1 and v2 types as distinct. See the [Go API](GO_API.md) and [snapshot migration guide](SNAPSHOT.md).
+
+Across v2 releases the documented Go functions, types and fields remain source compatible. Use keyed struct literals to allow additive fields. The root package and `cmd/dirq` are commands. All `internal/` packages, including build-system parsers and embedded dependencies, are private.
+
+The [Python wheel API](PYTHON_API.md) supports Python 3.10+ on the published wheel platforms. The `dircue` functions `get_binary_path`, `version`, `run`, `snapshot`, `compare_snapshots`, `reconcile`, `map` and `scope`, their documented arguments and returns, and the `DircueError` hierarchy and diagnostic attributes are supported throughout v2. New optional keywords may be added. Private modules, exception wording and the installation path are implementation details. Returned JSON follows the corresponding CLI document versions. Check coverage before interpreting missing evidence.
+
+Install either command from the v2.0.0 tag, or build a checkout with `make build`.
+
+```sh
+go install github.com/war-and-code/dircue/v2@v2.0.0
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0
+```
+
+Some report values changed from 1.12.0 in four maintenance releases.
+
+- [1.12.1](releases/1.12.1.md) removed user information, queries and fragments from supported deployment URLs. Terraform `ref=` and build context fragments can still retain recognizable Git revisions. Remote build contexts became `external`. The patch also screened sensitive Maven versions, archive names, registry labels and Python dependency markers.
+- [1.12.2](releases/1.12.2.md) restored Docker action tags and supported digests, excluded withheld images from relationship matching, and corrected project ownership and executable naming.
+- [1.12.3](releases/1.12.3.md) withheld credentials written in .NET, Maven and Gradle project files. It also maps a repository with a top-level directory named like a Windows drive, without that directory, where earlier versions failed.
+- [1.12.4](releases/1.12.4.md) withheld `NuGetLockFilePath` values that look like a URL or a credential from every lockfile report and reports such a lockfile as `indeterminate`.
+
+Version 2.0.0 carries these fixes into snapshots and extends version screening to credential-like prerelease and build identifiers, including Cargo package and workspace versions. A resolution condition can name one `package`. Gradle settings and build logic that can change dependency resolution qualify the unit fingerprint and version comparisons. Regenerate saved snapshots to capture the new conditions and use the same version for both sides of a comparison.
+
+Version 2.0.0 raises the default registry configuration limit from 64 to 512 files per ecosystem. The maximum stays 4,096. A repository with more than 64 of these files in one ecosystem can report more declarations, and its registry coverage can change from `partial` to `complete`. For other repositories only the recorded limit changes, so saved registry reports and maps can still differ from 1.12 in that value. To keep the 1.x default:
+
+- Pass `--registry-configurations-per-ecosystem 64` to `analyze registries`, `analyze all --registries` or `snapshot`.
+- Pass `--set registries.max_configurations=64` to `map`.
+- Set `RegistryMaxConfigurations` to 64 on `dircuemap.Options` in Go.
+
+See [ecosystem budgets](ECOSYSTEM_BUDGETS.md) for the other limits.
+
+Version 2.0.0 adds a [`lockfile`](RESOLUTION.md#lockfile-state) object to dependency units and more [package managers](PACKAGE_MANAGERS.md) to the inventory. The rule set name stays the same.
+
+- Projects of package managers that 1.12 ignored, such as CocoaPods, Conan and Conda, become units. These units always have partial coverage, so a comparison of a repository that uses one is uncertain.
+- Known lockfiles without an owner appear under `unassigned` as `unowned_lockfile`.
+- Files named like a lockfile that no rule covers appear under `unassigned` as `unrecognized_lockfile_name`.
+- New reason codes, managers and units can appear in any later 2.x release. Accept values that you do not know.
+- The Gradle adapter moves from `gradle-local-inputs-v1` to `gradle-local-inputs-v2` because a complete digest now includes `buildscript-gradle.lockfile` and `settings-gradle.lockfile`. Readers accept both versions. Comparing a unit from each reports incompatible rules, not changed inputs. Maps from versions before 2.0.0 have no `lockfile` object and remain readable.
+
+Readers accept maps and snapshots without the `lockfile` object.
+
+Version 2 retains the documented legacy commands. The new `snapshot` command emits a JSON envelope with its own schema version. Read each nested section according to its own version and coverage. See the [release notes](releases/2.0.0.md).
+
+## 1.x compatibility surfaces
 
 dircue 1.0 establishes a public contract centered on the directory map ([issue #81](https://github.com/war-and-code/dircue/issues/81)). This document lists the surfaces that keep their documented meaning across 1.x releases, and what is deliberately excluded. It complements [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md), which explains why documented compatibility surfaces matter.
 
 Anything not listed here is not covered. If a downstream consumer depends on unspecified behavior, the right next step is an [issue](https://github.com/war-and-code/dircue/issues) proposing that we cover it explicitly.
 
-## 1.x compatibility surfaces
-
 The surfaces below retain their documented meanings across 1.x releases. Compatibility tests compare exact outputs for fixed fixtures where applicable. That does not freeze classification data, detected findings, tool versions, or all report bytes: upstream language patterns and supported analysis can improve. Changes belong in `CHANGELOG.md` and focused regression tests. A harness exception does not authorize breaking an established CLI or report contract: those changes require the versioning and migration described below. Diagnostic-text exceptions apply only to wording explicitly left unfrozen.
 
-- **Go packages.** The supported Go API consists of `github.com/war-and-code/dircue/dircuemap` and the map document model at `github.com/war-and-code/dircue/pkg/mapdoc`. Other implementation packages live under `internal/` and are not supported external imports. See [GO_API.md](GO_API.md). Use keyed literals for exported structures. New fields may be added within 1.x.
-- **Command names.** `dircue` and `dirq` are the same program. Every documented invocation works under either name with the same flags, exit statuses and machine-readable output; help and usage text show the name that was invoked. Both names ship on every install route: release archives, wheels, `go install` (`github.com/war-and-code/dircue` for `dircue`, `github.com/war-and-code/dircue/cmd/dirq` for `dirq`) and images built from the `Dockerfile`.
+- **Go packages in 1.x.** The supported packages were `dircuemap` and `pkg/mapdoc` under the original module path without the `/v2` suffix. Packages under `internal/` are private. Use keyed literals for exported structures because new fields may be added.
+- **Command names.** `dircue` and `dirq` run the same program with the same flags, exit statuses and machine-readable output. Help and usage text show the invoked name. Both names ship in archives, wheels and images built from the `Dockerfile`. For 1.x only, the two `go install` entry points were the original module root and its `cmd/dirq` subpackage.
 - **The directory map.** `dircue map` and its subcommands (`map compare`, `map locate`, `map route`, `map settings`), with their documented flags, `--preset` names, `--set` setting names, and `--attach` report kinds. The map document (`schema/map.schema.json`, `schema_version` 1.0.0), the forest document (`schema/forest.schema.json`), the comparison document (`schema/map-compare.schema.json`) and the run-statistics document (`schema/stats.schema.json`) keep every documented field, type and meaning. Also frozen:
   - node kinds, edge types and coverage statuses: `complete`, `partial`, `unknown`, `not_run`, `tool_error`;
   - the rule that `complete` means exhaustive evidence for its scope;
@@ -20,7 +64,7 @@ The surfaces below retain their documented meanings across 1.x releases. Compati
 - **`analyze` subcommands and flags.** The names, applicable flags, and documented output shapes of `analyze languages`, `analyze ecosystems`, `analyze frameworks`, `analyze discovery`, `analyze metrics`, `analyze projects`, `analyze declarations`, `analyze environments`, `analyze focus`, `analyze availability`, `analyze explain`, `analyze graph`, `analyze packages`, `analyze rules`, `analyze registries`, `analyze formats`, `analyze structure`, and `analyze all` (with its module toggles) are frozen. Enum values (`--source auto|git|directory`, `--on-error fail|continue`, `--metrics-scope source|text`) are frozen as well; adding a new value counts as an additive change.
 - **`compare` and `plan`.** The saved-report readers accept the JSON their producers emit for the documented supported profile versions and input families, with the documented `--module` names and positional argument shapes. A valid aggregate report is not necessarily supported by every comparison or planning module.
 - **`capabilities` outputs.** `capabilities --json` (planner descriptor), `capabilities --cli --json` (CLI catalog), `capabilities --guide[ --json]` (offline guide), and `capabilities --schema NAME` (Draft 2020-12 schema export) keep their documented `kind`, top-level fields, and schema identifier scheme (`https://dircue.invalid/schema/…`). The set of valid schema names is additive-only.
-- **JSON schema families.** The bundled schemas under `schema/` are the reference for what a dircue JSON output contains: the aggregate `profile` and the standalone `languages`, `assessment`, `lockfiles`, `availability`, `capabilities`, `cli-capabilities`, `comparison`, `declarations`, `environments`, `explanation`, `findings`, `focus`, `formats`, `guide`, `hotspots`, `planning`, `map`, `map-compare`, `forest` and `stats` documents. Fields present in a 1.x schema stay present, with the same types and semantics. The reserved `$defs["_dircue_bundled_resources"]` key is part of the export contract; do not add a definition with that name to a source schema.
+- **JSON schema families.** The bundled schemas under `schema/` are the reference for what a dircue JSON output contains: the aggregate `profile` and the standalone `languages`, `assessment`, `lockfiles`, `availability`, `capabilities`, `cli-capabilities`, `comparison`, `declarations`, `environments`, `explanation`, `findings`, `focus`, `formats`, `guide`, `hotspots`, `planning`, `map`, `map-compare`, `map-scope`, `content`, `manifest-facts`, `dependency-delta`, `snapshot`, `snapshot-compare`, `targets`, `reconciliation`, `report-bindings`, `forest` and `stats` documents. Fields present in a 1.x schema stay present, with the same types and semantics. The reserved `$defs["_dircue_bundled_resources"]` key is part of the export contract; do not add a definition with that name to a source schema.
 - **`schema_version`.** Versioned report families carry a `schema_version`; legacy language JSON does not. JSON Schema documents also carry their own identifiers. An incompatible report change requires an explicit migration rather than silently reusing an existing version. The aggregate profile schema currently tops out at `1.10.0`; adding a new module in a 1.x release bumps that minor version. Standalone schemas keep their own numbers.
 - **Exit statuses.** `0` on success, `1` for handled errors. The `check exit before consuming stdout` rule from the README is part of the contract. `map compare --exit-code`, added in 1.1, explicitly selects outcome exits: `0` for observed unchanged, `1` for observed changed, `2` for uncertainty under its default policy, and `3` for handled errors. Comparison outcomes follow a complete report on stdout and have no error diagnostic; handled errors write diagnostics to stderr. Without the flag, handled errors keep exit `1`. Note the SIGPIPE caveat below.
 - **stdout/stderr discipline.** Machine-readable output goes to stdout only; process diagnostics go to stderr. Module diagnostics may also be represented in reports. Legacy language JSON has no warning field, so its warnings are available only on stderr.
@@ -56,7 +100,7 @@ In 1.3, the map adds partial Gradle settings-backed workspace membership, root P
 
 New fields, warning codes, or enum values still require a review of producer schemas and saved-report readers: a strict existing reader may reject them. Report versioning and consumer guidance must describe that impact. A newer binary reads the report versions it documents; an older binary is not promised to accept reports emitted by a newer version.
 
-Removing a field, tightening an enum, or narrowing accepted input requires a major bump and is not planned within 1.x. When the design requires such a change, we would ship it in a 2.0 with a migration note.
+Removing a field, tightening an enum or narrowing accepted input requires a major version change and a migration note.
 
 ## Deprecation policy
 
@@ -65,9 +109,9 @@ Removing a field, tightening an enum, or narrowing accepted input requires a maj
 - `dircue` prints a deprecation notice to stderr on invocations that touch the deprecated surface. `--json` output is never mutated to carry a deprecation message.
 - Removal happens no earlier than the next major release.
 
-## What a 2.0 would mean
+## Major releases
 
-A major bump is reserved for changes we cannot make additively: renaming or removing a documented CLI flag, tightening an existing JSON field's type or values, dropping support for a saved-report schema version, changing the exit-code semantics for a documented invocation, or removing the legacy Linguist directory JSON output. The release notes would list every such change and provide a migration recipe. We do not plan a 2.0 for the 1.x line.
+Changes to a documented CLI flag, JSON type, saved-report support, exit status or legacy Linguist output that break existing consumers require a major release. Release notes must identify each breaking change and explain how to migrate.
 
 ## Supported platforms and toolchains
 
@@ -78,7 +122,7 @@ Core release archives and wheels are prepared for:
 - macOS 12+ on Apple Silicon and Intel.
 - Windows 10 / Server 2016 and newer, amd64.
 
-Building from source requires Go pinned to the version in `go.mod` (currently 1.26.12). The release workflow reproduces that exact compiler version; local builds should as well. The Python wheel launcher needs Python 3.10 or newer. The optional structural worker is packaged separately and has its own build toolchain (Rust 1.94.0, pinned in the [worker guide](STRUCTURE.md)).
+The Go module requires Go 1.26.0 or later. Release builds use the exact `toolchain` pin in `go.mod` (currently `go1.26.12`). The Python wheel launcher needs Python 3.10 or newer. The optional structural worker is packaged separately and has its own build toolchain (Rust 1.94.0, pinned in the [worker guide](STRUCTURE.md)).
 
 The Dockerfile supports local image builds; no container registry publication is currently part of the release process.
 

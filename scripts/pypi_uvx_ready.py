@@ -11,7 +11,9 @@ import time
 from urllib.parse import urlsplit
 
 import pypi_index_ready
+import pypi_release
 import smoke_process
+import wheels
 
 
 MAX_ATTEMPTS = 6
@@ -41,7 +43,8 @@ def redact_diagnostic(data):
         text = str(data)
     # The subprocess has no configured private index, but guard retained logs
     # against a future uv error that prints credentials from another source.
-    text = re.sub(r'(?i)(https?://)[^/\s@]+@', r'\1<redacted>@', text)
+    text = re.sub(r'(?i)(https?://)[^/\s]+@', r'\1<redacted>@', text)
+    text = re.sub(r'(?i)(https?://[^\s?#]+)[?#]\S+', r'\1?<redacted>', text)
     encoded = text.encode('utf-8', errors='replace')
     if len(encoded) > MAX_DIAGNOSTIC_BYTES:
         encoded = encoded[:MAX_DIAGNOSTIC_BYTES] + b'\n...[diagnostic truncated]\n'
@@ -105,25 +108,96 @@ def native_transport_failure(output):
     return network and bool(urls) and all(public_pypi_url(url) for url in urls) and len(set(urls)) == 1
 
 
-def classify_uv_failure(version, returncode, stdout, stderr):
+def host_platforms():
+    """Discover compatible wheel tags only for a candidate platform retry."""
+    try:
+        try:
+            from packaging.tags import platform_tags
+        except ImportError:
+            # setup-python includes pip even without a separate packaging install.
+            from pip._vendor.packaging.tags import platform_tags
+        return tuple(platform_tags())
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return ()
+
+
+def missing_platform(version, expected, message):
+    """Return the single verified compatible wheel missing from uv's partial view."""
+    if not isinstance(expected, dict) or not expected:
+        return None
+    pin = re.escape(wheels.python_version(version))
+    tag = r'`[a-z0-9_]+`'
+    match = re.fullmatch(
+        r'× No solution found when resolving tool dependencies: '
+        rf'╰─▶ Because dircue=={pin} has no wheels with a matching platform tag '
+        rf'\(e\.g\., (?P<example>{tag})\) and you require dircue=={pin}, '
+        r'we can conclude that your requirements are unsatisfiable\. '
+        rf'hint: Wheels are available for `dircue` \(v{pin}\) on the following '
+        rf'(?:platform: (?P<single>{tag})|platforms: (?P<multi>{tag}(?:, {tag})+))', message)
+    if not match:
+        return None
+    inventory = pypi_release.expected_wheels(version)
+    if inventory.keys() != expected.keys():
+        return None
+    targets = {platform: (system, arch) for system, arch, platform in inventory.values()}
+    entries = (match['single'] or match['multi']).split(', ')
+    listed = {entry[1:-1] for entry in entries}
+    if len(listed) != len(entries) or not listed < targets.keys():
+        return None
+
+    platforms = host_platforms()
+    compatible = targets.keys() & set(platforms)
+    if len(compatible) != 1:
+        return None
+    target = compatible.pop()
+    if target in listed:
+        return None
+    system, arch = targets[target]
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        runner_os = {'Linux': 'linux', 'macOS': 'darwin', 'Windows': 'windows'}.get(os.getenv('RUNNER_OS'))
+        runner_arch = {'X64': 'amd64', 'ARM64': 'arm64'}.get(os.getenv('RUNNER_ARCH'))
+        if (runner_os, runner_arch) != (system, arch):
+            return None
+
+    # uvx may select a different interpreter. Its example must agree with
+    # the host's native family and architecture and meet the signed wheel's
+    # minimum OS/libc version. Packaging lists preferred tags first.
+    example = match['example'][1:-1]
+    if example != target:
+        versioned = re.fullmatch(r'([a-z]+)_[0-9]+_[0-9]+_(.+)', target)
+        if (not versioned or example not in platforms[:platforms.index(target)] or
+                not re.fullmatch(rf'{versioned[1]}_[0-9]+_[0-9]+_{versioned[2]}', example)):
+            return None
+    return target
+
+
+def classify_uv_failure(version, returncode, stdout, stderr, *, expected=None):
     """Recognize retryable-looking uv stderr; merged output cannot prove pre-execution."""
     # stdout means the command may have started the package executable. Never
     # retry it, even when stderr also contains a uv-looking diagnostic.
-    if returncode not in (1, 2) or stdout:
+    if returncode not in (1, 2) or stdout or len(stderr) > MAX_DIAGNOSTIC_BYTES:
         return
     output = stderr.decode('utf-8', errors='replace')
-    pin = re.escape(version)
+    package_version = wheels.python_version(version)
     if returncode == 1:
         # Only the tool resolver's pinned-version diagnostic is known to
         # use exit 1. Do not extend transport retries to application errors.
-        if re.fullmatch(
-                r'\s*×\s*No solution found when resolving tool dependencies:\s*'
-                rf'╰─▶\s*Because there is no version of dircue=={pin} and you require\s+'
-                rf'dircue=={pin}, we can conclude that your requirements are unsatisfiable\.\s*',
-                output):
+        # uv wraps this message to the terminal width, including in the
+        # middle of the explanation. Match every token and both pins.
+        unavailable = (
+            "× No solution found when resolving tool dependencies: "
+            f"╰─▶ Because there is no version of dircue=={package_version} and you require "
+            f"dircue=={package_version}, we can conclude that your requirements are unsatisfiable."
+        )
+        message = ' '.join(output.split())
+        if message == unavailable:
             raise RetryableUvFailure('uv could not resolve the pinned dircue tool version')
+        missing = missing_platform(version, expected, message)
+        if missing:
+            raise RetryableUvFailure(f'uv listed only a subset of verified wheels, missing {missing}')
         return
     # A mixed diagnostic can include unrelated application errors.
+    pin = re.escape(package_version)
     if re.fullmatch(
             r'\s*(?:×\s*)?(?:error:\s*)?No solution found when resolving dependencies\s*:\s*'
             rf'Because there is no version of dircue\s*==\s*{pin} and you require it\.\s*',
@@ -152,6 +226,8 @@ def save_attempt(directory, attempt, stdout=b'', stderr=b'', note=''):
 def smoke(version, expected, output, fetch=pypi_index_ready.fetch_json,
           run=smoke_process.run, sleep=time.sleep, monotonic=time.monotonic):
     """Check both public catalogs, then run a fresh exact-version uvx attempt."""
+    package_version = wheels.python_version(version)
+    release_url = f'https://pypi.org/pypi/dircue/{package_version}/json'
     if output.exists() or output.is_symlink():
         raise ValueError('diagnostics output directory must be fresh')
     output.mkdir(parents=True)
@@ -164,12 +240,11 @@ def smoke(version, expected, output, fetch=pypi_index_ready.fetch_json,
         if deadline - monotonic() <= 2 * pypi_index_ready.REQUEST_TIMEOUT:
             raise ValueError(f'PyPI uvx smoke reached its {RETRY_DEADLINE}s global retry deadline')
         try:
-            pypi_index_ready.validate_catalog(
-                fetch(f'https://pypi.org/pypi/dircue/{version}/json'), version, expected, False)
+            pypi_index_ready.validate_catalog(fetch(release_url), package_version, expected, False)
             if deadline - monotonic() <= pypi_index_ready.REQUEST_TIMEOUT:
                 raise ValueError('global retry deadline leaves no time for the second public catalog request')
             pypi_index_ready.validate_catalog(
-                fetch('https://pypi.org/simple/dircue/'), version, expected, True)
+                fetch('https://pypi.org/simple/dircue/'), package_version, expected, True)
         except pypi_index_ready.NotReady as error:
             note = f'public catalogs are not ready: {error}'
         except (ValueError, TypeError, OSError) as error:
@@ -177,7 +252,7 @@ def smoke(version, expected, output, fetch=pypi_index_ready.fetch_json,
             raise
         else:
             command = ['uvx', '--no-cache', '--no-config', '--default-index', PUBLIC_INDEX,
-                       '--from', f'dircue=={version}', 'dircue', '--version']
+                       '--from', f'dircue=={package_version}', 'dircue', '--version']
             remaining = deadline - monotonic()
             if remaining <= 0:
                 save_attempt(output, attempt, note='global retry deadline expired before uvx execution')
@@ -206,7 +281,7 @@ def smoke(version, expected, output, fetch=pypi_index_ready.fetch_json,
                 print(f'Fresh public-PyPI uvx smoke passed for dircue {version}.', flush=True)
                 return
             try:
-                classify_uv_failure(version, result.returncode, stdout, stderr)
+                classify_uv_failure(version, result.returncode, stdout, stderr, expected=expected)
             except RetryableUvFailure as error:
                 note = f'retryable resolver/transport failure: {error}; uv exit {result.returncode}'
             else:

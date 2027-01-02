@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 // A native build file can own a directory in the absence of a package

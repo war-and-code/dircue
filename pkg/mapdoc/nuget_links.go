@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 const NuGetLinksRuleSet = "nuget-direct-links-v1"
@@ -82,6 +82,14 @@ func validateNuGetLinks(u ResolutionUnit, roles map[string][]string) error {
 		for _, s := range []string{x.PackageID, x.ReferenceVersion, x.CentralVersion, x.TargetGroup, x.Requested, x.Resolved, x.Reason} {
 			if len(s) > 4096 || strings.ContainsRune(s, 0) {
 				return fmt.Errorf("invalid NuGet link value")
+			}
+		}
+		if x.Reason == "lock_evidence_unavailable" {
+			// This qualified observation identifies only an unconditional static
+			// declaration; it must never imply a target or lockfile comparison.
+			version := cmp.Or(x.ReferenceVersion, x.CentralVersion)
+			if x.State != "indeterminate" || x.LockPath != "" || x.TargetGroup != "" || x.Requested != "" || x.Resolved != "" || status[project] != "complete" || x.CentralPath != "" && status[x.CentralPath] != "complete" || (x.ReferenceVersion == "") == (x.CentralVersion == "") || !resolutionrules.PlainNuGetVersion(version) {
+				return fmt.Errorf("invalid declaration-only NuGet link")
 			}
 		}
 		if x.State == "indeterminate" {

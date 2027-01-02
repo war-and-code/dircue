@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/gradlelexer"
-	"github.com/war-and-code/dircue/internal/versiontext"
+	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 const jvmMavenNamespace = "http://maven.apache.org/POM/4.0.0"
@@ -637,6 +637,7 @@ func jvmMavenSection(name string, n *jvmNode, condition string, props, safeProps
 		}
 		requirement := jvmMavenRequirement(kind, value, name, condition, props, safeProps)
 		requirement.MavenVersionPresent = dep.child("version") != nil
+		requirement.MavenIdentityProperty = strings.Contains(dep.value("groupId")+dep.value("artifactId"), "${")
 		literalVersion := dep.value("version")
 		if len(literalVersion) <= 256 && strings.IndexFunc(literalVersion, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-+${}[],()", r))

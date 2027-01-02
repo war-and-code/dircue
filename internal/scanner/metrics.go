@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/codemetrics"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/codemetrics"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 const DefaultMetricsMaxFileBytes int64 = 16 * 1024 * 1024
@@ -26,20 +26,25 @@ type MetricsOptions struct {
 	IncludeFiles bool
 }
 
+// Validate accepts zero values for settings with scanner defaults.
+func (opts MetricsOptions) Validate() error {
+	if opts.Scope != "" && opts.Scope != "source" && opts.Scope != "text" {
+		return errors.New("metrics scope must be source or text")
+	}
+	if opts.MaxFileBytes < 0 || opts.MaxFileBytes > MaxMetricsFileBytes {
+		return fmt.Errorf("metrics max file bytes must be between 1 and %d", MaxMetricsFileBytes)
+	}
+	return nil
+}
+
 func normalizeMetricsOptions(opts MetricsOptions) (MetricsOptions, error) {
 	if opts.Scope == "" {
 		opts.Scope = "source"
 	}
-	if opts.Scope != "source" && opts.Scope != "text" {
-		return opts, errors.New("metrics scope must be source or text")
-	}
 	if opts.MaxFileBytes == 0 {
 		opts.MaxFileBytes = DefaultMetricsMaxFileBytes
 	}
-	if opts.MaxFileBytes < 0 || opts.MaxFileBytes > MaxMetricsFileBytes {
-		return opts, fmt.Errorf("metrics max file bytes must be between 1 and %d", MaxMetricsFileBytes)
-	}
-	return opts, nil
+	return opts, opts.Validate()
 }
 
 func newMetricsReport(opts MetricsOptions, snapshot *gitSnapshot) *profile.MetricsReport {

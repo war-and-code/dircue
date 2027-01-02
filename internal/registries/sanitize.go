@@ -12,7 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/versiontext"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 var patternOnce sync.Once

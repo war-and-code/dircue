@@ -15,9 +15,9 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/internal/versiontext"
-	"github.com/war-and-code/dircue/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 )
 
 // The NuGet static model walks one MSBuild project's selected inputs in
@@ -421,11 +421,12 @@ func (x *nugetFileIndex) regular(p string) bool {
 	return ok && !f.NonRegular
 }
 
-// caseVariants returns regular paths that differ from p only by case.
+// caseVariants returns the paths that differ from p only by case. A link counts,
+// because its target could be the file that restore uses.
 func (x *nugetFileIndex) caseVariants(p string) []string {
 	var out []string
 	for _, candidate := range x.byLower[strings.ToLower(p)] {
-		if candidate != p && !x.files[candidate].NonRegular {
+		if candidate != p {
 			out = append(out, candidate)
 		}
 	}
@@ -522,12 +523,15 @@ type nugetEval struct {
 	unmodeled    []NuGetCause
 	invalid      []NuGetCause
 	uninspected  bool // the project file could not be read within the bounded inputs
+	unread       bool // an imported file could not be read within the bounded inputs
+	limited      bool // the evaluation allowance ran out
 	// projectUnreadable is true when the project file itself could not be read
 	// or is not a single well-formed MSBuild document.
 	projectUnreadable bool
 	props             map[string]*nugetProp
 	imported          map[string]bool
 	possibleWhy       map[string]string // why a file is only possibly imported
+	locking           nugetLocking
 	propsDone         bool
 	targetsDone       bool
 	depth             int
@@ -594,6 +598,37 @@ func (e *nugetEval) finalLock() []nugetLockValue {
 	return slices.CompactFunc(out, func(a, b nugetLockValue) bool { return a.key() == b.key() })
 }
 
+// nugetLocking follows RestorePackagesWithLockFile. Only NuGetProject reports
+// it. Lockfile contexts do not.
+type nugetLocking struct {
+	assigned, enabled, unresolved bool
+}
+
+func (l *nugetLocking) assign(raw string, certain, whenUnset bool) {
+	if raw == "" {
+		// An empty value is the same as none.
+		if certain {
+			*l = nugetLocking{}
+		} else if l.assigned && !whenUnset {
+			l.unresolved = true
+		}
+		return
+	}
+	if whenUnset {
+		if l.assigned && !l.unresolved {
+			return
+		}
+		certain = !l.assigned
+	}
+	enabled, dynamic := strings.EqualFold(strings.TrimSpace(raw), "true"), nugetExpressionDynamic(raw)
+	if certain {
+		*l = nugetLocking{assigned: true, enabled: enabled, unresolved: dynamic}
+		return
+	}
+	l.assigned = true
+	l.unresolved = l.unresolved || dynamic || enabled != l.enabled
+}
+
 type nugetWalker struct {
 	ctx        context.Context
 	in         Input
@@ -603,6 +638,27 @@ type nugetWalker struct {
 	reads      map[string]selectedFileRead
 	parsed     map[string]*nugetParsed
 	globalSDKs map[string]nugetGlobalSDKParse
+	// unlisted reports a path that the caller's inventory would leave out, so
+	// its absence there proves nothing. work bounds the visited elements. Both
+	// are optional.
+	unlisted func(string) bool
+	work     *int
+}
+
+// spend charges the evaluation of some elements. An exhausted allowance leaves
+// the rest of the project unmodeled.
+func (w *nugetWalker) spend(e *nugetEval, file string, steps int) bool {
+	if w.work == nil {
+		return true
+	}
+	if *w.work -= steps; *w.work >= 0 {
+		return true
+	}
+	if !e.limited {
+		e.limited = true
+		e.addUnmodeled(file, "the evaluation limit was reached")
+	}
+	return false
 }
 
 type nugetGlobalSDKParse struct {
@@ -747,6 +803,8 @@ func (w *nugetWalker) targetsPhase(e *nugetEval) error {
 		if err := w.walkFile(e, user, false); err != nil {
 			return err
 		}
+	} else if f, exists := w.index.files[user]; exists && f.NonRegular {
+		e.addUnmodeled(user, "the .user file is not a regular file")
 	}
 	for _, hook := range []string{"custombeforemicrosoftcommontargets", "customaftermicrosoftcommontargets"} {
 		if err := w.hookImport(e, hook, false); err != nil {
@@ -850,6 +908,11 @@ func (w *nugetWalker) nearest(e *nugetEval, name string) (out []string, possible
 		if w.index.regular(candidate) {
 			return append(out, candidate), possible
 		}
+		if f, exists := w.index.files[candidate]; exists && f.NonRegular {
+			// MSBuild follows the link and stops here. The reader does not.
+			e.addUnmodeled(candidate, name+" is not a regular file")
+			return out, true
+		}
 		for _, variant := range w.index.caseVariants(candidate) {
 			if w.index.regular(variant) {
 				e.possibleWhy[variant] = "only the case variant " + path.Base(variant) + " of " + name + " exists here; MSBuild imports it only on case-insensitive file systems"
@@ -909,6 +972,7 @@ func (w *nugetWalker) walkFile(e *nugetEval, name string, possible bool) error {
 	}
 	if parsed.root == nil {
 		if parsed.reason != "" {
+			e.unread = true
 			e.addUnmodeled(name, "the imported file could not be read within the bounded inputs ("+parsed.reason+")")
 		} else {
 			e.addInvalid(name, "the imported file is not a single well-formed MSBuild Project document")
@@ -936,6 +1000,9 @@ func (w *nugetWalker) topLevel(e *nugetEval, file string, nodes []*nugetMSNode, 
 		if nugetMSBuildStructuralCaseMismatch(child.name) {
 			e.addInvalid(file, "element <"+child.name+"> is not a recognized MSBuild element name")
 			continue
+		}
+		if !w.spend(e, file, 1+len(child.children)) {
+			return nil
 		}
 		conditional := possible || child.attrs["condition"] != ""
 		switch child.name {
@@ -1060,6 +1127,10 @@ func (w *nugetWalker) properties(e *nugetEval, file string, props []*nugetMSNode
 				}
 			}
 			e.assignLock(values, certain)
+			continue
+		}
+		if name == "restorepackageswithlockfile" && !deferred {
+			e.locking.assign(raw, certain, !possible && nugetUnsetCondition(condition, prop.name))
 			continue
 		}
 		if deferred {
@@ -1460,7 +1531,7 @@ func (w *nugetWalker) classify(resolved string) (string, nugetPathKind) {
 	if len(w.index.caseVariants(resolved)) > 0 {
 		return resolved, nugetPathCaseVariant
 	}
-	if f, exists := w.index.files[resolved]; exists && f.NonRegular || !w.index.complete {
+	if f, exists := w.index.files[resolved]; exists && f.NonRegular || !w.index.complete || w.unlisted != nil && w.unlisted(resolved) {
 		return resolved, nugetPathDynamic
 	}
 	return resolved, nugetPathAbsent
@@ -1474,6 +1545,13 @@ const (
 	anchorOutside
 )
 
+// expandProjectNames replaces the two properties that hold the project name.
+func expandProjectNames(raw, manifest string) string {
+	base := path.Base(manifest)
+	raw = replaceFold(raw, "$(MSBuildProjectName)", strings.TrimSuffix(base, path.Ext(base)))
+	return replaceFold(raw, "$(MSBuildProjectFile)", base)
+}
+
 // resolveMSBuildAnchors expands the reserved properties the static model
 // supports. MSBuild property names are case-insensitive.
 // $(MSBuildThisFileDirectory) ends with a separator; $(MSBuildProjectDirectory)
@@ -1481,18 +1559,17 @@ const (
 // names a sibling path (SDK 10.0.401 check). Any other expression is dynamic.
 func resolveMSBuildAnchors(raw, definedIn, manifest string) (string, bool, anchorStatus) {
 	projectDir := path.Dir(manifest)
-	raw = replaceFold(raw, "$(MSBuildProjectName)", strings.TrimSuffix(path.Base(manifest), path.Ext(manifest)))
-	raw = replaceFold(raw, "$(MSBuildProjectFile)", path.Base(manifest))
+	raw = expandProjectNames(raw, manifest)
 	anchored := false
 	switch lower := strings.ToLower(raw); {
 	case strings.HasPrefix(lower, "$(msbuildthisfiledirectory)"):
-		raw = joinSnapshotAnchor(strings.TrimPrefix(path.Dir(definedIn), "."), raw[len("$(MSBuildThisFileDirectory)"):])
+		raw = joinSnapshotAnchor(snapshotDir(definedIn), raw[len("$(MSBuildThisFileDirectory)"):])
 		anchored = true
 	case strings.HasPrefix(lower, "$(msbuildprojectdirectory)"):
 		rest := raw[len("$(MSBuildProjectDirectory)"):]
 		switch {
 		case strings.HasPrefix(rest, "/"):
-			raw = joinSnapshotAnchor(strings.TrimPrefix(projectDir, "."), rest)
+			raw = joinSnapshotAnchor(snapshotDir(manifest), rest)
 		case projectDir == ".":
 			return "", true, anchorOutside
 		default:
@@ -1504,6 +1581,15 @@ func resolveMSBuildAnchors(raw, definedIn, manifest string) (string, bool, ancho
 		return "", anchored, anchorDynamic
 	}
 	return raw, anchored, anchorOK
+}
+
+// snapshotDir returns the directory of a file, or "" for the snapshot root. A
+// directory such as .src keeps its dot.
+func snapshotDir(name string) string {
+	if dir := path.Dir(name); dir != "." {
+		return dir
+	}
+	return ""
 }
 
 func joinSnapshotAnchor(base, suffix string) string {
@@ -1610,11 +1696,15 @@ func nugetLockValues(raw, manifest, definedIn string) []nugetLockValue {
 	if strings.ContainsFunc(raw, unicode.IsControl) {
 		return open("NuGetLockFilePath contains a control character")
 	}
-	if sensitiveLockPath(raw) {
-		return open("NuGetLockFilePath looks like a URL or contains a credential, so its value is withheld")
-	}
-	if len(raw)+len(manifest)+len(definedIn) > maxNuGetLockPath {
+	// The project name can complete a credential or repeat past the limit, so
+	// these checks need the expanded value. Count first to bound the expansion.
+	names := strings.Count(strings.ToLower(raw), "$(msbuildproject") * len(path.Base(manifest))
+	if len(raw)+names+len(manifest)+len(definedIn) > maxNuGetLockPath {
 		return open("NuGetLockFilePath is longer than a report can hold")
+	}
+	raw = expandProjectNames(raw, manifest)
+	if SensitiveLockPath(raw) {
+		return open(withheldLockPath)
 	}
 	if !strings.Contains(raw, `\`) {
 		return appendPossible(nil, nugetLockValueFor(raw, manifest, definedIn))
@@ -1634,15 +1724,17 @@ func nugetLockValues(raw, manifest, definedIn string) []nugetLockValue {
 	return appendPossible(out, unix)
 }
 
+const withheldLockPath = "NuGetLockFilePath looks like a URL or contains a credential, so its value is withheld"
+
 // maxNuGetLockPath leaves room for the directory that a value is joined to.
 const maxNuGetLockPath = 8192
 
 // lockPathCredential matches an assignment to a name that holds a credential.
 var lockPathCredential = regexp.MustCompile(`(?i)(token|secret|passw(or)?d|pwd|key|sig|signature|credentials?|auth)\s*=\s*[^\s=]`)
 
-// sensitiveLockPath reports whether a setting holds something other than a plain
+// SensitiveLockPath reports whether a setting holds something other than a plain
 // path. It looks at the text with MSBuild escapes such as %3F decoded as well.
-func sensitiveLockPath(raw string) bool {
+func SensitiveLockPath(raw string) bool {
 	plain := msbuildEscape.ReplaceAllStringFunc(raw, func(s string) string {
 		n, _ := strconv.ParseUint(s[1:], 16, 8)
 		return string(rune(n))
@@ -1670,6 +1762,10 @@ func nugetLockValueFor(raw, manifest, definedIn string) nugetLockValue {
 		}
 		return unresolved(nugetLockOpen, "NuGetLockFilePath uses an unexpanded expression")
 	}
+	if anchored && SensitiveLockPath(expanded) {
+		// $(MSBuildProjectDirectory) runs into the text after it.
+		return unresolved(nugetLockOpen, withheldLockPath)
+	}
 	if !anchored {
 		if path.IsAbs(expanded) || len(expanded) > 1 && expanded[1] == ':' {
 			return unresolved(nugetLockOutside, "NuGetLockFilePath is an absolute path")
@@ -1686,14 +1782,12 @@ func nugetLockValueFor(raw, manifest, definedIn string) nugetLockValue {
 // nugetPatternFromExpressions turns a value with unexpanded expressions into a
 // snapshot-relative glob, or "" when the value can name any path.
 func nugetPatternFromExpressions(raw, definedIn, manifest string) string {
-	projectDir := strings.TrimPrefix(path.Dir(manifest), ".")
 	raw = strings.ReplaceAll(raw, `\`, "/")
-	raw = replaceFold(raw, "$(MSBuildProjectName)", strings.TrimSuffix(path.Base(manifest), path.Ext(manifest)))
 	lower := strings.ToLower(raw)
-	prefix := projectDir
+	prefix := snapshotDir(manifest)
 	switch {
 	case strings.HasPrefix(lower, "$(msbuildthisfiledirectory)"):
-		prefix, raw = strings.TrimPrefix(path.Dir(definedIn), "."), raw[len("$(MSBuildThisFileDirectory)"):]
+		prefix, raw = snapshotDir(definedIn), raw[len("$(MSBuildThisFileDirectory)"):]
 	case strings.HasPrefix(lower, "$(msbuildprojectdirectory)/"):
 		raw = raw[len("$(MSBuildProjectDirectory)"):]
 	case strings.HasPrefix(raw, "$"), strings.HasPrefix(raw, "@"), strings.HasPrefix(raw, "%"):
@@ -1737,7 +1831,8 @@ type nugetClaims struct {
 	literal  map[string][]string // lower-cased path to manifests
 	byDir    map[string][]string // directory to manifests whose value may be the default
 	pattern  []nugetPatternClaim
-	open     []string // manifests that may write any path
+	open     []string // manifests that may write any path, sorted
+	work     *int     // optional bound on pattern checks
 }
 
 type nugetPatternClaim struct {
@@ -1782,24 +1877,38 @@ func newNuGetClaims(evals map[string]*nugetEval, index *nugetFileIndex) *nugetCl
 	for key := range c.literal {
 		c.literal[key] = slices.Compact(c.literal[key])
 	}
+	slices.Sort(c.open)
 	c.open = slices.Compact(c.open)
 	return c
 }
 
-// others returns the other projects whose possible lock paths include
-// lockPath. A project whose only uncertainty is an unmodeled SDK or import is
-// not a claimant: unmodeled inputs qualify only the project that uses them.
-func (c *nugetClaims) others(self, lockPath string) []string {
+// others counts the other projects whose possible lock paths include lockPath
+// and names the first one. A project whose only uncertainty is an unmodeled SDK
+// or import is not a claimant: unmodeled inputs qualify only the project that
+// uses them.
+func (c *nugetClaims) others(self, lockPath string) (count int, first string) {
 	seen := map[string]bool{}
 	add := func(m string) {
-		if m != self {
+		if m != self && !seen[m] {
+			if _, open := slices.BinarySearch(c.open, m); open {
+				return // Counted below.
+			}
 			seen[m] = true
+			if count++; first == "" || m < first {
+				first = m
+			}
 		}
 	}
 	for _, m := range c.literal[strings.ToLower(lockPath)] {
 		add(m)
 	}
 	dir, base := path.Dir(lockPath), path.Base(lockPath)
+	if c.work != nil {
+		if *c.work -= len(c.pattern) + len(c.byDir[dir]); *c.work < 0 {
+			// Unchecked, so another project could name this file.
+			return 1, ""
+		}
+	}
 	for _, m := range c.byDir[dir] {
 		specific := path.Join(dir, resolutionrules.NuGetProjectLockName(m))
 		switch {
@@ -1817,15 +1926,20 @@ func (c *nugetClaims) others(self, lockPath string) []string {
 			add(p.manifest)
 		}
 	}
+	// These projects can write any path.
 	for _, m := range c.open {
-		add(m)
+		if m != self {
+			if first == "" || m < first {
+				first = m
+			}
+			break
+		}
 	}
-	out := make([]string, 0, len(seen))
-	for m := range seen {
-		out = append(out, m)
+	count += len(c.open)
+	if _, open := slices.BinarySearch(c.open, self); open {
+		count--
 	}
-	slices.Sort(out)
-	return out
+	return count, first
 }
 
 func (s omissionScope) nugetCustomOwnersKnown() bool {

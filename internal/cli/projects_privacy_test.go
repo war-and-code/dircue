@@ -41,8 +41,12 @@ func TestProjectValuesAreWithheld(t *testing.T) {
 		for _, command := range [][]string{
 			{"analyze", "projects"}, {"analyze", "lockfiles"}, {"analyze", "declarations"}, {"analyze", "assessment"},
 			{"analyze", "all", "--projects", "--lockfiles", "--declarations", "--graph"}, {"map", "--resolution-units"},
+			{"snapshot", "--resolution-units"}, {"snapshot", "--resolution-units", "--lockfiles", "--projects", "--assessment"},
 		} {
 			for _, format := range []string{"--json=true", "--json=false"} {
+				if command[0] == "snapshot" && format == "--json=false" {
+					continue // A snapshot is always JSON.
+				}
 				args := append(append([]string{}, command...), "--source", source, format, root)
 				out, stderr, err := invoke(args...)
 				if err != nil {

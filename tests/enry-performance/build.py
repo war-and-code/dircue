@@ -7,12 +7,19 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
+import sys
 import subprocess
 import tempfile
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+GENERATION = ROOT / 'third_party'
+sys.path.insert(0, str(GENERATION))
+try:
+    import update_enry
+finally:
+    sys.path.pop(0)
 
 
 def digest(path):
@@ -48,9 +55,20 @@ def verified_fork_inventory(fork):
         raise RuntimeError(f'unmanaged maintained source files: {sorted(extras)}')
     for name, key in [('update_enry.py', 'generator_script_sha256'),
                       ('patches/enry-linguist-9.7.patch', 'patch_sha256')]:
-        if digest(fork.parent/name) != provenance.get(key):
+        if digest(GENERATION/name) != provenance.get(key):
             raise RuntimeError(f'maintained generation input differs from provenance: {name}')
     return files
+
+
+def stage_fork_module(fork, destination):
+    """Keep the driver identical by restoring upstream import paths in a disposable copy."""
+    shutil.copytree(fork, destination)
+    update_enry.prepare_embedded_module(destination)
+    mod = destination / 'go.mod'
+    mod.write_text(mod.read_text().replace(update_enry.RUNTIME_MODULE, update_enry.ENRY, 1))
+    for path in destination.rglob('*.go'):
+        path.write_bytes(update_enry.rewrite_import_paths(
+            path.read_bytes(), update_enry.RUNTIME_MODULE, update_enry.ENRY))
 
 
 def unchanged_fork(fork, before):
@@ -70,7 +88,7 @@ def main():
     a.output = a.output.resolve()
     if a.output.exists():
         p.error('output must not exist; refuse to overwrite a measured build')
-    fork_root = ROOT/'third_party/go-enry'
+    fork_root = ROOT/'internal/third_party/go-enry'
     fork_before = verified_fork_inventory(fork_root)
     pins = json.loads((HERE/'pins.json').read_text())
     env = dict(os.environ, GOWORK='off', GOFLAGS='', GOENV='off', CGO_ENABLED='0', GOOS=a.goos, GOARCH=a.goarch,
@@ -128,7 +146,9 @@ def main():
                     (module/'go.mod').write_text('module enry-performance-driver\n\ngo 1.26.6\n\nrequire github.com/go-enry/go-enry/v2 '+library+'\n')
                     shutil.copyfile(HERE/'library.go.txt', module/'main.go')
                     if fork:
-                        run(['go', 'mod', 'edit', '-replace=github.com/go-enry/go-enry/v2='+str(ROOT/'third_party/go-enry')], module)
+                        staged = work / 'maintained'
+                        stage_fork_module(fork_root, staged)
+                        run(['go', 'mod', 'edit', '-replace=github.com/go-enry/go-enry/v2='+str(staged)], module)
                 run(['go', 'mod', 'download'], module)
                 flags = '' if a.profile else '-s -w'
                 if cli:
@@ -150,7 +170,7 @@ def main():
                     'binary_modules': binary_modules,
                     'go_mod': (module/'go.mod').read_text(), 'go_sum': (module/'go.sum').read_text() if (module/'go.sum').exists() else '',
                     'driver_sha256': digest(HERE/'library.go.txt') if not cli else None,
-                    'fork_provenance_sha256': digest(ROOT/'third_party/go-enry/PROVENANCE.json') if fork else None}
+                    'fork_provenance_sha256': digest(fork_root/'PROVENANCE.json') if fork else None}
         receipt['maintained_source_after'] = unchanged_fork(fork_root, fork_before)
         receipt['maintained_source_stable_during_build'] = True
         receipt['complete'] = True

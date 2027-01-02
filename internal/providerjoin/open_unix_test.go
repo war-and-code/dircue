@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/war-and-code/dircue/internal/providerjoin"
+	"github.com/war-and-code/dircue/v2/internal/providerjoin"
 )
 
 func TestAttachmentFIFORejectedWithoutBlocking(t *testing.T) {

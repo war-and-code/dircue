@@ -6,14 +6,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 const nugetProps = `<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Example.Core" Version="2.0.0"/></ItemGroup></Project>`
 const nugetLock = `{"version":2,"dependencies":{"net8.0":{"example.core":{"type":"Direct","requested":"[1.0.0, )","resolved":"1.0.0"}},"net9.0":{"EXAMPLE.CORE":{"type":"Direct","requested":"[2.0.0, )","resolved":"2.1.0"}},"net10.0":{}}}`
 
 func TestNuGetLinksGroupsAndSharedProps(t *testing.T) {
-	files := map[string]string{"Directory.Packages.props": nugetProps, "a/A.csproj": `<Project><ItemGroup><PackageReference Include="Example.Core"/></ItemGroup></Project>`, "b/B.csproj": `<Project><ItemGroup><PackageReference Include="example.core"/></ItemGroup></Project>`, "a/packages.lock.json": nugetLock, "b/packages.lock.json": nugetLock}
+	files := map[string]string{
+		"Directory.Packages.props": nugetProps,
+		"a/A.csproj":               `<Project><ItemGroup><PackageReference Include="Example.Core"/></ItemGroup></Project>`,
+		"b/B.csproj":               `<Project><ItemGroup><PackageReference Include="example.core"/></ItemGroup></Project>`,
+		"a/packages.lock.json":     strings.Replace(nugetLock, `"version":2`, `"version":1`, 1),
+		"b/packages.lock.json":     nugetLock,
+	}
 	for _, p := range []string{"a/A.csproj", "b/B.csproj"} {
 		u := adapterUnit(t, files, "nuget:"+p)
 		if u.NuGetLinks == nil || len(u.NuGetLinks.Links) != 3 {
@@ -34,6 +40,7 @@ func TestNuGetLinksGroupsAndSharedProps(t *testing.T) {
 		}
 	}
 }
+
 func TestNuGetLinksUncertainAndNearest(t *testing.T) {
 	for _, tc := range []struct {
 		name, ref, props string
@@ -375,5 +382,35 @@ func TestNuGetCentralVersionMetadataParity(t *testing.T) {
 				t.Fatalf("%s: %+v", item, l)
 			}
 		}
+	}
+}
+
+func TestNuGetLinksDistinguishNoLockStaticDeclarations(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref, props string
+		safe             bool
+	}{
+		{"literal", `<PackageReference Include="Example.Core" Version="2.0.0"/>`, "", true},
+		{"central", `<PackageReference Include="Example.Core"/>`, nugetProps, true},
+		{"private", `<PackageReference Include="Example.Core" Version="2.0.0" PrivateAssets="all"/>`, "", false},
+		{"conditional", `<PackageReference Include="Example.Core" Condition="x"/>`, nugetProps, false},
+		{"central_private", `<PackageReference Include="Example.Core" PrivateAssets="all"/>`, nugetProps, false},
+		{"central_condition", `<PackageReference Include="Example.Core"/>`, strings.Replace(nugetProps, `Include="Example.Core"`, `Include="Example.Core" Condition="x"`, 1), false},
+		{"range", `<PackageReference Include="Example.Core" Version="[1,3)"/>`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"a/A.csproj": "<Project><ItemGroup>" + tc.ref + "</ItemGroup></Project>"}
+			if tc.props != "" {
+				files["Directory.Packages.props"] = tc.props
+			}
+			u := adapterUnit(t, files, "nuget:a/A.csproj")
+			if u.NuGetLinks == nil || len(u.NuGetLinks.Links) != 1 {
+				t.Fatalf("no link: %+v", u)
+			}
+			l := u.NuGetLinks.Links[0]
+			if (l.Reason == "lock_evidence_unavailable") != tc.safe || l.State != "indeterminate" || l.LockPath != "" || l.TargetGroup != "" {
+				t.Fatalf("static/restore distinction lost: %+v", l)
+			}
+		})
 	}
 }

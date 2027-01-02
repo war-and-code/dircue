@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/internal/environments"
-	"github.com/war-and-code/dircue/internal/profile"
-	private "github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/cli"
+	"github.com/war-and-code/dircue/v2/internal/environments"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	private "github.com/war-and-code/dircue/v2/schema"
 )
 
 func TestEnvironmentGitTreeSchemaMatchesVersionedNativeContract(t *testing.T) {

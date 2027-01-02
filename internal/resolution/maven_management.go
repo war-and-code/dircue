@@ -5,9 +5,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 type managementKey struct{ group, artifact, typ, classifier string }
@@ -92,6 +92,9 @@ func addMavenManagement(u *Unit, ps map[string]declarations.Project, managed map
 			}
 			if !ok || r.State != "declared" || r.Condition != "" {
 				d.Reasons = append(d.Reasons, "unresolved_or_conditional_declaration")
+			}
+			if r.MavenIdentityProperty {
+				d.Reasons = append(d.Reasons, "property_identity")
 			}
 			if v != "" || r.MavenVersionPresent {
 				if v == "" || v == "[value-withheld]" {

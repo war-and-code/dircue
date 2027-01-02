@@ -1,21 +1,29 @@
 package mapdiff
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // UnitComparison concerns observed local inputs. It makes no assertion about
 // the freshness of external artifacts or an effective dependency graph.
 type UnitComparison struct {
-	Solutions  []SolutionChange              `json:"solution_groups,omitempty"`
-	Units      []UnitChange                  `json:"units"`
-	Unmappable []mapdoc.ResolutionUnassigned `json:"unmappable"`
-	Uncertain  bool                          `json:"uncertain"`
-	Reason     string                        `json:"reason,omitempty"`
+	Solutions  []SolutionChange  `json:"solution_groups,omitempty"`
+	Units      []UnitChange      `json:"units"`
+	Unmappable []UnassignedInput `json:"unmappable"`
+	Uncertain  bool              `json:"uncertain"`
+	Reason     string            `json:"reason,omitempty"`
+}
+
+// UnassignedInput is a path/reason pair across both maps. Only snapshot
+// comparison distinguishes the two sides and compares their observed bytes.
+type UnassignedInput struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 // SolutionChange compares declared solution associations, independently of restore units.
@@ -129,11 +137,13 @@ func overlapsUnassigned(u mapdoc.ResolutionUnit, paths map[string]bool) bool {
 	return false
 }
 
-func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
+// CompareUnits compares canonical resolution inventories in normalized maps.
+// Either inventory may be absent. No source paths are opened.
+func CompareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	if a == nil && b == nil {
 		return nil
 	}
-	c := &UnitComparison{Units: []UnitChange{}, Unmappable: []mapdoc.ResolutionUnassigned{}}
+	c := &UnitComparison{Units: []UnitChange{}, Unmappable: []UnassignedInput{}}
 	switch {
 	case a == nil || b == nil:
 		c.Reason = "missing_inventory"
@@ -144,17 +154,13 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 	}
 	for _, r := range []*mapdoc.ResolutionReport{a, b} {
 		if r != nil {
-			c.Unmappable = append(c.Unmappable, r.Unassigned...)
+			for _, input := range r.Unassigned {
+				c.Unmappable = append(c.Unmappable, UnassignedInput{Path: input.Path, Reason: input.Reason})
+			}
 		}
 	}
-	slices.SortFunc(c.Unmappable, func(a, b mapdoc.ResolutionUnassigned) int {
-		if a.Path < b.Path || a.Path == b.Path && a.Reason < b.Reason {
-			return -1
-		}
-		if a == b {
-			return 0
-		}
-		return 1
+	slices.SortFunc(c.Unmappable, func(a, b UnassignedInput) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Reason, b.Reason))
 	})
 	c.Unmappable = slices.Compact(c.Unmappable)
 	c.Uncertain = c.Reason != "" || len(c.Unmappable) > 0
@@ -165,13 +171,15 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 		next, has := right[id]
 		supported := (!had || resolutionrules.Supported(a.Version, a.RuleSet, old.Ecosystem, old.AdapterVersion)) &&
 			(!has || resolutionrules.Supported(b.Version, b.RuleSet, next.Ecosystem, next.AdapterVersion))
+		// Another adapter version can select other inputs for the same files.
+		sameAdapter := !had || !has || old.AdapterVersion == next.AdapterVersion
 		fingerprints := (!had || old.Fingerprint.RuleSet == mapdoc.ResolutionFingerprintRuleSet) &&
 			(!has || next.Fingerprint.RuleSet == mapdoc.ResolutionFingerprintRuleSet)
 		change := UnitChange{ID: id, Inputs: []InputChange{}, Status: "unmappable"}
 		switch {
 		case c.Reason != "" && (c.Reason != "incomplete_inventory" || (a.RuleSet != resolutionrules.Current && a.RuleSet != resolutionrules.Previous) || !had || !has):
 			change.Reason = c.Reason
-		case !supported:
+		case !supported || !sameAdapter:
 			change.Reason = "incompatible_rules"
 		case !fingerprints:
 			change.Reason = "incompatible_fingerprints"
@@ -201,7 +209,7 @@ func compareUnits(a, b *mapdoc.ResolutionReport) *UnitComparison {
 		// A one-sided path or a moved owner never supplies a second digest.
 		// An incomplete legacy inventory still has comparable observations for
 		// shared paths. It retains its original unit-level reason and status.
-		compatible := had && has && a.RuleSet == b.RuleSet && supported && fingerprints
+		compatible := had && has && a.RuleSet == b.RuleSet && supported && sameAdapter && fingerprints
 		change.Inputs = inputChanges(old, next, change.Status == "unmappable", compatible)
 		if change.Status == "unchanged" && len(change.Inputs) > 0 {
 			change.Status = "changed"
@@ -277,7 +285,7 @@ func compareSolutions(a, b *mapdoc.ResolutionReport, reason string) []SolutionCh
 }
 
 func (r *Report) compareResolution(base, head mapdoc.Document) {
-	r.ResolutionUnits = compareUnits(base.ResolutionUnits, head.ResolutionUnits)
+	r.ResolutionUnits = CompareUnits(base.ResolutionUnits, head.ResolutionUnits)
 	if r.ResolutionUnits == nil {
 		return
 	}

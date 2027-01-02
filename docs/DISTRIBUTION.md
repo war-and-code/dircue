@@ -1,28 +1,67 @@
 # Distribution
 
-Version 1.0.1 is available on [PyPI](https://pypi.org/project/dircue/1.0.1/).
+Release wheels are available on [PyPI](https://pypi.org/project/dircue/).
 PyPI publication is separate from GitHub Releases; see the
 [PyPI publishing guide](PYPI_PUBLISHING.md) for the manual, approved workflow.
 
 GitHub Release archives and platform-specific Python wheels contain the same Go executable bytes for a given operating system, architecture, and version. Existing releases include both formats. Versions before 1.0.1 remain available from GitHub Releases.
 
-GitHub Release examples below use the published 1.0.0 assets. PyPI examples use
-the first PyPI version, 1.0.1.
-Substitute a version consistently in commands and filenames.
+The stable examples below use `2.0.0` as a placeholder. Choose a published
+version for the channel you use. You can also [build locally](#prepare-archives-and-wheels-locally) before publication.
+
+## Try a prerelease
+
+Pin the exact candidate. The tag and the Go module use a leading `v`. The
+archive and the bundled executable drop it. The wheel filename and package
+metadata use the [Python version](https://packaging.python.org/en/latest/specifications/version-specifiers/#pre-releases).
+
+| Git tag and Go version | Workflow input, CLI and `dircue.version()` | Python distribution |
+| --- | --- | --- |
+| `v2.0.0-alpha.1` | `2.0.0-alpha.1` | `2.0.0a1` |
+| `v2.0.0-beta.1` | `2.0.0-beta.1` | `2.0.0b1` |
+| `v2.0.0-rc.1` | `2.0.0-rc.1` | `2.0.0rc1` |
+| `v2.0.0` | `2.0.0` | `2.0.0` |
+
+Once the RC tag is public, check that Go can find it and install either command.
+
+```sh
+go list -m github.com/war-and-code/dircue/v2@v2.0.0-rc.1
+go install github.com/war-and-code/dircue/v2@v2.0.0-rc.1
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0-rc.1
+```
+
+Pushing the tag makes the module discoverable even while the GitHub Release
+is a draft. [Go prefers a stable version](https://go.dev/ref/mod#version-queries)
+of the requested module. Until the first stable v2, `/v2@latest` can select a
+prerelease even when GitHub marks a v1 release as **Latest**.
+
+Once the wheels reach PyPI, run the same RC with `uvx` or install it in a
+virtual environment.
+
+```sh
+uvx dircue@2.0.0rc1 --version
+python -m pip install 'dircue==2.0.0rc1'
+python -c 'import dircue; print(dircue.version())'
+```
+
+Expect `dircue 2.0.0-rc.1` from the CLI and `2.0.0-rc.1` from Python.
+For a [direct GitHub download](#use-a-wheel-from-github), use the tag in
+the URL and the Python spelling in the filename, for example
+`v2.0.0-rc.1/dircue-2.0.0rc1-py3-none-manylinux_2_17_x86_64.whl`.
 
 ## Install from PyPI
 
 Run the pinned version without adding it to a project:
 
 ```sh
-uvx dircue@1.0.1 --breakdown --json /path/to/checkout
-uvx dircue@1.0.1 analyze all --json /path/to/checkout
+uvx dircue@2.0.0 --breakdown --json /path/to/checkout
+uvx dircue@2.0.0 analyze all --json /path/to/checkout
 ```
 
 For a persistent installation on a self-hosted runner:
 
 ```sh
-uv tool install 'dircue==1.0.1'
+uv tool install 'dircue==2.0.0'
 dircue --breakdown --json /path/to/checkout
 ```
 
@@ -31,7 +70,7 @@ With uv's default index settings, these commands resolve the matching version on
 For installation with a Python project's normal `uv sync`:
 
 ```sh
-uv add 'dircue==1.0.1'
+uv add 'dircue==2.0.0'
 uv sync --locked
 uv run dircue analyze all --source directory --json /path/to/checkout
 ```
@@ -48,33 +87,33 @@ Starting with 1.0.0, the binary answers to both `dircue` and `dirq`. The two nam
 
 - **Archive extract:** the tar archives ship `dircue` plus a relative symlink `dirq -> dircue`. After extracting on Linux or macOS you can call either name from the same directory:
   ```sh
-  tar -xzf dircue_1.0.0_linux_amd64.tar.gz
+  tar -xzf dircue_2.0.0_linux_amd64.tar.gz
   ./dircue --version
   ./dirq --version
   ```
   The Windows zip ships `dircue.exe` and a byte-identical `dirq.exe` copy.
 
-- **Go install:** two entry points are published:
+- **Go install** supports two entry points.
   ```sh
-  go install github.com/war-and-code/dircue@v1.0.0        # installs dircue
-  go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # installs dirq
+  go install github.com/war-and-code/dircue/v2@v2.0.0        # installs dircue
+  go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # installs dirq
   ```
 
 - **Wheel:** both console scripts are included in every wheel:
   ```sh
   uvx --offline --no-index \
-    --from ./dist/wheels-1.0.0/dircue-1.0.0-py3-none-macosx_12_0_arm64.whl \
+    --from ./dist/wheels-2.0.0/dircue-2.0.0-py3-none-macosx_12_0_arm64.whl \
     dirq map /path/to/checkout
   ```
   `dircue` and `dirq` are both installed by pip and call the same bundled binary.
 
 ## Go module installation
 
-The root module embeds its maintained Enry and go-git packages beneath `github.com/war-and-code/dircue/third_party/...`; it uses no local module `replace` directives. After the repository is public and a version tag exists, the expected installation forms are:
+The root module embeds its maintained Enry and go-git packages beneath `github.com/war-and-code/dircue/v2/internal/third_party/...`; it uses no local module `replace` directives. Build a checkout with `make build`, or install a tagged release:
 
 ```sh
-go install github.com/war-and-code/dircue@v1.0.0        # installs dircue
-go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # installs dirq
+go install github.com/war-and-code/dircue/v2@v2.0.0        # installs dircue
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # installs dirq
 ```
 
 Verify these commands against a clean module cache and the public tag as a
@@ -90,8 +129,8 @@ For repeat jobs, keep a runner-owned uv cache or install the pinned tool once in
 From a clean committed checkout, choose fresh output directories:
 
 ```sh
-python3 scripts/release.py --version 1.0.0 --output dist/release-1.0.0
-python3 scripts/wheels.py --release-dir dist/release-1.0.0 --output dist/wheels-1.0.0
+python3 scripts/release.py --version 2.0.0 --output dist/release-2.0.0
+python3 scripts/wheels.py --release-dir dist/release-2.0.0 --output dist/wheels-2.0.0
 ```
 
 The wheel builder consumes existing release archives; it does not compile Go, run their executables, contact a package index, or publish files. It verifies archive checksums and records the binary checksums in wheel provenance. Keep archive and wheel provenance together with their SHA-256 checksum files.
@@ -114,7 +153,7 @@ Test a local wheel on an Apple Silicon Mac without accessing a package index:
 
 ```sh
 uvx --offline --no-index \
-  --from ./dist/wheels-1.0.0/dircue-1.0.0-py3-none-macosx_12_0_arm64.whl \
+  --from ./dist/wheels-2.0.0/dircue-2.0.0-py3-none-macosx_12_0_arm64.whl \
   dircue --version
 ```
 
@@ -126,7 +165,7 @@ Public PyPI is optional. After a compatible wheel is attached to a GitHub Releas
 
 ```sh
 uvx --from \
-  https://github.com/war-and-code/dircue/releases/download/v1.0.0/dircue-1.0.0-py3-none-manylinux_2_17_x86_64.whl \
+  https://github.com/war-and-code/dircue/releases/download/v2.0.0/dircue-2.0.0-py3-none-manylinux_2_17_x86_64.whl \
   dircue --breakdown --json /path/to/checkout
 ```
 
@@ -137,11 +176,11 @@ Use `uv tool install` with the same wheel URL for a persistent installation. Cho
 A private asset URL (for example, a draft release that has not yet flipped to public) cannot be used as an anonymous public download. With an authenticated GitHub CLI, download the compatible wheel first, then give uv the local file:
 
 ```sh
-gh release download v1.0.0 --repo war-and-code/dircue \
-  --pattern 'dircue-1.0.0-py3-none-manylinux_2_17_x86_64.whl' \
+gh release download v2.0.0 --repo war-and-code/dircue \
+  --pattern 'dircue-2.0.0-py3-none-manylinux_2_17_x86_64.whl' \
   --dir ./dircue-download
 uvx --offline --no-index \
-  --from ./dircue-download/dircue-1.0.0-py3-none-manylinux_2_17_x86_64.whl \
+  --from ./dircue-download/dircue-2.0.0-py3-none-manylinux_2_17_x86_64.whl \
   dircue analyze projects --json /path/to/checkout
 ```
 
@@ -159,8 +198,8 @@ dircue analyze structure --json --files \
 Build its platform archive separately:
 
 ```sh
-python3 scripts/structural_worker_release.py --version 1.0.0 \
-  --platform darwin-arm64 --output dist/structural-worker-1.0.0 --smoke-test
+python3 scripts/structural_worker_release.py --version 2.0.0 \
+  --platform darwin-arm64 --output dist/structural-worker-2.0.0 --smoke-test
 ```
 
 See the [worker guide](STRUCTURE.md#building-the-add-on) for the pinned Rust build toolchain and supported targets. The worker uses [big-code-analysis](https://github.com/dekobon/big-code-analysis) and Tree-sitter; it is not included in Python wheels or the core Docker image. A built worker runs offline and requires neither Cargo nor a grammar download at runtime.

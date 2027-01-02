@@ -21,6 +21,15 @@ SPEC.loader.exec_module(release)
 
 
 class PackagingTest(unittest.TestCase):
+    def test_release_toolchain_precedence(self):
+        module = (ROOT/'go.mod').read_text()
+        self.assertIn('\ngo 1.26.0\n', module)
+        self.assertEqual(release.release_toolchain(module), 'go1.26.12')
+        self.assertEqual(release.release_toolchain('go 1.26.9\n'), 'go1.26.9')
+        for source in ('go 1.26', 'go 1.26.0\ntoolchain go1.26', 'go 1.26.0\ntoolchain default'):
+            with self.assertRaises(ValueError):
+                release.release_toolchain(source)
+
     def test_main_retries_failure_before_build_with_selected_toolchain_and_fresh_cache(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
@@ -34,11 +43,12 @@ class PackagingTest(unittest.TestCase):
 
             def snapshot(root, revision, destination):
                 snapshots.append((root, revision, destination))
-                (destination/'go.mod').write_text('module example.org/release-test\n\ngo 1.26.12\n')
+                (destination/'go.mod').write_text('module example.org/release-test\n\ngo 1.26.0\n\ntoolchain go1.26.12\n')
                 return 1
 
             def go_output(command, **kwargs):
                 if command[1:] == ['env', 'GOROOT']:
+                    self.assertEqual(kwargs['env']['GOTOOLCHAIN'], 'go1.26.12')
                     return str(go_root)
                 if command[1:] == ['version']:
                     return 'go version go1.26.12 test/release'
@@ -69,7 +79,7 @@ class PackagingTest(unittest.TestCase):
             self.assertEqual(snapshot_root, ROOT)
             self.assertEqual(revision, 'a'*40)
             self.assertEqual(revisions, [(ROOT, None)])
-            self.assertEqual(snapshot_files, [b'module example.org/release-test\n\ngo 1.26.12\n'])
+            self.assertEqual(snapshot_files, [b'module example.org/release-test\n\ngo 1.26.0\n\ntoolchain go1.26.12\n'])
             self.assertEqual(len(downloads), 1)
             download = downloads[0]
             compiler_name = 'go.exe' if os.name == 'nt' else 'go'

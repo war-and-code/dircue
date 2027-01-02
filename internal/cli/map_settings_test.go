@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func TestMapSettingsResolvesPresetAndOverride(t *testing.T) {
@@ -218,7 +218,7 @@ func TestMapRuntimeLimitsPrecedenceProvenanceAndRestoration(t *testing.T) {
 	}
 	beforeCPU := runtime.GOMAXPROCS(0)
 	beforeMemory := debug.SetMemoryLimit(-1)
-	restore := applyMapRuntimeSettings(resolvedMapSettings{CPULimit: 1, MemoryLimit: 64 << 20})
+	restore := (runtimeLimits{CPUQuota: 0.5, MemoryLimit: 64 << 20}).apply()
 	if got := runtime.GOMAXPROCS(0); got != 1 {
 		restore()
 		t.Fatalf("CPU limit was not applied: %d", got)

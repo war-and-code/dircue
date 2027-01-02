@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/atlas"
+	"github.com/war-and-code/dircue/v2/internal/atlas"
 )
 
 // TestCapabilitiesAccuracyPlainText checks the plain-text output of

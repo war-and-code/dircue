@@ -11,11 +11,11 @@ import (
 	"unicode"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/atlas"
-	"github.com/war-and-code/dircue/internal/capabilities"
-	"github.com/war-and-code/dircue/internal/planning"
-	"github.com/war-and-code/dircue/internal/reportdiff"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/atlas"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/internal/planning"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 func newCapabilitiesCommand(opts *options) *cobra.Command {

@@ -139,6 +139,19 @@ def write_archive(path, payload, windows=False):
                             output.addfile(info, io.BytesIO(content))
 
 
+def release_toolchain(go_mod):
+    # Older revisions pinned the compiler in the minimum Go version.
+    if re.search(r'^[ \t]*toolchain\b', go_mod, re.MULTILINE):
+        match = re.search(r'^toolchain (go[0-9]+\.[0-9]+\.[0-9]+)$', go_mod, re.MULTILINE)
+        if match:
+            return match[1]
+    else:
+        match = re.search(r'^go ([0-9]+\.[0-9]+\.[0-9]+)$', go_mod, re.MULTILINE)
+        if match:
+            return 'go'+match[1]
+    raise ValueError('go.mod must pin an exact Go patch version')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True)
@@ -160,10 +173,7 @@ def main():
             source = temporary/'source'
             source.mkdir()
             file_count = snapshot(root, revision, source)
-            match = re.search(r'^go ([0-9]+\.[0-9]+\.[0-9]+)$', (source/'go.mod').read_text(), re.MULTILINE)
-            if not match:
-                raise ValueError('go.mod must pin an exact Go patch version')
-            toolchain = 'go'+match[1]
+            toolchain = release_toolchain((source/'go.mod').read_text())
             environment = build_environment(toolchain, temporary)
             # Resolve the checksum-verified compiler with the normal toolchain cache,
             # then use that exact compiler with fresh dependency/build caches.
@@ -189,7 +199,7 @@ def main():
                 raise ValueError('Go module download failed before release build')
             packaged = temporary/'archives'
             packaged.mkdir()
-            flags = ['-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', f'-s -w -X github.com/war-and-code/dircue/internal/cli.Version={args.version}']
+            flags = ['-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags', f'-s -w -X github.com/war-and-code/dircue/v2/internal/cli.Version={args.version}']
             for target in targets:
                 target_os, architecture = target.split('/')
                 name = f'dircue_{args.version}_{target_os}_{architecture}'

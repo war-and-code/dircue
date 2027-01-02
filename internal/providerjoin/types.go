@@ -6,7 +6,7 @@ package providerjoin
 import (
 	"context"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const Version = "1.0.0"
@@ -80,6 +80,7 @@ type Prerequisite struct {
 }
 
 type Plan struct {
+	ReportSHA256  string         `json:"report_sha256,omitempty"`
 	Tool          string         `json:"tool"`
 	ComponentID   string         `json:"component_id,omitempty"`
 	Applicable    bool           `json:"applicable"`

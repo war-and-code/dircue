@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func resolutionDoc() mapdoc.Document {
@@ -194,6 +194,246 @@ func TestAdapterEvidenceValidation(t *testing.T) {
 				t.Fatal("accepted inconsistent saved adapter evidence")
 			}
 		})
+	}
+}
+
+// lockfileDoc returns a document whose single npm unit has a "missing" lockfile
+// with one expected path and no lockfile inputs. Callers mutate for their case.
+func lockfileDoc() mapdoc.Document {
+	d := resolutionDoc()
+	r := d.ResolutionUnits
+	r.RuleSet = "multi-ecosystem-local-inputs-v1"
+	u := &r.Units[0]
+	u.Ecosystem, u.AdapterVersion, u.ID = "npm", "npm-local-inputs-v1", "npm:package.json"
+	u.Root = "."
+	u.Members = []string{"package.json"}
+	u.Inputs = []mapdoc.ResolutionInput{
+		{Path: "package.json", Roles: []string{"manifest"}, Status: "complete", SHA256: strings.Repeat("a", 64)},
+	}
+	u.Relationships = []mapdoc.ResolutionRelationship{}
+	u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+	u.Lockfile = &mapdoc.ResolutionLockfile{
+		Manager:       "npm",
+		Support:       "default",
+		State:         "missing",
+		ExpectedPaths: []string{"package-lock.json"},
+		Paths:         []string{},
+		Reasons:       []string{},
+	}
+	return d
+}
+
+// lockfileObservedDoc returns a document whose single npm unit has an "observed"
+// lockfile. The lock input has role "lockfile".
+func lockfileObservedDoc() mapdoc.Document {
+	d := resolutionDoc()
+	r := d.ResolutionUnits
+	r.RuleSet = "multi-ecosystem-local-inputs-v1"
+	u := &r.Units[0]
+	u.Ecosystem, u.AdapterVersion, u.ID = "npm", "npm-local-inputs-v1", "npm:package.json"
+	u.Root = "."
+	u.Members = []string{"package.json"}
+	lock := strings.Repeat("b", 64)
+	u.Inputs = []mapdoc.ResolutionInput{
+		{Path: "package-lock.json", Roles: []string{"lockfile"}, Status: "complete", SHA256: lock},
+		{Path: "package.json", Roles: []string{"manifest"}, Status: "complete", SHA256: strings.Repeat("a", 64)},
+	}
+	u.Relationships = []mapdoc.ResolutionRelationship{}
+	u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+	u.Lockfile = &mapdoc.ResolutionLockfile{
+		Manager:       "npm",
+		Support:       "default",
+		State:         "observed",
+		ExpectedPaths: []string{},
+		Paths:         []string{"package-lock.json"},
+		Reasons:       []string{},
+	}
+	return d
+}
+
+func TestLockfileNormalizeSorts(t *testing.T) {
+	// Observed: unsorted reasons become sorted.
+	d := lockfileObservedDoc()
+	u := &d.ResolutionUnits.Units[0]
+	u.Lockfile.Reasons = []string{"locking_enabled", "disabled_by_setting"}
+	got, err := mapdoc.Normalize(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := got.ResolutionUnits.Units[0].Lockfile
+	if len(l.Reasons) != 2 || l.Reasons[0] != "disabled_by_setting" || l.Reasons[1] != "locking_enabled" {
+		t.Fatalf("reasons not sorted: %v", l.Reasons)
+	}
+	// Missing: unsorted expected_paths become sorted.
+	d2 := lockfileDoc()
+	d2.ResolutionUnits.Units[0].Lockfile.ExpectedPaths = []string{"b/package-lock.json", "a/package-lock.json"}
+	got2, err := mapdoc.Normalize(d2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2 := got2.ResolutionUnits.Units[0].Lockfile
+	if len(l2.ExpectedPaths) != 2 || l2.ExpectedPaths[0] != "a/package-lock.json" || l2.ExpectedPaths[1] != "b/package-lock.json" {
+		t.Fatalf("expected_paths not sorted: %v", l2.ExpectedPaths)
+	}
+}
+
+func TestLockfileValidation(t *testing.T) {
+	for name, mutate := range map[string]func(*mapdoc.ResolutionUnit, *mapdoc.ResolutionReport){
+		"duplicate expected path": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			// Normalize sorts, so duplicates become adjacent; validation rejects them.
+			u.Lockfile.ExpectedPaths = []string{"package-lock.json", "package-lock.json"}
+		},
+		"duplicate reason": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			u.Lockfile.State = "indeterminate"
+			u.Lockfile.ExpectedPaths = []string{}
+			u.Lockfile.Reasons = []string{"lockfile_uninspected", "lockfile_uninspected"}
+		},
+		"duplicate path": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			d2 := lockfileObservedDoc()
+			*u = d2.ResolutionUnits.Units[0]
+			u.Lockfile.Paths = []string{"package-lock.json", "package-lock.json"}
+		},
+		"observed path no lock role": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			// Switch to observed state; use the manifest input (no lock role) as the observed lock.
+			u.Lockfile.State = "observed"
+			u.Lockfile.ExpectedPaths = []string{}
+			u.Lockfile.Paths = []string{"package.json"}
+		},
+		"observed path nonregular": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			// Add a lock input with nonregular status.
+			u.Inputs = append(u.Inputs, mapdoc.ResolutionInput{Path: "package-lock.json", Roles: []string{"lockfile"}, Status: "nonregular"})
+			u.Fingerprint.Status = "partial"
+			u.Fingerprint.Digest = ""
+			u.Coverage.LocalInputs = "partial"
+			u.ReasonCodes = []string{"adapter_limit"}
+			u.Lockfile.State = "observed"
+			u.Lockfile.ExpectedPaths = []string{}
+			u.Lockfile.Paths = []string{"package-lock.json"}
+		},
+		"missing with doubt reason": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			u.Lockfile.Reasons = []string{"lockfile_uninspected"}
+		},
+		"missing expected path is a unit input": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			// The manifest is already an input; use it as expected path.
+			u.Lockfile.ExpectedPaths = []string{"package.json"}
+		},
+		"missing beside its own lockfile": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			lockfile := *u.Lockfile
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile = &lockfile
+			u.Lockfile.ExpectedPaths = []string{"other.lock"}
+		},
+		"gap that is a manifest": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile.ExpectedPaths = []string{"package.json"}
+			u.Lockfile.Reasons = []string{"members_without_lockfile"}
+		},
+		"gap without a path": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile.Reasons = []string{"members_without_lockfile"}
+		},
+		"gap without a reason": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile.ExpectedPaths = []string{"a/package-lock.json"}
+		},
+		"gap that is in the inventory": func(u *mapdoc.ResolutionUnit, r *mapdoc.ResolutionReport) {
+			*u = lockfileObservedDoc().ResolutionUnits.Units[0]
+			u.Lockfile.ExpectedPaths = []string{"a/package-lock.json"}
+			u.Lockfile.Reasons = []string{"members_without_lockfile"}
+			r.Unassigned = append(r.Unassigned, mapdoc.ResolutionUnassigned{Path: "a/package-lock.json", Reason: "unowned_lockfile"})
+		},
+		"indeterminate path that is a manifest": func(u *mapdoc.ResolutionUnit, _ *mapdoc.ResolutionReport) {
+			u.Lockfile.State = "indeterminate"
+			u.Lockfile.ExpectedPaths = []string{"package.json"}
+			u.Lockfile.Reasons = []string{"lockfile_uninspected"}
+		},
+		"missing expected path in unassigned": func(u *mapdoc.ResolutionUnit, r *mapdoc.ResolutionReport) {
+			r.Unassigned = append(r.Unassigned, mapdoc.ResolutionUnassigned{Path: "package-lock.json", Reason: "competing_roots"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := lockfileDoc()
+			mutate(&d.ResolutionUnits.Units[0], d.ResolutionUnits)
+			if _, err := mapdoc.Normalize(d); err == nil {
+				t.Fatal("accepted invalid lockfile observation")
+			}
+		})
+	}
+	// Verify valid cases still pass.
+	if _, err := mapdoc.Normalize(lockfileDoc()); err != nil {
+		t.Fatalf("valid missing lockfile: %v", err)
+	}
+	if _, err := mapdoc.Normalize(lockfileObservedDoc()); err != nil {
+		t.Fatalf("valid observed lockfile: %v", err)
+	}
+	// A confirmed gap, with or without a reason of a later release.
+	for _, reasons := range [][]string{{"members_without_lockfile"}, {"members_without_lockfile", "a_later_reason"}, {"a_later_reason"}} {
+		d := lockfileObservedDoc()
+		d.ResolutionUnits.Units[0].Lockfile.ExpectedPaths = []string{"a/package-lock.json"}
+		d.ResolutionUnits.Units[0].Lockfile.Reasons = reasons
+		if _, err := mapdoc.Normalize(d); err != nil {
+			t.Errorf("valid gap with %v: %v", reasons, err)
+		}
+	}
+	// Missing with a compatible reason is allowed.
+	d := lockfileDoc()
+	d.ResolutionUnits.Units[0].Lockfile.Reasons = []string{"locking_not_enabled"}
+	if _, err := mapdoc.Normalize(d); err != nil {
+		t.Fatalf("missing with locking_not_enabled should be valid: %v", err)
+	}
+	// A role alone does not make an input the lockfile of the unit.
+	for _, tc := range []struct {
+		ecosystem, manager, file, role string
+		valid                          bool
+	}{
+		{"npm", "npm", "package-lock.json", "lockfile", true},
+		{"pnpm", "pnpm", "a/pnpm-lock.yaml", "nested-lock", true},
+		{"npm", "rush", "common/config/rush/pnpm-lock.yaml", "lockfile", true},
+		{"nuget", "nuget", "locks/custom.json", "lockfile", true},
+		{"python", "uv", "uv.lock", "environment-input", true},
+		{"python", "pixi", "pixi.lock", "environment-input", true},
+		{"python", "unknown", "pylock.dev.toml", "environment-input", true},
+		{"python", "uv", "uv.toml", "environment-input", false},
+		{"gradle", "gradle", "gradle.lockfile", "dependency-lock", true},
+		{"gradle", "gradle", "gradle/dependency-locks/a.lockfile", "dependency-lock", true},
+		{"gradle", "gradle", "buildscript-gradle.lockfile", "dependency-lock", false},
+		{"gradle", "gradle", "settings-gradle.lockfile", "dependency-lock", false},
+		{"bazel", "bazel", "maven_install.json", "additional-lockfile", false},
+		{"npm", "nuget", "package-lock.json", "lockfile", false},
+		{"python", "npm", "uv.lock", "environment-input", false},
+		// A later release can add managers and ecosystems.
+		{"npm", "later", "package-lock.json", "lockfile", true},
+		{"later", "npm", "package-lock.json", "lockfile", true},
+	} {
+		d := lockfileObservedDoc()
+		u := &d.ResolutionUnits.Units[0]
+		u.Ecosystem, u.AdapterVersion, u.ID = tc.ecosystem, "later", tc.ecosystem+":package.json"
+		u.Inputs[0].Path, u.Inputs[0].Roles = tc.file, []string{tc.role}
+		u.Fingerprint.Digest = mapdoc.ResolutionDigest(u.Inputs)
+		u.Lockfile.Manager, u.Lockfile.Paths = tc.manager, []string{tc.file}
+		if _, err := mapdoc.Normalize(d); (err == nil) != tc.valid {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	// A Node unit with a lockfile of its own has something to lock.
+	for _, status := range []string{"complete", "nonregular"} {
+		d := lockfileObservedDoc()
+		u := &d.ResolutionUnits.Units[0]
+		u.Lockfile.State, u.Lockfile.Paths, u.Lockfile.Reasons = "not_applicable", []string{}, []string{"no_declared_dependencies"}
+		if status != "complete" {
+			u.Inputs[0].Status, u.Inputs[0].SHA256 = status, ""
+			u.Fingerprint.Status, u.Fingerprint.Digest, u.Coverage.LocalInputs = "partial", "", "partial"
+			u.ReasonCodes = []string{"input_" + status}
+		}
+		if _, err := mapdoc.Normalize(d); (err == nil) != (status != "complete") {
+			t.Errorf("not_applicable beside a %s lockfile: %v", status, err)
+		}
+	}
+	// Legacy maps without a lockfile object still read.
+	d2 := lockfileDoc()
+	d2.ResolutionUnits.Units[0].Lockfile = nil
+	if _, err := mapdoc.Normalize(d2); err != nil {
+		t.Fatalf("unit without lockfile object: %v", err)
 	}
 }
 

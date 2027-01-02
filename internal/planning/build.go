@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/capabilities"
-	"github.com/war-and-code/dircue/internal/discovery"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/internal/discovery"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/structure"
 )
 
 // Build makes a deterministic plan from caller-validated report data.

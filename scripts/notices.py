@@ -35,9 +35,9 @@ for name, module in sorted(modules.items()):
     for license in sorted(licenses):
         sections.append(f"### {license.name}\n\n```text\n{license.read_text(errors='replace')}\n```\n")
 embedded = [
-    ("github.com/go-enry/go-enry/v2", "v2.9.6", "third_party/go-enry", ["LICENSE", "LINGUIST_LICENSE"]),
-    ("github.com/go-git/go-git/v5", "v5.19.2", "third_party/go-git", ["LICENSE"]),
-    ("github.com/boyter/scc/v4", "v4.1.0", "third_party/scc", ["LICENSE"]),
+    ("github.com/go-enry/go-enry/v2", "v2.9.6", "internal/third_party/go-enry", ["LICENSE", "LINGUIST_LICENSE"]),
+    ("github.com/go-git/go-git/v5", "v5.19.2", "internal/third_party/go-git", ["LICENSE"]),
+    ("github.com/boyter/scc/v4", "v4.1.0", "internal/third_party/scc", ["LICENSE"]),
 ]
 for module, version, relative, license_names in embedded:
     component = root / relative

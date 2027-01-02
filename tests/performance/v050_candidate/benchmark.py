@@ -89,7 +89,7 @@ def build(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     inputs, source = build_inputs(env), source_state()
     command = ['go', 'build', '-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags',
-               '-s -w -X dircue/internal/cli.Version=0.4.0', '-o', str(output), '.']
+               '-s -w -X github.com/war-and-code/dircue/v2/internal/cli.Version=0.4.0', '-o', str(output), '.']
     started = utc()
     subprocess.run(command, cwd=ROOT, env=env, check=True)
     require(inputs == build_inputs(env), 'build input paths or contents changed during build; discard candidate')

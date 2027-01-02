@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
-	git "github.com/war-and-code/dircue/third_party/go-git"
+	git "github.com/war-and-code/dircue/v2/internal/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func TestMapRetainsUnbornGitFallbackWarning(t *testing.T) {

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func TestNamespaceBounds(t *testing.T) {

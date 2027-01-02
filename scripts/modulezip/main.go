@@ -4,15 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/zip"
 )
 
-const (
-	modulePath = "github.com/war-and-code/dircue"
-	version    = "v1.0.0"
-)
+const modulePath = "github.com/war-and-code/dircue/v2"
 
 func main() {
 	if len(os.Args) != 3 {
@@ -24,6 +22,16 @@ func main() {
 	if err := os.MkdirAll(versionDir, 0o755); err != nil {
 		fatal(err)
 	}
+	versions := []string{"v2.0.0-rc.1", "v2.0.0"}
+	for _, version := range versions {
+		writeVersion(moduleDir, versionDir, version)
+	}
+	if err := os.WriteFile(filepath.Join(versionDir, "list"), []byte(strings.Join(versions, "\n")+"\n"), 0o644); err != nil {
+		fatal(err)
+	}
+}
+
+func writeVersion(moduleDir, versionDir, version string) {
 	zipPath := filepath.Join(versionDir, version+".zip")
 	file, err := os.Create(zipPath)
 	if err != nil {
@@ -44,9 +52,6 @@ func main() {
 		fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(versionDir, version+".info"), []byte("{\"Version\":\""+version+"\",\"Time\":\"2026-09-23T00:00:00Z\"}\n"), 0o644); err != nil {
-		fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(versionDir, "list"), []byte(version+"\n"), 0o644); err != nil {
 		fatal(err)
 	}
 }

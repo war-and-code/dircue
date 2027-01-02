@@ -8,16 +8,22 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func IsInput(p string) bool { return path.Base(p) == "pom.xml" && declarations.IsManifest(p) }
 
 // ValidPath reports whether a manifest path is portable and can be retained.
 func ValidPath(p string) bool {
-	return utf8.ValidString(p) && len(p) <= declarations.MaxStringBytes && !strings.ContainsRune(p, 0) && p != "" && p != "." && !strings.Contains(p, "\\") && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../")
+	return utf8.ValidString(p) && len(p) <= declarations.MaxStringBytes && !drivePrefix(p) && !strings.ContainsRune(p, 0) && p != "" && p != "." && !strings.Contains(p, "\\") && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../")
+}
+
+// drivePrefix matches a directory such as "C:". The map format cannot tell it
+// from an absolute Windows path.
+func drivePrefix(p string) bool {
+	return len(p) > 1 && p[1] == ':' && (p[0]|0x20) >= 'a' && (p[0]|0x20) <= 'z' && (len(p) == 2 || p[2] == '/')
 }
 
 // An empty field in the lookup index is a wildcard, never an exact match.

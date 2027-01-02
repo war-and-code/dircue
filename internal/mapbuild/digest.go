@@ -4,8 +4,8 @@ import (
 	"context"
 	"os"
 
-	"github.com/war-and-code/dircue/internal/treehash"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/treehash"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // DirectoryDigest computes content identity for both standalone and forest maps.

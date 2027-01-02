@@ -8,9 +8,9 @@ import (
 	"path"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/resolution"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // Capture the exact bytes the declaration reader accepts. A second lookup

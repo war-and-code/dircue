@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 spec=importlib.util.spec_from_file_location('enry_builder',Path(__file__).with_name('build.py'))
 builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
@@ -14,6 +15,9 @@ class ForkInventoryTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.parent=Path(self.temp.name);self.fork=self.parent/'go-enry';(self.fork/'data').mkdir(parents=True)
+        tools = mock.patch.object(builder, 'GENERATION', self.parent)
+        tools.start()
+        self.addCleanup(tools.stop)
         (self.parent/'patches').mkdir();(self.parent/'update_enry.py').write_bytes(b'generator')
         (self.parent/'patches/enry-linguist-9.7.patch').write_bytes(b'patch')
         for name,data in {'main.go':b'package enry','data/model.bin':b'\0\xffmodel','data/legacy.json.gz':b'compressed','README.md':b'notes'}.items():
@@ -34,6 +38,16 @@ class ForkInventoryTests(unittest.TestCase):
         self.assertEqual(set(inventory),{'main.go','data/model.bin','data/legacy.json.gz','README.md','PROVENANCE.json'})
         self.assertEqual(inventory['data/model.bin'],hashlib.sha256(b'\0\xffmodel').hexdigest())
         self.assertEqual(builder.unchanged_fork(self.fork,inventory),inventory)
+
+    def test_embedded_sources_stage_as_an_isolated_module(self):
+        fork = builder.ROOT / 'internal/third_party/go-enry'
+        staged = self.parent / 'maintained'
+        builder.stage_fork_module(fork, staged)
+        self.assertTrue((staged / 'go.mod').read_text().startswith('module github.com/go-enry/go-enry/v2\n'))
+        self.assertEqual((staged / 'go.sum').read_bytes(), (fork / 'upstream.go.sum').read_bytes())
+        for path in staged.rglob('*.go'):
+            self.assertNotIn(builder.update_enry.RUNTIME_MODULE.encode(), path.read_bytes())
+        self.assertFalse((fork / 'go.mod').exists())
 
     def test_binary_mutation_is_rejected(self):
         (self.fork/'data/model.bin').write_bytes(b'changed model')

@@ -23,44 +23,13 @@ PLATFORMS = {
     ('darwin', 'arm64'): ('macosx_12_0_arm64',),
     ('windows', 'amd64'): ('win_amd64',),
 }
-LAUNCHER = '''"""Locate and run the bundled dircue executable without downloading anything."""
-import errno
-import os
-import subprocess
-import sys
+PACKAGE = Path(__file__).resolve().parents[1] / 'python' / 'dircue'
+PACKAGE_FILES = ('__init__.py', '__main__.py', '_api.py', '_launcher.py', 'py.typed')
 
 
-def get_binary_path():
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", {binary!r})
-
-
-def main():
-    binary = get_binary_path()
-    # Pass the invoking script\'s basename as argv[0] when it is "dirq" so the
-    # Go binary can show the right display name; otherwise keep the binary path.
-    script = os.path.basename(os.path.splitext(sys.argv[0])[0])
-    if sys.platform == "win32":
-        script = script.lower()
-    argv0 = script if script == "dirq" else binary
-    try:
-        if sys.platform == "win32":
-            # Separate executable from command line so argv[0] can differ from
-            # the binary path when the "dirq" console script is invoked.
-            popen_args = [argv0, *sys.argv[1:]]
-            child = (subprocess.Popen(popen_args, executable=binary)
-                     if argv0 != binary else subprocess.Popen(popen_args))
-            while True:
-                try:
-                    raise SystemExit(child.wait())
-                except KeyboardInterrupt:
-                    # The child shares the console and receives Ctrl-C itself.
-                    # Keep its exit status instead of killing it or tracing here.
-                    continue
-        os.execv(binary, [argv0, *sys.argv[1:]])
-    except OSError as error:
-        print("dircue: cannot execute bundled binary: " + str(error), file=sys.stderr)
-        raise SystemExit(127 if error.errno == errno.ENOENT else 126)
-'''
+def python_files():
+    """Only package the reviewed source files, independent of build host."""
+    return {'dircue/' + name: (PACKAGE / name).read_bytes() for name in PACKAGE_FILES}
 
 
 def sha(data):
@@ -77,6 +46,11 @@ def python_version(version):
         raise ValueError('release version must be X.Y.Z or X.Y.Z-(alpha|beta|rc).N')
     base = '.'.join(match.group(1, 2, 3))
     return base + ({'alpha': 'a', 'beta': 'b', 'rc': 'rc'}[match[4]] + match[5] if match[4] else '')
+
+
+def is_prerelease(version):
+    """Only final releases keep their spelling in the Python distribution."""
+    return python_version(version) != version
 
 
 def validate_binary(content, target):
@@ -203,7 +177,7 @@ def load_release(directory):
             or provenance.get('head_and_clean_state_verified_after_build') is not True):
         raise ValueError('release provenance does not identify the reviewed clean static Go build')
     flags = ['-mod=readonly', '-buildvcs=false', '-trimpath', '-ldflags',
-             '-s -w -X github.com/war-and-code/dircue/internal/cli.Version=' + provenance['version']]
+             '-s -w -X github.com/war-and-code/dircue/v2/internal/cli.Version=' + provenance['version']]
     if provenance.get('build_flags') != flags:
         raise ValueError('release version or build flags do not match provenance')
     sums = {}
@@ -255,7 +229,12 @@ def pypi_readme(readme, git_version):
     return re.sub(r'\]\(([^)\s]+)\)', resolve, readme)
 
 
-def wheel_files(version, git_version, platform, row, payload, provenance):
+def wheel_metadata(platform):
+    return ('Wheel-Version: 1.0\nGenerator: dircue archive adapter 1\n'
+            f'Root-Is-Purelib: false\nTag: py3-none-{platform}\n').encode()
+
+
+def wheel_files(version, git_version, platform, row, payload, provenance, sources):
     info = f'dircue-{version}.dist-info'
     binary = 'dircue.exe' if row['os'] == 'windows' else 'dircue'
     metadata = ('Metadata-Version: 2.4\nName: dircue\nVersion: ' + version + '\n'
@@ -267,11 +246,10 @@ def wheel_files(version, git_version, platform, row, payload, provenance):
                 'Description-Content-Type: text/markdown\n\n' +
                 pypi_readme(payload['README.md'].decode('utf-8'), git_version))
     files = {
-        'dircue/__init__.py': LAUNCHER.format(binary=binary).encode(),
-        'dircue/__main__.py': b'from . import main\n\nmain()\n',
+        **sources,
         'dircue/bin/' + binary: payload[binary],
         info + '/METADATA': metadata.encode(),
-        info + '/WHEEL': ('Wheel-Version: 1.0\nGenerator: dircue archive adapter 1\nRoot-Is-Purelib: false\nTag: py3-none-' + platform + '\n').encode(),
+        info + '/WHEEL': wheel_metadata(platform),
         info + '/entry_points.txt': b'[console_scripts]\ndircue = dircue:main\ndirq = dircue:main\n',
         info + '/licenses/LICENSE': payload['LICENSE'],
         info + '/licenses/THIRD_PARTY_NOTICES.md': payload['THIRD_PARTY_NOTICES.md'],
@@ -303,6 +281,7 @@ def package(release_dir, output):
     if os.path.lexists(output):
         raise ValueError('wheel output must not already exist')
     provenance, raw_provenance, version, loaded = load_release(release_dir)
+    sources = python_files()
     wheels = []
     with tempfile.TemporaryDirectory(prefix='dircue-wheels-') as temporary:
         staging = Path(temporary)
@@ -311,7 +290,7 @@ def package(release_dir, output):
                 filename = f'dircue-{version}-py3-none-{platform}.whl'
                 path = staging / filename
                 write_wheel(path, wheel_files(version, provenance['version'], platform, row,
-                                              payload, raw_provenance))
+                                              payload, raw_provenance, sources))
                 wheels.append({'name': filename, 'sha256': sha(path.read_bytes()),
                                'source_archive': row['name'], 'source_archive_sha256': row['sha256'],
                                'binary_sha256': row['binary_sha256'], 'platform': platform,
@@ -319,6 +298,7 @@ def package(release_dir, output):
         receipt = {'version': version, 'binary_version': provenance['version'],
                    'release_provenance_sha256': sha(raw_provenance),
                    'source_revision': provenance['git_revision'], 'go_rebuilt': False,
+                   'python_sha256': {name: sha(data) for name, data in sources.items()},
                    'packager_sha256': sha(Path(__file__).read_bytes()), 'wheels': wheels}
         (staging / 'wheel-provenance.json').write_bytes(encoded(receipt))
         (staging / 'release-provenance.json').write_bytes(raw_provenance)

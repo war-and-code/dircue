@@ -7,11 +7,11 @@ import (
 	"runtime"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/factcache"
-	"github.com/war-and-code/dircue/third_party/go-enry/regex"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-enry/regex"
 )
 
-const languageFactVersion = "dircue-enry-fact-v1:d7039aff279c14ed90ea04ce1cb5e8da575a56009dc823f3367b406f79479d4c"
+const languageFactVersion = "dircue-enry-fact-v1:0752af6489c5f829688a4d30a0649338eae179f1d3d294a79f62d79c33bf4de1"
 
 // filepath semantics, the regex engine and the Go runtime can differ across builds.
 var languageFactSettings = "classified-prefix-v1:" + runtime.GOOS + ":" + runtime.GOARCH + ":" + regex.Name + ":" + runtime.Version()

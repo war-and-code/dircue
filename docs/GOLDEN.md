@@ -2,7 +2,7 @@
 
 The seven repositories below were initially labeled by hand from source files, before the labelers ran dircue or saw its output. The labels and map implementation were then corrected during comparison, and this corpus became a regression suite. The scores below describe the final implementation against those corrected labels; they are not an independent holdout measurement. `tests/map_corpus/verify_golden.py` performs the comparison.
 
-## Results for 1.12.2
+## Results for 1.12.2 and 2.0.0
 
 | Question | Precision | Recall | TP | FP | FN |
 |---|---|---|---|---|---|

@@ -15,7 +15,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 MODULE = "github.com/go-git/go-git/v5"
 VERSION = "v5.19.2"
-RUNTIME_MODULE = "github.com/war-and-code/dircue/third_party/go-git"
+RUNTIME_MODULE = "github.com/war-and-code/dircue/v2/internal/third_party/go-git"
 MODULE_SUM = "h1:wkfn7vOlUBu8ivAWKBWisTiwJK4jYHzTF8Ndv1LyGqY="
 MOD_SUM = "h1:QqCBE1EFN5ddFmrliLQ3/ntRCUjZU3EJuwuB/jWEHjk="
 ZIP_SHA256 = "8912b30dd8f38491ea74ab818cacc50b0083fafb4c5c896b2824e36090dab133"
@@ -149,6 +149,8 @@ def regenerate(stage):
         "rewritten_import_files": changed_imports,
         "selection": "production Go files excluding _examples and test directories; LICENSE, go.mod, go.sum, patch_delta_test.go",
         "patch": "third_party/patches/go-git-reader-delta.patch",
+        "patch_bytes": PATCH.stat().st_size,
+        "patch_lines": len(PATCH.read_bytes().splitlines()),
         "patch_sha256": digest(PATCH.read_bytes()),
         "generator_script": "third_party/update_go_git.py",
         "generator_script_sha256": digest(Path(__file__).read_bytes()),
@@ -159,7 +161,7 @@ def regenerate(stage):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=HERE / "go-git")
+    parser.add_argument("--output", type=Path, default=HERE.parent / "internal/third_party/go-git")
     parser.add_argument("--check", action="store_true", help="regenerate separately and compare every file")
     args = parser.parse_args()
     output = args.output.absolute()

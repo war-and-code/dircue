@@ -8,6 +8,9 @@ type ResolutionCondition struct {
 	Path  string `json:"path"`
 	Code  string `json:"code"`
 	State string `json:"state"`
+	// Package limits the condition to one declared package. An empty value
+	// means that every declaration in the unit is affected.
+	Package string `json:"package,omitempty"`
 }
 
 // NamespaceEvidence records matches within the declarations the adapter read.

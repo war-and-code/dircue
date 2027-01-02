@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
 )
 
 func (a *adapterInventory) nugetPlans() []*adapterPlan {
@@ -23,6 +23,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	if len(projects) == 0 {
 		return nil
 	}
+	a.evaluateNuGet(projects)
 	index := nugetIndex{paths: map[string][]string{}, owners: map[string]int{}, parsed: map[string]msbuildFile{}, directories: map[string][]nugetConfig{}, links: map[string]nugetSource{}, linkWork: a.limits.Work, linkText: a.textRemaining, redirects: map[string]bool{}}
 	for _, name := range a.paths {
 		key := strings.ToLower(name)
@@ -45,7 +46,7 @@ func (a *adapterInventory) nugetPlans() []*adapterPlan {
 	// Explicit literal lock paths may claim another project's lock. A value
 	// in a shared import can be relative to any consuming project.
 	for _, name := range a.paths {
-		if !nugetXMLInput(name) {
+		if !resolutionrules.NuGetXMLInput(name) {
 			continue
 		}
 		if a.files[name].Status != "complete" {
@@ -124,12 +125,17 @@ func isNuGetProjectConfig(base string) bool {
 	return len(base) > len(prefix)+len(suffix) && strings.EqualFold(base[:len(prefix)], prefix) && strings.EqualFold(base[len(base)-len(suffix):], suffix)
 }
 
-// NuGet versions have used both the literal project name and the legacy
-// underscore substitution for spaces. Include both when they differ.
 func (i *nugetIndex) projectConfigs(project string) []string {
 	if !i.hasProjectConfigs {
 		return nil
 	}
+	return legacyPackageConfigs(project)
+}
+
+// legacyPackageConfigs names the packages.<project>.config files of a project.
+// NuGet versions have used both the literal project name and the legacy
+// underscore substitution for spaces. Include both when they differ.
+func legacyPackageConfigs(project string) []string {
 	stem := strings.TrimSuffix(path.Base(project), path.Ext(project))
 	literal := path.Join(path.Dir(project), "packages."+stem+".config")
 	if !strings.Contains(stem, " ") {
@@ -199,7 +205,15 @@ func (a *adapterInventory) nugetProjectInputs(p *adapterPlan, name string, activ
 			a.add(p, observed, "legacy-packages")
 		}
 	}
-	for _, lock := range index.locks(name) {
+	locks := index.locks(name)
+	if project, ok := a.nuget[name]; ok && !project.Conventional && project.State != lockIndeterminate {
+		// Restore uses the configured file and ignores the usual name.
+		locks = nil
+		if project.LockPath != "" {
+			a.adopt(p, project.LockPath, "lockfile")
+		}
+	}
+	for _, lock := range locks {
 		key := strings.ToLower(lock)
 		if index.owners[key] > 1 {
 			a.partial(p, "ambiguous_nuget_lockfile_owner")
@@ -503,15 +517,6 @@ func readMSBuild(input []byte, remaining int) (file msbuildFile) {
 		record("reason", "unsupported_msbuild_xml")
 	}
 	return
-}
-
-// nugetXMLInput selects MSBuild sources already retained by the NuGet adapter.
-func nugetXMLInput(name string) bool {
-	switch strings.ToLower(path.Ext(name)) {
-	case ".props", ".targets", ".user":
-		return true
-	}
-	return nugetProject(name)
 }
 
 func nugetProject(name string) bool {

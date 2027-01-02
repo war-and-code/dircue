@@ -1,6 +1,16 @@
 {
   "units": [
     {
+      "lockfile": {
+        "manager": "pip",
+        "support": "none",
+        "state": "not_applicable",
+        "expected_paths": [],
+        "paths": [],
+        "reasons": [
+          "lockfile_not_supported"
+        ]
+      },
       "adapter_version": "python-local-inputs-v1",
       "id": "python:a/requirements.txt",
       "ecosystem": "python",
@@ -63,6 +73,16 @@
       }
     },
     {
+      "lockfile": {
+        "manager": "pip",
+        "support": "none",
+        "state": "not_applicable",
+        "expected_paths": [],
+        "paths": [],
+        "reasons": [
+          "lockfile_not_supported"
+        ]
+      },
       "adapter_version": "python-local-inputs-v1",
       "id": "python:b/requirements.txt",
       "ecosystem": "python",
@@ -111,6 +131,16 @@
       }
     },
     {
+      "lockfile": {
+        "manager": "pip",
+        "support": "none",
+        "state": "not_applicable",
+        "expected_paths": [],
+        "paths": [],
+        "reasons": [
+          "lockfile_not_supported"
+        ]
+      },
       "adapter_version": "python-local-inputs-v1",
       "id": "python:shared/constraints.txt",
       "ecosystem": "python",

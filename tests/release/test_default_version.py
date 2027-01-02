@@ -12,9 +12,8 @@ class LocalBuildVersion(unittest.TestCase):
         go = re.search(r'const defaultVersion = "([^"]+)"', (ROOT / 'internal/cli/version.go').read_text())
         self.assertIsNotNone(make)
         self.assertIsNotNone(go)
-        # A finalized source version can coexist with the development Makefile
-        # suffix; the major/minor/patch release identity must still agree.
-        self.assertEqual(make.group(1).removesuffix('-dev'), go.group(1).removesuffix('-dev'))
+        self.assertEqual(make.group(1), go.group(1))
+        self.assertTrue(go.group(1).endswith('-dev'))
 
 
 if __name__ == '__main__':

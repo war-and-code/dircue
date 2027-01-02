@@ -10,21 +10,23 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/intentmap"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/internal/resolution"
-	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/intentmap"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 var mapPresetNames = []string{"balanced", "low-memory", "thorough"}
 
 type mapSettingsFlags struct {
-	Preset      string
-	Overrides   []string
-	CPULimit    int
-	MemoryLimit string
+	Preset    string
+	Overrides []string
+	runtimeFlags
+	EnforceLimits bool
+	StrictLimits  bool
+	CgroupParent  string
 }
 
 type mapEffectiveSetting struct {
@@ -47,19 +49,18 @@ type mapSettingsReport struct {
 }
 
 type resolvedMapSettings struct {
-	RegistryLimitExplicit                       bool
-	RegistryMaxConfigurations                   int
-	DeclarationMaxDocuments                     int
-	DeclarationMaxInputBytes                    int64
-	Workers                                     int
-	MaxFiles                                    int
-	MaxFileBytes                                int64
-	GitCacheBytes, GitSharedReadBytes           int64
-	DigestScope                                 string // git, raw or off
-	DigestFormat                                string
-	DigestBytes                                 int64
-	CPULimit                                    int
-	MemoryLimit                                 int64
+	RegistryLimitExplicit             bool
+	RegistryMaxConfigurations         int
+	DeclarationMaxDocuments           int
+	DeclarationMaxInputBytes          int64
+	Workers                           int
+	MaxFiles                          int
+	MaxFileBytes                      int64
+	GitCacheBytes, GitSharedReadBytes int64
+	DigestScope                       string // git, raw or off
+	DigestFormat                      string
+	DigestBytes                       int64
+	runtimeLimits
 	SummarizeTrees                              bool
 	AttachmentRecordLimit                       int
 	IntentObservations                          int // intentmap MaxObservations; 0 uses the intentmap package default
@@ -72,9 +73,36 @@ type resolvedMapSettings struct {
 func addMapSettingsFlags(command *cobra.Command, flags *mapSettingsFlags, name string) {
 	command.Flags().StringVar(&flags.Preset, "preset", "balanced", "Resource preset: balanced, low-memory, or thorough")
 	command.Flags().StringArrayVar(&flags.Overrides, "set", nil, "Override a map setting as NAME=VALUE (repeatable; see: "+name+" map settings --json)")
-	command.Flags().IntVar(&flags.CPULimit, "cpu-limit", 0, "Cooperative Go scheduler limit in logical CPUs; 0 inherits the process setting")
+	flags.addRuntimeFlags(command)
+}
+
+type runtimeLimits struct {
+	CPUQuota    float64
+	MemoryLimit int64
+}
+
+type runtimeFlags struct {
+	CPULimit    float64
+	MemoryLimit string
+}
+
+func (flags *runtimeFlags) addRuntimeFlags(command *cobra.Command) {
+	command.Flags().Float64Var(&flags.CPULimit, "cpu-limit", 0, "CPU budget in logical CPUs; 0 inherits the process setting")
 	command.Flags().StringVar(&flags.MemoryLimit, "memory-limit", "0", "Cooperative Go memory limit in bytes or KiB/MiB/GiB; 0 inherits the process setting")
 }
+
+func (flags runtimeFlags) parse() (runtimeLimits, error) {
+	if !validCPUQuota(flags.CPULimit) {
+		return runtimeLimits{}, fmt.Errorf("CPU limit must be between 0 and 1024")
+	}
+	memory, err := parseMemoryLimit(flags.MemoryLimit)
+	if err != nil {
+		return runtimeLimits{}, fmt.Errorf("--memory-limit: %w", err)
+	}
+	return runtimeLimits{CPUQuota: flags.CPULimit, MemoryLimit: memory}, nil
+}
+
+func validCPUQuota(n float64) bool { return !math.Signbit(n) && n <= 1024 }
 
 func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flags mapSettingsFlags) (resolvedMapSettings, error) {
 	if !slices.Contains(mapPresetNames, flags.Preset) {
@@ -84,7 +112,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	workers, maxFiles, maxFileBytes := defaults.Workers, defaults.MaxFiles, defaults.MaxFileBytes
 	gitCacheBytes := defaults.GitCacheBytes
 	gitSharedReadBytes := defaults.GitSharedReadBytes
-	cpuLimit, memoryLimit := 0, int64(0)
+	cpuQuota, memoryLimit := 0.0, int64(0)
 	digestMode, digestFormat, digestBytes := defaults.DigestScope, defaults.DigestFormat, defaults.DigestBytes
 	summarizeTrees := !defaults.DisableTreeSummary
 	attachmentRecordLimit := defaultAttachmentRecordLimit
@@ -144,11 +172,11 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 			}
 			gitCacheBytes = parsed
 		case "runtime.cpu":
-			parsed, err := parseMapSettingInt(name, value, 0, 1024)
-			if err != nil {
-				return resolvedMapSettings{}, err
+			parsed, err := strconv.ParseFloat(value, 64)
+			if err != nil || !validCPUQuota(parsed) {
+				return resolvedMapSettings{}, fmt.Errorf("--set runtime.cpu requires a number between 0 and 1024")
 			}
-			cpuLimit = parsed
+			cpuQuota = parsed
 		case "runtime.memory_bytes":
 			parsed, err := parseMemoryLimit(value)
 			if err != nil {
@@ -256,15 +284,15 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	if cmd.Flags().Changed("max-file-bytes") {
 		maxFileBytes, origins["content.file_bytes"] = opts.maxFileBytes, "--max-file-bytes"
 	}
+	limits, err := flags.runtimeFlags.parse()
+	if err != nil {
+		return resolvedMapSettings{}, err
+	}
 	if cmd.Flags().Changed("cpu-limit") {
-		cpuLimit, origins["runtime.cpu"] = flags.CPULimit, "--cpu-limit"
+		cpuQuota, origins["runtime.cpu"] = limits.CPUQuota, "--cpu-limit"
 	}
 	if cmd.Flags().Changed("memory-limit") {
-		parsed, err := parseMemoryLimit(flags.MemoryLimit)
-		if err != nil {
-			return resolvedMapSettings{}, fmt.Errorf("--memory-limit: %w", err)
-		}
-		memoryLimit, origins["runtime.memory_bytes"] = parsed, "--memory-limit"
+		memoryLimit, origins["runtime.memory_bytes"] = limits.MemoryLimit, "--memory-limit"
 	}
 	if workers < 0 || workers > 1024 {
 		return resolvedMapSettings{}, fmt.Errorf("workers must be between 0 and 1024")
@@ -275,16 +303,13 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 	if maxFileBytes < 0 || maxFileBytes == math.MaxInt64 {
 		return resolvedMapSettings{}, fmt.Errorf("content file byte limit must be between 0 and %d", int64(math.MaxInt64-1))
 	}
-	if cpuLimit < 0 || cpuLimit > 1024 {
-		return resolvedMapSettings{}, fmt.Errorf("CPU limit must be between 0 and 1024")
-	}
 	settings := []mapEffectiveSetting{
 		{Name: "workers", Value: strconv.Itoa(workers), Unit: "workers", Category: "performance-only", Origin: origins["workers"], Description: "Concurrent file workers; 0 selects min(GOMAXPROCS, 16).", Minimum: "0", Maximum: "1024"},
 		{Name: "git.object_cache_bytes", Value: strconv.FormatInt(gitCacheBytes, 10), Unit: "bytes", Category: "performance-only", Origin: origins["git.object_cache_bytes"], Description: "Retained decoded Git object cache; lower values may save memory and cost extra object reads.", Minimum: "1048576", Maximum: "2147483648"},
 		{Name: "git.shared_read_bytes", Value: strconv.FormatInt(gitSharedReadBytes, 10), Unit: "bytes", Category: "performance-only", Origin: origins["git.shared_read_bytes"], Description: "Maximum complete Git blob bytes retained for reuse by format and other deferred consumers. Zero disables sharing.", Minimum: "0", Maximum: "67108864"},
 		{Name: "inventory.files", Value: strconv.Itoa(maxFiles), Unit: "entries", Category: "coverage-affecting", Origin: origins["inventory.files"], Description: "Maximum selected-source entries inventoried before partial coverage.", Minimum: "1", Maximum: "10000000"},
 		{Name: "content.file_bytes", Value: strconv.FormatInt(maxFileBytes, 10), Unit: "bytes", Category: "coverage-affecting", Origin: origins["content.file_bytes"], Description: "Skip larger files with explicit partial coverage; 0 disables this optional limit.", Minimum: "0", Maximum: strconv.FormatInt(math.MaxInt64-1, 10)},
-		{Name: "runtime.cpu", Value: strconv.Itoa(cpuLimit), Unit: "logical CPUs", Category: "performance-only", Origin: origins["runtime.cpu"], Description: "Cooperative GOMAXPROCS setting scoped to this command; 0 inherits the process setting.", Minimum: "0", Maximum: "1024"},
+		{Name: "runtime.cpu", Value: strconv.FormatFloat(cpuQuota, 'g', -1, 64), Unit: "logical CPUs", Category: "performance-only", Origin: origins["runtime.cpu"], Description: "Fractional CPUs round up for GOMAXPROCS. Zero inherits the process setting.", Minimum: "0", Maximum: "1024"},
 		{Name: "runtime.memory_bytes", Value: strconv.FormatInt(memoryLimit, 10), Unit: "bytes", Category: "performance-only", Origin: origins["runtime.memory_bytes"], Description: "Cooperative Go-managed memory target scoped to this command; 0 inherits the process setting and nonzero values must be at least 1048576.", Minimum: "0", Maximum: "9223372036854775807"},
 		{Name: "source.digest", Value: digestMode, Unit: "mode", Category: "coverage-affecting", Origin: origins["source.digest"], Description: "Directory content identity: git computes the Git-compatible tree ID (ignore rules and line-ending normalization applied), raw hashes every entry byte for byte, off skips it and leaves source binding unknown. Git sources always use their selected tree."},
 		{Name: "source.digest_format", Value: digestFormat, Unit: "object format", Category: "coverage-affecting", Origin: origins["source.digest_format"], Description: "Git object format for the directory tree ID: sha1 or sha256."},
@@ -329,8 +354,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 		DigestScope:               digestMode,
 		DigestFormat:              digestFormat,
 		DigestBytes:               digestBytes,
-		CPULimit:                  cpuLimit,
-		MemoryLimit:               memoryLimit,
+		runtimeLimits:             runtimeLimits{CPUQuota: cpuQuota, MemoryLimit: memoryLimit},
 		SummarizeTrees:            summarizeTrees,
 		AttachmentRecordLimit:     attachmentRecordLimit,
 		IntentObservations:        intentObservations,
@@ -346,7 +370,7 @@ func resolveMapSettings(cmd *cobra.Command, opts *options, budgetFiles int, flag
 				"low-memory is a measured relative preference, not an RSS guarantee or hard memory ceiling",
 				"thorough raises the inventory file limit and retains 4x more intent observations; it may produce more interface answers than balanced on large monorepos",
 				"GOMEMLIMIT is a cooperative Go runtime limit inherited from the process environment; it is not a hard process or native-worker limit",
-				"--cpu-limit and --memory-limit are scoped cooperative runtime controls, not hard CPU, RSS, subprocess, or operating-system ceilings",
+				"--cpu-limit and --memory-limit set cooperative runtime controls by default. Explicit OS enforcement requires a delegated Linux cgroup and is checked only during a map run",
 				"source.digest reads every in-scope directory file once more to compute its Git-compatible tree ID; set it to off for metadata-only runs",
 				"content.summarize_trees only applies to directory-mode maps; Git-mode maps always scan committed content",
 			},

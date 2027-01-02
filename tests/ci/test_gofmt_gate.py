@@ -36,7 +36,7 @@ class GofmtGateTests(unittest.TestCase):
                 root = Path(temporary)
                 self.checkout(root)
                 (root / "formatted.go").write_text("package example\n")
-                for name in ("third_party/dirty.go", "pkg/testdata/dirty.go", "tests/fixtures/dirty.go"):
+                for name in ("internal/third_party/dirty.go", "pkg/testdata/dirty.go", "tests/fixtures/dirty.go"):
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("not valid Go")

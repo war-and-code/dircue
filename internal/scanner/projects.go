@@ -4,14 +4,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/discovery"
-	"github.com/war-and-code/dircue/internal/formats"
-	"github.com/war-and-code/dircue/internal/projects"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/internal/resolution"
-	"github.com/war-and-code/dircue/internal/rules"
-	enry "github.com/war-and-code/dircue/third_party/go-enry"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/discovery"
+	"github.com/war-and-code/dircue/v2/internal/formats"
+	"github.com/war-and-code/dircue/v2/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
+	"github.com/war-and-code/dircue/v2/internal/rules"
+	enry "github.com/war-and-code/dircue/v2/internal/third_party/go-enry"
 	"os"
 	"path"
 	"strings"
@@ -138,6 +138,7 @@ func analyzeFile(ctx context.Context, root *os.Root, item job, opts Options) (re
 		if opts.ResolutionUnits && resolution.IsInput(item.path) {
 			input := observedInput(item.path, item.size, data, size)
 			value.legacyInput = &input
+			opts.ManifestFacts.Observe(item.path, input.Status, data)
 		} else if opts.ResolutionUnits && (resolution.IsAdapterInput(item.path) || resolution.IsGradleInput(item.path)) {
 			value.legacyAdapter = data
 		}

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func TestAdapterSelectedSources(t *testing.T) {
@@ -42,7 +42,7 @@ func TestAdapterSelectedSources(t *testing.T) {
 	write("gradle/settings.gradle.kts", "include(\":lib\")\n")
 	write("gradle/lib/build.gradle.kts", "dependencies {\n testImplementation(\"org.example:helper:1\")\n}\n")
 	write("gradle/gradle/libs.versions.toml", "[libraries]\nlib = \"org.example:helper:1\"\n")
-	write("dynamic/build.gradle", "plugins { id 'java' }\ndependencies {\n implementation rootProject.secretCanary\n}\n")
+	write("dynamic/build.gradle", "plugins { id 'java'; id 'org.example.custom' }\ndependencies {\n implementation rootProject.secretCanary\n}\n")
 	write("scripts/package.json", `{"name":"demo","scripts":{"prepare":"echo secretCanary"}}`)
 	write("scripts/setup.py", "print('secretCanary')\n")
 	write("pom.xml", "<project><artifactId>demo</artifactId></project>")

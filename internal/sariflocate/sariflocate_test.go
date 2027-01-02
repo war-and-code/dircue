@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/sariflocate"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/sariflocate"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func fixtureMap(t *testing.T) mapdoc.Document {

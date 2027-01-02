@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 func project(id, kind, name string, parsed bool, refs ...declarations.Reference) ProjectRecord {

@@ -2,6 +2,8 @@
 
 Lockfile analysis is an optional, bounded view of selected npm and NuGet files. It reports which project and lockfile were associated, then runs a small named check. A `match` is only a match for that check; it does not mean an install or restore would reproduce the same graph.
 
+To find projects of any supported package manager that lack a lockfile, use the [lockfile state](RESOLUTION.md#lockfile-state) of dependency units. When a snapshot selects both, this module refines the npm and NuGet units.
+
 ```sh
 dircue analyze lockfiles --json /path/to/checkout
 dircue analyze all --lockfiles --json /path/to/checkout

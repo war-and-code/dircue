@@ -52,7 +52,7 @@ func NuGetRequestComparison(version, request string) string {
 	if !PlainNuGetVersion(version) {
 		return "indeterminate"
 	}
-	// NuGet's bare minimum version is represented as [version, ) in v2 locks.
+	// NuGet represents a bare minimum version as [version, ) in both supported lock formats.
 	if len(request) < 5 || request[0] != '[' || request[len(request)-1] != ')' {
 		return "indeterminate"
 	}

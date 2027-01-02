@@ -11,13 +11,13 @@ import (
 
 func baseName(name string) string { return path.Base(name) }
 
-// ParseRuby reads Gemfile or *.gemspec manifests. It never executes Ruby code.
+// ParseRuby reads Gemfile, gems.rb or *.gemspec manifests. It never executes Ruby code.
 // Gemfile: records a ruby-bundler component; name is taken from co-located
 // *.gemspec when the gemspec name call is unambiguous, otherwise left blank.
 // *.gemspec: records a ruby-gem component; name from the static name= literal.
 func ParseRuby(name string, content []byte) *Document {
 	base := baseName(name)
-	if base == "Gemfile" {
+	if base == "Gemfile" || base == "gems.rb" {
 		return parseGemfile(name, content)
 	}
 	if strings.HasSuffix(base, ".gemspec") {
@@ -235,10 +235,7 @@ func parseGemspec(name string, content []byte) *Document {
 		AddDiagnostic(d, "missing-ruby-gem-name", "A static .name= assignment was not found; gemspec was not executed.")
 	}
 	if m := gemVersionRE.FindSubmatch(content); m != nil {
-		ver := string(m[1])
-		if len(ver) <= MaxStringBytes {
-			d.Project.Version = ver
-		}
+		setProjectVersion(d, string(m[1]))
 	}
 	return d
 }

@@ -1,13 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // A directory can have a name that looks like a Windows drive. A map leaves it
@@ -63,6 +64,25 @@ func TestMapSkipsDriveLikeDirectory(t *testing.T) {
 	out, _, err := invoke("map", "--forest", "--json", filepath.Dir(root))
 	if err != nil || !strings.Contains(out, "nonportable_path") || !strings.Contains(out, "worktree_counts_incomplete") || strings.Contains(out, "working_tree_only_files\":") {
 		t.Errorf("forest: %v, counts %q", err, regexp.MustCompile(`"working_tree[a-z_]*": *\d+`).FindAllString(out, -1))
+	}
+	// A snapshot must not call its targets or totals complete without them.
+	for _, source := range []string{"directory", "git"} {
+		out, _, err := invoke("snapshot", "--json", "--content", "--targets", "--source", source, root)
+		if err != nil {
+			t.Fatalf("snapshot %s: %v", source, err)
+		}
+		var s struct {
+			Content, Targets struct {
+				Status    string
+				Omissions map[string]int64
+			}
+		}
+		if err := json.Unmarshal([]byte(out), &s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Content.Status != "partial" || s.Content.Omissions["nonportable_path"] != 1 || s.Targets.Status != "partial" || s.Targets.Omissions["nonportable_path"] != 1 {
+			t.Errorf("snapshot %s: content %+v, targets %+v", source, s.Content, s.Targets)
+		}
 	}
 	// Other commands still read the directory.
 	var stderr string

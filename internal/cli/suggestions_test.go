@@ -162,7 +162,7 @@ func TestMapSavedInputArgumentErrorsPointToExactHelp(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"map", "route"}, "map route requires one saved map file; see: dircue map route --help"},
+		{[]string{"map", "route"}, "map route requires one saved map or snapshot file; see: dircue map route --help"},
 		{[]string{"map", "locate"}, "map locate requires a saved map and SARIF report; see: dircue map locate --help"},
 		{[]string{"map", "compare"}, "map compare requires base and head map files; see: dircue map compare --help"},
 	} {

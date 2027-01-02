@@ -28,6 +28,10 @@ import wheel_release_smoke
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = tuple(worker_release.TARGETS)
 MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
+MAX_SIGNING_BUNDLE_BYTES = 1024 * 1024
+SIGNING_BUNDLE = "SHA256SUMS.sigstore.json"
+SBOM_NAMES = ("core.spdx.json", "core.cdx.json", "worker.spdx.json", "worker.cdx.json")
+QUALITY_NAMES = (*SBOM_NAMES, "reproducibility.json", "benchmark.json", "release-quality.json")
 
 
 def digest(data):
@@ -67,6 +71,9 @@ def read_archive(path):
         with zipfile.ZipFile(path) as archive:
             for row in archive.infolist():
                 checked(stat.S_IFMT(row.external_attr >> 16) in (0, stat.S_IFREG) and not row.is_dir(), 'nonregular archive entry')
+                if path.suffix == '.whl' and row.filename.startswith('dircue/bin/'):
+                    checked(row.create_system == 3 and row.external_attr >> 16 == 0o100755,
+                            'wheel binary lacks its executable file mode')
                 add(row.filename, row.file_size, lambda: archive.read(row))
     else:
         with tarfile.open(path, 'r:gz') as archive:
@@ -322,31 +329,73 @@ def assemble(input_dir, output, version, commit, notes):
     return receipt
 
 
+def read_signing_bundle(path):
+    """Read the bounded regular signing bundle without accepting a symlink."""
+    try:
+        before = path.lstat()
+    except OSError as error:
+        raise ValueError('missing signing bundle') from error
+    checked(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= MAX_SIGNING_BUNDLE_BYTES,
+            'invalid signing bundle')
+    with path.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
+        checked(stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened), 'signing bundle changed')
+        data = stream.read(MAX_SIGNING_BUNDLE_BYTES + 1)
+    checked(len(data) == opened.st_size and len(data) <= MAX_SIGNING_BUNDLE_BYTES, 'signing bundle changed')
+    return data
+
+
+def check_release(version, state, *, draft):
+    """Check the exact tag and channel both before and after publication."""
+    prerelease = wheels.is_prerelease(version)
+    checked(isinstance(state, dict) and state.get('tagName') == 'v' + version
+            and state.get('isDraft') is draft and state.get('isPrerelease') is prerelease,
+            'release is no longer the expected draft' if draft else
+            'expected a published GitHub release with matching tag and prerelease status')
+
+
 def upload(output, version, commit, notes):
+    preview_flags = ['--prerelease', '--latest=false'] if wheels.is_prerelease(version) else []
+    bundle = output.parent / SIGNING_BUNDLE
+    bundle_hash = digest(read_signing_bundle(bundle))
     repo = github_context(commit)
     ensure_remote_unused(repo, version, commit)
     receipt = json.loads((output / 'release-candidate.json').read_bytes())
     checked(receipt['version'] == version and receipt['commit'] == commit and receipt['notes_sha256'] == digest(notes) and receipt['draft_only'] is True, 'draft receipt identity mismatch')
-    sums = checksums((output / 'SHA256SUMS').read_bytes())
+    manifest = output / 'SHA256SUMS'
+    checked(manifest.is_file() and not manifest.is_symlink(), 'invalid upload manifest')
+    manifest_bytes = manifest.read_bytes()
+    sums = checksums(manifest_bytes)
+    if int(version.split('.')[0]) >= 2:
+        checked(set(QUALITY_NAMES) <= set(sums), 'release evidence missing from upload')
     checked(set(sums) == {p.name for p in output.iterdir()} - {'SHA256SUMS'}, 'upload asset inventory mismatch')
+    checked(SIGNING_BUNDLE not in sums, 'signing bundle collides with release assets')
     checked(all(not (output / name).is_symlink() and digest((output / name).read_bytes()) == checksum for name, checksum in sums.items()), 'upload asset checksum mismatch')
     checked({k: v for k, v in sums.items() if k != 'release-candidate.json'} == receipt['assets'], 'receipt asset inventory mismatch')
     with tempfile.TemporaryDirectory(prefix='dircue-release-notes-') as temp:
         path = Path(temp) / 'notes.md'
         path.write_bytes(notes)
         subprocess.run(['gh', 'release', 'create', 'v' + version, '--repo', repo, '--draft', '--verify-tag',
-                        '--title', 'dircue ' + version, '--notes-file', str(path),
-                        *[str(output / name) for name in sorted(sums)], str(output / 'SHA256SUMS')], check=True, env=dict(os.environ, GH_HOST='github.com'))
-    verify_uploaded_draft(output, repo, version)
+                        *preview_flags, '--title', 'dircue ' + version, '--notes-file', str(path),
+                        *[str(output / name) for name in sorted(sums)], str(output / 'SHA256SUMS'), str(bundle)], check=True, env=dict(os.environ, GH_HOST='github.com'))
+    verify_uploaded_draft(output, repo, version, bundle=bundle, bundle_sha256=bundle_hash,
+                          asset_hashes={**sums, 'SHA256SUMS': digest(manifest_bytes)})
 
 
-def verify_uploaded_draft(output, repo, version):
-    command = ['gh', 'release', 'view', 'v' + version, '--repo', repo, '--json', 'isDraft,tagName']
+def verify_uploaded_draft(output, repo, version, bundle=None, bundle_sha256=None, asset_hashes=None):
+    command = ['gh', 'release', 'view', 'v' + version, '--repo', repo, '--json', 'isDraft,isPrerelease,tagName']
     def require_draft():
         state = json.loads(subprocess.check_output(command, env=dict(os.environ, GH_HOST='github.com')))
-        checked(state.get('isDraft') is True and state.get('tagName') == 'v' + version, 'release is no longer the expected draft')
+        check_release(version, state, draft=True)
     require_draft()
-    expected = {file.name: digest(file.read_bytes()) for file in output.iterdir()}
+    expected = {file.name: digest(file.read_bytes()) for file in output.iterdir()
+                if file.is_file() and not file.is_symlink()}
+    checked(asset_hashes is None or expected == asset_hashes, 'release assets changed during upload')
+    if bundle is not None:
+        checked(bundle.name == SIGNING_BUNDLE and bundle.name not in expected, 'invalid signing bundle name or collision')
+        actual_hash = digest(read_signing_bundle(bundle))
+        checked(bundle_sha256 is None or actual_hash == bundle_sha256, 'signing bundle changed during upload')
+        expected[bundle.name] = actual_hash
     with tempfile.TemporaryDirectory(prefix='dircue-download-check-') as temp:
         folder = Path(temp)
         subprocess.run(['gh', 'release', 'download', 'v' + version, '--repo', repo, '--dir', str(folder)], check=True, env=dict(os.environ, GH_HOST='github.com'))
@@ -354,7 +403,8 @@ def verify_uploaded_draft(output, repo, version):
         checked(all(file.is_file() and not file.is_symlink() and digest(file.read_bytes()) == expected[file.name]
                     for file in folder.iterdir()), 'downloaded release asset checksum mismatch')
     require_draft()
-    receipt = {'version': version, 'draft': True, 'downloaded_assets_sha256': expected}
+    receipt = {'version': version, 'draft': True, 'prerelease': wheels.is_prerelease(version),
+               'downloaded_assets_sha256': expected}
     (output.parent / 'download-verification.json').write_text(json.dumps(receipt, indent=2) + '\n')
 
 

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 // MavenManagementObservation records literal, local evidence, never an effective model.
@@ -89,10 +89,10 @@ func validateMavenManagement(u ResolutionUnit, roles map[string][]string) error 
 			return fmt.Errorf("invalid Maven management declaration")
 		}
 		for _, reason := range d.Reasons {
-			if !slices.Contains([]string{"explicit_version", "unresolved_or_conditional_declaration", "unresolved_or_conditional_candidate", "external_parent_or_bom", "multiple_candidates_or_override", "cycle_or_multiple_paths", "traversal_limit"}, reason) {
+			if !slices.Contains([]string{"explicit_version", "unresolved_or_conditional_declaration", "unresolved_or_conditional_candidate", "external_parent_or_bom", "multiple_candidates_or_override", "cycle_or_multiple_paths", "traversal_limit", "property_identity"}, reason) {
 				return fmt.Errorf("invalid Maven declaration reason")
 			}
-			if m.Status == "complete" && reason != "explicit_version" {
+			if m.Status == "complete" && reason != "explicit_version" && reason != "property_identity" {
 				return fmt.Errorf("unqualified Maven observation")
 			}
 		}

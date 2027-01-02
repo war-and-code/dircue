@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/internal/cli"
+	"github.com/war-and-code/dircue/v2/internal/cli"
 )
 
 func TestPackageEvidenceSchema(t *testing.T) {

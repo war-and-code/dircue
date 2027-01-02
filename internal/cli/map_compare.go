@@ -1,14 +1,16 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/mapdiff"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/mapdiff"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 const maxMapComparisonBytes = 64 << 20
@@ -47,11 +49,11 @@ func newMapCompareCommand(opts *options) *cobra.Command {
 			if cmd.Flags().Changed("on-uncertain") && !exitCode {
 				return fmt.Errorf("--on-uncertain requires --exit-code")
 			}
-			base, err := loadMapDocument(args[0], "base map", n)
+			base, err := loadMapDocument(cmd.Context(), args[0], "base map", n)
 			if err != nil {
 				return err
 			}
-			head, err := loadMapDocument(args[1], "head map", n)
+			head, err := loadMapDocument(cmd.Context(), args[1], "head map", n)
 			if err != nil {
 				return err
 			}
@@ -138,44 +140,34 @@ func comparisonCoverageDecreased(report mapdiff.Report) bool {
 	return false
 }
 
-func loadMapDocument(filename, role, displayName string) (mapdoc.Document, error) {
-	file, err := openInputFile(filename, role)
+func loadMapDocument(ctx context.Context, filename, role, displayName string) (mapdoc.Document, error) {
+	data, err := readRegularFileBounded(ctx, filename, maxMapComparisonBytes, role)
 	if err != nil {
-		return mapdoc.Document{}, &diagnosticError{message: "cannot open " + role + "; supply a readable regular JSON document saved by " + displayName + " map --json", cause: err}
+		return mapdoc.Document{}, err
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return mapdoc.Document{}, fmt.Errorf("%s must be a readable regular file", role)
-	}
-	if info.Size() > maxMapComparisonBytes {
-		return mapdoc.Document{}, fmt.Errorf("%s exceeds the %d-byte input limit", role, maxMapComparisonBytes)
-	}
-	data, err := io.ReadAll(io.LimitReader(file, maxMapComparisonBytes+1))
-	if err != nil {
-		return mapdoc.Document{}, fmt.Errorf("read %s: %w", role, err)
-	}
-	if len(data) > maxMapComparisonBytes {
-		return mapdoc.Document{}, fmt.Errorf("%s exceeds the %d-byte input limit", role, maxMapComparisonBytes)
-	}
-	// Check the document kind before full parsing so non-map documents get a
-	// helpful error pointing to the right command. An empty kind means the
-	// document has no top-level kind field; treat it like a legacy profile.
-	if kind := documentKind(data); kind != "map" {
-		if kind != "" {
-			return mapdoc.Document{}, fmt.Errorf("%s is not a map document (kind: %q); use: %s compare", role, kind, displayName)
-		}
-		// No kind field — check for a profile-shaped document.
+	return parseMapDocument(data, documentKind(data), role, displayName)
+}
+
+func parseMapDocument(data []byte, kind, role, displayName string) (mapdoc.Document, error) {
+	switch kind {
+	case "map":
+	case "snapshot":
+		return mapdoc.Document{}, fmt.Errorf("%s is a snapshot; use: %s compare", role, displayName)
+	case "":
 		if isProfileDocument(data) {
 			return mapdoc.Document{}, fmt.Errorf("%s appears to be a legacy profile document (no kind field); use: %s compare", role, displayName)
 		}
+	default:
+		return mapdoc.Document{}, fmt.Errorf("%s is not a map document; supply JSON saved by %s map --json", role, displayName)
 	}
 	document, err := mapdoc.UnmarshalStrict(data)
 	if err != nil {
-		return mapdoc.Document{}, fmt.Errorf("%s: %w", role, err)
-	}
-	if document.Kind != "map" {
-		return mapdoc.Document{}, fmt.Errorf("%s is not a map document (kind: %q); use: %s compare", role, document.Kind, displayName)
+		// Parser errors can include untrusted property names and values.
+		message := role + ": invalid map document; check the JSON and schema version"
+		if !jsontext.ValidUnicode(data) {
+			message = role + ": invalid Unicode"
+		}
+		return mapdoc.Document{}, &diagnosticError{message: message, cause: err}
 	}
 	return document, nil
 }

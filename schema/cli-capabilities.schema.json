@@ -256,7 +256,10 @@
         "scope": {
           "enum": [
             "whole output",
-            "profile component"
+            "profile component",
+            "snapshot component",
+            "comparison component",
+            "input document"
           ]
         },
         "profile_pointer": {

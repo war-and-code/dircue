@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/versiontext"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 const withheldText = "[value-withheld]"

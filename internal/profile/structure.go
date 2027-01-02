@@ -1,6 +1,6 @@
 package profile
 
-import "github.com/war-and-code/dircue/internal/structure"
+import "github.com/war-and-code/dircue/v2/internal/structure"
 
 // StructureReport records selected source coverage. Observations are additive
 // syntax-node counts; BCA metrics remain per-file because many are not additive.

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.0.0 (candidate)
+
+- Combine a graph, profile and optional content in a [versioned snapshot](docs/SNAPSHOT.md) from one source selection.
+- Inventory [generation targets](docs/TARGETS.md) and [compare saved snapshots](docs/SNAPSHOT_COMPARE.md) for local input, direct declaration, artifact and caller context changes.
+- [Reconcile](docs/RECONCILE.md) CycloneDX and Syft reports with a saved snapshot. A result stays `indeterminate` when build logic, configuration or an incomplete report could explain it, and coverage is partial when a declaration has no row.
+- Report for every dependency unit whether its package manager supports a [lockfile](docs/RESOLUTION.md#lockfile-state) and whether one is present, missing or impossible to determine.
+- Recognize the projects of 48 more package managers and list all [supported package managers](docs/PACKAGE_MANAGERS.md) and [languages](docs/LANGUAGES.md). Flag lockfile names that no rule covers.
+- Keep raw `NuGetLockFilePath`, Import and package item text out of lockfile diagnostics, because those values can hold credentials.
+- Carry the 1.12.1 and 1.12.2 map fixes into snapshots. Screen credential-like prerelease and build identifiers, including Cargo package and workspace versions. Preserve pinned Helm image digests.
+- Record in a snapshot when files above the scan root were not inspected, and say so in comparisons.
+- Raise the default registry configuration limit from 64 to 512 files per ecosystem. Repositories above the old limit can report more declarations and more complete coverage. See the [compatibility policy](docs/COMPATIBILITY.md) to keep the 1.x default.
+- Add end-to-end strategy guides and offline, stdlib-only reference implementations for [CycloneDX SBOM pipeline orchestration](docs/guides/CYCLONEDX_SBOM_PIPELINE.md) (`docs/examples/sbom-pipeline`) and [incremental SBOM harmonization](docs/guides/INCREMENTAL_SBOM_HARMONIZATION.md) (`docs/examples/sbom-harmonizer`).
+- Use the [Go API](docs/GO_API.md) through `dircuemap`, `pkg/mapdoc` and `schema` under `github.com/war-and-code/dircue/v2`.
+- Call the bundled executable through the typed [Python API](docs/PYTHON_API.md) with no extra runtime dependencies.
+- Verify installed wheel behavior and retry fresh `uvx` checks when a partial catalog omits the verified host wheel.
+- Prepare [prereleases](docs/DISTRIBUTION.md#try-a-prerelease) with the same signing, wheel verification and PyPI approval steps as final releases.
+- Add optional Linux cgroup v2 enforcement, fractional CPU limits, progress and Go runtime diagnostics.
+- Check coverage, native ARM64 tests, worker lint, independent archive reproducibility and release evidence.
+- Carry the 1.12.3 directory fix and the 1.12.3 and 1.12.4 privacy fixes into snapshots. Content and targets are partial when a directory such as `C:` is left out.
+- Check a `NuGetLockFilePath` value after property expansion as well. An expanded value that is too long no longer stops the analysis. Keep the leading dot of a directory such as `.src` in `$(MSBuildProjectDirectory)` and `$(MSBuildThisFileDirectory)`.
+- Ignore a Helm chart, Compose or Serverless Framework service, CloudFormation or Kubernetes resource or Skaffold image without a visible name. Maps reported a deployable without a name.
+
 ## 1.12.4 (2027-01-01)
 
 - Withhold a `NuGetLockFilePath` value that looks like a URL or a credential from `analyze lockfiles`, `analyze assessment` and `analyze all` with either module. 1.12.3 still repeated some of these values.

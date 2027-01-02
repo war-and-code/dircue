@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/xmlencoding"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
+	"github.com/war-and-code/dircue/v2/internal/xmlencoding"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func (rules NamespaceRules) Has(family string) bool {
@@ -89,7 +91,7 @@ func (rules NamespaceRules) ApplyFiles(report *mapdoc.ResolutionReport, decl *de
 			base := path.Base(in.Path)
 			switch family {
 			case "nuget":
-				if !nugetXMLInput(base) && !isNuGetProjectConfig(base) && !strings.EqualFold(base, "packages.config") {
+				if !resolutionrules.NuGetXMLInput(base) && !isNuGetProjectConfig(base) && !strings.EqualFold(base, "packages.config") {
 					continue
 				}
 			case "gradle":
@@ -196,6 +198,10 @@ func readNamespaceFacts(family string, f AdapterFile, budget, textBudget *int) n
 				}
 			}
 			group, _, _ := strings.Cut(coord, ":")
+			if versiontext.Withhold(versiontext.JVMVersion(coord)) {
+				out.partial = true
+				continue
+			}
 			if !out.add("gradle-catalog-library", coord, group, budget, textBudget) {
 				break
 			}

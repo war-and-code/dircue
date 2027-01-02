@@ -18,11 +18,23 @@ Every fact carries evidence identifying its source file and rule; a source span 
 
 `dircue` started as "just" a Linguist-compatible language profiler, and that's still a supported use case. `dirq` is a shorter alias for `dircue`.
 
-The [design principles](docs/DESIGN_PRINCIPLES.md) explain the trade-offs behind defaults, user control and evidence honesty. The [compatibility policy](docs/COMPATIBILITY.md) says what stays stable across 1.x, and the [CHANGELOG](CHANGELOG.md) says what changed in each version.
+The [design principles](docs/DESIGN_PRINCIPLES.md) explain the trade-offs behind defaults, user control and evidence honesty. The [compatibility policy](docs/COMPATIBILITY.md) says what stays stable within a major version, and the [CHANGELOG](CHANGELOG.md) says what changed in each version.
 
-Use [`dircue map --resolution-units --json`](docs/RESOLUTION.md) to see which projects share a manifest, lockfile or other dependency input. Compare two saved maps to find affected units. You can also [compare direct Maven declarations with package reports](docs/DEPENDENCY_RECONCILIATION.md) or [plan follow-up work](docs/MAP.md) with your own tool descriptors. The [Go API](docs/GO_API.md) builds maps in process.
+Use [`dircue map --resolution-units --json`](docs/RESOLUTION.md) to see which projects share a manifest, lockfile or other dependency input, and which ones [have no lockfile](docs/RESOLUTION.md#lockfile-state). Compare two saved maps to find affected units. You can also [compare direct Maven declarations with package reports](docs/DEPENDENCY_RECONCILIATION.md) or [plan follow-up work](docs/MAP.md) with your own tool descriptors. The [Go API](docs/GO_API.md) builds maps in process.
 
 For large checkouts, run [`dircue map scope --base HEAD~1 --head HEAD`](docs/SCOPED_INPUTS.md) at the repository root to select units affected by changed inputs. Use [`dircue history --first-parent --composition`](docs/FACT_CACHE_HISTORY.md) for a local time series or [`dircue map --forest --forest-details`](docs/FOREST_DETAILS.md) to profile a directory of repositories.
+
+## One-shot profile
+
+Capture one snapshot of a committed tree:
+
+```sh
+dircue snapshot --source git --rev HEAD --resolution-units --lockfiles --content --json .
+```
+
+The [snapshot guide](docs/SNAPSHOT.md) explains the nested map and profile, optional observers, reading limits and Go module migration. Add `--targets` to inventory loose artifacts, archives and container definitions. [Compare two saved snapshots](docs/SNAPSHOT_COMPARE.md) offline with `dircue compare --json base.json head.json`. Use [offline reconciliation](docs/RECONCILE.md) to check package reports against saved declarations, inspect their graphs and see which projects they cover. The existing language, map and analysis commands remain available.
+
+For end-to-end SBOM inventory, reconciliation, and incremental reuse workflows built around these commands, see the [CycloneDX SBOM pipeline guide](docs/guides/CYCLONEDX_SBOM_PIPELINE.md) (with its [offline reference orchestrator](docs/examples/sbom-pipeline/README.md)) and the [incremental SBOM harmonization guide](docs/guides/INCREMENTAL_SBOM_HARMONIZATION.md) (with its [offline reference harmonizer](docs/examples/sbom-harmonizer/README.md)).
 
 ## Quick example
 
@@ -72,7 +84,7 @@ dircue map locate map.json results.sarif > located.sarif     # which component o
 dircue map --forest /disk                                    # nested repositories, dependency trees and the rest
 ```
 
-Go programs can build maps in process with the [Go map API](docs/GO_API.md).
+Version 2 includes an in-process [Go API](docs/GO_API.md) and a typed [Python API](docs/PYTHON_API.md) in each platform wheel. Both support snapshots, comparisons and offline report reconciliation.
 
 Attached reports add facts and run coverage to the map. The [map guide](docs/MAP.md) documents the node and edge model, limits, source binding, attachments, comparison, routing and SARIF annotation.
 
@@ -94,35 +106,37 @@ Check the exit status before consuming stdout:
 
 ## Install
 
-Each release has platform archives and Python wheels, which contain the same Go executable, plus a signed `SHA256SUMS` manifest. Version 1.0.1 is also available on [PyPI](https://pypi.org/project/dircue/1.0.1/). There is no published container image.
+[GitHub Releases](https://github.com/war-and-code/dircue/releases) carry platform archives and Python wheels with the same Go executable, plus a signed `SHA256SUMS` manifest. Wheels are published separately to [PyPI](https://pypi.org/project/dircue/). There is no published container image.
+
+The commands below use `2.0.0` as a placeholder. Choose a version available on the channel you use. To try a [release candidate](docs/DISTRIBUTION.md#try-a-prerelease) once published, pin it explicitly, for example `uvx dircue@2.0.0rc1 --version` or `go install github.com/war-and-code/dircue/v2@v2.0.0-rc.1`. For an untagged checkout, [build from source](#building-from-source).
 
 ```sh
 # Add dircue to a Python project's dependencies, then use its environment
-uv add 'dircue==1.0.1'
+uv add 'dircue==2.0.0'
 uv sync --locked
 uv run dircue --version
 
 # Or run without adding a project dependency
-uvx dircue@1.0.1 map --summary /path/to/checkout
+uvx dircue@2.0.0 map --summary /path/to/checkout
 ```
 
 ```sh
-# Go toolchain (1.26.12 or later): installs the module at the release tag
-go install github.com/war-and-code/dircue@v1.0.0           # dircue
-go install github.com/war-and-code/dircue/cmd/dirq@v1.0.0  # dirq, the same program
+# With Go 1.26.0 or later
+go install github.com/war-and-code/dircue/v2@v2.0.0           # dircue
+go install github.com/war-and-code/dircue/v2/cmd/dirq@v2.0.0  # dirq, the same program
 
 # Release archive + checksum verification (Linux amd64 shown; substitute your platform)
-curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/dircue_1.0.0_linux_amd64.tar.gz
-curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/SHA256SUMS
+curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v2.0.0/dircue_2.0.0_linux_amd64.tar.gz
+curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v2.0.0/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf dircue_1.0.0_linux_amd64.tar.gz
+tar -xzf dircue_2.0.0_linux_amd64.tar.gz
 mkdir -p "$HOME/.local/bin"
 install -m 755 dircue "$HOME/.local/bin/dircue"
 ln -sf dircue "$HOME/.local/bin/dirq"    # the archive's dirq is this same link
 
 # Python wheel via uv (offline-compatible; the launcher only invokes the bundled Go binary)
 uvx --from \
-  https://github.com/war-and-code/dircue/releases/download/v1.0.0/dircue-1.0.0-py3-none-manylinux_2_17_x86_64.whl \
+  https://github.com/war-and-code/dircue/releases/download/v2.0.0/dircue-2.0.0-py3-none-manylinux_2_17_x86_64.whl \
   dircue map --summary /path/to/checkout    # the wheel also installs dirq
 ```
 
@@ -136,14 +150,14 @@ Every release asset has a GitHub build attestation (SLSA provenance), and `SHA25
 # Install the GitHub CLI (https://cli.github.com) and cosign (https://docs.sigstore.dev/cosign/system_config/installation)
 
 # 1. Verify the SLSA build provenance attestation for any asset (example: the Linux amd64 archive)
-gh attestation verify dircue_1.0.0_linux_amd64.tar.gz \
+gh attestation verify dircue_2.0.0_linux_amd64.tar.gz \
   --repo war-and-code/dircue \
   --signer-workflow war-and-code/dircue/.github/workflows/release-candidate.yml \
   --source-ref refs/heads/main
 
 # 2. Download the Sigstore bundle alongside SHA256SUMS
-curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/SHA256SUMS
-curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v1.0.0/SHA256SUMS.sigstore.json
+curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v2.0.0/SHA256SUMS
+curl -fsSL -O https://github.com/war-and-code/dircue/releases/download/v2.0.0/SHA256SUMS.sigstore.json
 
 # 3. Verify the cosign signature on SHA256SUMS
 cosign verify-blob \
@@ -160,7 +174,7 @@ Both checks confirm that the release workflow produced the files while running o
 
 ### Building from source
 
-Building needs **Go 1.26.12**, the version pinned in `go.mod` and used for release archives:
+The Go module requires **Go 1.26.0 or later**. To reproduce release builds, use the `go1.26.12` toolchain pinned in `go.mod`.
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o bin/dircue .
@@ -172,10 +186,10 @@ CGO_ENABLED=0 go build -trimpath -o bin/dircue .
 Build a local image from the tagged source and run it with the network denied and the source mounted read-only:
 
 ```sh
-docker build --build-arg VERSION=1.0.0 -t dircue:1.0.0 .
+docker build --build-arg VERSION=2.0.0 -t dircue:2.0.0 .
 docker run --rm --network none \
   -v /path/to/checkout:/repo:ro \
-  dircue:1.0.0 map --json /repo
+  dircue:2.0.0 map --json /repo
 ```
 
 The image runs as an unprivileged user and includes `dirq` but not the structural worker. Mounted source must be readable by that user; `--user` can match your pipeline's permissions.
@@ -184,7 +198,7 @@ The image runs as an unprivileged user and includes `dirq` but not the structura
 
 Version 0.9 kept the documented legacy Linguist CLI and JSON as a compatibility target.
 
-The [`dircue map`](docs/MAP.md) document is the primary 1.x contract, and the [compatibility policy](docs/COMPATIBILITY.md) lists every surface 1.x keeps stable.
+Version 2 keeps the 1.x commands and their documents, and adds snapshots. The [compatibility policy](docs/COMPATIBILITY.md) lists the stable surfaces and what changed from 1.x.
 
 Against the published 0.9.0 executable, 227 of 278 compatibility cases produce identical stdout and stderr; 51 have output changes, with no exit-status changes. Strict raw Linguist output matches for committed trees, ordinary directories and unborn repositories. See the [comparison receipt](tests/compatibility_v100/results/v090-compatibility.json).
 
@@ -289,7 +303,7 @@ dircue analyze all --declarations --metrics --json /checkout
 dircue analyze structure --hotspots --structural-worker ./dircue-structural-worker --json /checkout
 ```
 
-A report can exit `0` and still be partial. Check each module's status and omissions before treating its results as complete. The [capability matrix](docs/CAPABILITIES.md) lists supported languages, ecosystems and limits, and the [staged-analysis guide](docs/STAGED_ANALYSIS.md) shows how to go from a cheap first pass to deeper modules.
+A report can exit `0` and still be partial. Check each module's status and omissions before treating its results as complete. Dircue detects [833 languages](docs/LANGUAGES.md) and the projects of [77 package managers](docs/PACKAGE_MANAGERS.md). The [capability matrix](docs/CAPABILITIES.md) lists supported languages, ecosystems and limits, and the [staged-analysis guide](docs/STAGED_ANALYSIS.md) shows how to go from a cheap first pass to deeper modules.
 
 ## Built-in help
 

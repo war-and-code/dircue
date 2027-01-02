@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -19,8 +20,11 @@ def main():
     candidate = args.candidate.resolve()
     def output(command):
         return subprocess.check_output(command, cwd=root, text=True).strip()
-    files = output(["git", "ls-files", "*.go", "go.mod", "go.sum", "*.gz", "*.bin", "*.db"]).splitlines()
-    production = ["go.mod", "go.sum", "main.go", "internal", "pkg", "third_party/go-enry"]
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "*.go", "go.mod", "go.sum", "*.gz",
+                                       "*.bin", "*.db", "schema/*.json", "internal/atlas/accuracy_data.json",
+                                       "*.gohtml", "*.gosvg"], cwd=root)
+    files = os.fsdecode(tracked).split("\0")[:-1]
+    production = ["go.mod", "go.sum", "main.go", "dircuemap", "internal", "pkg", "schema"]
     changes = output(["git", "diff", "HEAD", "--", *production])
     untracked = output(["git", "ls-files", "--others", "--exclude-standard", "--", *production])
     if changes or untracked:

@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	upstream "github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/internal/cli"
-	private "github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/cli"
+	private "github.com/war-and-code/dircue/v2/schema"
 )
 
 func parityOracle(t *testing.T) *upstream.Schema {

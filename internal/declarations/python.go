@@ -11,7 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/versiontext"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 )
 
 const pythonMatchBudget = 1 << 20
@@ -34,10 +34,11 @@ type pythonSource struct {
 	invalid              bool
 }
 type pythonData struct {
-	project   bool
-	managed   bool
-	workspace bool
-	auxiliary bool
+	project                                      bool
+	managed                                      bool
+	workspace                                    bool
+	overrides, constraints, excludesDependencies bool
+	auxiliary                                    bool
 	// buildSystemPresent preserves the table/key signal used to distinguish
 	// package pyprojects from tool-only files, even when the table is empty and
 	// therefore emits no backend or build-requirement observations.
@@ -265,6 +266,11 @@ func ParsePython(name string, content []byte) *Document {
 			}
 		}
 	}
+	for _, name := range pythonKeys(tool) {
+		if toolDeclaresDependencies(name, tool[name]) {
+			AddRequirement(d, Requirement{Kind: "python-tool-dependencies", Value: name, State: "unresolved", Evidence: d.Project.ID})
+		}
+	}
 	uv, ok := pythonTable(d, tool, "uv")
 	if !ok {
 		return d
@@ -312,6 +318,22 @@ func ParsePython(name string, content []byte) *Document {
 		}
 	}
 	pythonDependencies(d, data, uv, "dev-dependencies", "legacy-dev")
+	for _, rule := range []struct {
+		name, kind string
+		present    *bool
+	}{
+		{"override-dependencies", "uv-override-dependency", &data.overrides},
+		{"constraint-dependencies", "uv-constraint-dependency", &data.constraints},
+		{"exclude-dependencies", "uv-exclude-dependency", &data.excludesDependencies},
+	} {
+		for _, value := range pythonStrings(d, uv, rule.name) {
+			if d.limited {
+				break
+			}
+			*rule.present = true
+			pythonRequirement(d, nil, value, "", rule.kind)
+		}
+	}
 	if sources, ok := pythonTable(d, uv, "sources"); ok {
 		for _, sourceName := range pythonKeys(sources) {
 			if d.limited {
@@ -796,6 +818,12 @@ func pythonRequirement(d *Document, data *pythonData, raw, scope, kind string) {
 		AddDiagnostic(d, "unsupported-python-requirement", "A dependency uses an unsupported requirement form.")
 		return
 	}
+	if kind == "uv-override-dependency" || kind == "uv-constraint-dependency" || kind == "uv-exclude-dependency" {
+		// Resolution rules do not add direct dependencies. Retain
+		// only the affected distribution name, never a URL or marker body.
+		AddRequirement(d, Requirement{Kind: kind, Value: name, State: "declared", Evidence: d.Project.ID})
+		return
+	}
 	if marker != "" && !pythonMarkerText.MatchString(marker) {
 		AddDiagnostic(d, "unsupported-python-marker", "A dependency marker uses unsupported syntax; its value is omitted.")
 		return
@@ -987,6 +1015,50 @@ func pythonArchiveSource(raw string) bool {
 	for _, suffix := range []string{".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".egg"} {
 		if strings.HasSuffix(lower, suffix) {
 			return true
+		}
+	}
+	return false
+}
+
+// toolDeclaresDependencies reports a dependency table that this reader leaves
+// unread. Only the tool's name is retained, so a consumer can qualify coverage.
+func toolDeclaresDependencies(tool string, value any) bool {
+	table, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	filled := func(table map[string]any, keys ...string) bool {
+		for _, key := range keys {
+			switch v := table[key].(type) {
+			case map[string]any:
+				// Poetry lists its interpreter constraint as a dependency.
+				if _, python := v["python"]; len(v) > 1 || len(v) == 1 && !python {
+					return true
+				}
+			case []any:
+				if len(v) != 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	switch tool {
+	case "poetry":
+		return filled(table, "dependencies", "dev-dependencies", "group")
+	case "pdm", "rye":
+		return filled(table, "dev-dependencies")
+	case "pixi":
+		return filled(table, "dependencies", "pypi-dependencies", "feature")
+	case "flit":
+		metadata, _ := table["metadata"].(map[string]any)
+		return filled(metadata, "requires", "dev-requires", "requires-extra")
+	case "hatch":
+		envs, _ := table["envs"].(map[string]any)
+		for _, env := range envs {
+			if settings, ok := env.(map[string]any); ok && filled(settings, "dependencies", "extra-dependencies") {
+				return true
+			}
 		}
 	}
 	return false

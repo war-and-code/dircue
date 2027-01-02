@@ -8,10 +8,11 @@ import (
 // PythonInputSelection exposes only the uv membership and local source facts
 // needed to select files. It uses the same bounded parse as the declarations.
 type PythonInputSelection struct {
-	Workspace, MembershipPartial       bool
-	Patterns                           []string
-	SourcePaths                        []string
-	ConditionalSource, WorkspaceSource bool
+	Workspace, MembershipPartial                          bool
+	Patterns                                              []string
+	SourcePaths                                           []string
+	ConditionalSource, WorkspaceSource                    bool
+	Overrides, Sources, Constraints, ExcludesDependencies bool
 }
 
 func PythonInputs(d *Document) PythonInputSelection {
@@ -22,7 +23,11 @@ func PythonInputs(d *Document) PythonInputSelection {
 	if !data.managed {
 		return PythonInputSelection{MembershipPartial: data.workspace || len(data.sources) > 0}
 	}
-	s := PythonInputSelection{Workspace: data.workspace, MembershipPartial: data.invalidMembers || data.invalidPatterns || d.limited}
+	s := PythonInputSelection{
+		Workspace: data.workspace, MembershipPartial: data.invalidMembers || data.invalidPatterns || d.limited,
+		Overrides: data.overrides, Sources: len(data.sources) != 0,
+		Constraints: data.constraints, ExcludesDependencies: data.excludesDependencies,
+	}
 	for _, diag := range d.Diagnostics {
 		if diag.Code == "invalid-python-table" {
 			s.MembershipPartial = true

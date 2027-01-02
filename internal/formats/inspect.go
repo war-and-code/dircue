@@ -12,7 +12,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
 )
 
 func extension(name string) string {

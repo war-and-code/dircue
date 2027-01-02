@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 // associateNuGetStatic decides which lockfile, if any, one project's restore
@@ -186,12 +186,12 @@ func (c *nugetClaims) check(rec declarations.ProjectRecord, a association) assoc
 	if a.state != "observed" {
 		return a
 	}
-	others := c.others(rec.Project.ID, a.lockPath)
-	if len(others) == 0 {
+	others, first := c.others(rec.Project.ID, a.lockPath)
+	if others == 0 {
 		return a
 	}
-	return association{lockPath: a.lockPath, state: "indeterminate", reason: "ambiguous-nuget-lockfile-owner", reasonPath: others[0],
-		detail: nugetDetail(fmt.Sprintf("%d other MSBuild project(s) may use %s, including %s", len(others), a.lockPath, others[0]))}
+	return association{lockPath: a.lockPath, state: "indeterminate", reason: "ambiguous-nuget-lockfile-owner", reasonPath: first,
+		detail: nugetDetail(fmt.Sprintf("%d other MSBuild project(s) may use %s, including %s", others, a.lockPath, first))}
 }
 
 // compareNuGet checks that every PackageReference identity the static

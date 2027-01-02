@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/environments"
-	"github.com/war-and-code/dircue/internal/profile"
-	registrypkg "github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/environments"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	registrypkg "github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 // These cases exercise the exact selected config/toolchain paths through the

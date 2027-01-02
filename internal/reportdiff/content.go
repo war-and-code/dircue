@@ -1,6 +1,6 @@
 package reportdiff
 
-import "github.com/war-and-code/dircue/internal/profile"
+import "github.com/war-and-code/dircue/v2/internal/profile"
 
 func contentModules(p profile.Report, result map[string]moduleData) {
 	m := newModule()

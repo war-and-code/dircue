@@ -4,7 +4,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/projects"
 )
 
 // manifestFamily groups formats that share dependency resolution semantics.

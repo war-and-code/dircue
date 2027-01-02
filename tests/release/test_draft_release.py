@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import draft_release as draft
 
+STABLE_DRAFT = b'{"isDraft":true,"isPrerelease":false,"tagName":"v1.2.3"}'
+
 
 class SourceContracts(unittest.TestCase):
     def setUp(self):
@@ -38,10 +40,13 @@ class SourceContracts(unittest.TestCase):
         return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.PIPE).decode()
 
     def test_exact_notes_and_tag(self):
-        self.assertEqual(self.notes, draft.validate_source(self.root, '1.2.3', self.commit, 'NOTES.md'))
+        self.git('tag', '-a', '-m', 'Fixture preview', 'v2.0.0-rc.1')
+        for version in ('1.2.3', '2.0.0-rc.1'):
+            self.assertEqual(self.notes, draft.validate_source(self.root, version, self.commit, 'NOTES.md'))
 
     def test_version_and_commit_rejected_before_git_lookup(self):
-        for version, commit in [('01.2.3', self.commit), ('1.2.3;echo bad', self.commit), ('1.2.3', '--help')]:
+        for version, commit in [('01.2.3', self.commit), ('1.2.3;echo bad', self.commit), ('1.2.3', '--help'),
+                                ('2.0.0rc1', self.commit), ('2.0.0-rc.01', self.commit)]:
             with self.assertRaises(ValueError):
                 draft.validate_source(self.root, version, commit, 'NOTES.md')
 
@@ -509,16 +514,189 @@ class AssemblyContracts(unittest.TestCase):
                     self.assertEqual(['gh', 'release', 'download', 'v1.2.3'], command[:4])
                     target = Path(command[command.index('--dir') + 1])
                     (target / 'example.tar.gz').write_bytes(b'wrong' if tampered else b'asset bytes')
-                with mock.patch.object(subprocess, 'check_output', return_value=b'{"isDraft":true,"tagName":"v1.2.3"}'), mock.patch.object(subprocess, 'run', side_effect=download):
+                with mock.patch.object(subprocess, 'check_output', return_value=STABLE_DRAFT), mock.patch.object(subprocess, 'run', side_effect=download):
                     if tampered:
                         with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
                             draft.verify_uploaded_draft(output, 'owner/project', '1.2.3')
                     else:
                         draft.verify_uploaded_draft(output, 'owner/project', '1.2.3')
                         self.assertTrue((output.parent / 'download-verification.json').exists())
-            with mock.patch.object(subprocess, 'check_output', return_value=b'{"isDraft":false,"tagName":"v1.2.3"}'):
-                with self.assertRaisesRegex(ValueError, 'expected draft'):
-                    draft.verify_uploaded_draft(output, 'owner/project', '1.2.3')
+
+    def test_draft_identity_checked_before_and_after_download(self):
+        for version, prerelease in [('2.0.0', False), ('2.0.0-rc.1', True)]:
+            valid = {'tagName': 'v' + version, 'isDraft': True, 'isPrerelease': prerelease}
+            changes = [{'isDraft': False}, {'tagName': 'v2.0.0-rc.2'}, {'isPrerelease': not prerelease},
+                       {'isPrerelease': int(prerelease)}, {'isPrerelease': None}]
+            for change in changes:
+                invalid = json.dumps({**valid, **change})
+                for responses in ([invalid], [json.dumps(valid), invalid]):
+                    with self.subTest(version=version, change=change, read=len(responses)), \
+                         tempfile.TemporaryDirectory() as temp, \
+                         mock.patch.object(subprocess, 'check_output', side_effect=responses), \
+                         mock.patch.object(subprocess, 'run') as download:
+                        output = Path(temp) / 'assets'
+                        output.mkdir()
+                        with self.assertRaisesRegex(ValueError, 'expected draft'):
+                            draft.verify_uploaded_draft(output, 'owner/project', version)
+                        self.assertEqual(download.call_count, len(responses) - 1)
+                        self.assertFalse((output.parent / 'download-verification.json').exists())
+
+
+class SigningBundleContracts(unittest.TestCase):
+    def fixture(self, base, version='1.2.3', *, quality=False):
+        output = base / 'assets'
+        output.mkdir()
+        notes, commit = b'notes', 'a' * 40
+        (output / 'example.tar.gz').write_bytes(b'release asset')
+        if quality:
+            for name in draft.QUALITY_NAMES:
+                (output / name).write_bytes(b'{}')
+        receipt = {'version': version, 'commit': commit, 'notes_sha256': draft.digest(notes),
+                   'draft_only': True, 'assets': {p.name: draft.digest(p.read_bytes()) for p in output.iterdir()}}
+        (output / 'release-candidate.json').write_text(json.dumps(receipt))
+        sums = {p.name: draft.digest(p.read_bytes()) for p in output.iterdir()}
+        (output / 'SHA256SUMS').write_text(''.join(f'{h}  {n}\n' for n, h in sorted(sums.items())))
+        return output, notes, version, commit
+
+    def test_bundle_is_created_and_verified_with_all_release_assets(self):
+        for version, prerelease in [('2.0.0', False), ('2.0.0-alpha.1', True),
+                                    ('2.0.0-beta.2', True), ('2.0.0-rc.1', True)]:
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temp:
+                self.check_upload(Path(temp), version, prerelease)
+
+    def check_upload(self, base, version, prerelease):
+        output, notes, version, commit = self.fixture(base, version, quality=True)
+        state = json.dumps({'isDraft': True, 'isPrerelease': prerelease, 'tagName': 'v' + version})
+        bundle = output.parent / draft.SIGNING_BUNDLE
+        bundle.write_bytes(b'signing bundle')
+        uploaded = {}
+
+        def run(command, *, check, env):
+            self.assertTrue(check)
+            self.assertEqual(env['GH_HOST'], 'github.com')
+            self.assertEqual(command[3], 'v' + version)
+            if command[:3] == ['gh', 'release', 'create']:
+                self.assertIn('--draft', command)
+                self.assertIn('--verify-tag', command)
+                self.assertEqual(Path(command[command.index('--notes-file') + 1]).read_bytes(), notes)
+                self.assertEqual('--prerelease' in command, prerelease)
+                self.assertEqual([flag for flag in command if flag.startswith('--latest')],
+                                 ['--latest=false'] if prerelease else [])
+                for filename in command[command.index('--notes-file') + 2:]:
+                    file = Path(filename)
+                    self.assertNotIn(file.name, uploaded)
+                    uploaded[file.name] = file.read_bytes()
+            elif command[:3] == ['gh', 'release', 'download']:
+                target = Path(command[command.index('--dir') + 1])
+                for name, data in uploaded.items():
+                    (target / name).write_bytes(data)
+            else:
+                self.fail(f'unexpected subprocess: {command}')
+
+        with mock.patch.object(draft, 'github_context', return_value='owner/project'), \
+             mock.patch.object(draft, 'ensure_remote_unused') as check_tag, \
+             mock.patch.object(subprocess, 'check_output', return_value=state) as view, \
+             mock.patch.object(subprocess, 'run', side_effect=run):
+            draft.upload(output, version, commit, notes)
+        check_tag.assert_called_once_with('owner/project', version, commit)
+        self.assertEqual(view.call_count, 2)
+        for call in view.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[:4], ['gh', 'release', 'view', 'v' + version])
+            self.assertEqual(set(command[command.index('--json') + 1].split(',')), {'isDraft', 'isPrerelease', 'tagName'})
+        self.assertEqual(uploaded[draft.SIGNING_BUNDLE], b'signing bundle')
+        verification = json.loads((output.parent / 'download-verification.json').read_bytes())
+        self.assertIs(verification['prerelease'], prerelease)
+        self.assertEqual(verification['downloaded_assets_sha256'][draft.SIGNING_BUNDLE], draft.digest(b'signing bundle'))
+        self.assertNotIn(draft.SIGNING_BUNDLE, draft.checksums((output / 'SHA256SUMS').read_bytes()))
+
+    def test_missing_empty_oversize_and_symlink_bundle_rejected_before_api(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output, notes, version, commit = self.fixture(Path(temp))
+            bundle = output.parent / draft.SIGNING_BUNDLE
+            with mock.patch.object(draft, 'github_context') as api:
+                with self.assertRaisesRegex(ValueError, 'missing signing bundle'):
+                    draft.upload(output, version, commit, notes)
+                bundle.write_bytes(b'')
+                with self.assertRaisesRegex(ValueError, 'invalid signing bundle'):
+                    draft.upload(output, version, commit, notes)
+                bundle.write_bytes(b'x' * (draft.MAX_SIGNING_BUNDLE_BYTES + 1))
+                with self.assertRaisesRegex(ValueError, 'invalid signing bundle'):
+                    draft.upload(output, version, commit, notes)
+                bundle.unlink()
+                target = output.parent / 'target'
+                target.write_bytes(b'not a bundle')
+                try:
+                    bundle.symlink_to(target)
+                except OSError:
+                    pass
+                else:
+                    with self.assertRaisesRegex(ValueError, 'invalid signing bundle'):
+                        draft.upload(output, version, commit, notes)
+                api.assert_not_called()
+
+    def test_missing_or_tampered_downloaded_bundle_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output, _, version, _ = self.fixture(Path(temp))
+            bundle = output.parent / draft.SIGNING_BUNDLE
+            bundle.write_bytes(b'correct')
+            for mode in ('missing', 'tampered', 'extra'):
+                def download(command, **_kwargs):
+                    target = Path(command[command.index('--dir') + 1])
+                    for source in output.iterdir():
+                        (target / source.name).write_bytes(source.read_bytes())
+                    if mode != 'missing':
+                        (target / bundle.name).write_bytes(b'wrong' if mode == 'tampered' else b'correct')
+                    if mode == 'extra':
+                        (target / 'unexpected').write_bytes(b'extra')
+                with self.subTest(mode=mode), \
+                     mock.patch.object(subprocess, 'check_output', return_value=STABLE_DRAFT), \
+                     mock.patch.object(subprocess, 'run', side_effect=download), \
+                     self.assertRaisesRegex(ValueError, 'downloaded release asset'):
+                    draft.verify_uploaded_draft(output, 'owner/project', version, bundle=bundle)
+
+    def test_v2_draft_requires_finalized_quality_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            args = self.fixture(Path(temp), version='2.0.0-rc.1')
+            (Path(temp) / draft.SIGNING_BUNDLE).write_bytes(b'bundle')
+            with mock.patch.object(draft, 'github_context', return_value='owner/project'), \
+                 mock.patch.object(draft, 'ensure_remote_unused'), \
+                 mock.patch.object(subprocess, 'run') as create, \
+                 self.assertRaisesRegex(ValueError, 'release evidence missing'):
+                output, notes, version, commit = args
+                draft.upload(output, version, commit, notes)
+            create.assert_not_called()
+
+    def test_assets_must_match_pre_upload_hashes(self):
+        for name in ('example.tar.gz', 'SHA256SUMS'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                output, notes, version, commit = self.fixture(Path(temp))
+                (Path(temp) / draft.SIGNING_BUNDLE).write_bytes(b'bundle')
+
+                def change_asset(*args, **kwargs):
+                    (output / name).write_bytes(b'changed during upload')
+
+                with mock.patch.object(draft, 'github_context', return_value='owner/project'), \
+                     mock.patch.object(draft, 'ensure_remote_unused'), \
+                     mock.patch.object(subprocess, 'run', side_effect=change_asset), \
+                     mock.patch.object(subprocess, 'check_output', return_value=STABLE_DRAFT), \
+                     self.assertRaisesRegex(ValueError, 'release assets changed during upload'):
+                    draft.upload(output, version, commit, notes)
+
+    def test_bundle_change_between_upload_and_verification_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output, notes, version, commit = self.fixture(Path(temp))
+            bundle = output.parent / draft.SIGNING_BUNDLE
+            bundle.write_bytes(b'before')
+            def create(command, **_kwargs):
+                self.assertEqual(command[:3], ['gh', 'release', 'create'])
+                bundle.write_bytes(b'after')
+            with mock.patch.object(draft, 'github_context', return_value='owner/project'), \
+                 mock.patch.object(draft, 'ensure_remote_unused'), \
+                 mock.patch.object(subprocess, 'check_output', return_value=STABLE_DRAFT), \
+                 mock.patch.object(subprocess, 'run', side_effect=create), \
+                 self.assertRaisesRegex(ValueError, 'signing bundle changed during upload'):
+                draft.upload(output, version, commit, notes)
 
 
 class RemoteContracts(unittest.TestCase):

@@ -37,9 +37,7 @@ func ParseDart(name string, content []byte) *Document {
 	} else {
 		AddDiagnostic(d, "missing-dart-package-name", "pubspec.yaml has no supported static name field.")
 	}
-	if ver != "" && len(ver) <= MaxStringBytes {
-		d.Project.Version = ver
-	}
+	setProjectVersion(d, ver)
 
 	// Line scanner for the three dependency sections. The first indented line
 	// under a section fixes the package indentation; deeper lines belong to

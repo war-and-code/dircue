@@ -14,7 +14,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 // Default returns independent, concurrency-safe hooks. These hooks neither read

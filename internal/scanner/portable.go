@@ -1,6 +1,6 @@
 package scanner
 
-import "github.com/war-and-code/dircue/internal/profile"
+import "github.com/war-and-code/dircue/v2/internal/profile"
 
 // driveRoot returns the first path segment when it is a name such as "C:". A
 // repository can contain that directory on Linux and macOS, but a saved map

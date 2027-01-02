@@ -6,10 +6,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/dircuemap"
-	"github.com/war-and-code/dircue/internal/maphooks"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/scanner"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/maphooks"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
 )
 
 func newMapScopeCommand(opts *options) *cobra.Command {
@@ -28,7 +28,7 @@ func newMapScopeCommand(opts *options) *cobra.Command {
 			if len(args) > 0 {
 				root = args[0]
 			}
-			for _, name := range scopeRejectedFlags {
+			for _, name := range languageOutputFlags {
 				if cmd.Flags().Changed(name) {
 					return fmt.Errorf("--%s does not apply to scoped inputs", name)
 				}
@@ -56,8 +56,7 @@ func newMapScopeCommand(opts *options) *cobra.Command {
 			}
 			o := settings.buildOptions(opts, revision)
 			o.NamespacePatterns = namespaces
-			restore := applyMapRuntimeSettings(settings)
-			defer restore()
+			defer settings.runtimeLimits.apply()()
 			ctx := maphooks.With(cmd.Context(), &maphooks.Hooks{AfterScan: func(report *profile.Report) error {
 				for _, w := range report.Warnings {
 					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s (%s)\n", terminalValue(w.Path), terminalValue(w.Message), w.Code); err != nil {
@@ -80,6 +79,6 @@ func newMapScopeCommand(opts *options) *cobra.Command {
 	cmd.Flags().StringArrayVar(&namespaces, "namespace", nil, "Match a declared package namespace (repeatable)")
 	cmd.Flags().IntVar(&budgetFiles, "budget-files", scanner.DefaultMaxTreeSize, "Inventory entry limit per source, equivalent to --tree-size")
 	addMapSettingsFlags(cmd, &flags, opts.displayName)
-	cmd.SetUsageFunc(scopeUsage)
+	cmd.SetUsageFunc(inventoryUsage)
 	return cmd
 }

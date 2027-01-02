@@ -12,9 +12,9 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/internal/capabilities"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 func TestCapabilityDefaultDescriptorBytesRemainUnchanged(t *testing.T) {
@@ -37,11 +37,13 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &contract); err != nil {
 		t.Fatal(err)
 	}
-	if len(contract.Commands) != 37 || contract.Kind != "dircue-cli-capabilities" {
+	if len(contract.Commands) != 39 || contract.Kind != "dircue-cli-capabilities" {
 		t.Fatalf("commands=%d kind=%s", len(contract.Commands), contract.Kind)
 	}
 	flagLine := regexp.MustCompile(`(?m)^\s+(?:-[A-Za-z0-9],\s+)?--([a-z0-9-]+)(?:\s|$)`)
+	commands := make(map[string]cliCommandContract, len(contract.Commands))
 	for _, command := range contract.Commands {
+		commands[strings.Join(command.Path, " ")] = command
 		help, stderr, err := invoke(append(append([]string{}, command.Path[1:]...), "--help")...)
 		if err != nil || stderr != "" {
 			t.Fatalf("%v: %s %v", command.Path, stderr, err)
@@ -73,26 +75,34 @@ func TestCLIContractDerivesActualCommandsFlagsAndDefaultValues(t *testing.T) {
 			t.Fatal("single-file falsely mapped to directory schema")
 		}
 	}
-	var mapCommand *cliCommandContract
-	for i := range contract.Commands {
-		if strings.Join(contract.Commands[i].Path, " ") == "dircue map" {
-			mapCommand = &contract.Commands[i]
-			break
+	snapshotRestrictions := strings.Join(commands["dircue snapshot"].Restrictions, " ")
+	for _, want := range []string{"--cache", "outside the source", "DIRCUE_CACHE_DIR", "--cpu-limit", "--memory-limit", "cooperative"} {
+		if !strings.Contains(snapshotRestrictions, want) {
+			t.Errorf("snapshot restrictions omit %q: %q", want, snapshotRestrictions)
 		}
 	}
-	if mapCommand == nil {
-		t.Fatal("CLI catalog omits the map command")
+	mapRestrictions := strings.Join(commands["dircue map"].Restrictions, " ")
+	if !strings.Contains(mapRestrictions, "bifrost-code-query-json") {
+		t.Fatalf("map attachment contract omits a supported provider: %q", mapRestrictions)
 	}
-	if restrictions := strings.Join(mapCommand.Restrictions, " "); !strings.Contains(restrictions, "bifrost-code-query-json") {
-		t.Fatalf("map attachment contract omits a supported provider: %q", restrictions)
-	}
-	if !strings.Contains(strings.Join(mapCommand.Restrictions, " "), "--resolution-units cannot be used with --forest") {
+	if !strings.Contains(mapRestrictions, "--resolution-units cannot be used with --forest") {
 		t.Fatal("missing forest restriction")
 	}
 	for _, extra := range [][]string{{"--resolution-units"}, {"--namespace", "maven:example"}, {"--attach", "syft-json=absent.json"}, {"--attach-binding", "caller-asserted"}} {
 		if _, _, err := invoke(append([]string{"map", "--forest"}, extra...)...); err == nil {
 			t.Fatalf("accepted %v in forest mode", extra)
 		}
+	}
+	reconcile := commands["dircue reconcile"]
+	reconcileFound := strings.Contains(strings.Join(reconcile.Restrictions, " "), "--bindings") && len(reconcile.OutputContracts) == 1 && reconcile.OutputContracts[0] == "reconciliation"
+	var bindingsFound bool
+	for _, resource := range contract.SchemaResources {
+		if resource.Name == "report-bindings" && resource.Scope == "input document" {
+			bindingsFound = true
+		}
+	}
+	if !reconcileFound || !bindingsFound {
+		t.Fatal("reconciliation command or bindings schema missing from CLI contract")
 	}
 	for _, resource := range contract.SchemaResources {
 		if resource.Name == "hotspots" && (resource.Scope != "profile component" || resource.Pointer != "/structure/hotspots") {
@@ -232,6 +242,9 @@ func TestGuideTextAndJSONShareSafeExamples(t *testing.T) {
 	plain, _, err := invoke("capabilities", "--guide")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(plain, "dircue snapshot --source git") || !strings.Contains(plain, "dircue capabilities --schema snapshot") {
+		t.Fatal("missing snapshot guidance")
 	}
 	for _, section := range guide.Sections {
 		if !strings.Contains(plain, section.Guidance) {

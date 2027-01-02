@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 // RequirementsLinks uses the same target rules for selected reads and for

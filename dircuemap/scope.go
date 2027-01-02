@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // ScopeRequest selects one projection relative to the repository root.
@@ -125,13 +125,13 @@ func Scope(ctx context.Context, root string, opts Options, q ScopeRequest) (Scop
 		left.changes = new(scanner.GitChanges)
 		right.changes = left.changes
 		opts.Revision = q.Base
-		before, err = build(ctx, root, opts, &left)
+		before, err = build(ctx, root, opts, &left, nil)
 		if err != nil {
 			return zero, err
 		}
 		opts.Revision = q.Head
 	}
-	after, err := build(ctx, root, opts, &right)
+	after, err := build(ctx, root, opts, &right, nil)
 	if err != nil {
 		return zero, err
 	}
@@ -211,7 +211,7 @@ func sameUnitEvidence(a, b *mapdoc.ResolutionUnit) bool {
 		slices.Equal(a.ExternalReferences, b.ExternalReferences) && slices.Equal(a.PackageSources, b.PackageSources) &&
 		slices.Equal(a.GradleDependencies, b.GradleDependencies) &&
 		reflect.DeepEqual(a.MavenManagement, b.MavenManagement) && reflect.DeepEqual(a.NuGetLinks, b.NuGetLinks) &&
-		reflect.DeepEqual(a.NamespaceEvidence, b.NamespaceEvidence) &&
+		reflect.DeepEqual(a.NamespaceEvidence, b.NamespaceEvidence) && reflect.DeepEqual(a.Lockfile, b.Lockfile) &&
 		slices.EqualFunc(a.Inputs, b.Inputs, func(x, y mapdoc.ResolutionInput) bool {
 			return x.Path == y.Path && x.Status == y.Status && x.SHA256 == y.SHA256 && slices.Equal(x.Roles, y.Roles)
 		})

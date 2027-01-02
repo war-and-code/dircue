@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	publicschema "github.com/war-and-code/dircue/schema"
+	publicschema "github.com/war-and-code/dircue/v2/schema"
 )
 
 func TestDotnetInterfaceSourceSpansValidateInExportedSchemas(t *testing.T) {

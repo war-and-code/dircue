@@ -5,25 +5,91 @@ import (
 	"errors"
 	"io"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 	"gopkg.in/yaml.v3"
 )
 
 type nodePackage struct {
-	name, manager              string
+	name, manager, overrides   string
 	explicitManager, lifecycle bool
 	local                      []string
 	workspaceRefs              []string
 	patterns                   []string
 	workspace, valid, partial  bool
 	workspacePartial           bool
+	overridden                 []string // Packages named by override fields.
+	overridesUnscoped          bool
+	unsupportedManager         bool
+	severalManagers            bool // The manifest names more than one manager.
+	major                      int  // Major version of the manager; 0 when unknown.
+	catalogRefs                bool // Versions come from a workspace file.
+	unity                      bool // A Unity package, which npm does not install.
+	needs                      dependencyFact
+}
+
+// override merges settings from the root manifest and a workspace file.
+func (n *nodePackage) override(settings map[string]any, evidence string) bool {
+	names, present, unscoped := nodeOverrides(settings)
+	if present {
+		n.overrides = evidence
+		n.overridden = unique(append(n.overridden, names...))
+		n.overridesUnscoped = n.overridesUnscoped || unscoped || len(n.overridden) == 0 || len(n.overridden) > maxNodeOverridePackages
+	}
+	return present
+}
+
+// unityPackage recognizes the manifest of a Unity package. Unity names its
+// oldest supported editor in it, and its own modules start with com.unity.
+func unityPackage(raw map[string]any) bool {
+	if _, ok := raw["unity"].(string); ok {
+		return true
+	}
+	deps, _ := raw["dependencies"].(map[string]any)
+	for name := range deps {
+		if strings.HasPrefix(name, "com.unity.") {
+			return true
+		}
+	}
+	return false
+}
+
+// devEngineManager reads devEngines.packageManager, which Corepack, npm and pnpm
+// use when the packageManager field is absent. Corepack ignores other shapes.
+func devEngineManager(raw map[string]any) (name, version string, named bool) {
+	engines, _ := raw["devEngines"].(map[string]any)
+	manager, _ := engines["packageManager"].(map[string]any)
+	name, _ = manager["name"].(string)
+	version, _ = manager["version"].(string)
+	return name, version, name != "" && !strings.Contains(name, "@")
+}
+
+var exactMajor = regexp.MustCompile(`^(?:[~^]|>=)?v?([0-9]{1,4})(?:\.[0-9A-Za-z.+-]*)?$`)
+
+// majorVersion returns the major version that a pin or a simple range selects,
+// or 0. An open range such as >=9 can select any later one.
+func majorVersion(version string) int {
+	m := exactMajor.FindStringSubmatch(strings.TrimSpace(version))
+	if m == nil {
+		return 0
+	}
+	major, _ := strconv.Atoi(m[1])
+	if strings.HasPrefix(strings.TrimSpace(version), ">=") && major < 11 {
+		return 0
+	}
+	return major
 }
 
 func parseNodePackage(f AdapterFile) nodePackage {
 	n := nodePackage{manager: "npm", valid: f.Status == "complete"}
-	if !n.valid || path.Base(f.Path) == "pnpm-workspace.yaml" {
+	if n.valid && path.Base(f.Path) == "pnpm-workspace.yaml" {
+		n.needs = dependenciesNone // It selects members and declares nothing.
+		return n
+	}
+	if !n.valid {
 		return n
 	}
 	raw, err := declarations.ValidateJSON(f.Data)
@@ -32,13 +98,19 @@ func parseNodePackage(f AdapterFile) nodePackage {
 		return n
 	}
 	n.name, _ = raw["name"].(string)
+	n.unity = unityPackage(raw)
 	if field, exists := raw["packageManager"]; exists {
 		manager, ok := field.(string)
 		name, version, pinned := strings.Cut(manager, "@")
-		n.manager, n.explicitManager = name, true
+		n.manager, n.explicitManager, n.major = name, true, majorVersion(version)
 		if !ok || !pinned || strings.TrimSpace(version) == "" {
 			n.partial = true
 		}
+	}
+	if name, version, named := devEngineManager(raw); named && !n.explicitManager {
+		n.manager, n.explicitManager, n.major = name, true, majorVersion(version)
+	} else if named && name != n.manager {
+		n.severalManagers = true
 	}
 	if ws, ok := raw["workspaces"]; ok {
 		n.workspace = true
@@ -71,8 +143,9 @@ func parseNodePackage(f AdapterFile) nodePackage {
 			}
 		}
 	}
-	for _, key := range []string{"overrides", "resolutions"} {
-		if _, ok := raw[key]; ok {
+	pnpm, _ := raw["pnpm"].(map[string]any)
+	for _, settings := range []map[string]any{raw, pnpm} {
+		if n.override(settings, f.Path) {
 			n.partial = true
 		}
 	}
@@ -95,11 +168,14 @@ func parseNodePackage(f AdapterFile) nodePackage {
 				n.local = append(n.local, version)
 			case strings.HasPrefix(version, "workspace:"):
 				n.workspaceRefs = append(n.workspaceRefs, id)
+			case strings.HasPrefix(version, "catalog:"):
+				n.catalogRefs = true
 			case strings.HasPrefix(version, "."), strings.HasPrefix(version, "/"), strings.HasPrefix(version, "~/"), strings.HasPrefix(version, "patch:"), strings.Contains(version, "\\"):
 				n.partial = true
 			}
 		}
 	}
+	n.needs = stringFact(raw, dependenciesUnknown, "dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 	n.local = unique(n.local)
 	n.workspaceRefs = unique(n.workspaceRefs)
 	return n
@@ -107,6 +183,7 @@ func parseNodePackage(f AdapterFile) nodePackage {
 
 func (a *adapterInventory) nodePlans() []*adapterPlan {
 	packages := map[string]nodePackage{}
+	a.node = packages
 	ids := []string{}
 	for _, name := range a.paths {
 		dir := path.Dir(name)
@@ -147,6 +224,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 			if err != nil {
 				patterns = nil
 			}
+			n.override(config, path.Join(dir, "pnpm-workspace.yaml"))
 			n.patterns = patterns
 			n.workspacePartial = n.workspacePartial || err != nil || invalid
 			n.partial = n.partial || n.workspacePartial || len(config) > 1
@@ -164,6 +242,7 @@ func (a *adapterInventory) nodePlans() []*adapterPlan {
 		if n.manager != "npm" && n.manager != "pnpm" && n.manager != "yarn" && n.manager != "bun" {
 			n.partial = true
 			n.manager = "npm"
+			n.unsupportedManager = true
 		}
 		if n.manager == "bun" {
 			n.partial = true
@@ -347,6 +426,7 @@ func (a *adapterInventory) nodeInputs(p *adapterPlan, name string, packages map[
 	}
 	switch n.manager {
 	case "bun":
+		a.optional(p, path.Join(dir, "bunfig.toml"), "manager-config")
 		a.optional(p, path.Join(dir, "bun.lock"), "lockfile")
 		a.optional(p, path.Join(dir, "bun.lockb"), "lockfile")
 		a.partial(p, "bun_lock_semantics_unmodeled")
@@ -475,13 +555,17 @@ func decodeAdapterYAML(data []byte, out any) error {
 }
 
 func parseBoundedYAML(data []byte, maxNodes int) (*yaml.Node, error) {
+	return parseBoundedYAMLKind(data, maxNodes, yaml.MappingNode)
+}
+
+func parseBoundedYAMLKind(data []byte, maxNodes int, kind yaml.Kind) (*yaml.Node, error) {
 	var root yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&root); err != nil {
 		return nil, err
 	}
-	if len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode || decoder.Decode(new(yaml.Node)) != io.EOF {
-		return nil, errors.New("expected one YAML mapping")
+	if len(root.Content) != 1 || root.Content[0].Kind != kind || decoder.Decode(new(yaml.Node)) != io.EOF {
+		return nil, errors.New("expected one YAML document of the requested kind")
 	}
 	count := 0
 	var check func(*yaml.Node, int) bool
@@ -546,6 +630,13 @@ func (a *adapterInventory) nodeLocalInputs(p *adapterPlan, name string, packages
 	}
 	if n.partial {
 		a.partial(p, "qualified_package_manager_semantics")
+	}
+	if n.overrides != "" {
+		if n.overridesUnscoped {
+			a.versionCondition(p, n.overrides, "node_overrides_unevaluated")
+		} else {
+			a.packageConditions(p, n.overrides, "node_overrides_unevaluated", n.overridden)
+		}
 	}
 	if n.lifecycle && a.retain(len(name)+len("npm_lifecycle_script")+96) {
 		p.unit.Conditions = append(p.unit.Conditions, condition(name, "npm_lifecycle_script"))

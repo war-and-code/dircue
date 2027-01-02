@@ -14,21 +14,21 @@ import (
 	"testing"
 
 	upstream "github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/internal/capabilities"
-	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/internal/mapdiff"
-	"github.com/war-and-code/dircue/internal/planning"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/reportdiff"
-	"github.com/war-and-code/dircue/internal/structure"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/internal/cli"
+	"github.com/war-and-code/dircue/v2/internal/mapdiff"
+	"github.com/war-and-code/dircue/v2/internal/planning"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
+	"github.com/war-and-code/dircue/v2/internal/structure"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 const exportResourceBase = "https://dircue.invalid/schema/"
 
 func TestSchemaExportNamesAndIsolation(t *testing.T) {
-	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "map", "map-compare", "map-scope", "planning", "profile", "stats"}
+	want := []string{"assessment", "availability", "capabilities", "cli-capabilities", "comparison", "content", "declarations", "dependency-delta", "environments", "explanation", "findings", "focus", "forest", "formats", "guide", "hotspots", "languages", "lockfiles", "manifest-facts", "map", "map-compare", "map-scope", "planning", "profile", "reconciliation", "report-bindings", "snapshot", "snapshot-compare", "stats", "targets"}
 	if got := schema.Names(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("schema export allowlist: got %v, want %v", got, want)
 	}
@@ -188,6 +188,7 @@ func TestExportedSchemasMatchOriginalResourcesOffline(t *testing.T) {
 		"findings": exportCLIValue(t, "analyze", "frameworks", "--json", "--source", "directory", root),
 		"focus":    focus["focus"], "formats": base["formats"], "hotspots": hotspots,
 		"languages": exportCLIValue(t, "--json", "--source", "directory", root),
+		"snapshot":  exportCLIValue(t, "snapshot", "--source", "directory", "--metrics", "--assessment", "--projects", "--shapes", "--artifacts", "--resolution-units", root),
 		"map-scope": exportCLIValue(t, "map", "scope", "--subtree", ".", "--source", "directory", root),
 		"map-compare": func() mapdiff.Report {
 			doc := mapdoc.Document{SchemaVersion: mapdoc.SchemaVersion, Kind: "map", Status: mapdoc.CoverageComplete, Source: mapdoc.Source{Mode: "directory", Digest: &mapdoc.Digest{Algorithm: "sha256", Scope: "full_selected_tree", Value: strings.Repeat("a", 64)}}, Coverage: []mapdoc.QuestionCoverage{}, CoverageLedger: []mapdoc.CoverageLedgerEntry{}, AnalyzerCoverage: []mapdoc.AnalyzerCoverageEntry{}, AnalyzerBlindSpots: []mapdoc.AnalyzerBlindSpot{}, Nodes: []mapdoc.Node{}, Edges: []mapdoc.Edge{}}
@@ -252,6 +253,30 @@ func TestExportedSchemasMatchOriginalResourcesOffline(t *testing.T) {
 			},
 		},
 	}
+	saved := exportCLIValue(t, "snapshot", "--source", "directory", "--targets", root).(map[string]any)
+	values["targets"] = saved["targets"]
+	values["manifest-facts"] = saved["manifest_facts"]
+	pair := filepath.Join(t.TempDir(), "pair.json")
+	encoded, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pair, encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(t.TempDir(), "bom.json")
+	if err := os.WriteFile(reportPath, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"components":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	values["reconciliation"] = exportCLIValue(t, "reconcile", "--json", "--attach", "cyclonedx-json="+reportPath, pair)
+	values["report-bindings"] = []any{map[string]any{"report_sha256": strings.Repeat("a", 64)}}
+	delta := exportCLIValue(t, "compare", "--json", pair, pair).(map[string]any)
+	values["snapshot-compare"] = delta
+	units := delta["resolution_units"].(map[string]any)["units"].([]any)
+	if len(units) == 0 {
+		t.Fatal("fixture has no resolution units")
+	}
+	values["dependency-delta"] = units[0].(map[string]any)["dependency_delta"]
 	for _, name := range schema.Names() {
 		t.Run(name, func(t *testing.T) {
 			before, after := compileExportPair(t, name)
@@ -271,7 +296,7 @@ func TestExportedSchemasMatchOriginalResourcesOffline(t *testing.T) {
 				for _, row := range invalid.(map[string]any) {
 					row.(map[string]any)["unexpected_contract_field"] = true
 				}
-			case "findings":
+			case "findings", "report-bindings":
 				rows := invalid.([]any)
 				if len(rows) == 0 {
 					t.Fatal("framework fixture produced no finding")
@@ -435,6 +460,27 @@ func TestOptionalDependencySchemasPreserveUnusualSelectedFilenames(t *testing.T)
 		}
 		if err := after.Validate(value); err != nil {
 			t.Fatalf("%s exported schema: %v", name, err)
+		}
+	}
+}
+
+func TestReportBindingSchemaStrict(t *testing.T) {
+	good := []any{map[string]any{"report_sha256": strings.Repeat("a", 64), "scope": "runtime", "coverage": "complete"}}
+	before, after := compileExportPair(t, "report-bindings")
+	for _, validator := range []func(any) error{schema.ValidateReportBindings, before.Validate, after.Validate} {
+		if err := validator(good); err != nil {
+			t.Fatalf("valid binding: %v", err)
+		}
+		for _, bad := range []any{
+			[]any{good[0], good[0]},
+			[]any{map[string]any{"report_sha256": "bad"}},
+			[]any{map[string]any{"report_sha256": strings.Repeat("a", 64), "coverage": "trusted"}},
+			[]any{map[string]any{"report_sha256": strings.Repeat("a", 64), "extra": true}},
+			make([]any, 1025),
+		} {
+			if err := validator(bad); err == nil {
+				t.Fatalf("accepted invalid binding: %#v", bad)
+			}
 		}
 	}
 }

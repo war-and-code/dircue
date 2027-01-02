@@ -1,6 +1,16 @@
 {
   "units": [
     {
+      "lockfile": {
+        "manager": "pub",
+        "support": "default",
+        "state": "observed",
+        "expected_paths": [],
+        "paths": [
+          "a/pubspec.lock"
+        ],
+        "reasons": []
+      },
       "adapter_version": "pub-local-inputs-v1",
       "id": "pub:a/pubspec.yaml",
       "ecosystem": "pub",
@@ -57,6 +67,16 @@
       }
     },
     {
+      "lockfile": {
+        "manager": "pub",
+        "support": "default",
+        "state": "observed",
+        "expected_paths": [],
+        "paths": [
+          "b/pubspec.lock"
+        ],
+        "reasons": []
+      },
       "adapter_version": "pub-local-inputs-v1",
       "id": "pub:b/pubspec.yaml",
       "ecosystem": "pub",
@@ -113,6 +133,16 @@
       }
     },
     {
+      "lockfile": {
+        "manager": "pub",
+        "support": "default",
+        "state": "not_applicable",
+        "expected_paths": [],
+        "paths": [],
+        "reasons": [
+          "no_declared_dependencies"
+        ]
+      },
       "adapter_version": "pub-local-inputs-v1",
       "id": "pub:shared/pubspec.yaml",
       "ecosystem": "pub",

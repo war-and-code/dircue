@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a native release wheel offline and check its installed console command."""
+"""Install a native release wheel offline and check its console command and library API."""
 import argparse
 import hashlib
 import json
@@ -12,11 +12,12 @@ import tempfile
 
 import declarations_release_smoke as declarations
 import formats_release_smoke as formats
+import python_api_smoke as api
 import wheels
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLATION = 'isolated venv; bundled ensurepip; pip --isolated --no-index --no-deps'
-SCOPE = 'Native installed console launcher; Linux execution uses glibc. No package index, package build or publication.'
+SCOPE = 'Native installed console launcher plus Python API for v2; Linux execution uses glibc. No package index, package build or publication.'
 
 
 def require(condition, message):
@@ -30,21 +31,30 @@ def sha(data):
 
 def source_inputs():
     return {path.relative_to(ROOT).as_posix(): sha(path.read_bytes()) for path in
-            (Path(__file__).resolve(), ROOT / 'scripts/declarations_release_smoke.py', ROOT / 'scripts/wheels.py')}
+            (Path(__file__).resolve(), ROOT / 'scripts/declarations_release_smoke.py', ROOT / 'scripts/wheels.py',
+             ROOT / 'scripts/python_api_smoke.py', *(ROOT / 'python/dircue' / name for name in wheels.PACKAGE_FILES))}
 
 
-def validated_assessment_gate(smoke, version, launcher_sha256):
-    declarations.validate_receipt(smoke, version, launcher_sha256)
-    if declarations.assessment_required(version):
-        return smoke['assessment_required']
-    return None
+def api_required(version):
+    return declarations.release_tuple(version) >= (2, 0, 0)
 
 
-def validated_structure_gate(smoke, version, launcher_sha256):
-    declarations.validate_receipt(smoke, version, launcher_sha256)
-    if declarations.structure_required(version):
-        return smoke['structure_required']
-    return None
+def validate_api(proof, version):
+    require(isinstance(proof, dict) and proof.get('version') == version and
+            proof.get('source_removed_before_compare') is True and proof.get('checks') == api.CHECKS,
+            'native wheel Python API coverage differs')
+    digests = proof.get('stdout_sha256')
+    require(isinstance(digests, dict) and set(digests) == api.OUTPUTS and
+            all(declarations.valid_digest(digest) for digest in digests.values()) and
+            digests['snapshot_base'] != digests['snapshot_head'],
+            'native wheel Python API output identity differs')
+
+
+def check_launchers(commands, version, env, area):
+    for name, command in commands.items():
+        result = execute([command, '--version'], env, area)
+        if result.stdout != f'{name} {version}\n'.encode() or result.stderr:
+            raise ValueError(f'{name} launcher identity or version differs')
 
 
 def validate_receipt(receipt, version, target, core_sha256, wheel_name, wheel_sha256):
@@ -90,6 +100,10 @@ def validate_receipt(receipt, version, target, core_sha256, wheel_name, wheel_sh
             'native wheel smoke coverage differs')
     if formats.required(version):
         formats.validate_receipt(receipt.get('formats'), version, receipt['launcher_sha256'])
+    if api_required(version):
+        validate_api(receipt.get('python_api'), version)
+    else:
+        require('python_api' not in receipt, 'unexpected Python API receipt')
     return receipt
 
 
@@ -152,6 +166,16 @@ def install_wheel(wheel, target, venv, env, area):
     return python, commands
 
 
+def run_api(python, package, version, env, area):
+    for name in wheels.PACKAGE_FILES:
+        installed = package / name
+        require(installed.is_file() and not installed.is_symlink() and
+                installed.read_bytes() == (wheels.PACKAGE / name).read_bytes(),
+                'installed Python API differs from the reviewed source')
+    proof = execute([python, '-I', ROOT / 'scripts/python_api_smoke.py', version], env, area)
+    return json.loads(proof.stdout)
+
+
 def run(core, directory, target, version):
     require(target == native_platform(), 'requested wheel platform differs from the executing host')
     core, directory = core.resolve(), directory.resolve()
@@ -184,20 +208,8 @@ def run(core, directory, target, version):
         execute([python, '-E', '-s', ROOT / 'scripts/declarations_release_smoke.py',
                  '--candidate', launcher, '--version', version, '--output', smoke_file], env, area)
         smoke = json.loads(smoke_file.read_bytes())
-        require(smoke['passed'] is True and smoke['candidate_sha256'] == launcher_hash,
-                'console entrypoint smoke identity differs')
-        assessment_gate = validated_assessment_gate(smoke, version, launcher_hash)
-        structure_gate = validated_structure_gate(smoke, version, launcher_hash)
-        # Verify dirq --version exits 0 and embeds the correct version number.
-        dirq_version_result = execute([dirq_launcher, '--version'], env, area)
-        dirq_version_line = dirq_version_result.stdout.decode('utf-8', errors='replace').strip()
-        dircue_version_result = execute([launcher, '--version'], env, area)
-        dircue_version_line = dircue_version_result.stdout.decode('utf-8', errors='replace').strip()
-        # Extract the version number (last whitespace-delimited token) from each line.
-        require(dirq_version_line.split()[-1:] == dircue_version_line.split()[-1:],
-                f'dirq --version number differs from dircue --version: {dirq_version_line!r} vs {dircue_version_line!r}')
-        require(sha(Path(identity['binary']).read_bytes()) == row['binary_sha256'] and
-                sha(wheel.read_bytes()) == wheel_hash, 'wheel or installed binary changed during execution')
+        declarations.validate_receipt(smoke, version, launcher_hash)
+        check_launchers({'dircue': launcher, 'dirq': dirq_launcher}, version, env, area)
         receipt = {'schema_version': '1.0.0', 'passed': True, 'version': version,
                 'platform': target, 'wheel': wheel.name, 'wheel_sha256': wheel_hash,
                 'wheel_tag_executed': tag, 'installed_core_sha256': row['binary_sha256'],
@@ -206,15 +218,18 @@ def run(core, directory, target, version):
                 'source_removed_before_compare': smoke['source_removed_before_compare'],
                 'fixture_sha256': smoke['fixture_sha256'], 'observed_facts': smoke['observed_facts'],
                 'negative_cases': smoke['negative_cases'], 'harness_sha256': source_inputs(), 'scope': SCOPE}
-        if assessment_gate is not None:
-            receipt['assessment_required'] = assessment_gate
-        if structure_gate is not None:
-            receipt['structure_required'] = structure_gate
+        if api_required(version):
+            receipt['python_api'] = run_api(python, Path(identity['module']).resolve().parent, version, env, area)
+        for gate in ('assessment_required', 'structure_required'):
+            if gate in smoke:
+                receipt[gate] = smoke[gate]
         if formats.required(version):
             format_file = area / 'launcher-formats.json'
             execute([python, '-E', '-s', ROOT / 'scripts/formats_release_smoke.py',
                      '--candidate', launcher, '--version', version, '--output', format_file], env, area)
             receipt['formats'] = json.loads(format_file.read_bytes())
+        require(sha(Path(identity['binary']).read_bytes()) == row['binary_sha256'] and
+                sha(wheel.read_bytes()) == wheel_hash, 'wheel or installed binary changed during execution')
         return validate_receipt(receipt, version, target, row['binary_sha256'], wheel.name, wheel_hash)
 
 

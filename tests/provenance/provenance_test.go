@@ -1,6 +1,7 @@
 package provenance_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,7 +14,7 @@ import (
 
 func TestMaintainedEnrySourceMatchesProvenance(t *testing.T) {
 	root := filepath.Join("..", "..", "third_party")
-	fork := filepath.Join(root, "go-enry")
+	fork := filepath.Join(root, "..", "internal", "third_party", "go-enry")
 	data, err := os.ReadFile(filepath.Join(fork, "PROVENANCE.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +34,7 @@ func TestMaintainedEnrySourceMatchesProvenance(t *testing.T) {
 	if provenance.LinguistVersion != "9.7.0" || provenance.EnryVersion != "v2.9.6" || len(provenance.Files) == 0 || len(provenance.UpstreamFiles) == 0 {
 		t.Fatal("unexpected or empty source provenance")
 	}
-	if provenance.RuntimeModule != "github.com/war-and-code/dircue/third_party/go-enry" {
+	if provenance.RuntimeModule != "github.com/war-and-code/dircue/v2/internal/third_party/go-enry" {
 		t.Fatalf("unexpected embedded Enry import path %q", provenance.RuntimeModule)
 	}
 	check := func(filename, expected string) {
@@ -96,10 +97,34 @@ func TestRootModuleSupportsVersionedInstallShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if !strings.Contains(text, "module github.com/war-and-code/dircue\n") {
+	if !strings.Contains(text, "module github.com/war-and-code/dircue/v2\n") {
 		t.Fatal("root module path does not match the published repository")
 	}
 	if strings.Contains(text, "replace ") {
 		t.Fatal("root module still uses replace directives, which break versioned go install")
+	}
+}
+
+func TestMaintainedPatchSizes(t *testing.T) {
+	root := filepath.Join("..", "..", "third_party")
+	for fork, name := range map[string]string{"go-git": "go-git-reader-delta.patch", "go-enry": "enry-linguist-9.7.patch"} {
+		data, err := os.ReadFile(filepath.Join(root, "..", "internal", "third_party", fork, "PROVENANCE.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recorded struct {
+			Bytes int `json:"patch_bytes"`
+			Lines int `json:"patch_lines"`
+		}
+		if err := json.Unmarshal(data, &recorded); err != nil {
+			t.Fatal(err)
+		}
+		patch, err := os.ReadFile(filepath.Join(root, "patches", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recorded.Bytes != len(patch) || recorded.Lines != bytes.Count(patch, []byte{'\n'}) {
+			t.Errorf("%s patch size differs from provenance", fork)
+		}
 	}
 }

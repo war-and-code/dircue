@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/cli"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )

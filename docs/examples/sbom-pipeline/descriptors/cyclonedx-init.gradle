@@ -1,0 +1,53 @@
+// Reference Gradle init script applying cyclonedx-gradle-plugin 3.6.1
+// (requires Gradle 8.4+) without modifying repository build scripts.
+//
+// Usage (inside an isolated, pre-warmed Phase 2 offline build runner with this
+// script baked into the image at /opt/sbom/cyclonedx-init.gradle):
+//   GRADLE_RO_DEP_CACHE=/cache/gradle/caches \
+//   gradle --no-daemon --offline \
+//     --project-dir "$SCRATCH_TREE_P2/$UNIT_ROOT" \
+//     --init-script /opt/sbom/cyclonedx-init.gradle \
+//     -PcyclonedxOutput="$REPORT_PATH" \
+//     cyclonedxBom
+//
+// Pre-seed org.cyclonedx:cyclonedx-gradle-plugin:3.6.1 and subproject configurations
+// in Phase 1 with GRADLE_USER_HOME=/cache/gradle and this --init-script, remove
+// *.lock and gc.properties under /cache/gradle/caches/modules-2, and point Phase 2's
+// GRADLE_RO_DEP_CACHE at /cache/gradle/caches (the parent of modules-2).
+//
+// Note: In cyclonedx-gradle-plugin 3.6.1, configuration filters
+// (includeConfigs / skipConfigs) belong on per-project cyclonedxDirectBom
+// tasks, while the root aggregate cyclonedxBom task writes jsonOutput.
+
+initscript {
+    repositories {
+        gradlePluginPortal()
+    }
+    dependencies {
+        classpath "org.cyclonedx:cyclonedx-gradle-plugin:3.6.1"
+    }
+}
+
+rootProject {
+    allprojects { proj ->
+        proj.afterEvaluate {
+            if (!proj.plugins.hasPlugin("org.cyclonedx.bom")) {
+                proj.apply plugin: org.cyclonedx.gradle.CyclonedxPlugin
+            }
+            proj.tasks.matching { it.name == "cyclonedxDirectBom" }.configureEach {
+                schemaVersion = org.cyclonedx.Version.VERSION_16
+                includeConfigs = ["runtimeClasspath"]
+                skipConfigs = ["testRuntimeClasspath", "testCompileClasspath"]
+            }
+        }
+    }
+    afterEvaluate {
+        tasks.matching { it.name == "cyclonedxBom" }.configureEach {
+            schemaVersion = org.cyclonedx.Version.VERSION_16
+            if (rootProject.hasProperty("cyclonedxOutput")) {
+                jsonOutput = file(rootProject.property("cyclonedxOutput"))
+                xmlOutput.unsetConvention()
+            }
+        }
+    }
+}

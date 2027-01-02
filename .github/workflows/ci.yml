@@ -41,6 +41,7 @@ jobs:
         run: |
           python -m unittest discover -s tests/projects/graph -p 'test_*.py' -v
           python -m unittest discover -s tests/resources -p 'test_*.py' -v
+          python -m unittest scripts.test_resource_kernel_probe -v
           python -m unittest discover -s tests/bench -p 'test_*.py' -v
           python -m unittest discover -s tests/mutation -p 'test_*.py' -v
       - name: Test repository assessment assertion guards
@@ -89,6 +90,9 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
+      - name: Verify module requirements
+        if: runner.os == 'Linux'
+        run: go mod tidy -diff
       - run: go vet ./...
       - name: Keep network transports out of the linked binary
         run: sh scripts/check-linked-deps.sh
@@ -109,6 +113,23 @@ jobs:
       - name: Exercise shared Maven inputs and attached package reports
         if: runner.os == 'Linux'
         run: DIRCUE_CANDIDATE="$PWD/bin/dircue" python -m unittest discover -s tests/reconciliation -v
+      - name: Exercise CycloneDX pipeline and incremental harmonizer reference examples
+        env:
+          DIRCUE_CANDIDATE: ${{ github.workspace }}/bin/dircue${{ runner.os == 'Windows' && '.exe' || '' }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -W error -m unittest discover -s docs/examples/sbom-pipeline -v
+          python -W error -m unittest discover -s docs/examples/sbom-harmonizer -v
+      - name: Cross-validate CycloneDX reference examples with pinned jsonschema (Linux only)
+        if: runner.os == 'Linux'
+        env:
+          DIRCUE_CANDIDATE: ${{ github.workspace }}/bin/dircue
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -m venv "$RUNNER_TEMP/cdx-schema-venv"
+          "$RUNNER_TEMP/cdx-schema-venv/bin/pip" install --no-input "jsonschema==4.26.0" "referencing==0.37.0"
+          "$RUNNER_TEMP/cdx-schema-venv/bin/python" -W error -m unittest discover -s docs/examples/sbom-pipeline -v
+          "$RUNNER_TEMP/cdx-schema-venv/bin/python" -W error -m unittest discover -s docs/examples/sbom-harmonizer -v
       - name: Run offline core release smokes against a stamped binary
         if: runner.os == 'Linux'
         run: make release-smoke
@@ -125,7 +146,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          unformatted="$(git ls-files -z --cached --others --exclude-standard -- '*.go' ':(exclude)third_party/**' ':(exclude)**/testdata/**' ':(exclude)**/fixtures/**' | xargs -0 gofmt -l)"
+          unformatted="$(git ls-files -z --cached --others --exclude-standard -- '*.go' ':(exclude)internal/third_party/**' ':(exclude)**/testdata/**' ':(exclude)**/fixtures/**' | xargs -0 gofmt -l)"
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
       - name: staticcheck (Linux only)
         if: runner.os == 'Linux'
@@ -134,12 +155,13 @@ jobs:
           GOBIN="$RUNNER_TEMP/staticcheck" CGO_ENABLED=0 go install honnef.co/go/tools/cmd/staticcheck@v0.6.0
           # Exclude embedded upstream code: the jsonschema snapshot, third_party
           # forks and the vendored scc processor.
-          go list ./... | grep -v -E 'dircue/internal/jsonschema|/third_party/|/internal/sccprocessor' | xargs "$RUNNER_TEMP/staticcheck/staticcheck"
+          go list ./... | grep -v -E '/internal/jsonschema|/third_party/|/internal/sccprocessor' | xargs "$RUNNER_TEMP/staticcheck/staticcheck"
       - name: Coverage summary (Linux only)
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           go test -coverprofile="$RUNNER_TEMP/coverage.out" ./... -count=1 | tee "$RUNNER_TEMP/cover-run.txt"
+          python3 scripts/check_coverage_floor.py "$RUNNER_TEMP/coverage.out" | tee -a "$GITHUB_STEP_SUMMARY"
           {
             echo '## Per-package test coverage'
             echo '```'
@@ -235,6 +257,20 @@ jobs:
       - name: Forest E2E conformance (quick, POSIX only)
         if: runner.os != 'Windows'
         run: python3 tests/forest/run.py --binary bin/dircue${{ runner.os == 'Windows' && '.exe' || '' }} --quick
+
+  linux-arm64-tests:
+    needs: preflight
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Execute tests on native Linux arm64
+        run: go test ./...
 
   linguist-conformance:
     needs: preflight

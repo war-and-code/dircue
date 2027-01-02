@@ -4,17 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	git "github.com/war-and-code/dircue/third_party/go-git"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
+	git "github.com/war-and-code/dircue/v2/internal/third_party/go-git"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/object"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/cli"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/structure"
 )
 
 func projectFixture(t *testing.T) string {
@@ -29,6 +29,7 @@ func projectFixture(t *testing.T) string {
 		"app/App.cs":            "class App { static void Main() {} }\n",
 		"java/pom.xml":          `<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>app</artifactId><version>1</version><modules><module>lib</module></modules><properties><maven.compiler.release>21</maven.compiler.release></properties></project>`,
 		"java/lib/pom.xml":      `<project><parent><groupId>example</groupId><artifactId>app</artifactId><version>1</version></parent><artifactId>lib</artifactId></project>`,
+		"g/settings.gradle":     `rootProject.name = "example"`,
 		"broken/Bad.csproj":     `<Project>`,
 		"events.xml":            "<events/>\n",
 		"README.md":             "Example project inventory.\n",

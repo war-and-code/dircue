@@ -27,8 +27,8 @@ func ParsePHP(name string, content []byte) *Document {
 	} else {
 		AddDiagnostic(d, "missing-php-package-name", "composer.json has no supported static name field.")
 	}
-	if v, ok := raw["version"].(string); ok && len(v) <= MaxStringBytes {
-		d.Project.Version = v
+	if v, ok := raw["version"].(string); ok {
+		setProjectVersion(d, v)
 	}
 	// Collect require entries as declared dependencies.
 	if reqs, ok := raw["require"].(map[string]any); ok {

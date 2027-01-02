@@ -80,7 +80,7 @@
         "wall_time_ns": {
           "type": "integer",
           "minimum": 0,
-          "description": "Elapsed wall-clock time for the entire command, in nanoseconds."
+          "description": "Elapsed wall-clock time from scan start through the end of map construction, before output serialization, in nanoseconds."
         },
         "phases": {
           "type": "object",
@@ -99,15 +99,46 @@
             }
           }
         },
+        "peak_rss_bytes": {"type":"integer","minimum":0},
+        "workers": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tasks_started", "idle_ns", "max_queue_depth"],
+          "properties": {
+            "tasks_started": {"type": "integer", "minimum": 0},
+            "idle_ns": {"type": "integer", "minimum": 0},
+            "max_queue_depth": {"type": "integer", "minimum": 0}
+          }
+        },
+        "git": {
+          "description": "Git read measurements, present when the resolved source mode is git.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["object_reads", "inflaters_started", "inflated_bytes", "delta_resolutions", "delta_base_bytes_read", "pack_bytes_read", "loose_bytes_read", "index_bytes_read", "object_cache_hits", "object_cache_misses", "object_cache_puts", "active_delta_readers"],
+          "properties": {
+            "object_reads": {"type": "integer", "minimum": 0, "description": "Git blob read requests, including storage cache hits and failed lookups. Excludes metadata queries and requests served by shared worker buffers."},
+            "inflaters_started": {"type": "integer", "minimum": 0},
+            "inflated_bytes": {"type": "integer", "minimum": 0},
+            "delta_resolutions": {"type": "integer", "minimum": 0},
+            "delta_base_bytes_read": {"type": "integer", "minimum": 0},
+            "pack_bytes_read": {"type": "integer", "minimum": 0},
+            "loose_bytes_read": {"type": "integer", "minimum": 0},
+            "index_bytes_read": {"type": "integer", "minimum": 0},
+            "object_cache_hits": {"type": "integer", "minimum": 0},
+            "object_cache_misses": {"type": "integer", "minimum": 0},
+            "object_cache_puts": {"type": "integer", "minimum": 0},
+            "active_delta_readers": {"type": "integer", "minimum": 0}
+          }
+        },
         "peak_heap_inuse_bytes": {
           "type": "integer",
           "minimum": 0,
-          "description": "Peak Go heap in-use bytes observed after the scan, from runtime.ReadMemStats."
+          "description": "Maximum Go heap in-use bytes sampled at the end of scanning and map construction."
         },
         "gc_count": {
           "type": "integer",
           "minimum": 0,
-          "description": "Number of completed GC cycles during the run, from runtime.ReadMemStats."
+          "description": "Number of completed GC cycles during scanning and map construction."
         }
       }
     }

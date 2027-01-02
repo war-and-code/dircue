@@ -8,10 +8,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/capabilities"
-	"github.com/war-and-code/dircue/internal/cli"
-	"github.com/war-and-code/dircue/internal/planning"
-	"github.com/war-and-code/dircue/internal/reportdiff"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/internal/cli"
+	"github.com/war-and-code/dircue/v2/internal/planning"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
 )
 
 func TestAssessmentPlanAcceptsNewSchemaAndQualifiesPartialMeasurements(t *testing.T) {

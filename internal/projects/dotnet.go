@@ -142,8 +142,15 @@ func parseDotnet(name string, content []byte) Document {
 	updatedAspireResources := map[string]string{}
 	unknownAspireResourceUpdate := false
 	budget := dotnetBudget{remaining: dotnetMaxExpandedBytes}
+	withheldIDs := false
 	addReq := func(kind, value, condition string) {
 		value = strings.TrimSpace(value)
+		if kind == "package-reference" {
+			if id, _, _ := strings.Cut(value, "@"); strings.Contains(id, ";") {
+				withheldIDs = true
+				return
+			}
+		}
 		if value == "" || !budget.observation(len(kind)+len(value)+len(condition)+len(name)+128) {
 			return
 		}
@@ -494,6 +501,9 @@ func parseDotnet(name string, content []byte) Document {
 		}
 	}
 	visit(root, "", "")
+	if withheldIDs {
+		doc.Diagnostics = append(doc.Diagnostics, Diagnostic{Path: name, Code: "nuget-id-list-withheld", Message: "A semicolon-separated package ID list requires MSBuild item expansion and was omitted."})
+	}
 	for i := range refs {
 		if refs[i].Kind != "project-reference" {
 			continue

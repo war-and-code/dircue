@@ -94,7 +94,10 @@ func TestPipInventoryRetainsLexicalPrefix(t *testing.T) {
 }
 
 func TestMavenConfigurationPriority(t *testing.T) {
-	c, _ := New(Source{Mode: "directory"}, Options{})
+	c, err := New(Source{Mode: "directory"}, Options{MaxConfigurations: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
 	add := func(name string) {
 		t.Helper()
 		if err := c.Add(Candidate{Path: name, Read: func(context.Context, int64) ([]byte, int64, error) { return nil, 0, nil }}); err != nil {

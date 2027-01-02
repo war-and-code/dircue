@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/rules"
+	"github.com/war-and-code/dircue/v2/internal/rules"
 )
 
 // Pending candidates retain metadata and the original Git object reader only.

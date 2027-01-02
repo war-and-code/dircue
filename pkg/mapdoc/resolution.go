@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/ecosystems"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 // ResolutionFingerprintRuleSet identifies the path and content hashing format used by ResolutionDigest.
@@ -62,6 +64,7 @@ type ResolutionFingerprint struct {
 type ResolutionUnit struct {
 	MavenManagement    *MavenManagementObservation `json:"maven_management,omitempty"`
 	NuGetLinks         *NuGetLinks                 `json:"nuget_links,omitempty"`
+	Lockfile           *ResolutionLockfile         `json:"lockfile,omitempty"`
 	AdapterVersion     string                      `json:"adapter_version,omitempty"`
 	GradleDependencies []GradleDependency          `json:"gradle_dependencies,omitempty"`
 
@@ -80,10 +83,32 @@ type ResolutionUnit struct {
 	Fingerprint        ResolutionFingerprint         `json:"fingerprint"`
 }
 
-// ResolutionUnassigned records a manifest that could not be assigned to a unit and the reason.
+// ResolutionLockfile states whether the package manager of a unit supports a
+// lockfile and whether the selected source contains one. Manager can differ
+// from the ecosystem: a python unit names uv, Poetry or another tool, and is
+// "unknown" when the manifest does not identify one.
+//
+// State is "observed", "missing", "indeterminate" or "not_applicable". Only
+// "missing" says that a lockfile could exist and does not. Reasons qualify the
+// state and can grow in later releases.
+type ResolutionLockfile struct {
+	Manager string `json:"manager"`
+	// Support is "default", "opt_in", "none" or "unknown".
+	Support string `json:"support"`
+	State   string `json:"state"`
+	// ExpectedPaths lists where the manager would write an absent lockfile.
+	ExpectedPaths []string `json:"expected_paths"`
+	// Paths lists observed lockfiles. Each one is also an input of the unit.
+	Paths   []string `json:"paths"`
+	Reasons []string `json:"reasons"`
+}
+
+// ResolutionUnassigned records a manifest or lockfile outside a known unit.
+// SHA256, when present, identifies the entire file.
 type ResolutionUnassigned struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // ResolutionReport groups the observed manifests for one versioned rule set.
@@ -151,7 +176,7 @@ func normalizeResolution(r *ResolutionReport) {
 		})
 		u.GradleDependencies = slices.Compact(u.GradleDependencies)
 		slices.SortFunc(u.Conditions, func(a, b ResolutionCondition) int {
-			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State))
+			return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Code, b.Code), strings.Compare(a.State, b.State), strings.Compare(a.Package, b.Package))
 		})
 		u.Conditions = slices.Compact(u.Conditions)
 		slices.SortFunc(u.PackageSources, func(a, b PackageSource) int {
@@ -177,6 +202,11 @@ func normalizeResolution(r *ResolutionReport) {
 			return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Value, b.Value), strings.Compare(a.Reason, b.Reason))
 		})
 		u.ExternalReferences = slices.Compact(u.ExternalReferences)
+		if l := u.Lockfile; l != nil {
+			slices.Sort(l.ExpectedPaths)
+			slices.Sort(l.Paths)
+			slices.Sort(l.Reasons)
+		}
 	}
 	slices.SortFunc(r.Units, func(a, b ResolutionUnit) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(r.Unassigned, func(a, b ResolutionUnassigned) int {
@@ -214,6 +244,10 @@ func validateResolution(r *ResolutionReport) error {
 	digests := map[string]string{}
 	var namespaceDigest string
 	legacy := r.Version == resolutionrules.Version && r.RuleSet == resolutionrules.Legacy
+	unassignedPaths := make(map[string]bool, len(r.Unassigned))
+	for _, x := range r.Unassigned {
+		unassignedPaths[x.Path] = true
+	}
 	for _, u := range r.Units {
 		if u.ID == "" || ids[u.ID] || u.Ecosystem == "" || validatePath(u.Root) != nil || u.Members == nil || u.Inputs == nil || u.ReasonCodes == nil || u.Relationships == nil || u.ExternalReferences == nil {
 			return fmt.Errorf("invalid or duplicate unit")
@@ -288,7 +322,7 @@ func validateResolution(r *ResolutionReport) error {
 		}
 		var settings map[string]bool
 		for _, c := range u.Conditions {
-			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) {
+			if c.Code == "" || !resolutionFilePath(c.Path) || !slices.Contains([]string{"observed", "unevaluated", "unresolved"}, c.State) || len(c.Package) > 214 {
 				return fmt.Errorf("invalid resolution condition")
 			}
 			if u.Ecosystem == "maven" && c.Code == "maven_settings" && c.State == "observed" && path.Base(c.Path) == "settings.xml" {
@@ -313,6 +347,9 @@ func validateResolution(r *ResolutionReport) error {
 			return err
 		}
 		if err := validateNuGetLinks(u, rolesByPath); err != nil {
+			return err
+		}
+		if err := validateLockfile(u, rolesByPath, unassignedPaths); err != nil {
 			return err
 		}
 		localComplete := (r.InventoryComplete || known && !legacy) && u.Coverage.LocalInputs == "complete" && u.Coverage.LocalMembership == "complete"
@@ -387,6 +424,9 @@ func validateResolution(r *ResolutionReport) error {
 	for _, x := range r.Unassigned {
 		if !resolutionFilePath(x.Path) || owners[x.Path] || strings.TrimSpace(x.Reason) == "" {
 			return fmt.Errorf("invalid unassigned manifest")
+		}
+		if x.SHA256 != "" && (!decodeResolutionHex(x.SHA256, &digest) || digests[x.Path] != "" && digests[x.Path] != x.SHA256) {
+			return fmt.Errorf("invalid or conflicting unassigned digest")
 		}
 		owners[x.Path] = true
 	}
@@ -506,4 +546,142 @@ func namespaceKind(ecosystem, kind string) bool {
 		return kind == "cargo-dependency" || kind == "cargo-workspace-dependency"
 	}
 	return false
+}
+
+var resolutionCode = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,127}$`)
+
+// ownLock reports whether an input can be the lockfile of a unit. A role can
+// cover more than that: Gradle also locks its plugins, and an environment input
+// of a Python unit can be a settings file.
+func ownLock(p string, roles []string) bool {
+	return slices.ContainsFunc(roles, func(role string) bool {
+		switch role {
+		case "lockfile", "nested-lock":
+			return true
+		case "dependency-lock":
+			base := path.Base(p)
+			return base != "buildscript-gradle.lockfile" && base != "settings-gradle.lockfile"
+		case "environment-input":
+			return resolutionrules.Pylock(path.Base(p)) || ecosystems.NamesLock("python", p) || ecosystems.NamesLock("pixi", p)
+		}
+		return false
+	})
+}
+
+var nodeManagers = []string{"npm", "yarn", "pnpm", "bun", "rush"}
+
+// managesOther reports whether a known manager belongs to another known
+// ecosystem. Node managers share manifests, and Pixi also reads pyproject.toml.
+// A manager or ecosystem of a later release is not known here.
+func managesOther(manager, ecosystem string) bool {
+	m := ecosystems.ByID(manager)
+	switch {
+	case m == nil || m.Ecosystem == ecosystem || !ecosystems.Known(ecosystem):
+		return false
+	case slices.Contains(nodeManagers, manager):
+		return !slices.Contains(nodeManagers, ecosystem)
+	}
+	return manager != "pixi" || ecosystem != "python"
+}
+
+// hasLock reports whether a unit has a lockfile of its own beside one of its
+// members. Such a unit has something to lock, and the file is not missing. NuGet
+// units also list the lockfiles of the projects that they reference.
+func hasLock(u ResolutionUnit) bool {
+	if m := ecosystems.ByID(u.Lockfile.Manager); m == nil || u.Lockfile.Manager == "rush" || u.Ecosystem == "nuget" {
+		return false
+	}
+	dirs := map[string]bool{}
+	for _, m := range u.Members {
+		dirs[path.Dir(m)] = true
+	}
+	return slices.ContainsFunc(u.Inputs, func(in ResolutionInput) bool {
+		return in.Status != "nonregular" && slices.Contains(in.Roles, "lockfile") && dirs[path.Dir(in.Path)]
+	})
+}
+
+// lockDoubts are the reasons that contradict a missing lockfile. A reason from a
+// later release is not among them and stays valid.
+var lockDoubts = []string{
+	"adapter_limit", "ancestor_project", "ancestor_workspace_uninspected", "build_logic_uninspected", "competing_roots", "context_limit",
+	"dependencies_unknown", "expected_path_unknown", "git_subtree_ancestor_inputs_uninspected", "inventory_incomplete", "lockfile_association_unresolved",
+	"lockfile_location_configured", "lockfile_not_supported", "lockfile_settings_uninspected", "lockfile_settings_unresolved", "lockfile_uninspected",
+	"members_without_lockfile", "monorepo_tool_unevaluated", "nested_lockfiles", "no_declared_dependencies", "other_manager_lockfile",
+	"other_manager_project", "package_manager_unknown", "packages_config_lists_versions", "possible_owner_elsewhere", "root_module_unconfirmed",
+	"rush_configuration_unresolved", "several_package_managers", "unrecognized_lockfile_name", "vendored_source", "workspace_root_unobserved",
+}
+
+func hasDuplicate(values []string) bool {
+	seen := make(map[string]bool, len(values))
+	for _, v := range values {
+		if seen[v] {
+			return true
+		}
+		seen[v] = true
+	}
+	return false
+}
+
+// validateLockfile rejects observations that contradict themselves or the
+// inventory that they describe.
+func validateLockfile(u ResolutionUnit, inputs map[string][]string, unassigned map[string]bool) error {
+	l := u.Lockfile
+	if l == nil {
+		return nil
+	}
+	if !resolutionCode.MatchString(l.Manager) || l.ExpectedPaths == nil || l.Paths == nil || l.Reasons == nil || len(l.ExpectedPaths) > 4096 || len(l.Paths) > 4096 || len(l.Reasons) > 64 {
+		return fmt.Errorf("invalid lockfile observation")
+	}
+	// Every path appears once, either as expected or as observed.
+	if hasDuplicate(slices.Concat(l.ExpectedPaths, l.Paths)) || hasDuplicate(l.Reasons) {
+		return fmt.Errorf("duplicate lockfile observation")
+	}
+	for _, reason := range l.Reasons {
+		if !resolutionCode.MatchString(reason) {
+			return fmt.Errorf("invalid lockfile reason")
+		}
+	}
+	linked := map[string]bool{}
+	for _, in := range u.Inputs {
+		linked[in.Path] = in.Status == "nonregular"
+	}
+	for _, p := range l.Paths {
+		if !ownLock(p, inputs[p]) {
+			return fmt.Errorf("observed lockfile is not a lockfile input of the unit")
+		}
+		if linked[p] {
+			return fmt.Errorf("observed lockfile is not a regular file")
+		}
+	}
+	for _, p := range l.ExpectedPaths {
+		if !resolutionFilePath(p) || inputs[p] != nil && !ownLock(p, inputs[p]) {
+			return fmt.Errorf("invalid expected lockfile path")
+		}
+	}
+	if managesOther(l.Manager, u.Ecosystem) {
+		return fmt.Errorf("lockfile manager belongs to another ecosystem")
+	}
+	supported := l.Support == "default" || l.Support == "opt_in"
+	// An absent file is neither an input nor left over.
+	absent := len(l.ExpectedPaths) > 0 && !slices.ContainsFunc(l.ExpectedPaths, func(p string) bool { return inputs[p] != nil || unassigned[p] })
+	valid := false
+	switch l.State {
+	case "observed":
+		// The expected paths of an observed unit are confirmed gaps.
+		gaps := len(l.ExpectedPaths) > 0
+		valid = len(l.Paths) > 0 && l.Support != "none" && (gaps && absent && len(l.Reasons) > 0 || !gaps && !slices.Contains(l.Reasons, "members_without_lockfile"))
+	case "missing":
+		// The file is only missing when the whole inventory was read, nothing in
+		// it is the expected file and no reason leaves the answer open.
+		valid = supported && len(l.Paths) == 0 && absent && !hasLock(u) && !slices.Contains(u.ReasonCodes, "inventory_incomplete") &&
+			!slices.ContainsFunc(l.Reasons, func(reason string) bool { return slices.Contains(lockDoubts, reason) })
+	case "indeterminate":
+		valid = l.Support != "none" && len(l.Paths) == 0 && len(l.Reasons) > 0
+	case "not_applicable":
+		valid = len(l.Paths) == 0 && len(l.ExpectedPaths) == 0 && len(l.Reasons) > 0 && !hasLock(u)
+	}
+	if !valid || !supported && l.Support != "none" && l.Support != "unknown" {
+		return fmt.Errorf("inconsistent lockfile state")
+	}
+	return nil
 }

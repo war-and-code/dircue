@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"reflect"
@@ -12,14 +13,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/assessment"
-	"github.com/war-and-code/dircue/internal/environments"
-	"github.com/war-and-code/dircue/internal/explain"
-	"github.com/war-and-code/dircue/internal/focus"
-	"github.com/war-and-code/dircue/internal/jsontext"
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/assessment"
+	"github.com/war-and-code/dircue/v2/internal/environments"
+	"github.com/war-and-code/dircue/v2/internal/explain"
+	"github.com/war-and-code/dircue/v2/internal/focus"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 // Numeric tokens remain exact json.Number values. These bounds prevent the
@@ -52,21 +53,9 @@ func load(reader io.Reader, targeted bool) (*Snapshot, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	if len(data) > MaxInputBytes {
-		return nil, ErrLimit
-	}
-	if !utf8.Valid(data) || !jsontext.ValidUnicode(data) {
-		return nil, ErrInvalid
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	nodes := 0
-	value, err := readValue(d, 0, &nodes)
+	value, err := DecodeJSON(data)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil, ErrInvalid
 	}
 	object, ok := value.(map[string]any)
 	if !ok {
@@ -100,17 +89,42 @@ func load(reader io.Reader, targeted bool) (*Snapshot, error) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		return nil, ErrInvalid
 	}
-	if !validStates(result) || !validTargetedStates(result) {
+	if !ValidProfileStates(result) {
 		return nil, ErrInvalid
 	}
 	digest := sha256.Sum256(data)
 	return &Snapshot{profile: result, sha256: hex.EncodeToString(digest[:]), bytes: int64(len(data)), validated: true}, nil
 }
 
+// DecodeJSON applies the saved-report byte, Unicode, number, nesting, node
+// and duplicate-key limits before callers validate their own document schema.
+func DecodeJSON(data []byte) (any, error) {
+	if len(data) > MaxInputBytes {
+		return nil, ErrByteLimit
+	}
+	if !utf8.Valid(data) || !jsontext.ValidUnicode(data) {
+		return nil, ErrInvalid
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	nodes := 0
+	value, err := readValue(d, 0, &nodes)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, ErrInvalid
+	}
+	return value, nil
+}
+
 func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 	*nodes++
-	if depth > MaxJSONDepth || *nodes > MaxJSONNodes {
-		return nil, ErrLimit
+	if depth > MaxJSONDepth {
+		return nil, fmt.Errorf("%w (maximum depth %d)", ErrLimit, MaxJSONDepth)
+	}
+	if *nodes > MaxJSONNodes {
+		return nil, ErrNodeLimit
 	}
 	token, err := d.Token()
 	if err != nil {
@@ -118,7 +132,7 @@ func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 	}
 	if value, ok := token.(string); ok {
 		if len(value) > MaxStringBytes {
-			return nil, ErrLimit
+			return nil, fmt.Errorf("%w (maximum %d bytes per string)", ErrLimit, MaxStringBytes)
 		}
 		return value, nil
 	}
@@ -141,7 +155,7 @@ func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 			}
 			name, ok := key.(string)
 			if !ok || len(name) > MaxStringBytes {
-				return nil, ErrLimit
+				return nil, fmt.Errorf("%w (maximum %d bytes per string)", ErrLimit, MaxStringBytes)
 			}
 			if _, found := result[name]; found {
 				return nil, ErrInvalid
@@ -176,12 +190,12 @@ func readValue(d *json.Decoder, depth int, nodes *int) (any, error) {
 func boundedNumber(number json.Number) error {
 	raw := string(number)
 	if len(raw) > MaxNumberBytes {
-		return ErrLimit
+		return fmt.Errorf("%w (maximum %d bytes per number)", ErrLimit, MaxNumberBytes)
 	}
 	if i := strings.IndexAny(raw, "eE"); i >= 0 {
 		exponent, err := strconv.ParseInt(raw[i+1:], 10, 32)
 		if err != nil || exponent < -MaxNumberExponent || exponent > MaxNumberExponent {
-			return ErrLimit
+			return fmt.Errorf("%w (maximum absolute exponent %d)", ErrLimit, MaxNumberExponent)
 		}
 	}
 	return nil
@@ -324,7 +338,9 @@ func validShape(value any, typ reflect.Type) bool {
 	return false
 }
 
-func validStates(p profile.Report) bool {
+// ValidProfileStates checks cross-module contracts on a schema-validated
+// profile, whether standalone or inside a saved snapshot.
+func ValidProfileStates(p profile.Report) bool {
 	status := func(s string) bool {
 		return s == "complete" || s == "partial" || s == "skipped" || s == "not_applicable"
 	}
@@ -346,7 +362,7 @@ func validStates(p profile.Report) bool {
 	if p.Metrics != nil && (!status(p.Metrics.Status) || !sourceMode(p.Metrics.Source)) {
 		return false
 	}
-	return true
+	return validTargetedStates(p)
 }
 
 func sourceMode(mode string) bool { return mode == "git" || mode == "directory" }

@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
 import pypi_release
+import wheels
 
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -29,8 +30,16 @@ class NotReady(Exception):
     """An incomplete public view can be retried without publishing again."""
 
 
+def unique_fields(pairs):
+    # A later value must never hide a conflicting filename or digest.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate field in wheel inventory or catalog')
+    return fields
+
+
 def expected_inventory(version, raw):
-    expected = json.loads(raw)
+    expected = json.loads(raw, object_pairs_hook=unique_fields)
     names = set(pypi_release.expected_wheels(version))
     if not isinstance(expected, dict) or set(expected) != names or any(
             not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value)
@@ -70,10 +79,10 @@ def fetch_json(url):
         raise NotReady('public catalog request failed or timed out') from error
     if len(data) > MAX_RESPONSE_BYTES:
         raise ValueError('public catalog exceeded the response byte limit')
-    return json.loads(data)
+    return json.loads(data, object_pairs_hook=unique_fields)
 
 
-def validate_catalog(catalog, version, expected, simple):
+def validate_catalog(catalog, package_version, expected, simple):
     if not isinstance(catalog, dict):
         raise ValueError('public catalog is not an object')
     if simple:
@@ -83,18 +92,19 @@ def validate_catalog(catalog, version, expected, simple):
         entries = catalog.get('files')
     else:
         info = catalog.get('info')
-        if not isinstance(info, dict) or info.get('name') != 'dircue' or info.get('version') != version:
+        if not isinstance(info, dict) or info.get('name') != 'dircue' or info.get('version') != package_version:
             raise ValueError('public catalog package identity differs')
         entries = catalog.get('urls')
     if not isinstance(entries, list):
         raise ValueError('public catalog has no file list')
     found = {}
-    prefix = f'dircue-{version}-'
+    prefix = f'dircue-{package_version}-'
+    archives = (f'dircue-{package_version}.tar.gz', f'dircue-{package_version}.zip')
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get('filename'), str):
             raise ValueError('public catalog contains an invalid file entry')
         name = entry['filename']
-        if not (name.startswith(prefix) or name in (f'dircue-{version}.tar.gz', f'dircue-{version}.zip')):
+        if not (name.startswith(prefix) or name in archives):
             if simple:
                 continue  # Simple API lists all versions of the package.
             raise ValueError('version catalog contains an unexpected release file')
@@ -103,7 +113,8 @@ def validate_catalog(catalog, version, expected, simple):
         hashes = entry.get('hashes' if simple else 'digests')
         if not isinstance(hashes, dict) or hashes.get('sha256') != expected[name]:
             raise ValueError(f'public wheel hash differs: {name}')
-        if entry.get('yanked', False):
+        # The Simple API also accepts a reason string, including an empty one.
+        if entry.get('yanked', False) is not False:
             raise ValueError(f'public wheel was yanked: {name}')
         found[name] = expected[name]
     missing = sorted(set(expected) - set(found))
@@ -111,7 +122,7 @@ def validate_catalog(catalog, version, expected, simple):
         raise NotReady(f'public catalog is missing {len(missing)} verified wheel(s): ' + ', '.join(missing))
 
 
-def validate_lock(lock, version, expected):
+def validate_lock(lock, package_version, expected):
     if not isinstance(lock, dict):
         raise ValueError('lock is not an object')
     packages = lock.get('package', [])
@@ -119,7 +130,7 @@ def validate_lock(lock, version, expected):
         raise ValueError('lock has an invalid package list')
     matches = [package for package in packages
                if package.get('name') == 'dircue']
-    if len(matches) != 1 or matches[0].get('version') != version or matches[0].get('source') != {
+    if len(matches) != 1 or matches[0].get('version') != package_version or matches[0].get('source') != {
             'registry': 'https://pypi.org/simple'}:
         raise ValueError('lock does not bind the expected dircue version to public PyPI')
     found = {}
@@ -140,10 +151,12 @@ def validate_lock(lock, version, expected):
 
 
 def lock_ready(version, expected, directory, fetch=fetch_json, run=subprocess.run, sleep=time.sleep):
+    package_version = wheels.python_version(version)
+    release_url = f'https://pypi.org/pypi/dircue/{package_version}/json'
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            validate_catalog(fetch(f'https://pypi.org/pypi/dircue/{version}/json'), version, expected, False)
-            validate_catalog(fetch('https://pypi.org/simple/dircue/'), version, expected, True)
+            validate_catalog(fetch(release_url), package_version, expected, False)
+            validate_catalog(fetch('https://pypi.org/simple/dircue/'), package_version, expected, True)
             # A previous incomplete lock must not be reused on the next attempt.
             (directory / 'uv.lock').unlink(missing_ok=True)
             result = run(['uv', 'lock', '--no-cache', '--no-config',
@@ -152,7 +165,7 @@ def lock_ready(version, expected, directory, fetch=fetch_json, run=subprocess.ru
             if result.returncode:
                 raise NotReady(f'uv lock failed with exit {result.returncode}')
             with (directory / 'uv.lock').open('rb') as stream:
-                validate_lock(tomllib.load(stream), version, expected)
+                validate_lock(tomllib.load(stream), package_version, expected)
             print(f'Public catalogs and lock contain all {len(expected)} verified wheels.', flush=True)
             return
         except (NotReady, subprocess.TimeoutExpired) as error:

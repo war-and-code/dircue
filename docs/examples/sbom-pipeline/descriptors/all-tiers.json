@@ -1,0 +1,181 @@
+{
+  "version": "1.0.0",
+  "descriptors": [
+    {
+      "id": "tier1-syft-static",
+      "version": "2.0.0",
+      "tool": "syft",
+      "tool_version": "1.58.0",
+      "ecosystems": [
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "python",
+        "go",
+        "cargo",
+        "ruby",
+        "composer",
+        "pub",
+        "swift",
+        "mix",
+        "maven",
+        "gradle",
+        "nuget"
+      ],
+      "prerequisites": [
+        "local_membership",
+        "local_inputs",
+        "source_binding"
+      ],
+      "expected_coverage": "static-inventory",
+      "output_kind": "cyclonedx-json",
+      "argv": [
+        "syft",
+        "scan",
+        "dir:{unit_root}",
+        "--base-path",
+        "{source}",
+        "-o",
+        "cyclonedx-json@1.6={report}"
+      ]
+    },
+    {
+      "id": "tier15-osv-scanner-maven",
+      "version": "2.0.0",
+      "tool": "osv-scanner",
+      "tool_version": "2.8.1",
+      "ecosystems": [
+        "maven"
+      ],
+      "prerequisites": [
+        "local_membership",
+        "local_inputs",
+        "external_inputs",
+        "source_binding"
+      ],
+      "expected_coverage": "resolved-transitive-inventory",
+      "output_kind": "cyclonedx-json",
+      "argv": [
+        "osv-scanner",
+        "scan",
+        "source",
+        "--lockfile",
+        "{unit_root}/pom.xml",
+        "--format=cyclonedx-1",
+        "--all-packages",
+        "--no-call-analysis=all",
+        "--offline-vulnerabilities",
+        "--data-source=native",
+        "--x-disable-plugins=vulnmatch/osvlocal",
+        "--output-file",
+        "{report}"
+      ]
+    },
+    {
+      "id": "tier2-cyclonedx-gomod",
+      "version": "2.0.0",
+      "tool": "cyclonedx-gomod",
+      "tool_version": "1.12.0",
+      "ecosystems": [
+        "go"
+      ],
+      "prerequisites": [
+        "local_membership",
+        "local_inputs",
+        "external_inputs",
+        "source_binding"
+      ],
+      "expected_coverage": "resolved-module-graph",
+      "output_kind": "cyclonedx-json",
+      "argv": [
+        "cyclonedx-gomod",
+        "mod",
+        "-json",
+        "-output-version",
+        "1.6",
+        "-noserial",
+        "-notimestamp",
+        "-output",
+        "{report}",
+        "{unit_root}"
+      ]
+    },
+    {
+      "id": "tier2-cyclonedx-maven-plugin",
+      "version": "2.0.0",
+      "tool": "cyclonedx-maven-plugin",
+      "tool_version": "2.9.3",
+      "ecosystems": [
+        "maven"
+      ],
+      "prerequisites": [
+        "local_membership",
+        "local_inputs",
+        "external_inputs",
+        "source_binding"
+      ],
+      "expected_coverage": "resolved-build-graph",
+      "output_kind": "cyclonedx-json",
+      "argv": [
+        "mvn",
+        "--batch-mode",
+        "--offline",
+        "-Dmaven.repo.local=/cache/m2",
+        "--file",
+        "{unit_root}/pom.xml",
+        "org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom",
+        "-DoutputFormat=json",
+        "-DoutputDirectory={report}",
+        "-DoutputName=bom",
+        "-DschemaVersion=1.6",
+        "-DincludeCompileScope=true",
+        "-DincludeRuntimeScope=true",
+        "-DincludeProvidedScope=false",
+        "-DincludeTestScope=false",
+        "-DincludeSystemScope=false",
+        "-DoutputReactorProjects=false",
+        "-Dcyclonedx.skipNotDeployed=false",
+        "-Dcyclonedx.skipAttach=true"
+      ]
+    },
+    {
+      "id": "tier2-cdxgen-build",
+      "version": "2.0.0",
+      "tool": "cdxgen",
+      "tool_version": "13.12.0",
+      "ecosystems": [
+        "maven",
+        "gradle",
+        "nuget",
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "python",
+        "go",
+        "cargo",
+        "composer"
+      ],
+      "prerequisites": [
+        "local_membership",
+        "local_inputs",
+        "external_inputs",
+        "source_binding"
+      ],
+      "expected_coverage": "build-aware-best-effort",
+      "output_kind": "cyclonedx-json",
+      "argv": [
+        "cdxgen",
+        "--no-recurse",
+        "--install-deps",
+        "--fail-on-error",
+        "--spec-version",
+        "1.6",
+        "--output",
+        "{report}",
+        "{unit_root}"
+      ]
+    }
+  ]
+}

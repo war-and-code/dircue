@@ -4,13 +4,20 @@ import (
 	"path"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
 )
 
 func (a *adapterInventory) pythonPlans() []*adapterPlan {
 	plans := []*adapterPlan{}
 	a.python = make(map[string]pythonManifest)
+	// Named locks such as pylock.dev.toml have no fixed path to look up.
+	a.pylocks = map[string][]string{}
+	for _, name := range a.paths {
+		if base := path.Base(name); base != "pylock.toml" && resolutionrules.Pylock(base) {
+			a.pylocks[path.Dir(name)] = append(a.pylocks[path.Dir(name)], base)
+		}
+	}
 	parents := map[string][]*adapterPlan{}
 	uncertain := map[string]bool{}
 	// A uv workspace groups only explicitly listed selected pyprojects. Other
@@ -125,6 +132,7 @@ func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 	if path.Base(name) == "Pipfile" {
 		bases = []string{"Pipfile.lock"}
 	} else {
+		bases = append(bases, a.pylocks[dir]...)
 		a.pythonBuildInputs(p, name)
 	}
 	for _, base := range bases {
@@ -132,17 +140,30 @@ func (a *adapterInventory) pythonAdjacent(p *adapterPlan, name string) {
 			return
 		}
 		target := path.Join(dir, base)
-		if _, ok := a.files[target]; !ok || !a.add(p, target, "environment-input") {
+		if !a.has(target) {
 			continue
 		}
-		if strings.HasSuffix(base, ".lock") && name != p.unit.Members[0] {
+		if (strings.HasSuffix(base, ".lock") || resolutionrules.Pylock(base)) && name != p.unit.Members[0] {
 			a.partial(p, "nested_lock_ownership")
 		}
-		if base == "pdm.lock" || base == "pylock.toml" {
+		if !a.add(p, target, "environment-input") {
+			continue
+		}
+		if base == "pdm.lock" || resolutionrules.Pylock(base) {
 			a.partial(p, "unsupported_python_lockfile")
 		}
 		if base == "uv.toml" {
-			a.partial(p, "unsupported_python_environment_syntax")
+			// We don't model all uv settings. Only version-affecting keys
+			// (or an unreadable configuration) also prevent direct matches.
+			f := a.files[target]
+			cfg, err := declarations.ValidateTOML(f.Data)
+			if f.Status != "complete" || err != nil || cfg["override-dependencies"] != nil ||
+				cfg["constraint-dependencies"] != nil || cfg["exclude-dependencies"] != nil ||
+				cfg["sources"] != nil || cfg["dependency-metadata"] != nil {
+				a.versionCondition(p, target, "unsupported_python_environment_syntax")
+			} else {
+				a.partial(p, "unsupported_python_environment_syntax")
+			}
 		}
 		if reason := a.files[target].lockReason; reason != "" {
 			a.partial(p, reason)
@@ -196,6 +217,18 @@ func (a *adapterInventory) pythonInputs(p *adapterPlan, name string, active map[
 	}
 	if base == "setup.py" {
 		a.partial(p, "python_setup_unevaluated")
+	}
+	if info.Overrides {
+		a.versionCondition(p, name, "uv_override_dependencies_unevaluated")
+	}
+	if info.Constraints {
+		a.versionCondition(p, name, "uv_constraint_dependencies_unevaluated")
+	}
+	if info.ExcludesDependencies {
+		a.versionCondition(p, name, "uv_exclude_dependencies_unevaluated")
+	}
+	if info.Sources {
+		a.versionCondition(p, name, "uv_sources_unevaluated")
 	}
 	if info.ConditionalSource {
 		a.partial(p, "conditional_uv_source")

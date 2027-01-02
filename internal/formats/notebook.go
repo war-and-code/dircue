@@ -6,7 +6,7 @@ import (
 	"mime"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
 )
 
 // Count only complete, duplicate-free notebook observations. Never retain cell

@@ -571,7 +571,10 @@ func TestRegistryConfigurationPathSelection(t *testing.T) {
 }
 func TestDeterministicSelectionAndAncestorCandidates(t *testing.T) {
 	build := func(reverse bool) *Report {
-		c := newCollector(t)
+		c, err := New(Source{Mode: "directory"}, Options{MaxConfigurations: 64})
+		if err != nil {
+			t.Fatal(err)
+		}
 		calls := 0
 		for j := range 70 {
 			i := j

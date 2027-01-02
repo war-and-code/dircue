@@ -53,8 +53,6 @@ The Aspire candidate is a `Program.cs` directly inside a directory named `AppHos
 
 A separate bounded context check withholds the AppHost declaration when selected helper sources or project declarations expose a project-wide alias for `Projects` or `DistributedApplication`. Its source scope includes nested directories beneath the AppHost, even if a nested project file exists: the SDK's default compile glob can include those sources. An incomplete, oversized or unsupported-encoding context file also withholds the declaration. Coverage reasons distinguish `aspire_global_alias`, `aspire_alias_context_incomplete` and `aspire_alias_context_limit`. This guard does not resolve general cross-file C# symbols, evaluate compile inclusion/exclusion or imported MSBuild properties/targets, compile C#, or determine Aspire runtime behavior. Previously emitted name-only links can disappear when these corroborating declarations are absent; retained relationships keep their existing edge IDs as their evidence is strengthened.
 
-Deployment references strip URL user information, query strings and fragments from supported remote sources, including URLs embedded in names, image references and evidence. Terraform module sources can retain a Git revision in `ref`, and build contexts can retain a Git revision after `#`. Remote build contexts are external. Ambiguous sources and GitLab include inputs use `[value-withheld]` and the qualification `withheld_value`. Maven WAR and EAR names derived from withheld versions or properties retain their extension and have `qualified` coverage. Treat reports as sensitive because they still contain project names, paths and other metadata.
-
 The deployable observer is version 1.3.0. Fixed ceilings are visible in `dircue map settings --json`: Procfile lines are limited to 8,192 bytes and 512 process declarations; its selected Python/JavaScript target inventory is limited to 65,536 paths or 4 MiB of path bytes. An exhausted inventory suppresses target binding and records a limit rather than guessing from the retained prefix. Aspire parsing accepts at most 32,768 tokens per file, 64 nested interpolation levels and 2,048 direct project-call observations. Its alias context has a separate budget of 512 files, 256 KiB per file and 4 MiB per AppHost subtree. Shared file, byte and reference budgets also apply. None of these observations runs inspected code.
 
 Paths are clean, root-relative paths. Node and edge IDs are deterministic hash-based identities derived from their kind, paths, and discriminator. They can be compared across maps of the same logical content, but an ID is not a content checksum.
@@ -213,7 +211,9 @@ See [scoped inputs](SCOPED_INPUTS.md), [history and caching](FACT_CACHE_HISTORY.
 
 The `fast` preset was removed after a three-run scan of the pinned 21-repository corpus on one Apple Silicon host showed no consistent or material aggregate speed improvement: it took 18.64–18.83 seconds versus 18.64–18.98 seconds for `balanced`, while its maximum observed RSS was 638–669 MiB versus 596–608 MiB. The `low-memory` preset took 25.75–26.08 seconds and reduced maximum observed RSS to 274–323 MiB on that corpus. These are host-specific observations, not performance guarantees. Custom worker and cache values remain available through `--set` when you want to test another tradeoff locally.
 
-`--cpu-limit` scopes `GOMAXPROCS` to the map command. `--memory-limit` scopes Go's soft memory limit to the command. A value of zero inherits the process setting. These controls preserve the map answer and are restored before an embedded caller regains control. They are cooperative preferences: neither is a hard CPU quota or RSS ceiling, and they do not constrain child processes, native allocations, memory-mapped files, or operating-system caches. `GOMEMLIMIT` remains an inherited cooperative default when no explicit memory limit is supplied. Use operating-system or container controls when a workload requires enforced CPU, memory, or wall-time bounds.
+By default, `--cpu-limit` scopes `GOMAXPROCS` to the map command and `--memory-limit` scopes Go's soft memory limit. A value of zero inherits the process setting. Both `--cpu-limit 0.5` and `--set runtime.cpu=0.5` request half a CPU. Go rounds fractional CPU values up for `GOMAXPROCS`. These cooperative controls do not impose a hard CPU quota or RSS ceiling and do not constrain child processes, native allocations, memory-mapped files, or operating-system caches. The runtime settings are restored when the command returns, but they are process-wide while it runs; embedding callers should not change them concurrently. `GOMEMLIMIT` remains the inherited default when no explicit memory limit is supplied.
+
+For a single map on Linux, `--enforce-limits --cgroup-parent PATH` requests a delegated cgroup v2 child with the nonzero limits supplied by the CPU and memory flags. `--strict-limits` implies enforcement and fails instead of falling back. Without strict mode, unavailable enforcement produces a warning and uses cooperative limits. Opt-in map JSON records the selected backend in `resource_enforcement` and in the CLI effective settings. The limits, cleanup, measurements and failure cases are described in [OS budgets and diagnostics](OS_BUDGETS_AND_DIAGNOSTICS.md).
 
 ### Fixed bounds
 
@@ -222,6 +222,13 @@ The `fast` preset was removed after a three-run scan of the pinned 21-repository
 These bounds protect parser work and report size. They are separate from a memory ceiling: transient Git delta readers, for example, are outside the retained-reader count. Fixed entries cannot be changed through `--set`. Cooperative CPU, memory, worker and cache choices preserve semantic answers with the same analysis budgets. Presets that alter content or inventory limits may change retained evidence and must disclose their omissions.
 
 ## Caller-supplied unit routing descriptors
+
+Both built-in and descriptor routes accept a saved v2 snapshot directly.
+For example, run `dircue map route --json snapshot.json`. The command validates
+the entire [snapshot](SNAPSHOT.md) under the saved snapshot limits, then reads
+its map offline. Include `--resolution-units` when capturing a snapshot for
+unit proposals. Each built-in JSON plan for a snapshot includes `report_sha256`.
+Whitespace changes in the envelope change that binding even if the map is identical.
 
 `map route` keeps its built-in routes unless you pass `--descriptor`. The aggregate `plan` command is unchanged. To try the [example descriptor](examples/unit-route-descriptor-v1.json) from a dircue checkout, point the first command at a project and save the map outside the inspected tree.
 
@@ -232,7 +239,7 @@ dircue map route --descriptor docs/examples/unit-route-descriptor-v1.json --json
 
 The example describes a fictional analyzer for npm and NuGet. A matching npm workspace produces one proposal for the workspace, even when it has several members. Two NuGet projects sharing a central props file still produce separate proposals. A Maven unit returns `not_applicable` with this descriptor when the full set of pairs fits the output limit. To exercise the mixed example offline, run `python3 -m unittest discover -s tests/reconciliation -v`.
 
-Each `unit_routes` result pairs one descriptor with one unit. It carries the SHA-256 of the exact saved map bytes and the entire descriptor file, descriptor ID and version, unit ID and root, and the complete input fingerprint when available. `expected_coverage` comes from the caller. `observed_coverage` stays `unknown` and `executable` is always false.
+Each `unit_routes` result pairs one descriptor with one unit. It carries the SHA-256 of the exact saved map or snapshot bytes and the entire descriptor file, descriptor ID and version, unit ID and root, and the complete input fingerprint when available. `expected_coverage` comes from the caller. `observed_coverage` stays `unknown` and `executable` is always false.
 
 | State | Meaning |
 | --- | --- |
@@ -454,7 +461,11 @@ The following directories are recognized and summarized rather than scanned entr
 
 ### Credential stripping
 
-Remote URLs are stripped of credentials before they appear in any output. HTTPS user-info (`user:token@host` → `host`) and SCP-style user prefixes (`git@host:path` → `host:path`) are removed. Query strings and fragments are dropped. A canary embedded in a remote URL will not appear in the forest document.
+Forest remote URLs omit HTTPS user information (`user:token@host` becomes `host`), SCP-style user prefixes (`git@host:path` becomes `host:path`), query strings and fragments.
+
+Maps and snapshots also screen deployment sources, including URLs embedded in names, image references and evidence. Terraform module sources can retain a Git revision in `ref`. Build contexts can retain a Git revision after `#`. Remote build contexts are `external`.
+
+Ambiguous sources, GitLab include inputs and credential-like Helm versions use `[value-withheld]` and the qualification `withheld_value`. If a Maven WAR or EAR name depends on a withheld version or property, the archive keeps its extension and reports partial coverage. Reports still contain project names, paths and other potentially sensitive metadata. Review them before sharing.
 
 ### Identity resolution
 

@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/environments"
+	"github.com/war-and-code/dircue/v2/internal/environments"
 )
 
 func toolchainDeclaration(report *environments.Report, sourcePath string) (environments.ToolchainDeclaration, bool) {

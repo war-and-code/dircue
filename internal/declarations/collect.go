@@ -12,8 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/jsonorder"
-	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/jsonorder"
+	"github.com/war-and-code/dircue/v2/internal/projects"
 )
 
 const MaxInventoryPaths = 200000

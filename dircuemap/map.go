@@ -10,19 +10,19 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/deployables"
-	"github.com/war-and-code/dircue/internal/detectors"
-	"github.com/war-and-code/dircue/internal/factcache"
-	"github.com/war-and-code/dircue/internal/intentmap"
-	"github.com/war-and-code/dircue/internal/mainframe"
-	"github.com/war-and-code/dircue/internal/mapbuild"
-	"github.com/war-and-code/dircue/internal/maphooks"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/internal/resolution"
-	"github.com/war-and-code/dircue/internal/scanner"
-	"github.com/war-and-code/dircue/internal/treehash"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/deployables"
+	"github.com/war-and-code/dircue/v2/internal/detectors"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/intentmap"
+	"github.com/war-and-code/dircue/v2/internal/mainframe"
+	"github.com/war-and-code/dircue/v2/internal/mapbuild"
+	"github.com/war-and-code/dircue/v2/internal/maphooks"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
+	"github.com/war-and-code/dircue/v2/internal/scanner"
+	"github.com/war-and-code/dircue/v2/internal/treehash"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // Options controls source selection and resource bounds. Start with
@@ -74,10 +74,10 @@ func DefaultOptions() Options {
 // cancellation; errors wrap underlying scan or filesystem errors where possible.
 // No inspected content is executed. Provider attachments are a CLI-only feature.
 func Build(ctx context.Context, path string, opts Options) (mapdoc.Document, error) {
-	return build(ctx, path, opts, nil)
+	return build(ctx, path, opts, nil, nil)
 }
 
-func build(ctx context.Context, path string, opts Options, scope *scopeScan) (mapdoc.Document, error) {
+func build(ctx context.Context, path string, opts Options, scope *scopeScan, request *snapshotRequest) (mapdoc.Document, error) {
 	if err := ctx.Err(); err != nil {
 		return mapdoc.Document{}, err
 	}
@@ -178,6 +178,21 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan) (ma
 	if opts.DigestFormat != "sha1" && opts.DigestFormat != "sha256" {
 		return mapdoc.Document{}, fmt.Errorf("invalid digest format %q", opts.DigestFormat)
 	}
+	scanOpts := scanner.Options{
+		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
+		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes, GitSharedReadBytes: opts.GitSharedReadBytes,
+		SummarizeTrees: !opts.DisableTreeSummary, PortablePaths: true, Discovery: true, Declarations: true, ResolutionOnly: scope != nil,
+		Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
+	}
+	if request != nil {
+		if err := request.configure(&scanOpts); err != nil {
+			return mapdoc.Document{}, err
+		}
+	}
+	cacheDir, err := ValidateCacheDir(path, opts.CacheDir)
+	if err != nil {
+		return mapdoc.Document{}, err
+	}
 	if st, err := os.Stat(path); err != nil {
 		return mapdoc.Document{}, err
 	} else if !st.IsDir() {
@@ -209,16 +224,6 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan) (ma
 	var deploy *deployables.Collector
 	var intent *intentmap.Detector
 	var mainframeCollector *mainframe.Collector
-	cacheDir, err := ValidateCacheDir(path, opts.CacheDir)
-	if err != nil {
-		return mapdoc.Document{}, err
-	}
-	scanOpts := scanner.Options{
-		Source: opts.Source, Revision: opts.Revision, Tree: opts.Tree, ErrorPolicy: scanner.ErrorPolicy(opts.ErrorPolicy),
-		Workers: opts.Workers, MaxTreeSize: opts.MaxFiles, MaxFileBytes: opts.MaxFileBytes, GitObjectCacheBytes: opts.GitCacheBytes, GitSharedReadBytes: opts.GitSharedReadBytes,
-		SummarizeTrees: !opts.DisableTreeSummary, PortablePaths: true, Discovery: true, Declarations: true, ResolutionOnly: scope != nil,
-		Registries: true, NamespaceRules: rules, RegistryMaxConfigurations: opts.RegistryMaxConfigurations, DeclarationMaxDocuments: opts.DeclarationMaxDocuments, DeclarationMaxInputBytes: opts.DeclarationMaxInputBytes, ResolutionUnits: opts.ResolutionUnits, ResolutionWork: opts.ResolutionWork, ResolutionMaxFiles: opts.ResolutionMaxFiles, ResolutionMaxBytes: opts.ResolutionMaxBytes, ResolutionLockfileBytes: opts.ResolutionLockfileBytes,
-	}
 	if scope != nil {
 		scope.observeEntries(&scanOpts)
 	} else {
@@ -236,11 +241,15 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan) (ma
 		if instrumentation.CountLines && scope == nil {
 			scanOpts.Metrics = &scanner.MetricsOptions{}
 		}
+		scanOpts.GitReadMetrics = instrumentation.GitMetrics
 	}
 	scanOpts.FactCache = store.ForDir(cacheDir)
 	report, err := scanner.Scan(ctx, path, scanOpts)
 	if err != nil {
 		return mapdoc.Document{}, err
+	}
+	if request != nil {
+		request.report.Profile = report
 	}
 	if instrumentation != nil && instrumentation.AfterScan != nil {
 		if hookErr := instrumentation.AfterScan(report); hookErr != nil {
@@ -273,6 +282,13 @@ func build(ctx context.Context, path string, opts Options, scope *scopeScan) (ma
 		}
 		if digestErr != nil {
 			return mapdoc.Document{}, digestErr
+		}
+		// A separate walk can observe different bytes in a live directory,
+		// even when every selected file retains its size. The digest describes
+		// that walk alone and cannot establish atomic cross-section identity.
+		if request != nil && digest != nil {
+			binding.Status = mapdoc.CoveragePartial
+			binding.Reasons = append(binding.Reasons, "live_directory_not_atomic")
 		}
 		buildOpts.SourceDigest, buildOpts.SourceBinding = digest, binding
 	}

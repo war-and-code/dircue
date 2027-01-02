@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
 )
 
 func TestNuGetDetailTruncationPreservesUTF8AndBounds(t *testing.T) {
@@ -710,5 +710,88 @@ func TestNuGetLockPathThatCannotBeReported(t *testing.T) {
 		if c.AssociationState != "indeterminate" || !strings.Contains(string(text), want) || strings.Contains(string(text), "CANARY") {
 			t.Errorf("%.60s: %.600s", value, text)
 		}
+	}
+}
+
+// Properties can complete a credential or repeat a name past the limit, so the
+// expanded value has to pass the same checks as a literal one.
+func TestNuGetLockPathIsCheckedAfterExpansion(t *testing.T) {
+	long := strings.Repeat("A", 100) + ".csproj"
+	for _, c := range []struct{ manifest, value, want string }{
+		{long, strings.Repeat("$(MSBuildProjectName)", 90) + ".lock.json", "longer than a report can hold"},
+		{"src/" + long, strings.Repeat("$(msbuildprojectfile)", 90) + "$(X)", "longer than a report can hold"},
+		{"token.csproj", "$(MSBuildProjectName)=CANARY.lock.json", "withheld"},
+		{"token.csproj", "$(MSBuildProjectName)=CANARY$(X).lock.json", "withheld"},
+		{"src/auth.csproj", "$(MSBuildProjectFile)/../$(MSBuildProjectName)=CANARY", "withheld"},
+		{"src/token/App.csproj", "$(MSBuildProjectDirectory)=CANARY.lock.json", "withheld"},
+		{"token.csproj", "$(MSBuildProjectName).lock.json", ""},
+		{long, strings.Repeat("$(MSBuildProjectName)", 2) + ".lock.json", ""},
+	} {
+		record := nugetRecord(path.Dir(c.manifest), c.manifest, declarations.Requirement{Kind: "package-reference", Value: "A@1.0", State: "declared"})
+		r, err := Analyze(context.Background(), testInput([]declarations.ProjectRecord{record}, map[string]string{
+			c.manifest: `<Project><PropertyGroup><NuGetLockFilePath>` + c.value + `</NuGetLockFilePath></PropertyGroup>` + pkgA + `</Project>`,
+		}, true), Limits{})
+		if err != nil {
+			t.Errorf("%.60s: %v", c.value, err)
+			continue
+		}
+		text, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := "indeterminate"
+		if c.want == "" {
+			state = "missing"
+		}
+		if r.Contexts[0].AssociationState != state || !strings.Contains(string(text), c.want) || strings.Contains(string(text), "CANARY") {
+			t.Errorf("%.60s: %.600s", c.value, text)
+		}
+	}
+}
+
+// Only the snapshot root is ".". A directory such as .src keeps its dot.
+func TestNuGetDotDirectoryKeepsItsName(t *testing.T) {
+	const lock = `{"version":1,"dependencies":{"net8.0":{"A":{"type":"Direct"}}}}`
+	project := func(body string) string { return `<Project>` + body + pkgA + `</Project>` }
+	path := func(value string) string {
+		return `<PropertyGroup><NuGetLockFilePath>` + value + `</NuGetLockFilePath></PropertyGroup>`
+	}
+	record := nugetRecord(".src", ".src/App.csproj", declarations.Requirement{Kind: "package-reference", Value: "A@1.0", State: "declared"})
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"project directory":   {map[string]string{".src/App.csproj": project(path("$(MSBuildProjectDirectory)/a.lock.json"))}, ".src/a.lock.json"},
+		"this file directory": {map[string]string{".src/App.csproj": project(path("$(MSBuildThisFileDirectory)a.lock.json"))}, ".src/a.lock.json"},
+		"imported directory": {map[string]string{".src/App.csproj": project(`<Import Project="$(MSBuildProjectDirectory)/../.build/l.props" />`),
+			".build/l.props": `<Project>` + path("$(MSBuildThisFileDirectory)a.lock.json") + `</Project>`, "build/l.props": `<Project>` + path("other.lock.json") + `</Project>`}, ".build/a.lock.json"},
+	} {
+		for _, files := range []map[string]string{{}, {c.want: lock}} {
+			for p, text := range c.files {
+				files[p] = text
+			}
+			state := "missing"
+			if files[c.want] != "" {
+				state = "observed"
+			}
+			files[c.want[1:]] = lock // The same path without the dot.
+			r, err := Analyze(context.Background(), testInput([]declarations.ProjectRecord{record}, files, true), Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Contexts[0]; got.AssociationState != state || state == "observed" && got.LockfilePath != c.want {
+				t.Errorf("%s: %s %s, want %s %s", name, got.AssociationState, got.LockfilePath, state, c.want)
+			}
+		}
+	}
+	// An unexpanded part becomes a wildcard below the same directory.
+	r, err := Analyze(context.Background(), testInput([]declarations.ProjectRecord{record}, map[string]string{
+		".src/App.csproj": project(path("$(MSBuildProjectDirectory)/$(X).lock.json")), "src/a.lock.json": lock, ".src/b.lock.json": lock,
+	}, true), Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Contexts[0].NuGetEvidence.CandidatePaths; !slices.Equal(got, []string{".src/b.lock.json"}) {
+		t.Errorf("wildcard candidates %v", got)
 	}
 }

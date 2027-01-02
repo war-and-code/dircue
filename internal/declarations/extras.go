@@ -28,8 +28,8 @@ func ParseJulia(name string, content []byte) *Document {
 	} else {
 		AddDiagnostic(d, "missing-julia-project-name", "Project.toml has no supported static name field.")
 	}
-	if v, ok := raw["version"].(string); ok && len(v) <= MaxStringBytes {
-		d.Project.Version = v
+	if v, ok := raw["version"].(string); ok {
+		setProjectVersion(d, v)
 	}
 	return d
 }
@@ -58,10 +58,7 @@ func ParseR(name string, content []byte) *Document {
 		AddDiagnostic(d, "missing-r-package-name", "DESCRIPTION has no supported Package: field.")
 	}
 	if m := rVersionRE.FindSubmatch(content); m != nil {
-		ver := strings.TrimSpace(string(m[1]))
-		if len(ver) <= MaxStringBytes {
-			d.Project.Version = ver
-		}
+		setProjectVersion(d, strings.TrimSpace(string(m[1])))
 	}
 	return d
 }

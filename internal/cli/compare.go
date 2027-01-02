@@ -9,16 +9,18 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/war-and-code/dircue/internal/reportdiff"
+	"github.com/war-and-code/dircue/v2/dircuemap"
+	"github.com/war-and-code/dircue/v2/internal/reportdiff"
 )
 
 func newCompareCommand(opts *options) *cobra.Command {
 	n := opts.displayName
+	var markdown bool
 	command := &cobra.Command{
 		Use:     "compare <base.json> <head.json>",
-		Short:   "Compare two saved profiles without rescanning their sources",
-		Long:    "Compare explicitly selected aggregate " + n + " JSON reports. Compatibility is checked per module; missing provenance and partial coverage limit conclusions. Evidence paths are never opened. Successful comparisons return zero even when observations differ.",
-		Example: "  " + n + " compare base.json head.json --json\n  " + n + " analyze discovery --json /checkout > profile.json",
+		Short:   "Compare two saved snapshots or profiles offline",
+		Long:    "Compare two saved snapshots for local dependency, target and context changes, or two aggregate profiles for module changes. Snapshot output defaults to Markdown. Missing observations limit coverage. Evidence paths are never opened. Successful comparisons return zero even when observations differ.",
+		Example: "  " + n + " compare base.json head.json --json\n  " + n + " compare base.snapshot.json head.snapshot.json --markdown",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 2 {
 				return fmt.Errorf("compare requires two saved aggregate reports; use: %s compare base.json head.json --json", n)
@@ -26,6 +28,9 @@ func newCompareCommand(opts *options) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.json && markdown {
+				return fmt.Errorf("--json and --markdown are mutually exclusive")
+			}
 			for _, flag := range analysisFlagNames {
 				if cmd.Flags().Changed(flag) {
 					return fmt.Errorf("--%s does not apply to saved-report comparison; set scan options when creating a report with %s analyze discovery --json /checkout", flag, n)
@@ -45,7 +50,26 @@ func newCompareCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			report, err := reportdiff.Compare(base, head)
+			if base.snapshot != nil || head.snapshot != nil {
+				if base.snapshot == nil || head.snapshot == nil {
+					return fmt.Errorf("compare requires two snapshots or two aggregate profiles")
+				}
+				result, err := dircuemap.CompareSnapshots(base.snapshot, head.snapshot)
+				if err != nil {
+					return err
+				}
+				if err := cmd.Context().Err(); err != nil {
+					return err
+				}
+				if opts.json {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+				}
+				return writeSnapshotMarkdown(cmd.OutOrStdout(), result)
+			}
+			if markdown {
+				return fmt.Errorf("--markdown requires two saved snapshots")
+			}
+			report, err := reportdiff.Compare(base.profile, head.profile)
 			if err != nil {
 				return err
 			}
@@ -58,11 +82,17 @@ func newCompareCommand(opts *options) *cobra.Command {
 			return writeComparison(cmd.OutOrStdout(), report)
 		},
 	}
+	command.Flags().BoolVar(&markdown, "markdown", false, "Render a saved snapshot comparison as Markdown (default for snapshots)")
 	setSavedReportHelp(command)
 	return command
 }
 
-func loadComparisonFile(path, role, displayName string) (*reportdiff.Snapshot, error) {
+type comparisonInput struct {
+	profile  *reportdiff.Snapshot
+	snapshot []byte
+}
+
+func loadComparisonFile(path, role, displayName string) (*comparisonInput, error) {
 	file, err := openInputFile(path, role+" report")
 	if err != nil {
 		return nil, &diagnosticError{message: savedReportOpenErrorMessage(displayName, role+" report"), cause: err}
@@ -73,20 +103,26 @@ func loadComparisonFile(path, role, displayName string) (*reportdiff.Snapshot, e
 		return nil, fmt.Errorf("%s report must be a readable regular file", role)
 	}
 	if opened.Size() > reportdiff.MaxInputBytes {
-		return nil, fmt.Errorf("%s report: %w", role, reportdiff.ErrLimit)
+		return nil, fmt.Errorf("%s report: %w", role, reportdiff.ErrByteLimit)
 	}
 	data, err := io.ReadAll(io.LimitReader(file, reportdiff.MaxInputBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read %s report: %w", role, err)
 	}
-	if documentKind(data) == "map" {
+	if len(data) > reportdiff.MaxInputBytes {
+		return nil, fmt.Errorf("%s report: %w", role, reportdiff.ErrByteLimit)
+	}
+	switch documentKind(data) {
+	case "snapshot":
+		return &comparisonInput{snapshot: data}, nil
+	case "map":
 		return nil, fmt.Errorf("%s report is a map document (kind: \"map\"); use: %s map compare", role, displayName)
 	}
 	snapshot, err := reportdiff.Load(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("%s report: %w", role, err)
 	}
-	return snapshot, nil
+	return &comparisonInput{profile: snapshot}, nil
 }
 
 // documentKind peeks at the top-level "kind" string of a JSON document without

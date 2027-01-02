@@ -49,6 +49,27 @@ var guideJSON []byte
 //go:embed forest.schema.json
 var forestJSON []byte
 
+//go:embed snapshot.schema.json
+var snapshotJSON []byte
+
+//go:embed dependency-delta.schema.json
+var dependencyDeltaJSON []byte
+
+//go:embed targets.schema.json
+var targetsJSON []byte
+
+//go:embed manifest-facts.schema.json
+var manifestFactsJSON []byte
+
+//go:embed snapshot-compare.schema.json
+var snapshotCompareJSON []byte
+
+//go:embed reconciliation.schema.json
+var reconciliationJSON []byte
+
+//go:embed report-bindings.schema.json
+var reportBindingsJSON []byte
+
 //go:embed stats.schema.json
 var statsJSON []byte
 
@@ -57,6 +78,12 @@ const resourceBase = "https://dircue.invalid/schema/"
 // The explicit registry is also the export allowlist. In particular, a name
 // supplied by a caller is never interpreted as a filename or a URL.
 var exportResources = map[string][]byte{
+	"reconciliation":   reconciliationJSON,
+	"report-bindings":  reportBindingsJSON,
+	"snapshot-compare": snapshotCompareJSON,
+	"manifest-facts":   manifestFactsJSON,
+	"targets":          targetsJSON,
+	"dependency-delta": dependencyDeltaJSON,
 	"assessment":       assessmentJSON,
 	"availability":     availabilityJSON,
 	"capabilities":     capabilitiesJSON,
@@ -79,6 +106,7 @@ var exportResources = map[string][]byte{
 	"map-compare":      mapCompareJSON,
 	"planning":         planningJSON,
 	"profile":          profileJSON,
+	"snapshot":         snapshotJSON,
 	"stats":            statsJSON,
 }
 

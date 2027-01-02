@@ -15,26 +15,29 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/war-and-code/dircue/internal/assessment"
-	"github.com/war-and-code/dircue/internal/availability"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/discovery"
-	"github.com/war-and-code/dircue/internal/environments"
-	"github.com/war-and-code/dircue/internal/explain"
-	"github.com/war-and-code/dircue/internal/factcache"
-	"github.com/war-and-code/dircue/internal/focus"
-	"github.com/war-and-code/dircue/internal/forest"
-	"github.com/war-and-code/dircue/internal/formats"
-	"github.com/war-and-code/dircue/internal/lockfiles"
-	"github.com/war-and-code/dircue/internal/profile"
-	"github.com/war-and-code/dircue/internal/projects"
-	"github.com/war-and-code/dircue/internal/registries"
-	"github.com/war-and-code/dircue/internal/resolution"
-	"github.com/war-and-code/dircue/internal/rules"
-	"github.com/war-and-code/dircue/internal/structure"
-	enry "github.com/war-and-code/dircue/third_party/go-enry"
-	"github.com/war-and-code/dircue/third_party/go-git/plumbing/object"
+	"github.com/war-and-code/dircue/v2/internal/assessment"
+	"github.com/war-and-code/dircue/v2/internal/availability"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/discovery"
+	"github.com/war-and-code/dircue/v2/internal/environments"
+	"github.com/war-and-code/dircue/v2/internal/explain"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/focus"
+	"github.com/war-and-code/dircue/v2/internal/forest"
+	"github.com/war-and-code/dircue/v2/internal/formats"
+	"github.com/war-and-code/dircue/v2/internal/lockfiles"
+	"github.com/war-and-code/dircue/v2/internal/manifestfacts"
+	"github.com/war-and-code/dircue/v2/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/registries"
+	"github.com/war-and-code/dircue/v2/internal/resolution"
+	"github.com/war-and-code/dircue/v2/internal/rules"
+	"github.com/war-and-code/dircue/v2/internal/structure"
+	"github.com/war-and-code/dircue/v2/internal/targets"
+	enry "github.com/war-and-code/dircue/v2/internal/third_party/go-enry"
+	"github.com/war-and-code/dircue/v2/internal/third_party/go-git/plumbing/object"
 )
 
 const DefaultMaxFileBytes int64 = 0
@@ -42,10 +45,15 @@ const DefaultMaxTreeSize = 100_000
 const ClassificationBytes int64 = 128 * 1024
 
 type Options struct {
+	ManifestFacts *manifestfacts.Collector
 	// ResolutionOnly limits scoped input profiling to confined source metadata,
 	// declaration, registry and resolution observers.
-	ResolutionOnly                              bool
+	ResolutionOnly bool
+	// SharedReads enables bounded cross-observer reuse in a composed scan.
+	SharedReads                                 bool
 	FactCache                                   *factcache.Store
+	Content                                     *SnapshotContent
+	Targets                                     *SnapshotTargets
 	LockfileLimits                              lockfiles.Limits
 	RegistryMaxConfigurations                   int
 	DeclarationMaxDocuments                     int
@@ -108,7 +116,7 @@ type Options struct {
 	DeclarationsOnly bool
 	Structure        *structure.Client
 	StructureFiles   bool
-	// RunCounters collects deterministic cost counters for external reporting.
+	// RunCounters collects logical costs and scheduling measurements.
 	// They are never written to a deterministic scan report.
 	RunCounters *RunCounters
 	// GitReadMetrics enables internal, opt-in Git work counters. Counters do
@@ -167,16 +175,19 @@ func isRecoverableFileError(err error) bool {
 }
 
 type job struct {
-	gitlink        *availability.Gitlink
-	path           string
-	size           int64
-	attrs          overrides
-	traceOverrides []explain.Override
-	read           func(int64) ([]byte, int64, error)
+	sharedDirectoryRead bool
+	executable          bool
+	gitlink             *availability.Gitlink
+	path                string
+	size                int64
+	attrs               overrides
+	traceOverrides      []explain.Override
+	read                func(int64) ([]byte, int64, error)
 	// vendorPath caches enry's vendor path rule for path; nil until evaluated.
 	vendorPath *bool
 }
 type result struct {
+	targetKind          string
 	languageTrace       *explain.LanguageTrace
 	gitlink             *availability.Gitlink
 	selectedJob         *job
@@ -221,6 +232,15 @@ type result struct {
 func Scan(ctx context.Context, directory string, opts Options) (out *profile.Report, returnErr error) {
 	if err := validateTargetedOptions(opts); err != nil {
 		return nil, err
+	}
+	if t := opts.Targets; t != nil {
+		if _, err := targets.NormalizeLimits(t.Limits); err != nil {
+			return nil, err
+		}
+		*t = SnapshotTargets{Limits: t.Limits}
+	}
+	if c := opts.Content; c != nil {
+		*c = SnapshotContent{Shapes: c.Shapes, Artifacts: c.Artifacts, SuppressNames: c.SuppressNames}
 	}
 	if opts.Assessment {
 		opts.Discovery, opts.Declarations, opts.Lockfiles = true, true, true
@@ -492,6 +512,16 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 				unitFiles.incomplete = true
 				report.ResolutionUnits = unitFiles.finish(nil)
 			}
+			if opts.Targets != nil {
+				if err := opts.Targets.finish(ctx, root, opts, report, gitFallbackWarning); err != nil {
+					return nil, err
+				}
+			}
+			if opts.Content != nil {
+				if err := opts.Content.finish(ctx, root, snapshot, opts, report, gitFallbackWarning); err != nil {
+					return nil, err
+				}
+			}
 			return report, nil
 		}
 	}
@@ -526,6 +556,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			}
 			return
 		}
+		var shared snapshotReadBudget
 		// Each stack element stores only one directory's local rules. Retaining a
 		// flattened ancestor copy per depth would grow quadratically on deep trees.
 		var stack [][]attributeRule
@@ -661,8 +692,15 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 			if err != nil {
 				return err
 			}
+			item := job{path: filename, size: info.Size(), executable: info.Mode()&0111 != 0, attrs: attrs, traceOverrides: traceOverrides}
+			if opts.SharedReads {
+				// Admit in WalkDir order, independent of worker scheduling.
+				// Git has its own per-tree sharing budget.
+				item.read = shared.reader(root, filename, item.size, opts.MaxFileBytes)
+				item.sharedDirectoryRead = item.read != nil
+			}
 			select {
-			case jobs <- job{path: filename, size: info.Size(), attrs: attrs, traceOverrides: traceOverrides}:
+			case jobs <- item:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -676,7 +714,28 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for item := range jobs {
+			for {
+				var idleStart time.Time
+				if opts.RunCounters != nil {
+					idleStart = time.Now()
+				}
+				item, ok := <-jobs
+				if opts.RunCounters != nil {
+					opts.RunCounters.WorkerIdleNanos.Add(time.Since(idleStart).Nanoseconds())
+					if ok {
+						opts.RunCounters.TasksStarted.Add(1)
+						depth := int64(len(jobs))
+						for {
+							old := opts.RunCounters.MaxQueueDepth.Load()
+							if depth <= old || opts.RunCounters.MaxQueueDepth.CompareAndSwap(old, depth) {
+								break
+							}
+						}
+					}
+				}
+				if !ok {
+					break
+				}
 				if ctx.Err() != nil {
 					return
 				}
@@ -762,6 +821,14 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	var targetTrace *explain.LanguageTrace
 	targetNonRegular := false
 	for value := range results {
+		if opts.Targets != nil && value.selectedJob != nil && value.selectedJob.size >= 0 {
+			opts.Targets.add(value.selectedJob, value.targetKind)
+		} else if opts.Targets != nil && value.path != "" && value.envTree == nil && !value.unreadableTree {
+			opts.Targets.excluded++
+		}
+		if opts.Content != nil && value.selectedJob != nil && value.selectedJob.size >= 0 {
+			opts.Content.add(value.selectedJob)
+		}
 		if opts.ResolutionUnits {
 			unitFiles.observe(value, opts.MaxFileBytes)
 		}
@@ -813,7 +880,7 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 		}
 		if declarationCollector != nil {
 			if value.declarationSelected {
-				declarationCollector.Add(value.path, value.declarationFile)
+				declarationCollector.Add(value.path, captureManifestCandidate(value.declarationFile, opts.ManifestFacts))
 				declarationCollector.RecordSelectedFileSize(value.path, value.inventorySize)
 			} else if value.unreadableTree {
 				declarationCollector.OmitTree(value.path)
@@ -1150,6 +1217,21 @@ func Scan(ctx context.Context, directory string, opts Options) (out *profile.Rep
 	})
 	if opts.ResolutionUnits {
 		resolution.Annotate(report.ResolutionUnits, unitFiles.codes, unitFiles.markerLimit, report.Declarations, report.Registries)
+		resolution.JoinLockfiles(report.ResolutionUnits, report.Lockfiles)
+		if slices.ContainsFunc(report.Warnings, func(w profile.Warning) bool { return w.Code == "git_subtree_ancestor_attributes_uninspected" }) {
+			// The shared lockfile of a workspace can sit above the subtree.
+			resolution.QualifyLockfiles(report.ResolutionUnits, "git_subtree_ancestor_inputs_uninspected")
+		}
+	}
+	if opts.Targets != nil {
+		if err := opts.Targets.finish(ctx, root, opts, report, gitFallbackWarning); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Content != nil {
+		if err := opts.Content.finish(ctx, root, snapshot, opts, report, gitFallbackWarning); err != nil {
+			return nil, err
+		}
 	}
 	return report, nil
 }
@@ -1212,13 +1294,17 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 	if opts.Projects && vendored {
 		value.role = "vendored"
 	}
+	signatureOnly := false
 	if vendored && !(item.attrs.vendored == nil && isCIHookPath(item.path)) {
 		value.skipped = true
 		if opts.Metrics == nil || opts.Metrics.Scope != "text" {
 			if trace != nil {
 				setLanguageTraceDecision(trace, "excluded", "vendored", "", "", "")
 			}
-			return value, nil
+			if opts.Targets == nil || item.size < 2 || targets.Kind(item.path, false) != "" {
+				return value, nil
+			}
+			signatureOnly = true
 		}
 	}
 	if opts.MaxFileBytes > 0 && item.size > opts.MaxFileBytes {
@@ -1234,22 +1320,26 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 		return value, nil
 	}
 	visibleLimit, limit := workerReadLimits(item, opts)
+	if signatureOnly {
+		limit = min(limit, int64(targets.SignatureBytes))
+	}
 	var content []byte
-	var tooLarge bool
 	var err error
 	var actualSize int64
-	var workerBytes int64
 	if item.read != nil {
-		content, actualSize, err = item.read(limit)
-		workerBytes = int64(len(content))
-		tooLarge = opts.MaxFileBytes > 0 && actualSize > opts.MaxFileBytes
-	} else {
-		content, tooLarge, actualSize, err = readBoundedSize(root, item.path, limit)
-		workerBytes = int64(len(content))
-		tooLarge = opts.MaxFileBytes > 0 && (actualSize > opts.MaxFileBytes || (limit == opts.MaxFileBytes && tooLarge))
-		if int64(len(content)) > limit {
-			content = content[:limit]
+		requested := limit
+		if item.sharedDirectoryRead {
+			// Preserve the directory reader's one-byte growth check.
+			requested++
 		}
+		content, actualSize, err = item.read(requested)
+	} else {
+		content, _, actualSize, err = readBoundedSize(root, item.path, limit)
+	}
+	workerBytes := int64(len(content))
+	tooLarge := opts.MaxFileBytes > 0 && (actualSize > opts.MaxFileBytes || workerBytes > opts.MaxFileBytes)
+	if workerBytes > limit {
+		content = content[:limit]
 	}
 	if opts.RunCounters != nil && !opts.Projects && opts.Structure == nil {
 		opts.RunCounters.WorkerSourceReads.Add(1)
@@ -1298,6 +1388,12 @@ func analyzeFileBase(ctx context.Context, root *os.Root, item job, opts Options)
 		return result{}, err
 	}
 	classContent := content[:min(int64(len(content)), ClassificationBytes)]
+	if opts.Targets != nil {
+		value.targetKind = targets.Signature(classContent)
+		if signatureOnly {
+			return value, nil
+		}
+	}
 	if trace != nil {
 		trace.Extent.ClassifiedBytes = int64(len(classContent))
 	}

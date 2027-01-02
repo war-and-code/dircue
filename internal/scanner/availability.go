@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/availability"
-	"github.com/war-and-code/dircue/internal/profile"
+	"github.com/war-and-code/dircue/v2/internal/availability"
+	"github.com/war-and-code/dircue/v2/internal/profile"
 )
 
 type availabilityAccumulator struct {

@@ -6,7 +6,7 @@ Declaration and lockfile readers share their respective budgets across ecosystem
 | --- | ---: | ---: | --- |
 | Declaration documents | 4,096 | 16,384 | `--declarations-per-ecosystem` |
 | Declaration input | 64 MiB | 256 MiB | `--declaration-input-bytes` |
-| Registry configurations | 64 | 4,096 | `--registry-configurations-per-ecosystem` |
+| Registry configurations | 512 | 4,096 | `--registry-configurations-per-ecosystem` |
 | Lockfiles | 256 | 4,096 | `--lockfiles-per-ecosystem` |
 | Bytes per lockfile | 1 MiB | 32 MiB | `--lockfile-bytes` |
 | Lockfile input | 16 MiB | 128 MiB | `--lockfile-input-bytes` |

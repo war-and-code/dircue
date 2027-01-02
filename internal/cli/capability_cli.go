@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-	"github.com/war-and-code/dircue/internal/capabilities"
-	"github.com/war-and-code/dircue/schema"
+	"github.com/war-and-code/dircue/v2/internal/capabilities"
+	"github.com/war-and-code/dircue/v2/schema"
 )
 
 type cliFlagContract struct {
@@ -157,11 +157,11 @@ func describeCLI(root *cobra.Command) cliContract {
 		Effect string `json:"effect"`
 	}{
 		{"DIRCUE_CACHE_DIR", "map, history and cache", "Optional user-owned language fact cache outside the analyzed source. An explicit --cache flag takes precedence."},
-		{"GOMAXPROCS", "Go runtime", "Automatic file workers use min(GOMAXPROCS, 16); map --cpu-limit temporarily sets GOMAXPROCS, while --workers explicitly selects worker count."},
-		{"GOMEMLIMIT", "Go runtime", "map --memory-limit temporarily sets the cooperative Go-managed memory target. Neither setting is a hard CPU, RSS, subprocess, or operating-system ceiling."},
+		{"GOMAXPROCS", "Go runtime", "Automatic file workers use min(GOMAXPROCS, 16). Use --workers to set an explicit count. On snapshot, map, map scope and history, a positive --cpu-limit temporarily sets GOMAXPROCS, rounding fractions up."},
+		{"GOMEMLIMIT", "Go runtime", "On snapshot, map, map scope and history, a positive --memory-limit temporarily sets the cooperative Go-managed memory target. Neither runtime setting imposes a hard CPU, RSS, subprocess or operating-system ceiling."},
 		{"SystemRoot", "Windows worker cancellation", "Locates System32/taskkill.exe for worker-tree cancellation; falls back to C:\\Windows."},
 	}
-	d.Behavior = []string{"No telemetry or scan-time downloads. DIRCUE_CACHE_DIR opts into local fact storage.", "Output is unstyled and noninteractive, including when NO_COLOR, CI, or TERM=dumb is set. These variables do not activate a separate rendering mode.", "Reports contain no wall-clock timestamps; SOURCE_DATE_EPOCH does not change them.", "Core inspection does not execute inspected code. Structural analysis executes only the explicitly supplied trusted worker; the worker is not a sandbox.", "Saved-report planning, comparison, and capabilities never open the report's declared source root. Planned argv is inert and requires caller revalidation.", "Metadata describes supported command syntax and explicit semantic restrictions; it is not a host tool-availability probe."}
+	d.Behavior = []string{"No telemetry or scan-time downloads. Local fact storage is opt-in. Snapshot requires explicit --cache to enable it.", "Output is unstyled and noninteractive, including when NO_COLOR, CI, or TERM=dumb is set. These variables do not activate a separate rendering mode.", "Reports contain no wall-clock timestamps; SOURCE_DATE_EPOCH does not change them.", "Core inspection does not execute inspected code. Structural analysis executes only the explicitly supplied trusted worker; the worker is not a sandbox.", "Saved-report planning, comparison, and capabilities never open the report's declared source root. Planned argv is inert and requires caller revalidation.", "Metadata describes supported command syntax and explicit semantic restrictions; it is not a host tool-availability probe."}
 	d.OutputContracts = []cliOutputContract{
 		{"languages-directory", "language-keyed object", "languages", "whole output", "Legacy directory JSON; percentages are strings, including documented NaN for attributed empty files."},
 		{"languages-file", "single-file inspection object", "", "unavailable", "Distinct legacy single-file layout; no bundled schema currently covers this variant."},
@@ -172,12 +172,15 @@ func describeCLI(root *cobra.Command) cliContract {
 		{"profile", "versioned aggregate profile", "profile", "whole output", "Version depends on selected modules. Module schemas below describe components, not the full standalone analyzer envelope."},
 		{"map", "portable node and edge map", "map", "whole output", "Question coverage distinguishes unknown and partial evidence; --summary selects a separate compact text view."},
 		{"map-summary", "compact text map", "", "unavailable", "Human summary omits detailed facts and evidence; use --json for the full map."},
+		{"snapshot", "v2 shared-source snapshot", "snapshot", "whole output", "Profile, map, target inventory and content carry independent coverage."},
 		{"map-scope", "scoped resolution inputs", "map-scope", "whole output", "Only the selected input associations are covered."},
 		{"map-routing", "inert analyzer plan array", "", "self-described", "Plans contain placeholders and prerequisites; no plan is executed and host tool availability is not checked."},
 		{"map-comparison", "saved map comparison", "", "self-described", "Stable IDs distinguish material, evidence, coverage, and indeterminate changes without opening either source."},
 		{"map-settings", "effective map settings", "", "self-described", "Typed execution and coverage controls with resolved values, categories, origins, and honest resource-limit qualifications."},
 		{"sarif-located", "SARIF 2.1.0 log with dircue.map location properties", "", "self-described", "Upstream SARIF with a dircue.map property extension. Unknown SARIF fields are retained; source binding and URI resolution determine annotation resolution."},
 		{"sarif-location-summary", "resolution and per-node count object", "", "self-described", "Selected by --summary; emits counts instead of the annotated SARIF log."},
+		{"reconciliation", "offline report reconciliation", "reconciliation", "whole output", "Caller bindings remain assertions; report and scope observations retain independent coverage. Markdown by default, JSON with --json."},
+		{"snapshot-comparison", "saved snapshot changes", "snapshot-compare", "whole output", "Local input, declaration, target and context comparisons. Markdown by default, JSON with --json."},
 		{"comparison", "saved-report comparison", "comparison", "whole output", "Successful comparisons can contain differences; inspect coverage and module compatibility."},
 		{"planner-capabilities", "planner module registry", "capabilities", "whole output", "Default capabilities output retains its independent versioned contract."},
 		{"plan", "inert follow-up plan", "planning", "whole output", "argv placeholders and executable:false require caller revalidation; reported cost is evidence, not a timing prediction."},
@@ -192,6 +195,14 @@ func describeCLI(root *cobra.Command) cliContract {
 		switch name {
 		case "assessment", "availability", "declarations", "environments", "explanation", "focus", "formats", "lockfiles":
 			scope, pointer = "profile component", "/"+name
+		case "targets":
+			scope, pointer = "snapshot component", "/targets"
+		case "report-bindings":
+			scope = "input document"
+		case "manifest-facts":
+			scope, pointer = "snapshot component", "/manifest_facts"
+		case "dependency-delta":
+			scope, pointer = "comparison component", "/resolution_units/units/0/dependency_delta"
 		case "hotspots":
 			scope, pointer = "profile component", "/structure/hotspots"
 		}
@@ -202,13 +213,22 @@ func describeCLI(root *cobra.Command) cliContract {
 
 func flagAllowedValues(cmd *cobra.Command, name string) []string {
 	canonical := canonicalCommandPath(cmd)
+	if canonical == "dircue map" && name == "progress" {
+		return []string{"text", "json"}
+	}
 	if canonical == "dircue map compare" && name == "on-uncertain" {
 		return []string{"fail", "allow"}
 	}
 	if name == "preset" && (canonical == "dircue map" || canonical == "dircue map settings" || canonical == "dircue map scope" || canonical == "dircue history") {
 		return slices.Clone(mapPresetNames)
 	}
-	scanCommand := canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
+	if canonical == "dircue reconcile" && name == "source" {
+		return []string{"git", "directory"}
+	}
+	if canonical == "dircue snapshot" && name == "digest" {
+		return []string{"off", "git", "raw"}
+	}
+	scanCommand := canonical == "dircue reconcile" || canonical == "dircue snapshot" || canonical == "dircue map scope" || cmd.Parent() == nil || cmd.Name() == "analyze" || cmd.Name() == "map" || cmd.Parent() != nil && cmd.Parent().Name() == "analyze"
 	if scanCommand {
 		switch name {
 		case "source":
@@ -217,7 +237,7 @@ func flagAllowedValues(cmd *cobra.Command, name string) []string {
 			return []string{"fail", "continue"}
 		}
 	}
-	if slices.Contains([]string{"dircue analyze all", "dircue analyze focus", "dircue analyze metrics"}, canonical) && name == "metrics-scope" {
+	if slices.Contains([]string{"dircue snapshot", "dircue analyze all", "dircue analyze focus", "dircue analyze metrics"}, canonical) && name == "metrics-scope" {
 		return []string{"source", "text"}
 	}
 	if canonical == "dircue capabilities" && name == "schema" {
@@ -263,9 +283,13 @@ func commandOutputContracts(cmd *cobra.Command) []string {
 	case "dircue plan":
 		return []string{"plan"}
 	case "dircue compare":
-		return []string{"comparison"}
+		return []string{"comparison", "snapshot-comparison"}
 	case "dircue map":
 		return []string{"map", "map-summary"}
+	case "dircue snapshot":
+		return []string{"snapshot"}
+	case "dircue reconcile":
+		return []string{"reconciliation"}
 	case "dircue map scope":
 		return []string{"map-scope"}
 	case "dircue map route":
@@ -313,7 +337,13 @@ func commandRestrictions(cmd *cobra.Command) []string {
 	case "all":
 		r = append(r, "Optional modules require explicit flags; --environments and --lockfiles reuse declarations, --npm-workspace-locks implies --lockfiles, --assessment implies discovery, declarations, and lockfiles with npm workspace semantics, --graph includes projects. --files and metrics options require --metrics unless --files is used with --structure. Structural options require --structure.")
 	case "map":
-		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Use --forest-details only with --forest. Cache, --stats-json, --memprofile, attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question.")
+		r = append(r, "At most one directory path. --budget-files and --tree-size are alternative inventory limits. Named resource flags override --set, which overrides --preset. --json and --summary are mutually exclusive. --resolution-units cannot be used with --forest. --namespace enables resolution units. Use --forest-details only with --forest. Cache, diagnostics, OS enforcement, attachments and their assertions require a single map. --attach is repeatable KIND=PATH and accepts syft-json, cyclonedx-json, sarif, noir-json, and bifrost-code-query-json reports. --attach-identity binds exact package report bytes to a caller-supplied Git tree. --attach-coverage requires that identity and lists covered members and scope. Coverage remains explicit when the source exceeds a budget or an observer cannot answer a question. --stats and --progress write to stderr. --stats-json, --cpuprofile, --memprofile, --blockprofile, --mutexprofile and --trace write separate diagnostic files. --enforce-limits opts into a delegated cgroup, and --strict-limits rejects fallback.")
+	case "reconcile":
+		r = append(r, "One saved snapshot, or one root with explicit --source directory or git. Repeat --attach with CycloneDX or Syft JSON; --bindings supplies caller assertions. Limits apply to the entire report set. Markdown is the default; --json emits structured output. Saved evidence does not reopen the source.")
+	case "snapshot":
+		r = append(r, "One selected root. JSON output only. --targets enables resolution units and accepts independent --target-* limits. --context-file supplies per-scope digests for observed IDs. --namespace enables resolution units. --shapes and --artifacts enable content. Name suppression requires shapes. Per-file output requires metrics or a structural worker. Structure requires an explicit trusted worker.",
+			"Snapshot ignores DIRCUE_CACHE_DIR. Use --cache to select a directory outside the source. Neither directory may contain the other. Git scans also require separation from the checkout and Git metadata.",
+			"--cpu-limit and --memory-limit are cooperative Go runtime controls. Zero inherits the process setting.")
 	case "scope":
 		r = append(r, "Select one root-relative subtree, solution, or Git base/head pair. Output covers the selection only. A range requires a self-contained Git store and fails at the inventory entry limit. Use either --budget-files or --tree-size. Directory digest, intent and attachment settings do not apply.")
 	case "route":
@@ -323,7 +353,7 @@ func commandRestrictions(cmd *cobra.Command) []string {
 	case "plan":
 		r = append(r, "Exactly one saved aggregate report and at least one --module or --question. Module/question vocabulary and prerequisites come from default capabilities. One --project, only for focus. Cataloged --input values are the union of caller-supplied prerequisites; each is accepted only when required by a selected module.")
 	case "compare":
-		r = append(r, "Exactly two saved aggregate reports; no source scan options.")
+		r = append(r, "Two snapshots or two aggregate profiles. Source scan options are rejected. --markdown requires snapshots and cannot be combined with --json.")
 	case "capabilities":
 		r = append(r, "No positional arguments. --cli, --guide, --accuracy, and --schema are mutually exclusive by flag presence. Schema output is JSON whether or not --json is supplied. --accuracy reads the embedded binary data; it never accesses the network or scans anything.")
 	case "help":

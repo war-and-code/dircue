@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/war-and-code/dircue/internal/assessment"
+	"github.com/war-and-code/dircue/v2/internal/assessment"
 )
 
 func writeAssessment(out io.Writer, report *assessment.Report) error {

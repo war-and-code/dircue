@@ -1,0 +1,841 @@
+{
+  "sources": [
+    {
+      "name": "Renovate",
+      "repository": "https://github.com/renovatebot/renovate",
+      "revision": "11cc7e46057e8f55bfcd8088864f6505c0a2fa2c",
+      "prefix": "lib/modules/manager/",
+      "depth": 1,
+      "suffix": "",
+      "identifiers": {
+        "ansible": "containers and images, listed under environments",
+        "ansible-galaxy": [
+          "ansible"
+        ],
+        "ant": "edits references embedded in other files",
+        "apm": [
+          "apm"
+        ],
+        "argocd": "deployment manifest, not a dependency manifest",
+        "asdf": "tool version file, not a dependency manifest",
+        "azure-pipelines": "CI workflow, listed under environments",
+        "batect": "containers and images, listed under environments",
+        "batect-wrapper": "tool version file, not a dependency manifest",
+        "bazel": [
+          "bazel-workspace"
+        ],
+        "bazel-module": [
+          "bazel"
+        ],
+        "bazelisk": "tool version file, not a dependency manifest",
+        "bicep": "deployment manifest, not a dependency manifest",
+        "bitbucket-pipelines": "CI workflow, listed under environments",
+        "bitrise": "CI workflow, listed under environments",
+        "buildkite": "CI workflow, listed under environments",
+        "buildpacks": "containers and images, listed under environments",
+        "bun": [
+          "bun"
+        ],
+        "bun-version": "tool version file, not a dependency manifest",
+        "bundler": [
+          "bundler"
+        ],
+        "cake": "edits references embedded in other files",
+        "cargo": [
+          "cargo"
+        ],
+        "cdnurl": "edits references embedded in other files",
+        "circleci": "CI workflow, listed under environments",
+        "cloudbuild": "CI workflow, listed under environments",
+        "cocoapods": [
+          "cocoapods"
+        ],
+        "composer": [
+          "composer"
+        ],
+        "conan": [
+          "conan"
+        ],
+        "copier": "tool version file, not a dependency manifest",
+        "cpanfile": [
+          "cpan"
+        ],
+        "crossplane": "deployment manifest, not a dependency manifest",
+        "crow": "CI workflow, listed under environments",
+        "custom": "edits references embedded in other files",
+        "deno": [
+          "deno"
+        ],
+        "deps-edn": [
+          "clojure-deps"
+        ],
+        "devbox": [
+          "devbox"
+        ],
+        "devcontainer": "containers and images, listed under environments",
+        "docker-compose": "containers and images, listed under environments",
+        "dockerfile": "containers and images, listed under environments",
+        "droneci": "CI workflow, listed under environments",
+        "elm": [
+          "elm"
+        ],
+        "fleet": "deployment manifest, not a dependency manifest",
+        "flux": "deployment manifest, not a dependency manifest",
+        "fvm": "tool version file, not a dependency manifest",
+        "gemspec": [
+          "rubygems"
+        ],
+        "git-submodules": "Git submodules, listed separately",
+        "github-actions": "CI workflow, listed under environments",
+        "gitlabci": "CI workflow, listed under environments",
+        "gitlabci-include": "CI workflow, listed under environments",
+        "glasskube": "deployment manifest, not a dependency manifest",
+        "gleam": [
+          "gleam"
+        ],
+        "gomod": [
+          "go"
+        ],
+        "gradle": [
+          "gradle"
+        ],
+        "gradle-wrapper": "tool version file, not a dependency manifest",
+        "haskell-cabal": [
+          "cabal"
+        ],
+        "helm-requirements": [
+          "helm"
+        ],
+        "helm-values": "deployment manifest, not a dependency manifest",
+        "helmfile": [
+          "helmfile"
+        ],
+        "helmsman": "deployment manifest, not a dependency manifest",
+        "helmv3": [
+          "helm"
+        ],
+        "hermit": "tool version file, not a dependency manifest",
+        "homeassistant-manifest": "edits references embedded in other files",
+        "homebrew": "operating system packages",
+        "html": "edits references embedded in other files",
+        "jenkins": "CI workflow, listed under environments",
+        "jsonnet-bundler": [
+          "jsonnet-bundler"
+        ],
+        "julia": [
+          "julia"
+        ],
+        "kotlin-script": "edits references embedded in other files",
+        "kubernetes": "deployment manifest, not a dependency manifest",
+        "kustomize": "deployment manifest, not a dependency manifest",
+        "leiningen": [
+          "leiningen"
+        ],
+        "maven": [
+          "maven"
+        ],
+        "maven-wrapper": "tool version file, not a dependency manifest",
+        "meteor": [
+          "meteor"
+        ],
+        "mint": "tool version file, not a dependency manifest",
+        "mise": [
+          "mise"
+        ],
+        "mix": [
+          "mix"
+        ],
+        "nix": [
+          "nix"
+        ],
+        "nodenv": "tool version file, not a dependency manifest",
+        "npm": [
+          "npm",
+          "yarn",
+          "pnpm"
+        ],
+        "nuget": [
+          "nuget"
+        ],
+        "nvm": "tool version file, not a dependency manifest",
+        "ocb": "edits references embedded in other files",
+        "osgi": "edits references embedded in other files",
+        "paket": [
+          "paket"
+        ],
+        "pep621": [
+          "uv",
+          "pdm",
+          "pyproject",
+          "pixi"
+        ],
+        "pep723": "inline script metadata, not a project",
+        "pip-compile": [
+          "pip"
+        ],
+        "pip_requirements": [
+          "pip"
+        ],
+        "pip_setup": [
+          "pyproject"
+        ],
+        "pipenv": [
+          "pipenv"
+        ],
+        "pixi": [
+          "pixi"
+        ],
+        "poetry": [
+          "poetry"
+        ],
+        "pre-commit": "tool version file, not a dependency manifest",
+        "proto": "tool version file, not a dependency manifest",
+        "pub": [
+          "pub"
+        ],
+        "puppet": [
+          "puppet"
+        ],
+        "pyenv": "tool version file, not a dependency manifest",
+        "quadlet": "containers and images, listed under environments",
+        "rebar": [
+          "rebar"
+        ],
+        "renovate-config": "edits references embedded in other files",
+        "ruby-version": "tool version file, not a dependency manifest",
+        "runtime-version": "tool version file, not a dependency manifest",
+        "rust-toolchain": "tool version file, not a dependency manifest",
+        "sbt": [
+          "sbt"
+        ],
+        "scalafmt": "tool version file, not a dependency manifest",
+        "setup-cfg": [
+          "pyproject"
+        ],
+        "smithy": "edits references embedded in other files",
+        "sveltos": "deployment manifest, not a dependency manifest",
+        "swift": [
+          "swift"
+        ],
+        "tekton": "CI workflow, listed under environments",
+        "terraform": [
+          "terraform"
+        ],
+        "terraform-version": "tool version file, not a dependency manifest",
+        "terragrunt": [
+          "terragrunt"
+        ],
+        "terragrunt-version": "tool version file, not a dependency manifest",
+        "tflint-plugin": "tool version file, not a dependency manifest",
+        "travis": "CI workflow, listed under environments",
+        "typst": "edits references embedded in other files",
+        "unity3d": [
+          "unity"
+        ],
+        "velaci": "CI workflow, listed under environments",
+        "vendir": [
+          "vendir"
+        ],
+        "woodpecker": "CI workflow, listed under environments",
+        "xcodegen": "edits references embedded in other files"
+      }
+    },
+    {
+      "name": "Syft",
+      "repository": "https://github.com/anchore/syft",
+      "revision": "27ab970e6e46037d4802438d82b2a22d2e7d594b",
+      "prefix": "syft/pkg/cataloger/",
+      "depth": 1,
+      "suffix": "",
+      "identifiers": {
+        "ai": "models and data, not packages",
+        "alpine": "operating system packages",
+        "apple": "operating system packages",
+        "arch": "operating system packages",
+        "binary": "installed or built software, not source manifests",
+        "bitnami": "installed or built software, not source manifests",
+        "common": "helper without a file format",
+        "conda": "installed or built software, not source manifests",
+        "cpp": [
+          "conan",
+          "vcpkg"
+        ],
+        "dart": [
+          "pub"
+        ],
+        "debian": "operating system packages",
+        "dotnet": [
+          "nuget"
+        ],
+        "elixir": [
+          "mix"
+        ],
+        "erlang": [
+          "rebar"
+        ],
+        "generic": "helper without a file format",
+        "gentoo": "operating system packages",
+        "githubactions": "CI workflow, listed under environments",
+        "golang": [
+          "go"
+        ],
+        "haskell": [
+          "stack",
+          "cabal"
+        ],
+        "homebrew": "operating system packages",
+        "internal": "helper without a file format",
+        "java": [
+          "maven",
+          "gradle"
+        ],
+        "javascript": [
+          "npm",
+          "yarn",
+          "pnpm",
+          "bun",
+          "deno"
+        ],
+        "kernel": "operating system packages",
+        "lua": [
+          "luarocks"
+        ],
+        "nix": "installed or built software, not source manifests",
+        "ocaml": [
+          "opam"
+        ],
+        "perl": "installed or built software, not source manifests",
+        "php": [
+          "composer"
+        ],
+        "python": [
+          "pip",
+          "uv",
+          "poetry",
+          "pdm",
+          "pipenv",
+          "pyproject"
+        ],
+        "r": [
+          "r"
+        ],
+        "redhat": "operating system packages",
+        "ruby": [
+          "bundler",
+          "rubygems"
+        ],
+        "rust": [
+          "cargo"
+        ],
+        "sbom": "existing SBOM files",
+        "snap": "operating system packages",
+        "swift": [
+          "swift",
+          "cocoapods"
+        ],
+        "swipl": [
+          "swipl"
+        ],
+        "terraform": [
+          "terraform"
+        ],
+        "testdata": "helper without a file format",
+        "wordpress": "installed or built software, not source manifests"
+      }
+    },
+    {
+      "name": "OSV-SCALIBR",
+      "repository": "https://github.com/google/osv-scalibr",
+      "revision": "51620443f66a4a5d7fba18d97c7e513e10586fec",
+      "prefix": "extractor/filesystem/language/",
+      "depth": 2,
+      "suffix": "",
+      "identifiers": {
+        "clojure/projectclj": [
+          "leiningen"
+        ],
+        "cpp/conanlock": [
+          "conan"
+        ],
+        "dart/packageconfig": "installed or built software, not source manifests",
+        "dart/pubspec": [
+          "pub"
+        ],
+        "dotnet/common": "helper without a file format",
+        "dotnet/csproj": [
+          "nuget"
+        ],
+        "dotnet/depsjson": "installed or built software, not source manifests",
+        "dotnet/dotnetpe": "installed or built software, not source manifests",
+        "dotnet/nugetcpm": [
+          "nuget"
+        ],
+        "dotnet/packagesconfig": [
+          "nuget"
+        ],
+        "dotnet/packageslockjson": [
+          "nuget"
+        ],
+        "dotnet/paketdependencies": [
+          "paket"
+        ],
+        "dotnet/paketlock": [
+          "paket"
+        ],
+        "dotnet/projectassetsjson": "installed or built software, not source manifests",
+        "elixir/mixlock": [
+          "mix"
+        ],
+        "erlang/mixlock": [
+          "mix"
+        ],
+        "erlang/rebarlock": [
+          "rebar"
+        ],
+        "gleam/gleamtoml": [
+          "gleam"
+        ],
+        "golang/common": "helper without a file format",
+        "golang/gobinary": "installed or built software, not source manifests",
+        "golang/gomod": [
+          "go"
+        ],
+        "golang/gowork": [
+          "go"
+        ],
+        "golang/metadata": "helper without a file format",
+        "golang/purl": "helper without a file format",
+        "golang/vendormodules": [
+          "go"
+        ],
+        "haskell/cabalconf": [
+          "cabal"
+        ],
+        "haskell/cabalprojectfreeze": [
+          "cabal"
+        ],
+        "haskell/stack": [
+          "stack"
+        ],
+        "haskell/stacklock": [
+          "stack"
+        ],
+        "java/archive": "installed or built software, not source manifests",
+        "java/gradlelockfile": [
+          "gradle"
+        ],
+        "java/gradleverificationmetadataxml": [
+          "gradle"
+        ],
+        "java/gradleversioncatalog": [
+          "gradle"
+        ],
+        "java/groupid": "helper without a file format",
+        "java/javalockfile": "helper without a file format",
+        "java/pomxml": [
+          "maven"
+        ],
+        "java/purl": "helper without a file format",
+        "javascript/bunlock": [
+          "bun"
+        ],
+        "javascript/denohelper": "helper without a file format",
+        "javascript/denojson": [
+          "deno"
+        ],
+        "javascript/denometadata": "helper without a file format",
+        "javascript/denotssource": "edits references embedded in other files",
+        "javascript/electronasar": "installed or built software, not source manifests",
+        "javascript/htmlcdn": "edits references embedded in other files",
+        "javascript/metadata": "helper without a file format",
+        "javascript/packagejson": [
+          "npm",
+          "yarn",
+          "pnpm",
+          "bun"
+        ],
+        "javascript/packagelockjson": [
+          "npm"
+        ],
+        "javascript/pnpmlock": [
+          "pnpm"
+        ],
+        "javascript/purl": "helper without a file format",
+        "javascript/vsix": "installed or built software, not source manifests",
+        "javascript/yarnlock": [
+          "yarn"
+        ],
+        "javascript/yarnpnp": "installed or built software, not source manifests",
+        "julia/manifesttoml": [
+          "julia"
+        ],
+        "julia/projecttoml": [
+          "julia"
+        ],
+        "lua/luarocks": [
+          "luarocks"
+        ],
+        "nim/nimble": "installed or built software, not source manifests",
+        "ocaml/opam": "installed or built software, not source manifests",
+        "perl/cpan": "installed or built software, not source manifests",
+        "php/composerinstalled": "installed or built software, not source manifests",
+        "php/composerlock": [
+          "composer"
+        ],
+        "php/purl": "helper without a file format",
+        "python/condaenv": [
+          "conda"
+        ],
+        "python/condameta": "installed or built software, not source manifests",
+        "python/ipythoninstall": "edits references embedded in other files",
+        "python/pdmlock": [
+          "pdm"
+        ],
+        "python/pipfilelock": [
+          "pipenv"
+        ],
+        "python/poetrylock": [
+          "poetry"
+        ],
+        "python/pylock": [
+          "pdm",
+          "pyproject"
+        ],
+        "python/pypipurl": "helper without a file format",
+        "python/pyprojecttoml": [
+          "pyproject"
+        ],
+        "python/requirements": [
+          "pip"
+        ],
+        "python/setup": [
+          "pyproject"
+        ],
+        "python/setupcfg": [
+          "pyproject"
+        ],
+        "python/uvlock": [
+          "uv"
+        ],
+        "python/wheelegg": "installed or built software, not source manifests",
+        "r/renvlock": [
+          "r"
+        ],
+        "r/rpkg": [
+          "r"
+        ],
+        "ruby/gem": "installed or built software, not source manifests",
+        "ruby/gemfilelock": [
+          "bundler"
+        ],
+        "ruby/gemspec": [
+          "rubygems"
+        ],
+        "rust/cargoauditable": "installed or built software, not source manifests",
+        "rust/cargolock": [
+          "cargo"
+        ],
+        "rust/cargotoml": [
+          "cargo"
+        ],
+        "scala/sbt": [
+          "sbt"
+        ],
+        "swift/packageresolved": [
+          "swift"
+        ],
+        "swift/podfilelock": [
+          "cocoapods"
+        ],
+        "swift/swiftutils": "helper without a file format",
+        "zig/buildzigzon": [
+          "zig"
+        ]
+      }
+    },
+    {
+      "name": "Package URL",
+      "repository": "https://github.com/package-url/purl-spec",
+      "revision": "08c6a3bbb36acdc284fda8270c805ba76e43f16a",
+      "prefix": "types/",
+      "depth": 1,
+      "suffix": "-definition.json",
+      "identifiers": {
+        "alpm": "operating system packages",
+        "apk": "operating system packages",
+        "bazel": [
+          "bazel",
+          "bazel-workspace"
+        ],
+        "bitbucket": "source hosting",
+        "bitnami": "installed or built software, not source manifests",
+        "brew": "operating system packages",
+        "cargo": [
+          "cargo"
+        ],
+        "chrome-extension": "installed or built software, not source manifests",
+        "cocoapods": [
+          "cocoapods"
+        ],
+        "composer": [
+          "composer"
+        ],
+        "conan": [
+          "conan"
+        ],
+        "conda": [
+          "conda",
+          "pixi"
+        ],
+        "cpan": [
+          "cpan"
+        ],
+        "cran": [
+          "r"
+        ],
+        "deb": "operating system packages",
+        "docker": "containers and images, listed under environments",
+        "gem": [
+          "bundler",
+          "rubygems"
+        ],
+        "generic": "helper without a file format",
+        "git": "source hosting",
+        "github": "source hosting",
+        "golang": [
+          "go",
+          "dep",
+          "glide",
+          "godep"
+        ],
+        "hackage": [
+          "cabal",
+          "stack"
+        ],
+        "hex": [
+          "mix",
+          "rebar",
+          "gleam"
+        ],
+        "huggingface": "models and data, not packages",
+        "julia": [
+          "julia"
+        ],
+        "luarocks": [
+          "luarocks"
+        ],
+        "maven": [
+          "maven",
+          "gradle",
+          "sbt",
+          "ivy",
+          "leiningen",
+          "clojure-deps"
+        ],
+        "mlflow": "models and data, not packages",
+        "nix": [
+          "nix",
+          "devbox"
+        ],
+        "npm": [
+          "npm",
+          "yarn",
+          "pnpm",
+          "bun",
+          "rush",
+          "deno"
+        ],
+        "nuget": [
+          "nuget",
+          "paket"
+        ],
+        "oci": "containers and images, listed under environments",
+        "opam": [
+          "opam"
+        ],
+        "otp": [
+          "rebar"
+        ],
+        "pub": [
+          "pub"
+        ],
+        "pypi": [
+          "pip",
+          "uv",
+          "poetry",
+          "pdm",
+          "pipenv",
+          "rye",
+          "pyproject",
+          "pixi"
+        ],
+        "qpkg": "operating system packages",
+        "rpm": "operating system packages",
+        "spack": [
+          "spack"
+        ],
+        "swid": "installed or built software, not source manifests",
+        "swift": [
+          "swift"
+        ],
+        "vcpkg": [
+          "vcpkg"
+        ],
+        "virtual": "helper without a file format",
+        "vscode-extension": "installed or built software, not source manifests",
+        "yocto": "operating system packages"
+      }
+    },
+    {
+      "name": "Bibliothecary",
+      "repository": "https://github.com/ecosyste-ms/bibliothecary",
+      "revision": "6f809ad159a71d5aef65f32b64b117ebca49976e",
+      "prefix": "lib/bibliothecary/parsers/",
+      "depth": 1,
+      "suffix": ".rb",
+      "identifiers": {
+        "actions": "CI workflow, listed under environments",
+        "alpm": "operating system packages",
+        "apk": "operating system packages",
+        "asdf": "tool version file, not a dependency manifest",
+        "bazel": [
+          "bazel"
+        ],
+        "bentoml": "models and data, not packages",
+        "bower": [
+          "bower"
+        ],
+        "buf": [
+          "buf"
+        ],
+        "cargo": [
+          "cargo"
+        ],
+        "carthage": [
+          "carthage"
+        ],
+        "clojars": [
+          "leiningen",
+          "clojure-deps"
+        ],
+        "cocoapods": [
+          "cocoapods"
+        ],
+        "cog": "models and data, not packages",
+        "conan": [
+          "conan"
+        ],
+        "conda": [
+          "conda",
+          "pixi"
+        ],
+        "cpan": [
+          "cpan"
+        ],
+        "cran": [
+          "r"
+        ],
+        "deb": "operating system packages",
+        "deno": [
+          "deno"
+        ],
+        "docker": "containers and images, listed under environments",
+        "dub": [
+          "dub"
+        ],
+        "dvc": "models and data, not packages",
+        "elm": [
+          "elm"
+        ],
+        "git": "Git submodules, listed separately",
+        "go": [
+          "go",
+          "dep",
+          "glide",
+          "godep"
+        ],
+        "hackage": [
+          "cabal",
+          "stack"
+        ],
+        "haxelib": [
+          "haxelib"
+        ],
+        "helm": [
+          "helm"
+        ],
+        "hex": [
+          "mix",
+          "rebar",
+          "gleam"
+        ],
+        "homebrew": "operating system packages",
+        "julia": [
+          "julia"
+        ],
+        "lean": [
+          "lake"
+        ],
+        "luarocks": [
+          "luarocks"
+        ],
+        "maven": [
+          "maven",
+          "gradle",
+          "sbt",
+          "ivy"
+        ],
+        "meteor": [
+          "meteor"
+        ],
+        "mlflow": "models and data, not packages",
+        "nimble": [
+          "nimble"
+        ],
+        "nix": [
+          "nix"
+        ],
+        "npm": [
+          "npm",
+          "yarn",
+          "pnpm",
+          "bun"
+        ],
+        "nuget": [
+          "nuget",
+          "paket"
+        ],
+        "ollama": "models and data, not packages",
+        "packagist": [
+          "composer"
+        ],
+        "pre_commit": "tool version file, not a dependency manifest",
+        "pub": [
+          "pub"
+        ],
+        "pypi": [
+          "pip",
+          "uv",
+          "poetry",
+          "pdm",
+          "pipenv",
+          "pyproject"
+        ],
+        "rpm": "operating system packages",
+        "rubygems": [
+          "bundler",
+          "rubygems"
+        ],
+        "shard": [
+          "shards"
+        ],
+        "swift_pm": [
+          "swift"
+        ],
+        "vcpkg": [
+          "vcpkg"
+        ]
+      }
+    }
+  ]
+}

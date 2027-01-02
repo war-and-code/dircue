@@ -100,7 +100,7 @@ def capture(args):
     for name in ['library.py', 'compare.py', 'library.go.txt', 'build.py', 'manifest.py', 'pins.json', 'record_library.py']:
         entries['sources/'+name] = (HERE/name).read_bytes()
     entries['sources/measurement.py'] = (ROOT/'tests/stress/compare.py').read_bytes()
-    entries['provenance/fork.json'] = (ROOT/'third_party/go-enry/PROVENANCE.json').read_bytes()
+    entries['provenance/fork.json'] = (ROOT/'internal/third_party/go-enry/PROVENANCE.json').read_bytes()
     entries['provenance/build-receipt.json'] = (args.builds/'build-receipt.json').read_bytes()
     receipt = json.loads(entries['provenance/build-receipt.json'])
     verified = {}

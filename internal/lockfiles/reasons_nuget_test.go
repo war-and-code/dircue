@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/projects"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/projects"
 )
 
 // nugetReasonInput builds a minimal input for a single NuGet project at

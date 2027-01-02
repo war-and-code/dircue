@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/gradlelexer"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/gradlelexer"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 func Gradle(files []AdapterFile) ([]mapdoc.ResolutionUnit, []mapdoc.ResolutionUnassigned) {
@@ -106,6 +106,9 @@ dependencies {
 	units, unassigned := Gradle([]AdapterFile{settings, gradleFile("build.gradle", ""), gradleFile("api/build.gradle", "")})
 	if len(units) != 1 || units[0].Fingerprint.Status != "partial" || len(unassigned) != 1 || unassigned[0].Path != "api/build.gradle" {
 		t.Fatalf("uninspected settings: %+v %+v", units, unassigned)
+	}
+	if !slices.Contains(units[0].ReasonCodes, "gradle_build_logic_unresolved") {
+		t.Fatalf("unread settings can still affect root versions: %v", units[0].ReasonCodes)
 	}
 }
 

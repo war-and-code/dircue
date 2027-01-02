@@ -8,9 +8,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/componentmap"
-	"github.com/war-and-code/dircue/internal/declarations"
-	"github.com/war-and-code/dircue/internal/pathrole"
+	"github.com/war-and-code/dircue/v2/internal/componentmap"
+	"github.com/war-and-code/dircue/v2/internal/declarations"
+	"github.com/war-and-code/dircue/v2/internal/pathrole"
 )
 
 const (
@@ -150,6 +150,7 @@ func structurePopulationKey(population, ecosystem, role string) string {
 // and fails when one is missing.
 var diagnosticRelationshipScopeTable = map[string]string{
 	"native-build-unresolved": "both",
+	"nuget-id-list-withheld":  "dependencies",
 	"version-withheld":        "dependencies",
 	"value-withheld":          "both",
 	// Cargo workspace membership.

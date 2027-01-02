@@ -2,8 +2,8 @@
 package resolution
 
 import (
-	"github.com/war-and-code/dircue/internal/resolutionrules"
-	"github.com/war-and-code/dircue/pkg/mapdoc"
+	"github.com/war-and-code/dircue/v2/internal/resolutionrules"
+	"github.com/war-and-code/dircue/v2/pkg/mapdoc"
 )
 
 // DefaultWork bounds membership traversal and repeated evidence across units.

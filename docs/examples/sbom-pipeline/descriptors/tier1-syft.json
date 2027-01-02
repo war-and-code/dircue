@@ -1,0 +1,44 @@
+{
+  "version": "1.0.0",
+  "descriptors": [
+    {
+      "id": "tier1-syft-static",
+      "version": "2.0.0",
+      "tool": "syft",
+      "tool_version": "1.58.0",
+      "ecosystems": [
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "python",
+        "go",
+        "cargo",
+        "ruby",
+        "composer",
+        "pub",
+        "swift",
+        "mix",
+        "maven",
+        "gradle",
+        "nuget"
+      ],
+      "prerequisites": [
+        "local_membership",
+        "local_inputs",
+        "source_binding"
+      ],
+      "expected_coverage": "static-inventory",
+      "output_kind": "cyclonedx-json",
+      "argv": [
+        "syft",
+        "scan",
+        "dir:{unit_root}",
+        "--base-path",
+        "{source}",
+        "-o",
+        "cyclonedx-json@1.6={report}"
+      ]
+    }
+  ]
+}

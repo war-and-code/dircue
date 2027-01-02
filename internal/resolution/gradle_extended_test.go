@@ -161,3 +161,37 @@ func TestGradleCompositeScope(t *testing.T) {
 		}
 	}
 }
+
+func TestGradleSettingsVersionLogic(t *testing.T) {
+	for _, tc := range []struct {
+		settings string
+		reason   string
+	}{
+		{`dependencyResolutionManagement { repositories { maven { name = "}" } }; repositories { google() } }`, ""},
+		{`dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google() } }`, ""},
+		{`dependencyResolutionManagement { repositoriesMode = RepositoriesMode.PREFER_SETTINGS; repositories { google() } }`, ""},
+		{`dependencyResolutionManagement { repositoriesMode.set(pick()) }`, "gradle_build_logic_unresolved"},
+		{`dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS).also { change() } }`, "gradle_build_logic_unresolved"},
+		{`gradle.rootProject { configurations.all { resolutionStrategy.force("org.a:a:2") } }`, "gradle_build_logic_unresolved"},
+		{`gradle.addProjectEvaluationListener(Rules())`, "gradle_build_logic_unresolved"},
+		{`install(gradle)`, "gradle_build_logic_unresolved"},
+		{`dependencyResolutionManagement { repositories { mavenCentral() }; components { all { change() } } }`, "gradle_build_logic_unresolved"},
+		{`dependencyResolutionManagement { repositories { if (ready) google() } }`, "gradle_build_logic_unresolved"},
+		{`getDependencyResolutionManagement().getVersionCatalogs().named("libs")`, "gradle_build_logic_unresolved"},
+		{`rootProject.buildFileName = "other.gradle.kts"`, "gradle_build_logic_unresolved"},
+		{`dependencyResolutionManagement {`, "gradle_build_syntax_unsupported"},
+	} {
+		units, _ := Gradle([]AdapterFile{gradleFile("settings.gradle.kts", tc.settings), gradleFile("build.gradle.kts", "")})
+		if len(units) != 1 {
+			t.Fatal(units)
+		}
+		got := units[0].ReasonCodes
+		if tc.reason == "" {
+			if !slices.Equal(got, []string{"settings_build_logic_unresolved"}) {
+				t.Errorf("repository-only settings qualified versions: %v", got)
+			}
+		} else if !slices.Contains(got, tc.reason) {
+			t.Errorf("settings %q: want %s in %v", tc.settings, tc.reason, got)
+		}
+	}
+}

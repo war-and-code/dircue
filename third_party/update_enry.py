@@ -23,7 +23,7 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 ENRY = 'github.com/go-enry/go-enry/v2'
 VERSION = 'v2.9.6'
-RUNTIME_MODULE = 'github.com/war-and-code/dircue/third_party/go-enry'
+RUNTIME_MODULE = 'github.com/war-and-code/dircue/v2/internal/third_party/go-enry'
 ENRY_SUM = 'h1:np63eOtMV56zfYDHnFVgpEVOk8fr2kmylcMnAZUDbSs='
 ENRY_GO_MOD_SUM = 'h1:9yrj4ES1YrbNb1Wb7/PWYr2bpaCXUGRt0uafN0ISyG8='
 GO_VERSION = 'go1.26.6'
@@ -703,7 +703,7 @@ def main():
     parser.add_argument('--archive', type=Path, help='Cached Linguist9.7 source archive (hash verified)')
     parser.add_argument('--model', type=Path, help='Cached JSON export of official Linguist Samples.cache (canonical model hash verified)')
     parser.add_argument('--image', default='dircue-linguist:9.7.0', help='Pinned reference image to export the centroid model')
-    parser.add_argument('--output', type=Path, default=HERE/'go-enry')
+    parser.add_argument('--output', type=Path, default=HERE.parent/'internal/third_party/go-enry')
     parser.add_argument('--go', default='go', help='Go launcher used to resolve the pinned compiler')
     args = parser.parse_args()
 
@@ -838,6 +838,8 @@ def main():
                 'linguist_centroid_model_sha256': MODEL_SHA,
                 'linguist_centroid_binary_format': CENTROID_FORMAT_VERSION,
                 'linguist_centroid_binary_sha256': centroid_metadata['binary_sha256'],
+                'patch_bytes': patch.stat().st_size,
+                'patch_lines': len(patch.read_bytes().splitlines()),
                 'patch_sha256': file_sha256(patch),
                 'generator_script_sha256': file_sha256(Path(__file__)),
                 'runtime_module': RUNTIME_MODULE,

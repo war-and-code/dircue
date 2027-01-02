@@ -2,15 +2,20 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/customroute"
+	"github.com/war-and-code/dircue/v2/internal/customroute"
+	"github.com/war-and-code/dircue/v2/internal/providerjoin"
 )
+
+const routeDescriptor = `{"version":"1.0.0","descriptors":[{"id":"audit","version":"1.0.0","tool":"audit","tool_version":"2.0.0","ecosystems":["maven"],"prerequisites":[],"expected_coverage":"runtime","output_kind":"audit-json","argv":["audit","{unit_root}"]}]}`
 
 func TestCustomUnitRouteCLI(t *testing.T) {
 	root := t.TempDir()
@@ -29,9 +34,8 @@ func TestCustomUnitRouteCLI(t *testing.T) {
 	if err := os.WriteFile(saved, []byte(mapJSON), 0600); err != nil {
 		t.Fatal(err)
 	}
-	desc := `{"version":"1.0.0","descriptors":[{"id":"audit","version":"1.0.0","tool":"audit","tool_version":"2.0.0","ecosystems":["maven"],"prerequisites":[],"expected_coverage":"runtime","output_kind":"audit-json","argv":["audit","{unit_root}"]}]}`
 	path := filepath.Join(t.TempDir(), "route.json")
-	if err := os.WriteFile(path, []byte(desc), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(routeDescriptor), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", "")
@@ -139,5 +143,80 @@ func TestCustomRouteTextReportsOmittedPairs(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Non-applicable descriptor and unit pairs omitted") {
 		t.Fatalf("missing omission: %q", out.String())
+	}
+}
+
+func TestMapRouteSnapshotBindings(t *testing.T) {
+	root, saved := t.TempDir(), t.TempDir()
+	put := func(name, body string) string {
+		t.Helper()
+		file := filepath.Join(saved, name)
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(`<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId><artifactId>demo</artifactId><version>1</version></project>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, stderr, err := invoke("snapshot", "--source=directory", "--resolution-units", root)
+	if err != nil {
+		t.Fatalf("%v %s", err, stderr)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := put("descriptor.json", routeDescriptor)
+	for _, data := range []string{raw, raw + " \n"} {
+		file := put("snapshot.json", data)
+		want := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+		output, _, err := invoke("map", "route", "--json", file)
+		var plans []providerjoin.Plan
+		if err != nil || json.Unmarshal([]byte(output), &plans) != nil || len(plans) == 0 {
+			t.Fatalf("default routes: %v %s", err, output)
+		}
+		for _, p := range plans {
+			if p.ReportSHA256 != want {
+				t.Fatalf("wrong digest %q", p.ReportSHA256)
+			}
+		}
+		output, _, err = invoke("map", "route", "--json", file, "--descriptor", descriptor)
+		var custom customroute.Result
+		if err != nil || json.Unmarshal([]byte(output), &custom) != nil || len(custom.Proposals) != 1 || custom.ReportSHA256 != want || custom.Proposals[0].ReportSHA256 != want {
+			t.Fatalf("descriptor routes: %v %s", err, output)
+		}
+	}
+	bad := put("bad.json", strings.Replace(raw, "{", `{"unexpected":true,`, 1))
+	for _, extra := range [][]string{nil, {"--descriptor", descriptor}} {
+		output, _, err := invoke(append([]string{"map", "route", "--json", bad}, extra...)...)
+		if err == nil || output != "" {
+			t.Fatal("accepted invalid envelope")
+		}
+	}
+}
+
+func TestMapRouteRedactedDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	descriptor := filepath.Join(dir, "descriptor.json")
+	if err := os.WriteFile(descriptor, []byte(routeDescriptor), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "SECRET_MARKER.json")
+	for _, body := range []string{"", `{"kind":"SECRET_MARKER"}`, `{"kind":"map","SECRET_MARKER":true}`} {
+		if body != "" {
+			if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, args := range [][]string{
+			{"map", "route", "--json", name},
+			{"map", "route", "--json", "--descriptor", descriptor, name},
+			{"map", "compare", "--json", name, name},
+		} {
+			out, stderr, err := invoke(args...)
+			if err == nil || out != "" || strings.Contains(stderr+err.Error(), "SECRET_MARKER") {
+				t.Errorf("%s: expected a redacted diagnostic, got %v %q", args[1], err, stderr)
+			}
+		}
 	}
 }

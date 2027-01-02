@@ -7,7 +7,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/war-and-code/dircue/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/jsontext"
+	"github.com/war-and-code/dircue/v2/internal/versiontext"
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
@@ -15,6 +16,19 @@ import (
 
 func NewDocument(name, kind string) *Document {
 	return &Document{Project: &Project{ID: name, Root: path.Dir(name), Kind: kind, Requirements: []Requirement{}, References: []Reference{}, Interfaces: []Interface{}}, Diagnostics: []Diagnostic{}, Parsed: true}
+}
+
+// setProjectVersion screens metadata that does not go through a dependency
+// parser. The project version is also exposed on the corresponding map node.
+func setProjectVersion(d *Document, value string) {
+	if len(value) > MaxStringBytes {
+		return
+	}
+	if versiontext.Withhold(value) {
+		AddDiagnostic(d, "version-withheld", "A project version contains an assignment or credential-like text and was withheld.")
+		return
+	}
+	d.Project.Version = value
 }
 
 func AddDiagnostic(d *Document, code, message string) {
@@ -265,4 +279,39 @@ func validateTOML(content []byte, maxBytes int64, maxNodes int) (map[string]any,
 		return nil, errInvalidDocument
 	}
 	return m, nil
+}
+
+// ValidateJSONC reads JSON with comments and trailing commas.
+func ValidateJSONC(content []byte) (map[string]any, error) {
+	if int64(len(content)) > MaxManifestBytes || !utf8.Valid(content) {
+		return nil, errInvalidDocument
+	}
+	if doc, err := ValidateJSON(content); err == nil {
+		return doc, nil
+	}
+	return ValidateJSON(dropTrailingCommas(stripJSONC(content)))
+}
+
+// dropTrailingCommas blanks a comma that only precedes a closing bracket.
+func dropTrailingCommas(src []byte) []byte {
+	comma, inString, escaped := -1, false, false
+	for i, c := range src {
+		switch {
+		case inString:
+			inString = escaped || c != '"'
+			escaped = c == '\\' && !escaped
+		case c == '"':
+			inString, comma = true, -1
+		case c == ',':
+			comma = i
+		case c == '}' || c == ']':
+			if comma >= 0 {
+				src[comma] = ' '
+			}
+			comma = -1
+		case c != ' ' && c != '\t' && c != '\r' && c != '\n':
+			comma = -1
+		}
+	}
+	return src
 }

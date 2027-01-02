@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/war-and-code/dircue/internal/factcache"
+	"github.com/war-and-code/dircue/v2/internal/factcache"
 )
 
 func TestLanguageFactCacheMatchesFreshAndInvalidates(t *testing.T) {
@@ -35,8 +35,8 @@ func TestLanguageFactCacheMatchesFreshAndInvalidates(t *testing.T) {
 
 func TestLanguageFactVersionTracksSources(t *testing.T) {
 	root := filepath.Join("..", "..")
-	paths := []string{"internal/scanner/inspect.go", "third_party/go-enry/data/centroid_model.bin"}
-	err := filepath.WalkDir(filepath.Join(root, "third_party/go-enry"), func(p string, d os.DirEntry, err error) error {
+	paths := []string{"internal/scanner/inspect.go", "internal/third_party/go-enry/data/centroid_model.bin"}
+	err := filepath.WalkDir(filepath.Join(root, "internal/third_party/go-enry"), func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
